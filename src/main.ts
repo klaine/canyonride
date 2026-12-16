@@ -138,7 +138,7 @@ class CanyonRideApp {
 
     // Load saved visual blur preferences (overridable via ?motionBlur=0..200&depthBlur=0..200)
     try {
-      const saved = window.localStorage.getItem('canyonride_graphics_v1');
+      const saved = window.localStorage.getItem('canyonride_graphics_v2');
       if (saved) {
         const parsed = JSON.parse(saved) as { motionBlurPct?: unknown; depthBlurPct?: unknown };
         if (typeof parsed.motionBlurPct === 'number' && Number.isFinite(parsed.motionBlurPct)) {
@@ -452,14 +452,16 @@ class CanyonRideApp {
     this.world = { path, worldGeo, riverMesh, props, atmosphere, encounters, obstacles };
 
     this.physics = new BikePhysics(path, this.tricks, worldGeo.sampleTerrainY);
+    this.applyDevStartOffset();
     this.tricks.resetRun();
     this.combat.reset();
     this.runTime = 0;
+    this.physicsAccum = 0;
     this.damageFlash = 0;
     this.hud.clearCallouts();
 
-    this.bike.root.position.copy(this.physics.worldPos);
-    this.bike.root.quaternion.copy(this.physics.worldQuat);
+    this.bike.root.position.copy(this.physics.renderPos);
+    this.bike.root.quaternion.copy(this.physics.renderQuat);
     this.world.worldGeo.updateVisibility(this.physics.s);
     this.world.props.updateVisibility(this.physics.s);
     this.skyRig.setLanternPositions(
@@ -640,7 +642,7 @@ class CanyonRideApp {
     if (persist) {
       try {
         window.localStorage.setItem(
-          'canyonride_graphics_v1',
+          'canyonride_graphics_v2',
           JSON.stringify({
             motionBlurPct: this.motionBlurPct,
             depthBlurPct: this.depthBlurPct,
@@ -675,21 +677,40 @@ class CanyonRideApp {
     // Fast (<3ms) run reset: static terrain, DEM shadows, bridges, river, props & obstacle BVH are immutable!
     this.reloadEncounters();
     this.physics.resetToStart();
+    this.applyDevStartOffset();
     this.tricks.resetRun();
     this.combat.reset();
     this.runTime = 0;
+    this.physicsAccum = 0;
     this.damageFlash = 0;
     this.hud.clearCallouts();
 
-    this.bike.root.position.copy(this.physics.worldPos);
-    this.bike.root.quaternion.copy(this.physics.worldQuat);
+    this.bike.root.position.copy(this.physics.renderPos);
+    this.bike.root.quaternion.copy(this.physics.renderQuat);
     this.world.worldGeo.updateVisibility(this.physics.s);
     this.world.props.updateVisibility(this.physics.s);
     this.cameraRig.reset(this.physics, this.world.path);
     this.world.encounters.prewarm(this.renderer, this.cameraRig.camera, this.scene);
   }
 
+  private applyDevStartOffset(): void {
+    if (!import.meta.env.DEV || !this.world || !this.physics) return;
+    const params = new URLSearchParams(window.location.search);
+    const startS = params.get('startS');
+    if (startS === null) return;
+    const sVal = parseFloat(startS);
+    if (!Number.isNaN(sVal)) {
+      const br = params.get('branch') === 'alt' ? 'alt' : 'main';
+      const dVal = parseFloat(params.get('d') ?? '0') || 0;
+      this.physics.teleportTo(sVal, br, dVal);
+    }
+  }
+
   private startPlaying(): void {
+    this.physicsAccum = 0;
+    if (this.worldReady) {
+      this.physics.snapInterpolationToCurrent();
+    }
     this.input.resetCenterAim();
     this.setPhase('playing');
   }
@@ -735,7 +756,8 @@ class CanyonRideApp {
   }
 
   private loop(nowMs: number): void {
-    const frameWallMs = nowMs - this.lastFrameMs;
+    try {
+      const frameWallMs = nowMs - this.lastFrameMs;
     const rawDt = Math.min(0.05, Math.max(0.001, frameWallMs / 1000));
     this.lastFrameMs = nowMs;
     this.elapsed += rawDt;
@@ -787,7 +809,7 @@ class CanyonRideApp {
         );
         this.bike.updateVisuals(rawDt, 0, 0, 0.12, 0.12, 'none', this.tmpTitleAim);
         this.cameraRig.update(rawDt, this.elapsed, this.physics, this.bike, this.world.path, true);
-        this.skyRig.update(this.physics.worldPos, this.physics.forwardDir, this.elapsed);
+        this.skyRig.update(this.physics.renderPos, this.physics.renderForwardDir, this.elapsed);
         this.skyRig.renderFarCascade(
           this.renderer,
           this.scene,
@@ -816,9 +838,13 @@ class CanyonRideApp {
     }
     this.post.render();
     if (!this.isSoftware && !this.adaptiveFastMode) {
-      if (frameWallMs > 120) {
+      // Only fall back to the direct (no post-processing) path on SUSTAINED very low frame rates
+      // (~1.2s below ~10 fps). Short hitches from shader compiles / chunk streaming no longer
+      // permanently switch off blur, bloom & grading mid-run.
+      if (frameWallMs > 100 && frameWallMs < 1500 && !document.hidden) {
         this.slowFrameStreak++;
-        if (this.slowFrameStreak >= 3) {
+        if (this.slowFrameStreak >= 12) {
+          console.warn('[CanyonRide] Sustained low frame rate: switching to fast direct-render mode');
           this.adaptiveFastMode = true;
           this.post.forceDirectRender();
           this.rockTextures.setFastFilterMode();
@@ -837,13 +863,14 @@ class CanyonRideApp {
         this.slowFrameStreak = 0;
       }
     }
-    this.input.endFrame();
-
-    // Yield briefly in software WebGL so GPU rasterizer queue drains for compositor/screenshots
-    if (this.isSoftware || this.adaptiveFastMode) {
-      window.setTimeout(() => requestAnimationFrame((t) => this.loop(t)), 30);
-    } else {
-      requestAnimationFrame((t) => this.loop(t));
+      this.input.endFrame();
+    } finally {
+      // Always reschedule next frame in finally so an unexpected error can never hard-freeze the render loop!
+      if (this.isSoftware || this.adaptiveFastMode) {
+        window.setTimeout(() => requestAnimationFrame((t) => this.loop(t)), 30);
+      } else {
+        requestAnimationFrame((t) => this.loop(t));
+      }
     }
   }
 
@@ -896,18 +923,21 @@ class CanyonRideApp {
       }
     }
 
+    // Interpolate sub-frame render pose from 120Hz physics remainder so bike & side-scroller camera glide stutter-free at any monitor refresh rate!
+    this.physics.updateRenderInterpolation(this.physicsAccum / fixedStep);
+
     // Sync Bike Visual Transform
-    const curSample = this.world.path.samplePath(this.physics.s, this.physics.branch);
+    const curSample = this.world.path.samplePath(this.physics.renderS, this.physics.branch);
     const onWoodBridge = curSample.onBridge?.style === 'rope_suspension';
-    this.bike.root.position.copy(this.physics.worldPos);
-    this.bike.root.quaternion.copy(this.physics.worldQuat);
+    this.bike.root.position.copy(this.physics.renderPos);
+    this.bike.root.quaternion.copy(this.physics.renderQuat);
     this.bike.setFirstPersonView(this.cameraRig.mode === 'first');
     this.bike.updateVisuals(
       dt,
       this.physics.speed,
-      this.physics.steerVisual,
-      this.physics.frontComp,
-      this.physics.rearComp,
+      this.physics.renderSteerVisual,
+      this.physics.renderFrontComp,
+      this.physics.renderRearComp,
       this.tricks.currentStuntPose,
       this.combat.aimWorldPoint,
       this.physics.grounded,
@@ -928,9 +958,9 @@ class CanyonRideApp {
       sideAimPlane = this.tmpSidePlane;
     } else if (this.cameraRig.mode === 'top') {
       this.tmpSidePlane.point.set(
-        this.physics.worldPos.x,
-        this.physics.worldPos.y + 1.22,
-        this.physics.worldPos.z
+        this.physics.renderPos.x,
+        this.physics.renderPos.y + 1.22,
+        this.physics.renderPos.z
       );
       this.tmpSidePlane.normal
         .set(
@@ -986,12 +1016,14 @@ class CanyonRideApp {
     );
 
     // Update Bandits, Targets, Projectiles & Soft Volumetric Dust Particles
-    const playerVel = this.tmpPlayerVel.copy(this.physics.forwardDir).multiplyScalar(this.physics.speed);
+    const playerVel = this.tmpPlayerVel
+      .copy(this.physics.renderForwardDir)
+      .multiplyScalar(this.physics.speed);
     const encRes = this.world.encounters.update(
       dt,
       this.elapsed,
-      this.physics.s,
-      this.physics.worldPos,
+      this.physics.renderS,
+      this.physics.renderPos,
       playerVel,
       this.physics.grounded,
       onWoodBridge,
@@ -1023,7 +1055,7 @@ class CanyonRideApp {
     this.world.worldGeo.updateVisibility(this.physics.s);
     this.world.props.updateVisibility(this.physics.s);
     this.world.atmosphere.update(this.cameraRig.camera.position, this.elapsed, speedNorm);
-    this.skyRig.update(this.physics.worldPos, this.physics.forwardDir, this.elapsed);
+    this.skyRig.update(this.physics.renderPos, this.physics.renderForwardDir, this.elapsed);
     this.skyRig.renderFarCascade(
       this.renderer,
       this.scene,
@@ -1048,7 +1080,7 @@ class CanyonRideApp {
     this.post.setEffects(
       speedNorm,
       this.damageFlash,
-      this.physics.worldPos,
+      this.physics.renderPos,
       this.cameraRig.mode === 'first',
       dt,
       radialStreak
@@ -1161,6 +1193,13 @@ class CanyonRideApp {
         d: this.worldReady ? Math.round(this.physics.d * 100) / 100 : 0,
         y: this.worldReady ? Math.round(this.physics.y * 10) / 10 : 535,
         branch: this.worldReady ? this.physics.branch : 'main',
+        drops: this.worldReady
+          ? this.world.path.drops.map((dr) => ({
+              sLipStart: dr.sLipStart,
+              sLipEnd: dr.sLipEnd,
+              dropHeight: Math.round(dr.dropHeight * 10) / 10,
+            }))
+          : [],
         bridges: this.worldReady
           ? this.world.path.bridges.map((b) => ({
               role: b.role,

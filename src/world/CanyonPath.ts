@@ -303,7 +303,7 @@ export class CanyonPath {
     if (this.isCanonicalSeed) {
       const candidateDrops = [205, 415, 585, 868, 1235, 1455, 1835, 2040];
       for (let i = 0; i < candidateDrops.length; i++) {
-        const sLipStart = candidateDrops[i] + this.rng.range(-12, 12);
+        const sLipStart = Math.round(candidateDrops[i] + this.rng.range(-12, 12));
         if (this.isNearAnyBridge(sLipStart, 36, 26)) continue;
         if (Math.abs(sLipStart - this.forkZone.sSplitDecision) < 42) continue;
         const dropHeight = this.rng.range(7.5, 13.2);
@@ -325,7 +325,9 @@ export class CanyonPath {
       const slotW = (sHi - sLo) / targetSlots;
       for (let i = 0; i < targetSlots && this.drops.length < this.theme.dropCount; i++) {
         const slotCenter = sLo + (i + 0.5) * slotW;
-        const sLipStart = slotCenter + this.rng.range(-slotW * 0.34, slotW * 0.34);
+        // Integer-aligned lip start: the 1m baked path samples then hold the exact upper shelf elevation right at
+        // the lip (no interpolated pre-dip), so physics, terrain and the lip slab all share one clean edge.
+        const sLipStart = Math.round(slotCenter + this.rng.range(-slotW * 0.34, slotW * 0.34));
         if (sLipStart < 155 || sLipStart > 2085) continue;
         if (this.isNearAnyBridge(sLipStart, 42, 32)) continue;
         if (Math.abs(sLipStart - this.forkZone.sSplitDecision) < 48) continue;
@@ -560,9 +562,12 @@ export class CanyonPath {
     side: -1 | 1,
     riverHW: number,
     riverY: number,
-    shelfHW: number
+    shelfHW: number,
+    retreatElevY: number = elevY
   ): number {
-    const elevNorm = Math.max(0, Math.min(1, (elevY - FINISH_ELEVATION) / (START_ELEVATION - FINISH_ELEVATION)));
+    // `retreatElevY` is a drop-smoothed elevation reference so canyon width never jerks sideways right at a
+    // strata drop lip; the riverbank safety clearance below still uses the TRUE shelf elevation `elevY`.
+    const elevNorm = Math.max(0, Math.min(1, (retreatElevY - FINISH_ELEVATION) / (START_ELEVATION - FINISH_ELEVATION)));
     const baseRetreat = 25.0 + Math.pow(elevNorm, 0.86) * (126.0 * this.theme.canyonWidthScale);
     const seedPhase = side < 0 ? 77.4 : 141.9;
     const alcovePhase = side < 0 ? this.alcovePhaseL : this.alcovePhaseR;
@@ -622,8 +627,8 @@ export class CanyonPath {
 
     // Resolve drop upper/lower y values on main path
     for (const dr of this.drops) {
-      const iUp = Math.max(0, Math.min(count - 1, Math.floor(dr.sLipStart)));
-      const iLo = Math.max(0, Math.min(count - 1, Math.floor(dr.sLipStart + 7)));
+      const iUp = Math.max(0, Math.min(count - 1, Math.round(dr.sLipStart / this.sampleStep)));
+      const iLo = Math.max(0, Math.min(count - 1, Math.round((dr.sLipStart + 7) / this.sampleStep)));
       dr.yUpper = baseMainY[iUp];
       dr.yLower = baseMainY[iLo];
     }
@@ -631,6 +636,9 @@ export class CanyonPath {
     // Smooth 'alt' shelf elevation between br0.sEnd and br1.sStart so 'alt' bypasses any Left-Wall cliff drop
     // via a fast smooth slickrock chute on the Right Wall and matches baseMainY identically by br1.sStart - 25!
     const altBaseY: number[] = new Array(count);
+    // Weight of baseMainY inside altBaseY (1 outside the alt smoothing chute) so drop-retreat smoothing
+    // only applies where the right shelf actually carries the strata drop step.
+    const altMainWeight: number[] = new Array(count);
     const sAltSmoothStart = br0.sStart;
     const sAltSmoothEnd = br1.sStart - 24;
     const yAlt0 = baseMainY[Math.max(0, Math.min(count - 1, Math.round(sAltSmoothStart)))];
@@ -643,8 +651,10 @@ export class CanyonPath {
         const smoothChute = yAlt0 + (yAlt1 - yAlt0) * (u * 0.75 + u * u * (3 - 2 * u) * 0.25);
         const blendBack = smoothstep(sAltSmoothEnd - 22, sAltSmoothEnd, s);
         altBaseY[i] = smoothChute * (1 - blendBack) + baseMainY[i] * blendBack;
+        altMainWeight[i] = blendBack;
       } else {
         altBaseY[i] = baseMainY[i];
+        altMainWeight[i] = 1;
       }
     }
 
@@ -670,6 +680,20 @@ export class CanyonPath {
     const rightWallY: number[] = new Array(count);
     const riverRightArr: THREE.Vector3[] = new Array(count);
 
+    // Strata-drop retreat smoothing: replaces each drop's sudden 4.2m elevation step with a gentle ~120m ramp
+    // for the canyon-width calculation only, so the shelf no longer jogs 3-5m sideways across the drop lip.
+    const dropRetreatCorrection = (s: number): number => {
+      let c = 0;
+      for (const dr of this.drops) {
+        if (dr.branch !== 'main') continue;
+        const t = Math.max(0, Math.min(1, (s - dr.sLipStart) / 4.2));
+        const step = t * t * (3 - 2 * t);
+        const wide = smoothstep(dr.sLipStart - 45, dr.sLipStart + 75, s);
+        c += dr.dropHeight * (step - wide);
+      }
+      return c;
+    };
+
     for (let i = 0; i < count; i++) {
       const s = i * this.sampleStep;
       const rp0 = riverPt(s - 3);
@@ -688,8 +712,17 @@ export class CanyonPath {
       rightWallY[i] = ry;
 
       const bhw = baseHWArr[i];
-      const distL = this.computeWallDistanceFromRiver(s, ly, -1, rc.hw, rc.y, bhw);
-      const distR = this.computeWallDistanceFromRiver(s, ry, 1, rc.hw, rc.y, bhw);
+      const retreatCorr = dropRetreatCorrection(s);
+      const distL = this.computeWallDistanceFromRiver(s, ly, -1, rc.hw, rc.y, bhw, ly + retreatCorr);
+      const distR = this.computeWallDistanceFromRiver(
+        s,
+        ry,
+        1,
+        rc.hw,
+        rc.y,
+        bhw,
+        ry + retreatCorr * altMainWeight[i]
+      );
 
       leftWallPos[i] = new THREE.Vector3(rc.x - rRight.x * distL, ly, rc.z - rRight.z * distL);
       rightWallPos[i] = new THREE.Vector3(rc.x + rRight.x * distR, ry, rc.z + rRight.z * distR);
@@ -1085,30 +1118,62 @@ export class CanyonPath {
 
   samplePath(s: number, branch: PathBranch = 'main'): PathSample {
     const arr = branch === 'alt' ? this.altSamples : this.samples;
+    const lastIdx = arr.length - 1;
     const clamped = Math.max(0, Math.min(this.totalLength, s));
-    const idx0 = Math.floor(clamped / this.sampleStep);
-    const idx1 = Math.min(arr.length - 1, idx0 + 1);
-    const t = clamped / this.sampleStep - idx0;
+    const idx1 = Math.min(lastIdx, Math.floor(clamped / this.sampleStep));
+    const idx2 = Math.min(lastIdx, idx1 + 1);
+    const t = clamped / this.sampleStep - idx1;
 
-    if (idx0 === idx1 || t <= 0.0001) return arr[idx0];
-    const a = arr[idx0];
-    const b = arr[idx1];
+    if (idx1 === idx2 || t <= 0.00001) return arr[idx1];
+    const idx0 = Math.max(0, idx1 - 1);
+    const idx3 = Math.min(lastIdx, idx2 + 1);
 
-    const tangent2D = new THREE.Vector3().lerpVectors(a.tangent2D, b.tangent2D, t).normalize();
+    const p0 = arr[idx0];
+    const a = arr[idx1];
+    const b = arr[idx2];
+    const p3 = arr[idx3];
+
+    // C1-continuous Catmull-Rom cubic evaluation eliminates 1.0m polyline facet/slope kinks at high speed
+    const t2 = t * t;
+    const t3 = t2 * t;
+    const catmull = (v0: number, v1: number, v2: number, v3: number): number =>
+      0.5 *
+      (2 * v1 +
+        (-v0 + v2) * t +
+        (2 * v0 - 5 * v1 + 4 * v2 - v3) * t2 +
+        (-v0 + 3 * v1 - 3 * v2 + v3) * t3);
+    const catmullDeriv = (v0: number, v1: number, v2: number, v3: number): number =>
+      0.5 *
+      (-v0 +
+        v2 +
+        2 * (2 * v0 - 5 * v1 + 4 * v2 - v3) * t +
+        3 * (-v0 + 3 * v1 - 3 * v2 + v3) * t2);
+
+    const tx = catmull(p0.trailPos.x, a.trailPos.x, b.trailPos.x, p3.trailPos.x);
+    const tz = catmull(p0.trailPos.z, a.trailPos.z, b.trailPos.z, p3.trailPos.z);
+    const ledgeY = catmull(p0.ledgeY, a.ledgeY, b.ledgeY, p3.ledgeY);
+
+    const dx = catmullDeriv(p0.trailPos.x, a.trailPos.x, b.trailPos.x, p3.trailPos.x);
+    const dz = catmullDeriv(p0.trailPos.z, a.trailPos.z, b.trailPos.z, p3.trailPos.z);
+    const dLen = Math.hypot(dx, dz);
+    const tangent2D =
+      dLen > 1e-5
+        ? new THREE.Vector3(dx / dLen, 0, dz / dLen)
+        : new THREE.Vector3().lerpVectors(a.tangent2D, b.tangent2D, t).normalize();
     const right2D = new THREE.Vector3(-tangent2D.z, 0, tangent2D.x);
     const riverRight2D = new THREE.Vector3().lerpVectors(a.riverRight2D, b.riverRight2D, t).normalize();
     const pick = t < 0.5 ? a : b;
 
     return {
       s: clamped,
-      trailPos: new THREE.Vector3().lerpVectors(a.trailPos, b.trailPos, t),
+      trailPos: new THREE.Vector3(tx, ledgeY, tz),
       tangent2D,
       right2D,
       riverCenter: new THREE.Vector3().lerpVectors(a.riverCenter, b.riverCenter, t),
       riverRight2D,
       riverY: a.riverY + (b.riverY - a.riverY) * t,
       riverHalfWidth: a.riverHalfWidth + (b.riverHalfWidth - a.riverHalfWidth) * t,
-      ledgeY: a.ledgeY + (b.ledgeY - a.ledgeY) * t,
+      ledgeY,
       halfWidth: a.halfWidth + (b.halfWidth - a.halfWidth) * t,
       slopeTan: a.slopeTan + (b.slopeTan - a.slopeTan) * t,
       curvature: a.curvature + (b.curvature - a.curvature) * t,
@@ -1182,7 +1247,8 @@ export class CanyonPath {
     if (!ps.onBridge) {
       for (const dr of this.drops) {
         if (dr.branch !== branch) continue;
-        if (s >= dr.sLipStart && s <= dr.sLipEnd && Math.abs(d) <= hw * 0.92) {
+        // Full shelf width: matches the visual lip slab which now spans wall toe to gorge edge
+        if (s >= dr.sLipStart && s <= dr.sLipEnd && d >= minLedgeD - 0.15 && d <= maxLedgeD + 0.15) {
           const lipU = (s - dr.sLipStart) / (dr.sLipEnd - dr.sLipStart);
           const lipY = dr.yUpper - lipU * 0.35;
           if (riderY === undefined || riderY >= lipY - 1.4) {

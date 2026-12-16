@@ -349,7 +349,8 @@ function buildKickerMeshes(
       const s = k.sStart + u * k.length;
       const ps = path.samplePath(s, k.branch);
       const rampY = ps.ledgeY + k.height * Math.pow(u, 1.68);
-      const baseY = ps.ledgeY - 0.45;
+      // Deep skirt so the ramp base never hovers over coarse (3.1m mobile) terrain rows or slope changes
+      const baseY = ps.ledgeY - 1.25;
 
       const leftD = k.dCenter - k.halfWidth;
       const rightD = k.dCenter + k.halfWidth;
@@ -396,15 +397,27 @@ function buildKickerMeshes(
 
     const psEnd = path.samplePath(k.sEnd, k.branch);
     const lipY = psEnd.ledgeY + k.height;
-    const lipGeo = new THREE.BoxGeometry(k.halfWidth * 2.02, 0.24, 0.36);
+    // Timber lip pitched to the exact ramp takeoff angle and seated into the ramp crest: top 1.5cm proud,
+    // front face 3cm proud of the ramp's vertical front wall -> no wedge gap or detached overhang.
+    const crestSlope = (k.height * 1.68) / k.length + psEnd.slopeTan;
+    const rampPitch = Math.atan(crestSlope);
+    const beamH = 0.24;
+    const beamD = 0.36;
+    const lipGeo = new THREE.BoxGeometry(k.halfWidth * 2.02, beamH, beamD);
     disposables.push(lipGeo);
     const lipBeam = new THREE.Mesh(lipGeo, timberMat);
+    const kFwd = psEnd.tangent2D;
+    const along = beamD * 0.5 - 0.03; // centre sits this far back along the ramp surface
+    const cosP = Math.cos(rampPitch);
+    const sinP = Math.sin(rampPitch);
+    // Surface-aligned offsets: back along ramp (-f) and down along ramp normal (-n)
+    const down = beamH * 0.5 - 0.015;
     lipBeam.position.set(
-      psEnd.trailPos.x + psEnd.right2D.x * k.dCenter,
-      lipY - 0.08,
-      psEnd.trailPos.z + psEnd.right2D.z * k.dCenter
+      psEnd.trailPos.x + psEnd.right2D.x * k.dCenter - kFwd.x * (along * cosP - down * sinP),
+      lipY - along * sinP - down * cosP,
+      psEnd.trailPos.z + psEnd.right2D.z * k.dCenter - kFwd.z * (along * cosP - down * sinP)
     );
-    lipBeam.rotation.y = Math.atan2(-psEnd.tangent2D.x, -psEnd.tangent2D.z);
+    lipBeam.rotation.set(rampPitch, Math.atan2(-kFwd.x, -kFwd.z), 0, 'YXZ');
     lipBeam.castShadow = true;
     lipBeam.receiveShadow = true;
     group.add(lipBeam);
@@ -429,42 +442,229 @@ function buildDropLipMeshes(
   applyCanyonAerialHaze(timberMat, uniforms, 'drop-plank');
   disposables.push(timberMat);
 
+  // Coarsest terrain row spacing (mobile 3.1m) + margin: the slab body must reach below wherever the terrain mesh
+  // could interpolate between an upper and an already-dropped row, so no daylight ever shows beneath it.
+  const TERRAIN_ROW_REACH = 3.4;
+  // Inner-wall cheek profile (distance beyond the trail's wall-side edge, height above the shelf). Tracks the
+  // hero cliff toe so the slab is keyed into the wall rock instead of stopping short of it.
+  const CHEEK_PROFILE: [number, number][] = [
+    [0.0, 0.3],
+    [0.55, 0.95],
+    [1.2, 1.6],
+    [1.75, 3.4],
+    [2.4, 5.7],
+    [3.3, 8.4],
+    [4.1, 10.3],
+  ];
+
   for (const dr of path.drops) {
-    const psStart = path.samplePath(dr.sLipStart, dr.branch);
-    const psEnd = path.samplePath(dr.sLipEnd, dr.branch);
-    const deckWidth = psStart.halfWidth * 1.82;
-    const deckLen = dr.sLipEnd - dr.sLipStart + 0.6;
+    const sLead = dr.sLipStart - 4.4;
+    const sLip = dr.sLipStart;
+    const sEnd = dr.sLipEnd;
+    const lipLen = Math.max(0.1, sEnd - sLip);
+    const deepRefS = sLip + 7.0;
 
-    const midPos = new THREE.Vector3().lerpVectors(psStart.trailPos, psEnd.trailPos, 0.5);
-    const yaw = Math.atan2(-psStart.tangent2D.x, -psStart.tangent2D.z);
+    const stations: number[] = [];
+    for (let s = sLead; s < sEnd - 0.05; s += 0.35) stations.push(s);
+    stations.push(sEnd);
 
-    const rockGeo = new THREE.BoxGeometry(deckWidth, 0.52, deckLen);
-    const count = rockGeo.attributes.position.count;
-    const ti = new Float32Array(count * 2);
-    for (let i = 0; i < count; i++) {
-      ti[i * 2] = 0;
-      ti[i * 2 + 1] = 0.65;
+    // Matches CanyonPath.getSurfaceInfo drop-lip physics 1:1 (plus 2cm so wheels never visually sink)
+    const topAt = (s: number, ledgeY: number): number => {
+      if (s <= sLip) {
+        // Feathered: buried 14cm under the trail at the rear, flush at the lip
+        const t = THREE.MathUtils.smoothstep(s, sLead, sLip - 0.6);
+        return ledgeY - 0.14 + t * 0.16;
+      }
+      const lipU = (s - sLip) / lipLen;
+      return dr.yUpper - lipU * 0.35 + 0.02;
+    };
+
+    interface Ring {
+      ps: ReturnType<CanyonPath['samplePath']>;
+      pts: { d: number; y: number; ti: [number, number] }[];
+      nTop: number;
     }
-    rockGeo.setAttribute('aTrailInfo', new THREE.BufferAttribute(ti, 2));
-    rockGeo.setAttribute('aGeoMeta', new THREE.BufferAttribute(new Float32Array(count * 3), 3));
+    const rings: Ring[] = [];
+    let wallSign: -1 | 1 = -1;
+    let dTrailMin = -4;
+    let dTrailMax = 4;
+
+    for (const s of stations) {
+      const ps = path.samplePath(s, dr.branch);
+      const dw = path.sampleDualWall(s);
+      const hw = ps.halfWidth;
+      wallSign = ps.rightBound === 'wall' && ps.leftBound !== 'wall' ? 1 : -1;
+      const extraOuter = ps.wallSide === -1 ? dw.leftExtraOuterWidth : ps.wallSide === 1 ? dw.rightExtraInnerWidth : 0;
+      // Terrain trail columns span (hw + 1.15) into the wall and (hw + flare + 0.18) out to the gorge lip
+      const wallEdge = hw + 1.15;
+      const gorgeEdge = hw + extraOuter + 0.26;
+      const top = topAt(s, ps.ledgeY);
+      const bottom =
+        path.samplePath(Math.min(s + TERRAIN_ROW_REACH, deepRefS), dr.branch).ledgeY - 0.95;
+
+      // Build in "wall-relative" coordinate w (w>0 towards wall), then convert to signed d = wallSign * w
+      const prof: { w: number; y: number; ti: [number, number] }[] = [];
+      const latFor = (w: number): number => {
+        const d = wallSign * w;
+        const dMin = wallSign < 0 ? -wallEdge : -gorgeEdge;
+        const dMax = wallSign < 0 ? gorgeEdge : wallEdge;
+        return THREE.MathUtils.clamp(((d - dMin) / Math.max(0.5, dMax - dMin)) * 2 - 1, -1, 1);
+      };
+      // Gorge-side bevel + top surface (gorge edge -> wall toe)
+      prof.push({ w: -(gorgeEdge + 0.1), y: top - 0.26, ti: [-1.2, 0.0] });
+      const trailWs = [-gorgeEdge, -hw * 0.7, -hw * 0.3, 0, hw * 0.3, hw * 0.72, hw, wallEdge - 0.4];
+      for (const w of trailWs) {
+        const latW = w / Math.max(1, hw);
+        const berm = latW > 0.78 ? Math.pow(Math.min(1, (latW - 0.78) / 0.22), 1.6) * 0.32 : 0;
+        prof.push({ w, y: top + berm, ti: [latFor(w), 1.0] });
+      }
+      // Wall cheek rising into the hero cliff toe
+      for (const [x, h] of CHEEK_PROFILE) {
+        prof.push({ w: wallEdge + x, y: top + h, ti: [-1.1, x < 0.6 ? 0.35 : 0.0] });
+      }
+      const nTop = prof.length;
+      // Deepest point of the wall cheek (inner buried side face drops straight down from here)
+      const wInner = wallEdge + CHEEK_PROFILE[CHEEK_PROFILE.length - 1][0];
+
+      // Order points by increasing signed d along the top so triangle winding is outward on both wall sides:
+      // top surface (-d -> +d), then down the +d side, along the bottom, and back up the -d side.
+      let pts: { d: number; y: number; ti: [number, number] }[];
+      if (wallSign < 0) {
+        const topPts = prof.slice(0, nTop).map((p) => ({ d: -p.w, y: p.y, ti: p.ti }));
+        topPts.reverse(); // now from deep wall (-d) to gorge bevel (+d)
+        pts = [
+          ...topPts,
+          { d: gorgeEdge + 0.32, y: bottom, ti: [-1.2, 0.0] },
+          { d: -wInner, y: bottom, ti: [-1.2, 0.0] },
+        ];
+      } else {
+        const topPts = prof.slice(0, nTop).map((p) => ({ d: p.w, y: p.y, ti: p.ti }));
+        // already from gorge bevel (-d) to deep wall (+d)
+        pts = [
+          ...topPts,
+          { d: wInner, y: bottom, ti: [-1.2, 0.0] },
+          { d: -(gorgeEdge + 0.32), y: bottom, ti: [-1.2, 0.0] },
+        ];
+      }
+      rings.push({ ps, pts, nTop });
+      dTrailMin = wallSign < 0 ? -wallEdge : -gorgeEdge;
+      dTrailMax = wallSign < 0 ? gorgeEdge : wallEdge;
+    }
+
+    // Sweep the closed profile along the path. Each perimeter edge becomes its own strip so creases stay crisp,
+    // except the continuous top surface which shares vertices for smooth shading.
+    const positions: number[] = [];
+    const trailInfos: number[] = [];
+    const indices: number[] = [];
+    const nPts = rings[0].pts.length;
+    const worldOf = (ring: Ring, k: number, out: THREE.Vector3): THREE.Vector3 => {
+      const p = ring.pts[k];
+      return out.set(
+        ring.ps.trailPos.x + ring.ps.right2D.x * p.d,
+        p.y,
+        ring.ps.trailPos.z + ring.ps.right2D.z * p.d
+      );
+    };
+    const tmpV = new THREE.Vector3();
+    const addStrip = (kList: number[]): void => {
+      const base = positions.length / 3;
+      const cols = kList.length;
+      for (const ring of rings) {
+        for (const k of kList) {
+          worldOf(ring, k, tmpV);
+          positions.push(tmpV.x, tmpV.y, tmpV.z);
+          trailInfos.push(ring.pts[k].ti[0], ring.pts[k].ti[1]);
+        }
+      }
+      for (let i = 0; i < rings.length - 1; i++) {
+        for (let j = 0; j < cols - 1; j++) {
+          const a = base + i * cols + j;
+          const b = a + 1;
+          const c = a + cols;
+          const e = c + 1;
+          // (A_i, B_i, A_i+1) with profile running +d gives an outward (up) normal
+          indices.push(a, b, c, b, e, c);
+        }
+      }
+    };
+    const nTop = rings[0].nTop;
+    const topK: number[] = [];
+    for (let k = 0; k < nTop; k++) topK.push(k);
+    addStrip(topK); // continuous top: wall cheek -> trail -> gorge bevel (or reverse)
+    addStrip([nTop - 1, nTop]); // side face
+    addStrip([nTop, nTop + 1]); // bottom
+    addStrip([nTop + 1, 0]); // other side face
+
+    // End caps (front cliff face at the lip + buried rear cap), triangulated from the ring's 2D profile
+    const addCap = (ring: Ring, facingSign: 1 | -1): void => {
+      const capTris = THREE.ShapeUtils.triangulateShape(
+        ring.pts.map((p) => new THREE.Vector2(p.d, p.y)),
+        []
+      );
+      const base = positions.length / 3;
+      for (let k = 0; k < nPts; k++) {
+        worldOf(ring, k, tmpV);
+        positions.push(tmpV.x, tmpV.y, tmpV.z);
+        trailInfos.push(-1.2, 0.0);
+      }
+      const fwd = ring.ps.tangent2D;
+      const v0 = new THREE.Vector3();
+      const v1 = new THREE.Vector3();
+      const v2 = new THREE.Vector3();
+      for (const tri of capTris) {
+        worldOf(ring, tri[0], v0);
+        worldOf(ring, tri[1], v1);
+        worldOf(ring, tri[2], v2);
+        const n = v1.sub(v0).cross(v2.sub(v0));
+        const facing = n.x * fwd.x + n.z * fwd.z;
+        if (facing * facingSign >= 0) indices.push(base + tri[0], base + tri[1], base + tri[2]);
+        else indices.push(base + tri[0], base + tri[2], base + tri[1]);
+      }
+    };
+    const frontRing = rings[rings.length - 1];
+    addCap(frontRing, 1);
+    addCap(rings[0], -1);
+
+    const rockGeo = new THREE.BufferGeometry();
+    rockGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    rockGeo.setAttribute('aTrailInfo', new THREE.Float32BufferAttribute(trailInfos, 2));
+    rockGeo.setAttribute('aGeoMeta', new THREE.BufferAttribute(new Float32Array((positions.length / 3) * 3), 3));
+    rockGeo.setIndex(indices);
+    rockGeo.computeVertexNormals();
+    rockGeo.computeBoundingBox();
+    rockGeo.computeBoundingSphere();
     disposables.push(rockGeo);
 
     const deck = new THREE.Mesh(rockGeo, rockMaterial);
-    deck.position.set(midPos.x, dr.yUpper - 0.22, midPos.z);
-    deck.rotation.set(-0.14, yaw, 0, 'YXZ');
     deck.castShadow = true;
     deck.receiveShadow = true;
     group.add(deck);
-    solidStructures.push({ sStart: dr.sLipStart - 4, sEnd: dr.sLipEnd + 4, object: deck });
+    solidStructures.push({ sStart: sLead - 2, sEnd: sEnd + 4, object: deck });
 
-    const lipTimberGeo = new THREE.BoxGeometry(deckWidth * 0.98, 0.16, 0.34);
+    // Weathered timber lip sill seated INTO the stone edge: top 1.5cm proud of the slab, front face 4cm proud of
+    // the cliff face, body embedded in the rock, pitched to the exact lip slope -> zero visible seam.
+    const psEnd = frontRing.ps;
+    const boardDepth = 0.34;
+    const boardH = 0.22;
+    const boardW = dTrailMax - dTrailMin - 0.2;
+    const boardMidD = (dTrailMin + dTrailMax) * 0.5;
+    const lipPitch = -Math.atan(0.35 / lipLen);
+    const lipTopY = topAt(sEnd, psEnd.ledgeY);
+    const lipTimberGeo = new THREE.BoxGeometry(boardW, boardH, boardDepth);
     disposables.push(lipTimberGeo);
     const lipTimber = new THREE.Mesh(lipTimberGeo, timberMat);
-    lipTimber.position.set(psEnd.trailPos.x, dr.yUpper - 0.36, psEnd.trailPos.z);
-    lipTimber.rotation.y = yaw;
+    const fwd = psEnd.tangent2D;
+    const back = boardDepth * 0.5 - 0.04;
+    lipTimber.position.set(
+      psEnd.trailPos.x + psEnd.right2D.x * boardMidD - fwd.x * back,
+      lipTopY + 0.015 - boardH * 0.5 + Math.sin(-lipPitch) * back,
+      psEnd.trailPos.z + psEnd.right2D.z * boardMidD - fwd.z * back
+    );
+    lipTimber.rotation.set(lipPitch, Math.atan2(-fwd.x, -fwd.z), 0, 'YXZ');
     lipTimber.castShadow = true;
+    lipTimber.receiveShadow = true;
     group.add(lipTimber);
-    solidStructures.push({ sStart: dr.sLipEnd - 3, sEnd: dr.sLipEnd + 3, object: lipTimber });
+    solidStructures.push({ sStart: sEnd - 3, sEnd: sEnd + 3, object: lipTimber });
   }
 }
 

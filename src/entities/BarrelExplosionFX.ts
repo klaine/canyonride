@@ -462,8 +462,7 @@ export class BarrelExplosionFX {
     this.emberGeo.rotateX(Math.PI * 0.5);
     this.spearGeo.translate(0, 0.5, 0);
 
-    const effPoolSize = IS_MOBILE_LITE ? 2 : POOL_SIZE;
-    for (let i = 0; i < effPoolSize; i++) {
+    for (let i = 0; i < POOL_SIZE; i++) {
       this.pool.push(this.createSlot());
     }
   }
@@ -644,33 +643,40 @@ export class BarrelExplosionFX {
    * so the very first detonation in a run has zero shader-compilation hitch.
    */
   prewarm(renderer: THREE.WebGLRenderer, camera: THREE.Camera, scene: THREE.Scene): void {
-    // On mobile, skip eager full-scene compilation spike so first frame & UI respond immediately!
-    if (IS_MOBILE_LITE) return;
-    const slot = this.pool[0];
-    if (!slot || slot.active) return;
+    const runPrewarm = () => {
+      const slot = this.pool[0];
+      if (!slot || slot.active || this.pool.length === 0) return;
 
-    slot.root.visible = true;
-    slot.root.scale.setScalar(0.0001);
-    slot.flashCore.visible = true;
-    slot.shockDome.visible = true;
-    slot.groundRing.visible = true;
-    slot.scorchDecal.visible = true;
-    for (const sp of slot.spears) sp.mesh.visible = true;
-    for (const l of slot.lobes) l.mesh.visible = true;
-    for (const em of slot.embers) em.mesh.visible = true;
-    for (const sh of slot.shrapnel) sh.mesh.visible = true;
+      slot.root.visible = true;
+      slot.root.scale.setScalar(0.0001);
+      slot.flashCore.visible = true;
+      slot.shockDome.visible = true;
+      slot.groundRing.visible = true;
+      slot.scorchDecal.visible = true;
+      for (const sp of slot.spears) sp.mesh.visible = true;
+      for (const l of slot.lobes) l.mesh.visible = true;
+      for (const em of slot.embers) em.mesh.visible = true;
+      for (const sh of slot.shrapnel) sh.mesh.visible = true;
 
-    if (typeof renderer.compileAsync === 'function') {
-      void renderer.compileAsync(scene, camera).finally(() => {
-        if (!slot.active) {
-          slot.root.scale.setScalar(1);
-          slot.root.visible = false;
-        }
-      });
+      if (typeof renderer.compileAsync === 'function') {
+        void renderer.compileAsync(scene, camera).finally(() => {
+          if (!slot.active) {
+            slot.root.scale.setScalar(1);
+            slot.root.visible = false;
+          }
+        });
+      } else {
+        renderer.compile(scene, camera);
+        slot.root.scale.setScalar(1);
+        slot.root.visible = false;
+      }
+    };
+
+    if (IS_MOBILE_LITE) {
+      // Defer async shader prewarm slightly after initial mobile paint so boot stays instant AND first barrel blast never hitches
+      window.setTimeout(runPrewarm, 180);
     } else {
-      renderer.compile(scene, camera);
-      slot.root.scale.setScalar(1);
-      slot.root.visible = false;
+      runPrewarm();
     }
   }
 
@@ -693,11 +699,19 @@ export class BarrelExplosionFX {
       alpha: number
     ) => void
   ): void {
-    // Prefer an idle slot; otherwise recycle the oldest active slot cleanly
+    if (this.pool.length === 0) return;
+
+    // Prefer an idle slot; otherwise recycle the oldest active slot (never cuts off a fresh chain fireball & never out-of-bounds!)
     let slot = this.pool.find((s) => !s.active);
     if (!slot) {
-      slot = this.pool[this.poolCursor];
-      this.poolCursor = (this.poolCursor + 1) % POOL_SIZE;
+      let oldest = this.pool[0];
+      for (let i = 1; i < this.pool.length; i++) {
+        if (this.pool[i].age > oldest.age) {
+          oldest = this.pool[i];
+        }
+      }
+      slot = oldest;
+      this.poolCursor = (this.poolCursor + 1) % this.pool.length;
     }
 
     const seed = Math.random() * 100;
@@ -1009,6 +1023,7 @@ export class BarrelExplosionFX {
   }
 
   clear(): void {
+    this.poolCursor = 0;
     for (const ex of this.pool) {
       ex.active = false;
       ex.root.visible = false;

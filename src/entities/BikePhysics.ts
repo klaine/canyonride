@@ -42,6 +42,26 @@ export class BikePhysics {
   readonly worldQuat = new THREE.Quaternion();
   readonly forwardDir = new THREE.Vector3(0, 0, -1);
 
+  // Temporally interpolated sub-frame render state (eliminates 120Hz fixed-step beat stutter across all monitor Hz!)
+  readonly renderPos = new THREE.Vector3();
+  readonly renderQuat = new THREE.Quaternion();
+  readonly renderForwardDir = new THREE.Vector3(0, 0, -1);
+  renderS = 18;
+  renderD = 0;
+  renderY = 535;
+  renderSteerVisual = 0;
+  renderFrontComp = 0;
+  renderRearComp = 0;
+
+  private readonly prevWorldPos = new THREE.Vector3();
+  private readonly prevWorldQuat = new THREE.Quaternion();
+  private prevS = 18;
+  private prevD = 0;
+  private prevY = 535;
+  private prevSteerVisual = 0;
+  private prevFrontComp = 0;
+  private prevRearComp = 0;
+
   private readonly euler = new THREE.Euler(0, 0, 0, 'YXZ');
   private readonly path: CanyonPath;
   private readonly tricks: TrickSystem;
@@ -83,6 +103,7 @@ export class BikePhysics {
     this.offCliff = false;
     this.wallScrapeCooldown = 0;
     this.syncWorldTransform();
+    this.snapInterpolationToCurrent();
   }
 
   /** Dev helper for jumping directly to any arc-length / branch for visual verification */
@@ -102,6 +123,7 @@ export class BikePhysics {
     this.offCliff = false;
     this.isRespawning = false;
     this.syncWorldTransform();
+    this.snapInterpolationToCurrent();
   }
 
   /**
@@ -140,14 +162,20 @@ export class BikePhysics {
     const events: PhysicsEvents = {};
     if (this.finished) return events;
 
+    this.capturePrevState();
+
     if (this.wallScrapeCooldown > 0) this.wallScrapeCooldown -= dt;
 
     if (this.isRespawning) {
       this.respawnTimer -= dt;
       if (this.respawnTimer <= 0) {
         this.respawnOnLedge();
+        this.syncWorldTransform();
+        this.snapInterpolationToCurrent();
+        return events;
       }
       this.syncWorldTransform();
+      this.snapInterpolationToCurrent();
       return events;
     }
 
@@ -184,23 +212,23 @@ export class BikePhysics {
         const inForkHeadland =
           this.branch === 'main' && this.s >= fz.sWidenStart - 6 && this.s <= br0.sStart + 2;
         const safeHalf = Math.max(1.0, ps.halfWidth - (ps.onBridge ? 1.15 : 1.35));
-
-        if (hasSteer) {
-          const targetOffset = steerCmd * 0.36;
-          this.headingOffset += (targetOffset - this.headingOffset) * Math.min(1, dt * 6.5);
-        } else {
-          const centerOffset = THREE.MathUtils.clamp(-this.d * 0.24, -0.34, 0.34);
-          this.headingOffset += (centerOffset - this.headingOffset) * Math.min(1, dt * 6.0);
-        }
-
-        // Prevent accidental depth-axis cliff falls in side-scroller mode (except steering right at the Y-fork spur)
         const minSafeD = -safeHalf;
         const maxSafeD = inForkHeadland ? ps.halfWidth + 5.8 : safeHalf;
-        if (this.d < minSafeD && this.headingOffset < 0) {
-          this.headingOffset = Math.max(0, this.headingOffset * 0.25);
-        } else if (this.d > maxSafeD && this.headingOffset > 0) {
-          this.headingOffset = Math.min(0, this.headingOffset * 0.25);
+
+        let targetOffset: number;
+        if (hasSteer) {
+          // Smooth proportional boundary cushion over the last 1.15m eliminates single-tick yaw snaps & edge chatter!
+          const cushion = 1.15;
+          const avail =
+            steerCmd > 0
+              ? THREE.MathUtils.clamp((maxSafeD - this.d) / cushion, -0.32, 1.0)
+              : THREE.MathUtils.clamp((this.d - minSafeD) / cushion, -0.32, 1.0);
+          targetOffset = Math.abs(steerCmd) * 0.36 * (steerCmd > 0 ? avail : -avail);
+        } else {
+          targetOffset = THREE.MathUtils.clamp(-this.d * 0.24, -0.34, 0.34);
         }
+        const steerRate = hasSteer ? 7.5 : 6.0;
+        this.headingOffset += (targetOffset - this.headingOffset) * (1 - Math.exp(-steerRate * dt));
       } else if (hasSteer) {
         const targetOffset = steerCmd * 0.48;
         this.headingOffset += (targetOffset - this.headingOffset) * Math.min(1, dt * 6.0);
@@ -236,6 +264,7 @@ export class BikePhysics {
       const distAltSq = (wx - psA.trailPos.x) ** 2 + (wz - psA.trailPos.z) ** 2;
       if (distAltSq < distMainSq) {
         this.switchBranchSeamless('alt');
+        this.prevD = this.d;
         this.tricks.pushCallout('GORGE BRIDGE HIGH LINE!', 200, 'bonus', true);
         events.switchedBranch = 'alt';
       }
@@ -249,10 +278,12 @@ export class BikePhysics {
       const distAltSq = (wx - psA.trailPos.x) ** 2 + (wz - psA.trailPos.z) ** 2;
       if (distMainSq + 0.45 < distAltSq) {
         this.switchBranchSeamless('main');
+        this.prevD = this.d;
         events.switchedBranch = 'main';
       }
     } else if (this.branch === 'alt' && prevS < fz.sMergeEnd && this.s >= fz.sMergeEnd) {
       this.switchBranchSeamless('main');
+      this.prevD = this.d;
       events.switchedBranch = 'main';
     }
 
@@ -579,5 +610,46 @@ export class BikePhysics {
     this.worldQuat.setFromEuler(this.euler);
 
     this.forwardDir.set(0, 0, -1).applyQuaternion(this.worldQuat).normalize();
+  }
+
+  private capturePrevState(): void {
+    this.prevWorldPos.copy(this.worldPos);
+    this.prevWorldQuat.copy(this.worldQuat);
+    this.prevS = this.s;
+    this.prevD = this.d;
+    this.prevY = this.y;
+    this.prevSteerVisual = this.steerVisual;
+    this.prevFrontComp = this.frontComp;
+    this.prevRearComp = this.rearComp;
+  }
+
+  snapInterpolationToCurrent(): void {
+    this.capturePrevState();
+    this.renderPos.copy(this.worldPos);
+    this.renderQuat.copy(this.worldQuat);
+    this.renderForwardDir.copy(this.forwardDir);
+    this.renderS = this.s;
+    this.renderD = this.d;
+    this.renderY = this.y;
+    this.renderSteerVisual = this.steerVisual;
+    this.renderFrontComp = this.frontComp;
+    this.renderRearComp = this.rearComp;
+  }
+
+  /**
+   * Blends between previous and current 120Hz physics states using the fractional step remainder `alpha in [0..1)`
+   * so rendering and side-scroller camera tracking run completely free of fixed-timestep quantization beat stutter.
+   */
+  updateRenderInterpolation(alpha: number): void {
+    const a = THREE.MathUtils.clamp(alpha, 0, 1);
+    this.renderPos.lerpVectors(this.prevWorldPos, this.worldPos, a);
+    this.renderQuat.slerpQuaternions(this.prevWorldQuat, this.worldQuat, a);
+    this.renderForwardDir.set(0, 0, -1).applyQuaternion(this.renderQuat).normalize();
+    this.renderS = this.prevS + (this.s - this.prevS) * a;
+    this.renderD = this.prevD + (this.d - this.prevD) * a;
+    this.renderY = this.prevY + (this.y - this.prevY) * a;
+    this.renderSteerVisual = this.prevSteerVisual + (this.steerVisual - this.prevSteerVisual) * a;
+    this.renderFrontComp = this.prevFrontComp + (this.frontComp - this.prevFrontComp) * a;
+    this.renderRearComp = this.prevRearComp + (this.rearComp - this.prevRearComp) * a;
   }
 }

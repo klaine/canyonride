@@ -100,9 +100,10 @@ const CanyonDepthCinematicShader = {
     uSunShaftColor: { value: new THREE.Color(1.0, 0.78, 0.48) },
     uSpeedNorm: { value: 0.0 },
     uMotionStrength: { value: 0.0 },
-    uMotionBlurScale: { value: 1.0 },
+    uVelocityScale: { value: 1.0 },
+    uMotionBlurScale: { value: 1.7 },
     uRadialStreakScale: { value: 1.0 },
-    uDepthBlurStrength: { value: 1.0 },
+    uDepthBlurStrength: { value: 1.7 },
     uIsFirstPerson: { value: 0.0 },
     uFrameSeed: { value: 0.0 },
     uTime: { value: 0.0 },
@@ -131,6 +132,7 @@ const CanyonDepthCinematicShader = {
     uniform vec3 uSunShaftColor;
     uniform float uSpeedNorm;
     uniform float uMotionStrength;
+    uniform float uVelocityScale;
     uniform float uMotionBlurScale;
     uniform float uRadialStreakScale;
     uniform float uDepthBlurStrength;
@@ -178,14 +180,15 @@ const CanyonDepthCinematicShader = {
       }
 
       // --- 1. CONFIGURABLE DEPTH BLUR / DEPTH OF FIELD ---
+      // Calibrated so slider 100% => uDepthBlurStrength = 1.7, and slider 200% => uDepthBlurStrength = 3.4 (2x)
       if (uDepthBlurStrength > 0.005) {
         float extraDof = max(0.0, uDepthBlurStrength - 1.0);
         float nearStart = 3.6 + extraDof * 1.1;
-        float farStart = max(135.0, 260.0 - extraDof * 105.0);
-        float farEnd = max(480.0, 1100.0 - extraDof * 420.0);
+        float farStart = max(85.0, 260.0 - extraDof * 105.0);
+        float farEnd = max(310.0, 1100.0 - extraDof * 420.0);
         float nearCoc = isSky ? 0.0 : smoothstep(nearStart, 1.0, linearDepth) * (1.0 - uIsFirstPerson * 0.45);
-        float farCoc = smoothstep(farStart, farEnd, linearDepth) * (0.62 + extraDof * 0.34);
-        float coc = max(nearCoc * 0.95, farCoc) * bikeProtect * min(uDepthBlurStrength, 1.85);
+        float farCoc = smoothstep(farStart, farEnd, linearDepth) * min(0.62 + extraDof * 0.34, 1.06);
+        float coc = max(nearCoc * 0.95, farCoc) * bikeProtect * min(uDepthBlurStrength, 2.08);
 
         if (coc > 0.03) {
           float radiusPx = coc * (2.55 + extraDof * 1.05);
@@ -193,10 +196,10 @@ const CanyonDepthCinematicShader = {
           vec3 dofSum = color;
           float dofW = 1.0;
 
-          // 6-tap rotated golden-angle bokeh ring with depth-leak guard
-          for (int i = 0; i < 6; i++) {
-            float ang = angle0 + float(i) * 1.04719755;
-            float rad = (i < 3 ? 0.62 : 1.0) * radiusPx;
+          // 8-tap rotated golden-angle bokeh disc (smooth up through 200% max blur) with depth-leak guard
+          for (int i = 0; i < 8; i++) {
+            float ang = angle0 + float(i) * 2.39996323;
+            float rad = (i < 4 ? 0.56 : 1.0) * radiusPx;
             vec2 tapUv = clamp(vUv + vec2(cos(ang), sin(ang)) * texel * rad, vec2(0.001), vec2(0.999));
             float tapD = texture2D(tDepth, tapUv).r;
             // Prevent sharp foreground from bleeding onto blurred background (and vice-versa on far CoC)
@@ -208,7 +211,7 @@ const CanyonDepthCinematicShader = {
             dofSum += texture2D(tDiffuse, tapUv).rgb * tapAo * w;
             dofW += w;
           }
-          color = mix(color, dofSum / dofW, clamp(coc * 0.88, 0.0, 0.92));
+          color = mix(color, dofSum / dofW, clamp(coc * 0.88, 0.0, 0.95));
         }
       }
 
@@ -218,7 +221,9 @@ const CanyonDepthCinematicShader = {
         vec4 prevClip = uPrevViewProj * vec4(worldPos, 1.0);
         if (prevClip.w > 0.05) {
           vec2 prevUv = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
-          vec2 reprojVel = (vUv - prevUv) * (isSky ? 0.14 : 0.42);
+          // uVelocityScale normalizes per-frame camera displacement to a fixed 60 Hz reference so blur
+          // strength never pulses with frame-rate swings (e.g. heavier vistas opening up after turns)
+          vec2 reprojVel = (vUv - prevUv) * (isSky ? 0.14 : 0.42) * uVelocityScale;
           motionVec += reprojVel * uMotionStrength;
         }
 
@@ -239,12 +244,14 @@ const CanyonDepthCinematicShader = {
           vLen = maxBlur;
         }
 
-        if (vLen > 0.00085) {
+        // Soft fade-in instead of a hard on/off threshold so blur never pops between frames
+        float mbFade = smoothstep(0.00025, 0.0013, vLen);
+        if (mbFade > 0.001) {
           float jitter = ignHash(gl_FragCoord.xy + vec2(uFrameSeed * 11.3, 19.1)) - 0.5;
           vec3 mbSum = color * 1.35;
           float mbW = 1.35;
-          for (int i = 1; i <= 5; i++) {
-            float t = (float(i) + jitter * 0.65) / 5.5 - 0.5;
+          for (int i = 1; i <= 7; i++) {
+            float t = (float(i) + jitter * 0.65) / 7.5 - 0.5;
             vec2 sUv = clamp(vUv + motionVec * t * 1.75, vec2(0.001), vec2(0.999));
             float sDepth = texture2D(tDepth, sUv).r;
             // Soft depth-discontinuity guard so bike silhouette never halos onto planks
@@ -254,7 +261,7 @@ const CanyonDepthCinematicShader = {
             mbSum += texture2D(tDiffuse, sUv).rgb * tapAo * w;
             mbW += w;
           }
-          color = mbSum / mbW;
+          color = mix(color, mbSum / mbW, mbFade);
         }
       }
 
@@ -606,16 +613,22 @@ export function createPostProcessing(
   const sunDirRef = sunDirection ? sunDirection.clone().normalize() : new THREE.Vector3(0.56, 0.36, -0.74).normalize();
   let sunShaftScaleRef = 1.0;
 
+  const BLUR_CALIBRATION_SCALE = 1.7;
   let shockActive = false;
   let shockProgress = 0;
   let shockStrength = 0;
-  let motionBlurScaleRef = 1.0;
-  let depthBlurScaleRef = 1.0;
+  let motionBlurScaleRef = BLUR_CALIBRATION_SCALE;
+  let depthBlurScaleRef = BLUR_CALIBRATION_SCALE;
   gradePass.uniforms.uAspect.value = width / Math.max(1, height);
 
   let hasPrevMatrix = false;
   let frameCounter = 0;
   let directFallback = false;
+  // Motion-blur temporal stability state
+  let lastSimDt = 1 / 60;
+  let motionStrengthSmoothed = 0;
+  const prevCamPos = new THREE.Vector3();
+  const prevCamQuat = new THREE.Quaternion();
 
   return {
     isSoftware: false,
@@ -632,12 +645,16 @@ export function createPostProcessing(
       depthCinematicPass.uniforms.uHeatShimmer.value = THREE.MathUtils.clamp(heatShimmer, 0, 1.5);
     },
     setBlurSettings(motionBlurIntensity: number, depthBlurIntensity: number) {
-      motionBlurScaleRef = THREE.MathUtils.clamp(motionBlurIntensity, 0, 2);
-      depthBlurScaleRef = THREE.MathUtils.clamp(depthBlurIntensity, 0, 2);
+      // Slider 100% (1.0) maps to 1.7 (previous 170%), and slider 200% (2.0) maps to 3.4 (2x of new 100%)
+      motionBlurScaleRef =
+        THREE.MathUtils.clamp(motionBlurIntensity, 0, 2) * BLUR_CALIBRATION_SCALE;
+      depthBlurScaleRef =
+        THREE.MathUtils.clamp(depthBlurIntensity, 0, 2) * BLUR_CALIBRATION_SCALE;
       depthCinematicPass.uniforms.uMotionBlurScale.value = motionBlurScaleRef;
       depthCinematicPass.uniforms.uDepthBlurStrength.value = depthBlurScaleRef;
       if (motionBlurScaleRef <= 0.005) {
         depthCinematicPass.uniforms.uMotionStrength.value = 0.0;
+        motionStrengthSmoothed = 0;
       }
     },
     triggerShockwave(worldPos: THREE.Vector3, strength = 1.0) {
@@ -688,12 +705,18 @@ export function createPostProcessing(
         );
         depthCinematicPass.uniforms.uDepthBlurStrength.value = depthBlurScaleRef;
         const motionDampen = 0.45 + 0.55 * THREE.MathUtils.clamp(radialStreakScale, 0, 1);
-        depthCinematicPass.uniforms.uMotionStrength.value =
+        // Smooth speed gate (no hard 0 -> 35% jump) + exponential smoothing so strength never toggles
+        const speedGate = THREE.MathUtils.smoothstep(clampedSpeed, 0.02, 0.1);
+        const motionTarget =
           motionBlurScaleRef <= 0.005
             ? 0.0
-            : (clampedSpeed > 0.04 ? 0.35 + clampedSpeed * 0.65 : 0.0) *
-              motionBlurScaleRef *
-              motionDampen;
+            : speedGate * (0.35 + clampedSpeed * 0.65) * motionBlurScaleRef * motionDampen;
+        const safeDt = THREE.MathUtils.clamp(dt, 0.001, 0.05);
+        lastSimDt = safeDt;
+        motionStrengthSmoothed +=
+          (motionTarget - motionStrengthSmoothed) * (1 - Math.exp(-6.0 * safeDt));
+        if (motionBlurScaleRef <= 0.005) motionStrengthSmoothed = 0;
+        depthCinematicPass.uniforms.uMotionStrength.value = motionStrengthSmoothed;
         depthCinematicPass.uniforms.uIsFirstPerson.value = isFirstPerson ? 1.0 : 0.0;
         if (bikeWorldPos) {
           // Center bike protection ellipsoid around rider & chassis (above tire/plank contact)
@@ -744,8 +767,24 @@ export function createPostProcessing(
         invViewProj.copy(currViewProj).invert();
         if (!hasPrevMatrix) {
           prevViewProj.copy(currViewProj);
+          prevCamPos.copy(camera.position);
+          prevCamQuat.copy(camera.quaternion);
           hasPrevMatrix = true;
         }
+        // Camera cut detection (mode switch, respawn, teleport): skip reprojection for this frame
+        // so a hard cut never flashes a single frame of maximum smear.
+        const camJump = camera.position.distanceTo(prevCamPos);
+        const camTurn = camera.quaternion.angleTo(prevCamQuat);
+        if (camJump > 3.5 || camTurn > 0.6) {
+          prevViewProj.copy(currViewProj);
+        }
+        prevCamPos.copy(camera.position);
+        prevCamQuat.copy(camera.quaternion);
+        depthCinematicPass.uniforms.uVelocityScale.value = THREE.MathUtils.clamp(
+          1 / 60 / lastSimDt,
+          0.3,
+          3.0
+        );
 
         depthCinematicPass.uniforms.tDiffuse.value = msaaSceneTarget.texture;
         depthCinematicPass.uniforms.tDepth.value = gtaoPass.depthTexture;
