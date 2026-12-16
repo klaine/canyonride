@@ -730,6 +730,7 @@ class CanyonRideApp {
     this.physicsAccum = 0;
     this.damageFlash = 0;
     this.hud.clearCallouts();
+    this.hud.hideSection();
 
     this.bike.root.position.copy(this.physics.renderPos);
     this.bike.root.quaternion.copy(this.physics.renderQuat);
@@ -972,6 +973,12 @@ class CanyonRideApp {
         this.world.encounters.spawnLandingDust(this.physics.worldPos, crashed ? 2 : 1.2);
       }
 
+      if (pEvents.enteredSection) {
+        const { id, name, finale } = pEvents.enteredSection;
+        const total = this.world.path.layout.sections.length;
+        this.hud.showSection(name, finale ? 'FINALE' : `SECTION ${id + 1} OF ${total}`);
+      }
+
       if (pEvents.cleanSection) this.audio.playTrickChime(this.tricks.multiplier);
 
       if (pEvents.fellOffCliff) {
@@ -1126,6 +1133,7 @@ class CanyonRideApp {
     // Update World Chunks, Props, Atmosphere, Sky Shadows, Audio & Post
     const speedNorm = Math.min(1, this.physics.speed / 31);
     this.world.worldGeo.updateVisibility(this.physics.s);
+    this.world.worldGeo.setRoofsVisible(this.cameraRig.mode === 'third' || this.cameraRig.mode === 'first');
     this.world.props.updateVisibility(this.physics.s);
     this.world.atmosphere.update(this.cameraRig.camera.position, this.elapsed, speedNorm);
     this.skyRig.update(this.physics.renderPos, this.physics.renderForwardDir, this.elapsed);

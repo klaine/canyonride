@@ -1,22 +1,40 @@
 import type { SeededRandom } from '../core/SeededRandom';
 import type { BridgeDef, DropDef, EncounterDef, ForkZoneDef, KickerDef } from './CanyonPath';
-import type { CanyonTheme } from './CanyonTheme';
+import type { CanyonBiomeId, CanyonTheme } from './CanyonTheme';
 
 /**
  * Decides what a run is made of: a sequence of named trail sections, each asking something different of the
  * rider. Terrain, physics, props and HUD all read the features listed here, so a feature is placed exactly once.
  */
 
-export type SurfaceId = 'dirt' | 'sand' | 'slickrock';
+export type SurfaceId = 'dirt' | 'sand' | 'slickrock' | 'water';
 
-export type SectionType = 'classic' | 'ledges' | 'chute' | 'narrows' | 'boulders' | 'washout' | 'logs' | 'sand';
+export type SectionType =
+  | 'classic'
+  | 'ledges'
+  | 'rhythm'
+  | 'bowl'
+  | 'megadrop'
+  | 'chute'
+  | 'narrows'
+  | 'boulders'
+  | 'washout'
+  | 'logs'
+  | 'sand'
+  | 'tunnel'
+  | 'ford'
+  | 'wallride'
+  | 'camp';
 
 export interface TrailSection {
+  /** Place in the run, from 0. */
   id: number;
   type: SectionType;
   name: string;
   sStart: number;
   sEnd: number;
+  /** The run's last and biggest section. */
+  finale: boolean;
 }
 
 /** A stretch where the trail swings from side to side. */
@@ -54,12 +72,34 @@ export interface HazardDef {
   height: number;
 }
 
+export interface Stretch {
+  sStart: number;
+  sEnd: number;
+}
+
+/** Dirt & rock banked up against the cliff, high enough to ride along. */
+export interface BankZone extends Stretch {
+  width: number;
+  height: number;
+}
+
+/** A stream crossing the trail, fed by a waterfall down the cliff. The bed is level within halfLength of s. */
+export interface FordDef {
+  s: number;
+  halfLength: number;
+}
+
 export interface RunLayout {
   sections: TrailSection[];
   corners: CornerZone[];
   widths: WidthZone[];
   surfaces: SurfaceZone[];
   hazards: HazardDef[];
+  banks: BankZone[];
+  /** Rock roofs over the trail, with a wall on the gorge side too. */
+  tunnels: Stretch[];
+  fords: FordDef[];
+  camps: Stretch[];
   kickers: KickerDef[];
   drops: DropDef[];
   encounters: EncounterDef[];
@@ -78,16 +118,25 @@ export interface RunLayoutInput {
 export const SECTION_NAMES: Record<SectionType, string> = {
   classic: 'KICKER COUNTRY',
   ledges: 'LEDGE STAIRCASE',
+  rhythm: 'RHYTHM LINE',
+  bowl: 'TRICK BOWL',
+  megadrop: 'THE BIG ONE',
   chute: 'SWITCHBACK CHUTE',
   narrows: 'THE NARROWS',
   boulders: 'BOULDER FIELD',
   washout: 'WASHED-OUT TRAIL',
   logs: 'DEADFALL',
   sand: 'DEEP SAND',
+  tunnel: 'ROCK TUNNEL',
+  ford: 'WATERFALL CROSSING',
+  wallride: 'WALL RIDE',
+  camp: 'BANDIT CAMP',
 };
 
 /** The bike's closest approach to the cliff face (m); keep in step with BikePhysics' wall clamp. */
 export const WALL_CLEARANCE = 1.05;
+/** Gaps longer than this (m) can only be passed along their banked wall. */
+export const WALL_RIDE_LENGTH = 20;
 
 interface SectionSpec {
   weight: number;
@@ -104,6 +153,10 @@ class LayoutBuilder {
     widths: [],
     surfaces: [],
     hazards: [],
+    banks: [],
+    tunnels: [],
+    fords: [],
+    camps: [],
     kickers: [],
     drops: [],
     encounters: [],
@@ -111,7 +164,7 @@ class LayoutBuilder {
   readonly rng: SeededRandom;
   readonly theme: CanyonTheme;
   private readonly input: RunLayoutInput;
-  private dropBudget = 165;
+  private dropBudget = 190;
 
   constructor(input: RunLayoutInput) {
     this.input = input;
@@ -148,7 +201,11 @@ class LayoutBuilder {
 
   /** A sheer step down. Returns false when the canyon has no height left to give. */
   drop(s: number, height = this.rng.range(7.2, 13.4) * this.theme.dropHeightScale): boolean {
-    const dropHeight = Math.max(6.5, Math.min(15.2, height));
+    return this.cliff(s, Math.max(6.5, Math.min(15.2, height)), 26);
+  }
+
+  /** Any sheer step, with the landing slope easing out over `runOut` metres. */
+  cliff(s: number, dropHeight: number, runOut: number): boolean {
     if (dropHeight > this.dropBudget) return false;
     this.dropBudget -= dropHeight;
     // Whole metres: the 1 m path samples then hold the exact upper elevation right at the lip
@@ -158,7 +215,7 @@ class LayoutBuilder {
       branch: 'main',
       sLipStart,
       sLipEnd: sLipStart + 2.4,
-      sSlopeEnd: sLipStart + 26,
+      sSlopeEnd: sLipStart + runOut,
       yUpper: 0,
       yLower: 0,
       dropHeight,
@@ -355,14 +412,148 @@ const SECTION_SPECS: Record<SectionType, SectionSpec> = {
 
   // Loose sand that drags and slides; the packed rut is the fast line
   sand: {
-    weight: 0.9,
+    weight: 0.8,
     length: [110, 165],
     build(b, s0, s1) {
       b.surface(s0, s1, 'sand');
       b.encounter((s0 + s1) / 2, { targetCount: 1, barrelCount: 1, type: 'bandit_outpost', banditCount: b.rng.int(1, 2) });
     },
   },
+
+  // Evenly spaced jumps: land one at speed and you are already lined up for the next
+  rhythm: {
+    weight: 1.1,
+    air: true,
+    length: [165, 235],
+    build(b, s0, s1) {
+      const { rng } = b;
+      const gap = rng.range(38, 43);
+      const height = rng.range(1.2, 1.5);
+      b.out.widths.push({ sStart: s0, sEnd: s1, halfWidth: 4.6 });
+      for (let s = s0 + 14; s < s1 - 34; s += gap) {
+        b.kicker(s, { length: 6.5, height, halfWidth: 4.1, dCenter: 0 });
+      }
+      b.encounter((s0 + s1) / 2, { hasAerialTarget: true });
+    },
+  },
+
+  // A wide natural arena with a choice of kickers; tricks score double
+  bowl: {
+    weight: 0.8,
+    air: true,
+    length: [135, 165],
+    build(b, s0, s1) {
+      const { rng } = b;
+      b.out.widths.push({ sStart: s0 + 6, sEnd: s1 - 8, halfWidth: 8.2 });
+      const small = (s: number, d: number) => b.kicker(s, { length: 8, height: rng.range(1.8, 2.2), halfWidth: 1.8, dCenter: d });
+      const big = (s: number, d: number) => b.kicker(s, { length: 11.5, height: rng.range(3.4, 3.9), halfWidth: 2.2, dCenter: d });
+      const side = rng.chance(0.5) ? 1 : -1;
+      big(s0 + 26, 0);
+      small(s0 + 28, -5 * side);
+      small(s0 + 28, 5 * side);
+      big(s0 + 88, 3.4 * side);
+      small(s0 + 90, -3.6 * side);
+      b.encounter(s0 + 52, { hasAerialTarget: true, targetCount: 2 });
+      b.encounter(s0 + 112, { hasAerialTarget: true, targetCount: 2 });
+    },
+  },
+
+  // One enormous cliff
+  megadrop: {
+    weight: 0,
+    air: true,
+    length: [140, 160],
+    build(b, s0) {
+      const { rng } = b;
+      const lip = s0 + 40;
+      if (!b.cliff(lip, rng.range(22, 28), 56)) b.drop(lip);
+      b.out.widths.push({ sStart: lip - 12, sEnd: lip + 90, halfWidth: 5.4 });
+      b.encounter(lip + 24, { hasAerialTarget: true });
+      b.encounter(lip + 34, { hasAerialTarget: true });
+    },
+  },
+
+  // In under the rock, out of the light
+  tunnel: {
+    weight: 1,
+    length: [105, 150],
+    build(b, s0, s1) {
+      const { rng } = b;
+      b.out.tunnels.push({ sStart: s0 + 14, sEnd: s1 - 12 });
+      b.out.widths.push({ sStart: s0 + 6, sEnd: s1 - 6, halfWidth: 4.5 });
+      b.bends(s0, s1, rng.range(62, 85), rng.range(105, 130));
+      b.encounter((s0 + s1) / 2, { barrelCount: 2, banditCount: 1, type: 'bandit_outpost' });
+    },
+  },
+
+  // A stream over the trail: it kicks up spray, slows you and is slick on the way out
+  ford: {
+    weight: 1,
+    length: [95, 125],
+    build(b, s0, s1) {
+      const s = (s0 + s1) / 2;
+      const halfLength = b.rng.range(5, 7);
+      b.out.fords.push({ s, halfLength });
+      b.surface(s - halfLength - 9, s - halfLength, 'slickrock');
+      b.surface(s - halfLength, s + halfLength, 'water');
+      b.surface(s + halfLength, s + halfLength + 16, 'slickrock');
+      b.out.widths.push({ sStart: s0, sEnd: s1, halfWidth: 4.8 });
+      b.encounter(s + halfLength + 26, { targetCount: 2 });
+    },
+  },
+
+  // The trail is gone for far too long to jump: carry speed along the banked cliff
+  wallride: {
+    weight: 1,
+    length: [115, 140],
+    build(b, s0, s1) {
+      const { rng } = b;
+      const halfWidth = 4.8;
+      const s = (s0 + s1) / 2 + 4;
+      const wall = b.wallSide(s);
+      const length = rng.range(30, 38);
+      const width = 4.1;
+      b.out.widths.push({ sStart: s0, sEnd: s1, halfWidth });
+      b.out.banks.push({ sStart: s - length / 2 - 24, sEnd: s + length / 2 + 14, width, height: 2.9 });
+      const inner = wall * (halfWidth - width + 0.2);
+      const outer = -wall * (halfWidth + 0.8);
+      b.hazard({ kind: 'washout', s, d: (inner + outer) / 2, halfSpan: Math.abs(inner - outer) / 2, length, height: 6 });
+      b.encounter(s, { hasAerialTarget: true });
+    },
+  },
+
+  // Outlaws at home: tents, a fire and more guns than anywhere else
+  camp: {
+    weight: 1,
+    length: [95, 125],
+    build(b, s0, s1) {
+      const { rng } = b;
+      b.out.camps.push({ sStart: s0 + 10, sEnd: s1 - 10 });
+      b.out.widths.push({ sStart: s0, sEnd: s1, halfWidth: 6.6 });
+      b.encounter(s0 + 34, { type: 'bandit_outpost', banditCount: rng.int(2, 3), barrelCount: 2, targetCount: 1 });
+      b.encounter(s1 - 30, { type: 'bandit_outpost', banditCount: 2, barrelCount: 1, targetCount: 1 });
+    },
+  },
 };
+
+/** What each canyon is known for. Anything not listed keeps its normal odds. */
+const BIOME_TASTE: Record<CanyonBiomeId, Partial<Record<SectionType, number>>> = {
+  kaibab: { classic: 1.5, ledges: 1.5, narrows: 1.3, sand: 0.5 },
+  vermilion: { tunnel: 1.9, ford: 1.8, chute: 1.4, rhythm: 0.5 },
+  black_gorge: { boulders: 1.8, tunnel: 1.7, narrows: 1.6, sand: 0.2, bowl: 0.5 },
+  bryce: { wallride: 2, rhythm: 1.8, logs: 1.5, camp: 1.3 },
+  painted: { sand: 2.2, rhythm: 1.7, bowl: 1.8, ford: 0.4, tunnel: 0.5 },
+  marble: { ford: 2.2, ledges: 1.6, washout: 1.5, sand: 0.4 },
+};
+
+/** Sections gentle enough to start a run with. */
+const OPENERS: readonly SectionType[] = ['classic', 'ledges', 'rhythm', 'ford', 'camp', 'sand'];
+
+const FINALES: readonly [SectionType, number][] = [
+  ['megadrop', 2],
+  ['bowl', 1],
+  ['wallride', 0.7],
+];
 
 const SECTION_GAP: readonly [number, number] = [16, 28];
 /** Keep clear of the start camp, the finish camp, and every bridge & the fork between them. */
@@ -392,15 +583,38 @@ export function planRun(input: RunLayoutInput): RunLayout {
   const { rng } = input;
   const types = Object.keys(SECTION_SPECS) as SectionType[];
   // Each use makes a type much less likely, so a run works through the deck instead of repeating itself
-  const appetite = new Map(types.map((t) => [t, SECTION_SPECS[t].weight]));
+  const taste = BIOME_TASTE[input.theme.biomeId];
+  const appetite = new Map(types.map((t) => [t, SECTION_SPECS[t].weight * (taste[t] ?? 1)]));
   let previous: SectionType | null = null;
   let groundSections = 0;
 
-  for (const [from, to] of freeSpans(input)) {
+  const add = (type: SectionType, sStart: number, sEnd: number, finale: boolean) => {
+    b.out.sections.push({ id: b.out.sections.length, type, name: SECTION_NAMES[type], sStart, sEnd, finale });
+    SECTION_SPECS[type].build(b, sStart, sEnd);
+  };
+
+  const spans = freeSpans(input);
+  // The finale gets its place first, then everything else fills in before it
+  const last = spans[spans.length - 1];
+  const finaleRoom = last[1] - last[0];
+  const finales = FINALES.filter(([t]) => SECTION_SPECS[t].length[0] <= finaleRoom);
+  let finalePick = rng.next() * finales.reduce((sum, [t, w]) => sum + w * (taste[t] ?? 1), 0);
+  const finale = (finales.find(([t, w]) => (finalePick -= w * (taste[t] ?? 1)) <= 0) ?? finales[finales.length - 1])?.[0];
+  const finaleLength = finale ? Math.min(finaleRoom, rng.range(...SECTION_SPECS[finale].length)) : 0;
+  const finaleStart = last[1] - finaleLength;
+  if (finale) {
+    // Built first so its cliff gets first call on the canyon's height
+    add(finale, finaleStart, finaleStart + finaleLength, true);
+    last[1] = finaleStart - SECTION_GAP[0];
+    appetite.set(finale, appetite.get(finale)! * 0.2);
+  }
+
+  for (const [from, to] of spans) {
     let s = from;
     while (to - s >= 95) {
       const room = to - s;
-      const fits = types.filter((t) => t !== previous && SECTION_SPECS[t].length[0] <= room);
+      const pool: readonly SectionType[] = previous ? types : OPENERS;
+      const fits = pool.filter((t) => t !== previous && SECTION_SPECS[t].length[0] <= room);
       const jumps = fits.filter((t) => SECTION_SPECS[t].air);
       const options = groundSections >= 2 && jumps.length > 0 ? jumps : fits;
       if (options.length === 0) break;
@@ -409,13 +623,13 @@ export function planRun(input: RunLayoutInput): RunLayout {
       const spec = SECTION_SPECS[type];
       const length = Math.min(room, rng.range(spec.length[0], spec.length[1]));
       const sEnd = s + length;
-      b.out.sections.push({ id: b.out.sections.length, type, name: SECTION_NAMES[type], sStart: s, sEnd });
-      spec.build(b, s, sEnd);
+      add(type, s, sEnd, false);
       appetite.set(type, appetite.get(type)! * 0.3);
       previous = type;
       groundSections = spec.air ? 0 : groundSections + 1;
       s = sEnd + rng.range(SECTION_GAP[0], SECTION_GAP[1]);
     }
   }
+  b.out.sections.sort((x, y) => x.sStart - y.sStart).forEach((sec, i) => (sec.id = i));
   return b.out;
 }

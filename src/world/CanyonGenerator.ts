@@ -27,6 +27,7 @@ import {
   createWoodenCratePBR,
 } from '../entities/EntityMaterials';
 import { IS_MOBILE_LITE } from '../core/DeviceProfile';
+import { buildSectionLandmarks } from './SectionLandmarks';
 
 interface CanyonChunk {
   sStart: number;
@@ -59,6 +60,8 @@ export interface CanyonWorldGeometry {
   ) => RiverEnvSample;
   sampleMacroLighting: (wx: number, wy: number, wz: number) => { shadowDeficit: number; skyDeficit: number };
   updateVisibility: (playerS: number) => void;
+  /** Tunnel roofs get in the way of cameras that look from above or from across the gorge. */
+  setRoofsVisible: (visible: boolean) => void;
   dispose: () => void;
 }
 
@@ -191,6 +194,10 @@ export function assembleCanyonWorldFromPayload(
     campLanternPositions,
     disposables
   );
+  const landmarks = buildSectionLandmarks(path, rockMaterial, uniforms, chunks);
+  disposables.push(landmarks);
+  for (const st of landmarks.structures) group.add(st.object);
+  solidStructures.push(...landmarks.structures);
   for (let i = prevStructCount; i < solidStructures.length; i++) {
     const st = solidStructures[i];
     const shadowCasters: THREE.Object3D[] = [];
@@ -310,6 +317,9 @@ export function assembleCanyonWorldFromPayload(
           }
         }
       }
+    },
+    setRoofsVisible(visible: boolean) {
+      for (const roof of landmarks.roofs) roof.visible = visible;
     },
     dispose() {
       for (const c of chunks) c.mesh.geometry.dispose();

@@ -198,6 +198,9 @@ export function createMacroLightingSamplerFromDem(
   };
 }
 
+/** Share of skylight blocked deep inside a rock tunnel. */
+export const TUNNEL_DARKNESS = 0.82;
+
 /** Metres of trail per terrain chunk; chunks are hidden and shadowed as a whole. */
 const CHUNK_LENGTH = 150;
 
@@ -347,6 +350,8 @@ export function computeCanyonTerrainPayload(
     geoMetas: Float32Array;
     uvs: Float32Array;
     indices: number[];
+    /** Per row: how roofed-over the main trail is, and the columns that lie under that roof. */
+    rowCover: { cover: number; from: number; to: number }[];
   }
   const pendingChunks: PendingChunkData[] = [];
   const riverProfiles: { s: number; pts: { d: number; y: number }[] }[] = [];
@@ -363,12 +368,22 @@ export function computeCanyonTerrainPayload(
     const positions = new Float32Array(numRowsExt * totalCols * 3);
     const trailInfos = new Float32Array(numRowsExt * totalCols * 4);
     const rowS = chunkRowPositions(path, sStart, actualStep, numRowsExt);
+    const rowCover: PendingChunkData['rowCover'] = [];
     const geoMetas = new Float32Array(numRowsExt * totalCols * 3);
     const uvs = new Float32Array(numRowsExt * totalCols * 2);
     const indices: number[] = [];
 
     for (let r = 0; r < numRowsExt; r++) {
       const s = rowS[r];
+      const cover = path.tunnelCover(s);
+      if (cover > 0) {
+        // The trail plus the first few rows of cliff above it
+        const trailFrom =
+          path.samplePath(s, 'main').wallSide === 1
+            ? leftPlateauCols + leftUpperCols + leftHeroCols + leftTrailCols + leftDropCols + riverCols + rightDropCols
+            : leftPlateauCols + leftUpperCols + leftHeroCols;
+        rowCover.push({ cover, from: r * totalCols + trailFrom - 5, to: r * totalCols + trailFrom + leftTrailCols + 5 });
+      }
       const dw = sampleDualClamped(s);
       const rRight = dw.riverRight2D;
 
@@ -715,7 +730,8 @@ export function computeCanyonTerrainPayload(
         const rut = leftBranch ? path.relief.rutAmount(s, lat, leftHW, leftBranch) * wL : 0;
         const pit = leftPit(lat);
         const rubble = pit * 0.13 * path.noise.noise2D(s * 0.55, lat * 0.6);
-        const wy = dw.leftY + innerBerm + outerLipCrag + slopeOffY + relief - pit + rubble;
+        const shape = leftBranch === 'main' ? path.trailShape(s, lat) * wL : 0;
+        const wy = dw.leftY + innerBerm + outerLipCrag + slopeOffY + relief + shape - pit + rubble;
         writeVert(wx, wy, wz, latNorm, wL, 0.0, rut, leftSurface);
       }
 
@@ -848,7 +864,8 @@ export function computeCanyonTerrainPayload(
         const rut = rightBranch ? path.relief.rutAmount(s, lat, rightHW, rightBranch) * wR : 0;
         const pit = rightPit(lat);
         const rubble = pit * 0.13 * path.noise.noise2D(s * 0.55, lat * 0.6 + 8.1);
-        const wy = dw.rightY + wallBerm + gorgeLipCrag + slopeOffY + relief - pit + rubble;
+        const shape = rightBranch === 'main' ? path.trailShape(s, lat) * wR : 0;
+        const wy = dw.rightY + wallBerm + gorgeLipCrag + slopeOffY + relief + shape - pit + rubble;
         writeVert(wx, wy, wz, latNorm, wR, 0.0, rut, rightSurface);
       }
 
@@ -947,7 +964,7 @@ export function computeCanyonTerrainPayload(
       }
     }
 
-    pendingChunks.push({ sStart, sEnd, numRows, positions, trailInfos, geoMetas, uvs, indices });
+    pendingChunks.push({ sStart, sEnd, numRows, positions, trailInfos, geoMetas, uvs, indices, rowCover });
   }
 
   // Build the DEM grid (420x720 for a 2.3 km run) & bake macro canyon shadows + an RGBA16F GPU probe texture
@@ -1024,6 +1041,12 @@ export function computeCanyonTerrainPayload(
       const lit = evalLighting(pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]);
       meta[v * 3 + 1] = lit.shadowDeficit;
       meta[v * 3 + 2] = lit.skyDeficit;
+    }
+    for (const { cover, from, to } of ch.rowCover) {
+      for (let v = from; v < to; v++) {
+        meta[v * 3 + 1] = Math.max(meta[v * 3 + 1], cover * 0.86);
+        meta[v * 3 + 2] = Math.max(meta[v * 3 + 2], cover * TUNNEL_DARKNESS);
+      }
     }
   }
 

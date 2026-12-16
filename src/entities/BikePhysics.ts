@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { CanyonPath, PathBranch, PathSample, SurfaceQuery } from '../world/CanyonPath';
+import { WALL_RIDE_LENGTH } from '../world/RunLayout';
 import type { HazardDef, SurfaceId, TrailSection } from '../world/RunLayout';
 import { TyreGrip } from './TyreGrip';
 import { InputManager } from '../core/InputManager';
@@ -16,6 +17,7 @@ export interface PhysicsEvents {
   hitHazard?: { kind: HazardDef['kind']; crashed: boolean };
   /** Rode a whole section without taking any damage. */
   cleanSection?: boolean;
+  enteredSection?: TrailSection;
 }
 
 /** Wheel contact points ahead of & behind the bike's origin (m). */
@@ -64,11 +66,14 @@ export class BikePhysics {
   surface: SurfaceId = 'dirt';
   readonly grip: TyreGrip;
   private slideYaw = 0;
+  /** Sideways tilt of the ground under the bike (rise per metre toward +d). */
+  private leanSlope = 0;
   private hazardGrace = 0;
   private section: TrailSection | null = null;
   private enteredSectionAtStart = false;
   /** Sections the rider has been hurt in this run. */
   private readonly spoiledSections = new Set<number>();
+  private readonly seenSections = new Set<number>();
 
   readonly worldPos = new THREE.Vector3();
   readonly worldQuat = new THREE.Quaternion();
@@ -146,6 +151,7 @@ export class BikePhysics {
     this.surface = 'dirt';
     this.section = null;
     this.spoiledSections.clear();
+    this.seenSections.clear();
     this.syncWorldTransform();
     this.snapInterpolationToCurrent();
   }
@@ -321,11 +327,19 @@ export class BikePhysics {
       }
       this.steerVisual += (steerCmd - this.steerVisual) * Math.min(1, dt * 10.0);
       this.updateSlide(dt, ps, steerCmd, input.brake, rut, guided);
-      const targetRoll = -this.steerVisual * 0.34 - ps.curvature * this.speed * this.speed * 0.016;
-      this.roll += (THREE.MathUtils.clamp(targetRoll, -0.6, 0.6) - this.roll) * Math.min(1, dt * 9.0);
+      const lean = THREE.MathUtils.clamp(
+        -this.steerVisual * 0.34 - ps.curvature * this.speed * this.speed * 0.016,
+        -0.6,
+        0.6
+      );
+      const targetRoll = lean + Math.atan(this.leanSlope) * 0.9;
+      this.roll += (targetRoll - this.roll) * Math.min(1, dt * 9.0);
     } else {
       this.steerVisual *= Math.exp(-5 * dt);
       this.slideYaw *= Math.exp(-5 * dt);
+      // The bike straightens out in flight, so a slightly crooked take-off isn't a death sentence
+      this.headingOffset *= Math.exp(-1.8 * dt);
+      this.slideVel *= Math.exp(-1.5 * dt);
     }
 
     // 3. Advance along path coordinates (s, d) + Check Y-Fork Split & Merge
@@ -572,6 +586,7 @@ export class BikePhysics {
     if (!this.grounded) {
       if (wasGrounded) {
         // Slipping off the side into the gorge is a fall, not a jump
+        this.tricks.trickValue = this.section?.type === 'bowl' ? 2 : 1;
         this.tricks.beginAir(this.offCliff ? 0 : this.predictAirTime(GRAVITY), input);
       }
       this.airTime += dt;
@@ -695,6 +710,10 @@ export class BikePhysics {
     const bridgeNear = this.path.bridges.some(
       (br) => br.branch === this.branch && this.s > br.sStart - 18 && this.s < br.sEnd + 18
     );
+    // Banked ground pulls the bike back down toward the trail
+    this.leanSlope = this.branch === 'main' ? this.path.crossSlope(this.s, this.d) : 0;
+    if (!guided) this.slideVel -= this.leanSlope * 8 * dt;
+
     const excess =
       guided || bridgeNear ? 0 : needed - this.grip.cornering(this.surface, steerIn, braking, rut);
 
@@ -728,6 +747,10 @@ export class BikePhysics {
       events.cleanSection = true;
     }
     this.section = now;
+    if (now && !this.seenSections.has(now.id)) {
+      this.seenSections.add(now.id);
+      events.enteredSection = now;
+    }
     // Dropping in halfway through doesn't count
     this.enteredSectionAtStart = now !== null && this.s < now.sStart + 8;
   }
@@ -761,6 +784,8 @@ export class BikePhysics {
       if (h.kind === 'washout') {
         if (passed(h.s + h.length / 2) && !this.grounded && overlap > 0.6) {
           this.tricks.pushCallout('GAP CLEARED', 250, 'bonus', true);
+        } else if (passed(h.s + h.length / 2) && h.length > WALL_RIDE_LENGTH && this.grounded) {
+          this.tricks.pushCallout('WALL RIDE', 300, 'bonus', true);
         }
         continue;
       }

@@ -23,6 +23,7 @@ const SURFACES: Record<SurfaceId, SurfaceFeel> = {
   sand: { dry: 0.72, wet: 0.82, drag: 0.034 },
   // Bare sandstone bites like sandpaper until it gets wet
   slickrock: { dry: 1.18, wet: 0.62, drag: 0 },
+  water: { dry: 0.7, wet: 0.7, drag: 0.03 },
 };
 
 export class TyreGrip {

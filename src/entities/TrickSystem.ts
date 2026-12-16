@@ -47,6 +47,9 @@ export class TrickSystem {
   tricksLanded = 0;
   currentStuntPose: RiderStuntPose = 'none';
 
+  /** What tricks are worth where the bike took off (the trick bowl pays double). */
+  trickValue = 1;
+
   // Per-jump accumulators
   spinYaw = 0;
   whipYaw = 0;
@@ -312,7 +315,7 @@ export class TrickSystem {
 
     const hadTricks = this.jumpRawPoints > 0;
     const bigAirPts = airTime > 0.9 ? Math.round(airTime * 75) : 0;
-    const rawTotal = this.jumpRawPoints + (hadTricks ? bigAirPts : 0);
+    const rawTotal = (this.jumpRawPoints + (hadTricks ? bigAirPts : 0)) * this.trickValue;
 
     let report: LandingReport;
 

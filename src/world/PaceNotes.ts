@@ -1,4 +1,5 @@
 import type { CanyonPath } from './CanyonPath';
+import { WALL_RIDE_LENGTH } from './RunLayout';
 import type { SectionType } from './RunLayout';
 
 /** Something coming up that the rider should know about, like a rally co-driver would call it. */
@@ -16,19 +17,31 @@ const SECTION_CALLS: Partial<Record<SectionType, string>> = {
   boulders: 'FALLEN ROCK',
   logs: 'LOGS DOWN · STEER OR HOP',
   sand: 'DEEP SAND · STAY IN THE RUT',
+  rhythm: 'RHYTHM LINE · KEEP YOUR SPEED',
+  bowl: 'TRICK BOWL · DOUBLE POINTS',
+  tunnel: 'TUNNEL AHEAD',
+  ford: 'WATERFALL · SLIPPERY',
+  camp: 'BANDIT CAMP',
 };
 
 /** Bends gentler than this aren't worth a call (m). */
 const CALLED_RADIUS = 58;
 const TIGHT_RADIUS = 38;
+/** Drops taller than this get their own call (m). */
+const BIG_DROP = 18;
 
 export function buildPaceNotes(path: CanyonPath): PaceNote[] {
   const notes: PaceNote[] = [];
-  for (const dr of path.drops) notes.push({ sStart: dr.sLipStart, sEnd: dr.sLipStart + 1, text: 'LEDGE DROP AHEAD' });
+  for (const dr of path.drops) {
+    const text = dr.dropHeight > BIG_DROP ? 'HUGE DROP · HIT IT STRAIGHT' : 'LEDGE DROP AHEAD';
+    notes.push({ sStart: dr.sLipStart, sEnd: dr.sLipStart + 1, text });
+  }
   for (const h of path.layout.hazards) {
     if (h.kind !== 'washout') continue;
     // The gap is on the gorge side, and so is its ramp
-    const text = h.d > 0 ? 'TRAIL GONE · JUMP RIGHT OR EDGE LEFT' : 'TRAIL GONE · JUMP LEFT OR EDGE RIGHT';
+    const jump = h.d > 0 ? 'TRAIL GONE · JUMP RIGHT OR EDGE LEFT' : 'TRAIL GONE · JUMP LEFT OR EDGE RIGHT';
+    const ride = h.d > 0 ? 'WALL RIDE · STAY HIGH LEFT' : 'WALL RIDE · STAY HIGH RIGHT';
+    const text = h.length > WALL_RIDE_LENGTH ? ride : jump;
     notes.push({ sStart: h.s - h.length / 2 - 8, sEnd: h.s - h.length / 2, text });
   }
   for (const sec of path.layout.sections) {

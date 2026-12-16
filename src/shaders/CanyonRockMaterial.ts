@@ -1803,7 +1803,7 @@ export function createCanyonRockMaterial(
             float farCascadeVis = sampleCanyonFarShadow(vCanyonWorldPos + finalWorldNormal * 0.36, camDist);
             float macroSunVis = min(demSunVis, farCascadeVis);
           #endif
-          float macroAlcoveAO = 1.0 - clamp(vGeoMeta.z, 0.0, 0.62);
+          float macroAlcoveAO = 1.0 - clamp(vGeoMeta.z, 0.0, 0.85);
           float cloudSun = canyonCloudSunFactor(vCanyonWorldPos);
 
           // Oren-Nayar rough diffuse retro-reflection so dusty sandstone & sand don't look like plastic Lambert

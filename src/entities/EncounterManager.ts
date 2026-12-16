@@ -322,7 +322,7 @@ export interface RidingState {
 }
 
 const RIDING_IDLE: RidingState = { braking: false, throttle: false, sliding: 0, surface: 'dirt' };
-const SURFACE_DUST: Record<SurfaceId, number> = { dirt: 1, sand: 1.6, slickrock: 0.3 };
+const SURFACE_DUST: Record<SurfaceId, number> = { dirt: 1, sand: 1.6, slickrock: 0.3, water: 1.5 };
 
 export interface EncounterUpdateResult {
   playerHitDamage: number;
@@ -1951,7 +1951,7 @@ export class EncounterManager {
     // Continuous desert tire-roost dust plume OR Monsoon glistening water-spray rooster-tail + Persistent Tire Tracks!
     const speed = playerVel.length();
     const wetness = (this.dustMat.uniforms.uWetness?.value as number) ?? 0;
-    const isWetSpray = wetness > 0.2;
+    const isWetSpray = wetness > 0.2 || surface === 'water';
     this.landingSkidBoost = Math.max(0, this.landingSkidBoost - dt * 2.4);
 
     if (grounded && !onWoodBridge && speed > 1.8) {

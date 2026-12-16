@@ -1518,9 +1518,12 @@ export function buildCanyonProps(
         if (Math.abs(s - path.forkZone.sSplitDecision) < 14) return true;
         if (Math.abs(s - path.forkZone.sMergeEnd) < 12) return true;
         // Nothing is left standing where the ledge fell away
-        if (branch === 'main' && path.layout.hazards.some((h) => h.kind === 'washout' && Math.abs(s - h.s) < h.length / 2 + 2)) {
-          return true;
-        }
+        if (branch !== 'main') return false;
+        if (path.layout.hazards.some((h) => h.kind === 'washout' && Math.abs(s - h.s) < h.length / 2 + 2)) return true;
+        if (path.layout.fords.some((f) => Math.abs(s - f.s) < f.halfLength + 3)) return true;
+        if (path.layout.banks.some((b) => s > b.sStart + 4 && s < b.sEnd - 4)) return true;
+        // Nothing grows in the dark
+        if (path.layout.tunnels.some((t) => s > t.sStart && s < t.sEnd)) return true;
         return false;
       };
 

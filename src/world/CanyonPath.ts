@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { SeededRandom, SimplexNoise } from '../core/SeededRandom';
 import { CanyonTheme, createCanyonTheme } from './CanyonTheme';
 import { TrailRelief } from './TrailRelief';
-import { planRun, RunLayout, SurfaceId, TrailSection } from './RunLayout';
+import { BankZone, planRun, RunLayout, SurfaceId, TrailSection } from './RunLayout';
 import { bakeSafeLine } from './SafeLine';
 
 export type PathBranch = 'main' | 'alt';
@@ -144,6 +144,12 @@ function smootherstep(e0: number, e1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
   return t * t * t * (t * (t * 6 - 15) + 10);
 }
+
+/** Stream beds sit this far below the trail, with ramps this long at both ends (m). */
+export const FORD_DEPTH = 0.5;
+const FORD_RAMP = 8;
+/** Crest of the bank on a stream's downstream side, this far past its bed (m). */
+export const FORD_BANK = 3;
 
 /** A washed-out gap's end walls start this far outside its length and reach full depth this far inside (m). */
 export const PIT_RIM = 0.2;
@@ -440,6 +446,55 @@ export class CanyonPath {
     if (branch !== 'main') return 'dirt';
     for (const z of this.layout.surfaces) if (s >= z.sStart && s <= z.sEnd) return z.surface;
     return 'dirt';
+  }
+
+  /** 0..1 how deep inside a rock tunnel s is on the main line (1 = fully roofed). */
+  tunnelCover(s: number): number {
+    let cover = 0;
+    for (const t of this.layout.tunnels) {
+      cover = Math.max(cover, smoothstep(t.sStart - 2, t.sStart + 12, s) * (1 - smoothstep(t.sEnd - 12, t.sEnd + 2, s)));
+    }
+    return cover;
+  }
+
+  /** Height (m) of a bank at `t`: 0 at its inner foot, 1 against the cliff. */
+  private bankProfile(bank: BankZone, s: number, t: number): number {
+    const ends = smoothstep(bank.sStart, bank.sStart + 14, s) * (1 - smoothstep(bank.sEnd - 12, bank.sEnd, s));
+    return bank.height * ends * Math.pow(Math.max(0, Math.min(1.25, t)), 1.5);
+  }
+
+  /**
+   * Built-up or worn-down trail at (s, d) on the main line (m, added to the bare ledge): banked walls rising
+   * toward the cliff, and level stream beds. Terrain mesh & physics both use it.
+   */
+  trailShape(s: number, d: number): number {
+    let shape = 0;
+    for (const bank of this.layout.banks) {
+      if (s <= bank.sStart || s >= bank.sEnd) continue;
+      const ps = this.samplePath(s, 'main');
+      shape += this.bankProfile(bank, s, 1 - (ps.halfWidth - d * ps.wallSide) / bank.width);
+    }
+    for (const ford of this.layout.fords) {
+      // Uneven banks, so the water's edge wanders
+      const out = Math.abs(s - ford.s) - ford.halfLength + 1.3 * this.noise.noise2D(d * 0.42, s > ford.s ? 3.7 : 8.2);
+      if (out >= FORD_RAMP) continue;
+      const level = 1 - smoothstep(0, FORD_RAMP, out);
+      const midY = this.samplePath(ford.s, 'main').ledgeY;
+      shape += (midY - FORD_DEPTH - this.samplePath(s, 'main').ledgeY) * level;
+      if (s > ford.s) {
+        // The trail keeps falling away downstream, so a bank of washed-up gravel holds the water in
+        const bankS = ford.s + ford.halfLength + FORD_BANK;
+        const height = 0.3 * (midY - this.samplePath(bankS, 'main').ledgeY) + 0.22;
+        shape += Math.max(0.25, height) * Math.exp(-(((out - FORD_BANK) / 1.8) ** 2));
+      }
+    }
+    return shape;
+  }
+
+  /** Which way & how steeply (rise per metre toward +d) the trail leans sideways at (s, d). */
+  crossSlope(s: number, d: number): number {
+    if (!this.layout.banks.some((b) => s > b.sStart && s < b.sEnd)) return 0;
+    return (this.trailShape(s, d + 0.3) - this.trailShape(s, d - 0.3)) / 0.6;
   }
 
   /** Surface look at s, fading in and out: +1 deep sand, 0 hardpack, -1 bare slickrock. */
@@ -970,6 +1025,9 @@ export class CanyonPath {
       ...this.layout.hazards
         .filter((h) => h.kind === 'washout' && branch === 'main')
         .map((h): [number, number] => [h.s - h.length / 2 - 2, h.s + h.length / 2 + 2]),
+      ...this.layout.fords
+        .filter(() => branch === 'main')
+        .map((f): [number, number] => [f.s - f.halfLength - FORD_RAMP, f.s + f.halfLength + FORD_RAMP]),
     ];
     return new TrailRelief(this.noise, end, {
       main: [
@@ -1123,6 +1181,11 @@ export class CanyonPath {
         leftBound = 'drop';
         rightBound = 'wall';
         halfWidth = dw.rightHalfWidth;
+      }
+
+      if (branch === 'main' && !onBridge && this.layout.tunnels.some((t) => s > t.sStart && s < t.sEnd)) {
+        leftBound = 'wall';
+        rightBound = 'wall';
       }
 
       const yPrev = yArr[Math.max(0, i - 1)];
@@ -1352,6 +1415,10 @@ export class CanyonPath {
       groundY += this.noise.noise2D(s * 0.35, d * 0.4) * 0.06 * edgeFrac;
       groundY += this.relief.height(s, d, hw, branch);
       slopeTan += (this.relief.height(s + 0.6, d, hw, branch) - this.relief.height(s - 0.6, d, hw, branch)) / 1.2;
+      if (branch === 'main' && (this.layout.banks.length > 0 || this.layout.fords.length > 0)) {
+        groundY += this.trailShape(s, d);
+        slopeTan += (this.trailShape(s + 0.5, d) - this.trailShape(s - 0.5, d)) / 1;
+      }
       // Match visual inner cliff-toe dirt berm so wheels ride cleanly up the bank instead of clipping through it
       if (ps.leftBound === 'wall' && d < -hw * 0.72) {
         const bermT = Math.min(1, (-d / Math.max(1, hw) - 0.72) / 0.28);

@@ -81,6 +81,9 @@ export class HUDController {
   private readonly hudMuteLabel = document.getElementById('hud-mute-label')!;
 
   private readonly dropAlert = document.getElementById('drop-alert')!;
+  private readonly sectionBanner = document.getElementById('section-banner')!;
+  private readonly sectionCaption = document.getElementById('section-caption')!;
+  private readonly sectionName = document.getElementById('section-name')!;
   private readonly respawnBanner = document.getElementById('respawn-banner')!;
 
   private readonly titleOverlay = document.getElementById('title-overlay')!;
@@ -273,6 +276,7 @@ export class HUDController {
 
     if (phase !== 'playing') {
       this.dropAlert.classList.add('hidden');
+      this.hideSection();
       this.respawnBanner.classList.add('hidden');
       if (this.damageVignette && this.prevDamageOpacity !== '0') {
         this.prevDamageOpacity = '0';
@@ -300,6 +304,20 @@ export class HUDController {
     window.setTimeout(() => {
       li.remove();
     }, 2600);
+  }
+
+  /** Announces a new section for a couple of seconds. */
+  showSection(name: string, caption: string): void {
+    this.sectionCaption.textContent = caption;
+    this.sectionName.textContent = name;
+    this.sectionBanner.classList.remove('hidden', 'show');
+    // Restart the fade even when the previous one is still running
+    void this.sectionBanner.offsetWidth;
+    this.sectionBanner.classList.add('show');
+  }
+
+  hideSection(): void {
+    this.sectionBanner.classList.add('hidden');
   }
 
   clearCallouts(): void {
