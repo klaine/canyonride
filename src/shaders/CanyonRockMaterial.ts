@@ -500,8 +500,9 @@ export function createCanyonRockMaterial(
           slickrockMask = trailPresence * smoothstep(0.57 - slickBias, 0.73 - slickBias, slickNoise);
         }
 
-        // Effective sand/soil cover vs bare bedrock/talus
-        float sandCoverage = sandZoneCoverage * (1.0 - slickrockMask * 0.88);
+        // Soften distant opposite-wall trail outer shoulders toward canyon rock so far trails read as rugged dirt tracks
+        float farTrailSoften = smoothstep(70.0, 185.0, camDist) * smoothstep(0.52, 0.96, abs(vTrailInfo.x));
+        float sandCoverage = sandZoneCoverage * (1.0 - slickrockMask * 0.88) * (1.0 - farTrailSoften * 0.72);
         float rockMask = 1.0 - sandCoverage;
 
         // --- PHOTOSCAN ROCK & CLIFF SAMPLING + ANALYTIC MID-DISTANCE CLIFF CHISELING ---
@@ -577,6 +578,11 @@ export function createCanyonRockMaterial(
             float lateralTilt = 0.0;
             float seamOcc = 0.0;
 
+            // Macro monolith vs finely-bedded variation breaks repetitive horizontal striping on big lower cliffs!
+            float wallMonolith = smoothstep(0.28, 0.74, canyonFbm2(wPos.xz * 0.011 + vec2(wPos.y * 0.0035, 1.9)));
+            float bedScaleMix = mix(1.0, 0.42, wallMonolith);
+            float vertJointBoost = mix(0.85, 1.65, wallMonolith);
+
             // Fine close-range sedimentary beds (1.55m) + tight vertical fractures (0..105m)
             if (nearChiselW > 0.01) {
               float bedNear = fract(hStrat / 1.55 + (midNoise - 0.5) * 0.38);
@@ -591,12 +597,12 @@ export function createCanyonRockMaterial(
               float jointNotchN = ((1.0 - smoothstep(0.0, 0.12, blkFracN)) - (1.0 - smoothstep(0.0, 0.12, 1.0 - blkFracN))) * hasCrackN;
               float jointCreaseN = max(1.0 - smoothstep(0.0, 0.10, blkFracN), 1.0 - smoothstep(0.0, 0.10, 1.0 - blkFracN)) * hasCrackN;
 
-              ledgeTiltY += (shelfN * 0.44 - underN * 0.58) * nearChiselW;
-              lateralTilt += ((rndN - 0.5) * 0.42 + jointNotchN * 0.48) * nearChiselW;
-              seamOcc += (underN * 0.30 + jointCreaseN * 0.30) * nearChiselW;
+              ledgeTiltY += (shelfN * 0.44 - underN * 0.58) * nearChiselW * bedScaleMix;
+              lateralTilt += ((rndN - 0.5) * 0.42 + jointNotchN * 0.48) * nearChiselW * vertJointBoost;
+              seamOcc += (underN * 0.28 * bedScaleMix + jointCreaseN * 0.32) * nearChiselW;
             }
 
-            // Medium 3.8m beds (active at ALL distances for continuous sandstone shelf readability)
+            // Medium 3.8m beds (modulated by monolith mask so massive Redwall/Muav faces vary naturally)
             {
               float bedA = fract(hStrat / 3.8 + (macroNoise - 0.5) * 0.45);
               float underA = 1.0 - smoothstep(0.02, 0.18, bedA);
@@ -607,17 +613,17 @@ export function createCanyonRockMaterial(
               float blkIdA = floor(blkCoordA);
               float blkFracA = fract(blkCoordA);
               float rndA = canyonHash21(vec2(blkIdA, tierIdxA));
-              float hasCrackA = step(0.44, canyonHash21(vec2(blkIdA + 17.0, tierIdxA)));
+              float hasCrackA = step(0.40, canyonHash21(vec2(blkIdA + 17.0, tierIdxA)));
               float jointNotchA = ((1.0 - smoothstep(0.0, 0.11, blkFracA)) - (1.0 - smoothstep(0.0, 0.11, 1.0 - blkFracA))) * hasCrackA;
               float jointCreaseA = max(1.0 - smoothstep(0.0, 0.09, blkFracA), 1.0 - smoothstep(0.0, 0.09, 1.0 - blkFracA)) * hasCrackA;
 
               float medW = 0.65 + 0.35 * farChiselW;
-              ledgeTiltY += (shelfA * 0.42 - underA * 0.56) * medW;
-              lateralTilt += ((rndA - 0.5) * 0.54 + jointNotchA * 0.50) * medW;
-              seamOcc += (underA * 0.28 + jointCreaseA * 0.28) * medW;
+              ledgeTiltY += (shelfA * 0.40 - underA * 0.54) * medW * bedScaleMix;
+              lateralTilt += ((rndA - 0.5) * 0.58 + jointNotchA * 0.58) * medW * vertJointBoost;
+              seamOcc += (underA * 0.26 * bedScaleMix + jointCreaseA * 0.32) * medW;
             }
 
-            // Macro 11.8m formation overhangs (mid/far cliffs)
+            // Macro 11.8m formation overhangs + broad vertical fluted cliff columns (kills horizontal wallpaper look!)
             if (farChiselW > 0.01) {
               float bedB = fract((hStrat + macroNoise * 3.1) / 11.8);
               float underB = 1.0 - smoothstep(0.02, 0.16, bedB);
@@ -627,12 +633,19 @@ export function createCanyonRockMaterial(
               float blkIdB = floor(blkCoordB);
               float blkFracB = fract(blkCoordB);
               float rndB = canyonHash21(vec2(blkIdB, tierIdxB + 41.0));
-              float hasCrackB = step(0.38, canyonHash21(vec2(blkIdB + 29.0, tierIdxB + 41.0)));
+              float hasCrackB = step(0.32, canyonHash21(vec2(blkIdB + 29.0, tierIdxB + 41.0)));
+              float jointNotchB = ((1.0 - smoothstep(0.0, 0.09, blkFracB)) - (1.0 - smoothstep(0.0, 0.09, 1.0 - blkFracB))) * hasCrackB;
               float jointCreaseB = max(1.0 - smoothstep(0.0, 0.07, blkFracB), 1.0 - smoothstep(0.0, 0.07, 1.0 - blkFracB)) * hasCrackB;
 
-              ledgeTiltY += (shelfB * 0.55 - underB * 0.72) * farChiselW;
-              lateralTilt += (rndB - 0.5) * 0.52 * farChiselW;
-              seamOcc += (underB * 0.36 + jointCreaseB * 0.30) * farChiselW;
+              // Tall continuous vertical cliff flutings & dihedral rock pillars spanning multiple formations
+              float fluteCoord = alongWall * 0.052 + (macroNoise - 0.5) * 2.4;
+              float fluteRaw = canyonNoise2(vec2(fluteCoord, wPos.y * 0.0055)) - 0.5;
+              float fluteCrease = 1.0 - smoothstep(0.02, 0.24, abs(fluteRaw) * 2.0);
+              float fluteTilt = sign(fluteRaw) * (1.0 - abs(fluteRaw) * 2.0) * 0.72;
+
+              ledgeTiltY += (shelfB * 0.54 - underB * 0.72) * farChiselW * mix(1.0, 0.60, wallMonolith);
+              lateralTilt += ((rndB - 0.5) * 0.58 + jointNotchB * 0.55 + fluteTilt) * farChiselW;
+              seamOcc += (underB * 0.34 + jointCreaseB * 0.34 + fluteCrease * 0.34) * farChiselW;
             }
 
             chiselFacetOffW = vec3(
@@ -741,17 +754,45 @@ export function createCanyonRockMaterial(
         float ledgeDust = flatSlope * (1.0 - trailPresence) * (0.40 + 0.60 * midNoise);
         rockAlbedo = mix(rockAlbedo, mix(strataSample.rgb, vec3(0.46, 0.32, 0.19), 0.55), ledgeDust * 0.32);
 
-        // Desert manganese/iron varnish streaks anchored beneath hard caprock lips (Redwall, Supai, Coconino)
-        float warpV = canyonNoise2(wPos.xz * 0.028 + wPos.y * 0.011);
-        float streakFbm = canyonFbm2(vec2((wPos.x - wPos.z) * 0.055 + warpV * 2.2, wPos.y * 0.0075));
-        float hardCliff = smoothstep(0.62, 0.88, formationHardness);
+        // --- INNER-GORGE VISHNU SCHIST VERTICAL FOLIATION & PALE PINK ZOROASTER GRANITE VEINS (<14% height) ---
+        float vishnuMask = (1.0 - smoothstep(0.08, 0.135, strataCoord)) * cliffVertical;
+        if (vishnuMask > 0.01) {
+          vec2 vTan = normalize(vec2(-wNorm.z, wNorm.x) + vec2(1e-4));
+          float vAlong = dot(wPos.xz, vTan);
+          float fol = canyonFbm2(vec2(vAlong * 0.16, wPos.y * 0.025) + vec2(macroNoise * 2.0, 0.0));
+          float dikeCoord = abs(sin((vAlong * 0.035 + wPos.y * 0.022 + fol * 3.2) * 3.14159));
+          float graniteVein = (1.0 - smoothstep(0.02, 0.12, dikeCoord)) * smoothstep(0.42, 0.72, fol);
+          vec3 darkSchist = vec3(0.085, 0.088, 0.102) * (0.72 + 0.55 * fol);
+          vec3 roseGranite = vec3(0.56, 0.39, 0.33);
+          rockAlbedo = mix(rockAlbedo, mix(darkSchist, roseGranite, graniteVein * 0.82), vishnuMask * 0.75);
+          chiselFacetOffW += vec3(vTan.x, 0.12, vTan.y) * ((fol - 0.5) * 0.95 * vishnuMask);
+        }
+
+        // --- BROAD VERTICAL DESERT VARNISH TAPESTRIES & FRESH ROCKFALL FRACTURE SCARS ---
+        // Dramatic dark manganese water-runoff drapes & pale exposed fresh-sheared cliff scars cut vertically
+        // across horizontal sedimentary strata (especially vivid on towering lower-gorge Redwall & Muav walls!)
+        float warpV = canyonNoise2(wPos.xz * 0.022 + wPos.y * 0.009);
+        float broadCurtain = canyonFbm2(vec2((wPos.x - wPos.z) * 0.028 + warpV * 2.6, wPos.y * 0.0042));
+        float fineStreak = canyonFbm2(vec2((wPos.x + wPos.z) * 0.075 + warpV * 1.9, wPos.y * 0.0085));
+        float hardCliff = smoothstep(0.42, 0.85, formationHardness);
         float varnishMask =
           cliffVertical *
           hardCliff *
-          (1.0 - rubbleMask) *
-          smoothstep(0.30, 0.50, strataCoord) *
-          smoothstep(0.50, 0.80, streakFbm);
-        rockAlbedo = mix(rockAlbedo, vec3(0.075, 0.048, 0.036), varnishMask * 0.58);
+          (1.0 - rubbleMask * 0.75) *
+          smoothstep(0.14, 0.28, strataCoord) *
+          smoothstep(0.48, 0.78, broadCurtain * 0.62 + fineStreak * 0.38);
+        rockAlbedo = mix(rockAlbedo, vec3(0.055, 0.038, 0.036), varnishMask * 0.66);
+
+        // Freshly sheared rockfall scars expose brighter unweathered salmon-buff stone between dark varnish drapes
+        float scarNoise = canyonFbm2(vec2((wPos.x - wPos.z) * 0.019 + 11.4, wPos.y * 0.008 + 5.2));
+        float scarMask =
+          cliffVertical *
+          (1.0 - varnishMask) *
+          (1.0 - rubbleMask * 0.65) *
+          smoothstep(0.64, 0.84, scarNoise) *
+          smoothstep(0.16, 0.34, strataCoord);
+        vec3 freshRockCol = mix(strataSample.rgb * 1.38, vec3(0.64, 0.44, 0.30), 0.38);
+        rockAlbedo = mix(rockAlbedo, freshRockCol, scarMask * 0.52);
 
         // --- FAR-WALL & BENCH PINYON-JUNIPER / BLACKBRUSH DESERT SHRUB SPECKLE ---
         float shrubShadowAO = 1.0;
@@ -949,19 +990,19 @@ export function createCanyonRockMaterial(
           reflectedLight.directDiffuse *= directVis * orenNayarBoost;
           reflectedLight.directSpecular *= directVis;
 
-          // Directional sky-vault normal response inside shadows: upward-tilted rock shelves catch bright sky
-          // while undercut overhangs & vertical fracture recesses drop into deep shadow (keeps mid-distance
-          // shadowed cliffs razor-sharp instead of flat ambient pillows!)
+          // Directional sky-vault normal response inside shadows: upward-tilted rock shelves & stepped benches
+          // catch cool bright sky while undercut overhangs & deep vertical ravines drop into crisp shadow!
           float skyDomeFacing = clamp(0.5 + 0.5 * finalWorldNormal.y, 0.0, 1.0);
-          float skyDirectionalContrast = mix(0.52, 1.28, pow(skyDomeFacing, 1.25));
+          float skyDirectionalContrast = mix(0.44, 1.38, pow(skyDomeFacing, 1.22));
           reflectedLight.indirectDiffuse *= finalAO * macroAlcoveAO * skyDirectionalContrast;
           reflectedLight.indirectSpecular *= finalAO * macroAlcoveAO * skyDirectionalContrast;
 
-          // Warm canyon wall inter-reflection filling shadowed walls & overhang undersides without muddying hue
+          // Warm canyon wall inter-reflection using sculpted finalWorldNormal so shadowed lower-gorge buttresses,
+          // rock fins, and vertical flutes catch vivid sunlit-opposite-wall bounce on one side & cool shade on the other!
           vec2 awayFromSun = -normalize(uSunDir.xz);
-          float bounceFacing = clamp(dot(wNorm.xz, awayFromSun) * 0.8 + 0.2, 0.0, 1.0) * (1.0 - slopeUp * 0.7);
-          float downFacing = clamp(0.5 - 0.5 * wNorm.y, 0.0, 1.0);
-          vec3 bounceLight = vec3(0.95, 0.58, 0.36) * (bounceFacing * 0.19 + downFacing * 0.14);
+          float bounceFacing = clamp(dot(finalWorldNormal.xz, awayFromSun) * 0.78 + 0.22, 0.0, 1.0) * (1.0 - slopeUp * 0.62);
+          float downFacing = clamp(0.5 - 0.5 * finalWorldNormal.y, 0.0, 1.0);
+          vec3 bounceLight = vec3(1.0, 0.62, 0.36) * (bounceFacing * 0.30 + downFacing * 0.14);
           reflectedLight.indirectDiffuse += diffuseColor.rgb * bounceLight * finalAO * macroAlcoveAO;
         }
         `

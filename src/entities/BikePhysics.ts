@@ -236,8 +236,9 @@ export class BikePhysics {
     }
 
     // 5. Generalized Left & Right Boundary Collision (Cliff Wall vs Rope Railing vs Sheer Gorge Drop!)
+    // Use generous bike + handlebar + lean half-width margins (1.05m against rock walls, 0.68m against bridge curbs/ropes)
     if (surf.leftBound === 'wall') {
-      const minWallD = surf.minLedgeD + 0.65;
+      const minWallD = surf.minLedgeD + 1.05;
       if (this.d < minWallD) {
         this.d = minWallD;
         if (this.headingOffset < -0.14) {
@@ -253,7 +254,7 @@ export class BikePhysics {
         }
       }
     } else if (surf.leftBound === 'railing' && this.y < surf.ledgeY + 1.15) {
-      const minRailD = -surf.halfWidth + 0.35;
+      const minRailD = -surf.halfWidth + 0.68;
       if (this.d < minRailD) {
         this.d = minRailD;
         this.headingOffset = Math.max(0.07, -this.headingOffset * 0.4);
@@ -263,7 +264,7 @@ export class BikePhysics {
 
     if (surf.rightBound === 'wall') {
       // Right Canyon Wall: cliff rises on rider's right (+d)!
-      const maxWallD = surf.maxLedgeD - 0.65;
+      const maxWallD = surf.maxLedgeD - 1.05;
       if (this.d > maxWallD) {
         this.d = maxWallD;
         if (this.headingOffset > 0.14) {
@@ -279,7 +280,7 @@ export class BikePhysics {
         }
       }
     } else if (surf.rightBound === 'railing' && this.y < surf.ledgeY + 1.15) {
-      const maxRailD = surf.halfWidth - 0.35;
+      const maxRailD = surf.halfWidth - 0.68;
       if (this.d > maxRailD) {
         this.d = maxRailD;
         this.headingOffset = Math.min(-0.07, -this.headingOffset * 0.4);
@@ -291,35 +292,46 @@ export class BikePhysics {
     const GRAVITY = 23.5;
 
     if (this.grounded && !poppedNow) {
-      const prevSlopeVel = this.vy;
-      const targetGroundY = surf.groundY;
-      const verticalGap = this.y - targetGroundY;
-
-      if (verticalGap > 0.36 && this.y + prevSlopeVel * dt > targetGroundY + 0.25) {
+      // Immediately launch off an open gorge cliff lip instead of snapping/clipping down the vertical drop wall!
+      const steppedOffLeftDrop = surf.leftBound === 'drop' && this.d < surf.minLedgeD;
+      const steppedOffRightDrop = surf.rightBound === 'drop' && this.d > surf.maxLedgeD;
+      if (steppedOffLeftDrop || steppedOffRightDrop) {
         this.grounded = false;
+        this.offCliff = true;
         this.airTime = 0.02;
-        const popBoost = this.preload > 0.05 ? 2.5 + this.preload * 3.5 : 0;
-        this.vy = Math.max(prevSlopeVel, this.speed * surf.slopeTan * 0.95) + popBoost;
+        this.vy = Math.min(this.vy, this.speed * ps.slopeTan);
         this.preload = 0;
       } else {
-        this.y = targetGroundY;
-        const slopeVel = this.speed * surf.slopeTan;
-        this.vy = slopeVel;
+        const prevSlopeVel = this.vy;
+        const targetGroundY = surf.groundY;
+        const verticalGap = this.y - targetGroundY;
 
-        const wheelie = input.throttle ? 0.055 : 0;
-        const targetPitch = Math.atan(surf.slopeTan) + wheelie;
-        this.pitch += (targetPitch - this.pitch) * Math.min(1, dt * 13.0);
+        if (verticalGap > 0.36 && this.y + prevSlopeVel * dt > targetGroundY + 0.25) {
+          this.grounded = false;
+          this.airTime = 0.02;
+          const popBoost = this.preload > 0.05 ? 2.5 + this.preload * 3.5 : 0;
+          this.vy = Math.max(prevSlopeVel, this.speed * surf.slopeTan * 0.95) + popBoost;
+          this.preload = 0;
+        } else {
+          this.y = targetGroundY;
+          const slopeVel = this.speed * surf.slopeTan;
+          this.vy = slopeVel;
 
-        // Subtle plank vibration feedback when riding across rope suspension bridges
-        const plankJitter =
-          surf.onBridgeStyle === 'rope_suspension' ? Math.sin(this.s * 19.5) * 0.045 : 0;
-        const targetComp = 0.12 + this.preload * 0.55 + (input.brake ? 0.18 : 0) + plankJitter;
-        this.frontComp += (targetComp - this.frontComp) * Math.min(1, dt * 12);
-        this.rearComp +=
-          (0.14 + this.preload * 0.55 + (input.throttle ? 0.15 : 0) - plankJitter - this.rearComp) *
-          Math.min(1, dt * 12);
+          const wheelie = input.throttle ? 0.055 : 0;
+          const targetPitch = Math.atan(surf.slopeTan) + wheelie;
+          this.pitch += (targetPitch - this.pitch) * Math.min(1, dt * 13.0);
 
-        this.tricks.updateGrounded(dt);
+          // Subtle plank vibration feedback when riding across rope suspension bridges
+          const plankJitter =
+            surf.onBridgeStyle === 'rope_suspension' ? Math.sin(this.s * 19.5) * 0.045 : 0;
+          const targetComp = 0.12 + this.preload * 0.55 + (input.brake ? 0.18 : 0) + plankJitter;
+          this.frontComp += (targetComp - this.frontComp) * Math.min(1, dt * 12);
+          this.rearComp +=
+            (0.14 + this.preload * 0.55 + (input.throttle ? 0.15 : 0) - plankJitter - this.rearComp) *
+            Math.min(1, dt * 12);
+
+          this.tricks.updateGrounded(dt);
+        }
       }
     }
 
@@ -382,13 +394,13 @@ export class BikePhysics {
     }
 
     // Detect plunging off an open cliff or bridge edge into the gorge
-    const overDropLeft = surf.leftBound !== 'wall' && this.d < surf.minLedgeD - 0.75;
-    const overDropRight = surf.rightBound !== 'wall' && this.d > surf.maxLedgeD + 0.75;
-    if (overDropLeft || overDropRight || this.y < surf.ledgeY - 19.5) {
+    const overDropLeft = surf.leftBound !== 'wall' && this.d < surf.minLedgeD - 0.15;
+    const overDropRight = surf.rightBound !== 'wall' && this.d > surf.maxLedgeD + 0.15;
+    if (overDropLeft || overDropRight || this.y < surf.ledgeY - 14.0) {
       if (!this.isRespawning && !this.offCliff) {
         this.offCliff = true;
       }
-      if (this.y < surf.ledgeY - 17.0 && !this.isRespawning) {
+      if (this.y < surf.ledgeY - 12.5 && !this.isRespawning) {
         this.tricks.breakCombo();
         this.tricks.pushCallout('CLIFF PLUNGE!', 0, 'crash', false);
         this.applyDamage(28);

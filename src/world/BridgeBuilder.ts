@@ -52,11 +52,11 @@ function createTwistedRopeTextures(): {
       const h = strand * 0.78 + fiber * 0.16 + fray * 0.06;
       height[y * size + x] = h;
 
-      // Sun-bleached coarse desert hemp tan with deep twisted shadows
-      const shade = 0.32 + strand * 0.56 + fiber * 0.12 - groove * 0.28;
-      const r = Math.min(255, Math.max(0, Math.round(186 * shade)));
-      const g = Math.min(255, Math.max(0, Math.round(150 * shade)));
-      const b = Math.min(255, Math.max(0, Math.round(104 * shade)));
+      // Fine sun-bleached rustic braided hemp tan with natural weave variation
+      const shade = 0.44 + strand * 0.42 + fiber * 0.14 - groove * 0.16;
+      const r = Math.min(255, Math.max(0, Math.round(182 * shade)));
+      const g = Math.min(255, Math.max(0, Math.round(148 * shade)));
+      const b = Math.min(255, Math.max(0, Math.round(106 * shade)));
       const idx = (y * size + x) * 4;
       diff[idx] = r;
       diff[idx + 1] = g;
@@ -93,7 +93,7 @@ function createTwistedRopeTextures(): {
     const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(68, 2);
+    tex.repeat.set(96, 2);
     tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     tex.generateMipmaps = true;
     tex.minFilter = THREE.LinearMipmapLinearFilter;
@@ -231,7 +231,7 @@ export function buildCanyonBridges(
   const ropeMat = new THREE.MeshStandardMaterial({
     map: ropeTex.map,
     normalMap: ropeTex.normalMap,
-    normalScale: new THREE.Vector2(1.45, 1.45),
+    normalScale: new THREE.Vector2(1.1, 1.1),
     roughnessMap: ropeTex.roughnessMap,
     color: 0xd4bea0,
     roughness: 0.98,

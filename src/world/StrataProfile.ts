@@ -87,16 +87,16 @@ interface FormationUnit {
  *   recessed, rubble-covered slopes — coupling 3D geometry directly to rock lithology and color.
  */
 const FORMATIONS: FormationUnit[] = [
-  // Vishnu Schist / Zoroaster Inner Gorge basement
-  { name: 'Vishnu', t0: 0.00, t1: 0.10, r0: 84, g0: 75, b0: 73, r1: 106, g1: 88, b1: 79, hardness: 0.86 },
-  // Tapeats Sandstone cliff
-  { name: 'Tapeats', t0: 0.10, t1: 0.17, r0: 150, g0: 110, b0: 76, r1: 164, g1: 120, b1: 84, hardness: 0.89 },
-  // Bright Angel Shale — signature muted sage-olive / grey-green recessed slope
-  { name: 'BrightAngel', t0: 0.17, t1: 0.29, r0: 132, g0: 133, b0: 105, r1: 148, g1: 139, b1: 110, hardness: 0.20 },
-  // Muav Limestone — mottled warm ash-grey dolomitic cliff
-  { name: 'Muav', t0: 0.29, t1: 0.36, r0: 166, g0: 158, b0: 142, r1: 156, g1: 146, b1: 132, hardness: 0.80 },
-  // Redwall Limestone — massive sheer cliff: blue-grey limestone stained dusty iron-terracotta
-  { name: 'Redwall', t0: 0.36, t1: 0.53, r0: 158, g0: 98, b0: 72, r1: 168, g1: 106, b1: 77, hardness: 0.96 },
+  // Vishnu Schist / Zoroaster Inner Gorge basement — dark metamorphic charcoal-slate
+  { name: 'Vishnu', t0: 0.00, t1: 0.11, r0: 66, g0: 70, b0: 78, r1: 92, g1: 86, b1: 84, hardness: 0.90 },
+  // Tapeats Sandstone cliff — warm golden-ochre shelf crowning the inner gorge
+  { name: 'Tapeats', t0: 0.11, t1: 0.17, r0: 184, g0: 136, b0: 88, r1: 198, g1: 148, b1: 96, hardness: 0.89 },
+  // Bright Angel Shale — signature muted sage-olive / khaki recessed Tonto Platform terrace
+  { name: 'BrightAngel', t0: 0.17, t1: 0.29, r0: 146, g0: 152, b0: 114, r1: 168, g1: 158, b1: 122, hardness: 0.16 },
+  // Muav Limestone — pale ash-cream / cool dolomitic limestone cliff below the Redwall
+  { name: 'Muav', t0: 0.29, t1: 0.37, r0: 194, g0: 184, b0: 166, r1: 180, g1: 168, b1: 150, hardness: 0.84 },
+  // Redwall Limestone — massive sheer cliff: blue-grey limestone stained iron-terracotta
+  { name: 'Redwall', t0: 0.37, t1: 0.53, r0: 162, g0: 96, b0: 68, r1: 176, g1: 108, b1: 76, hardness: 0.96 },
   // Supai Group — alternating recessed siltstone benches & warm ochre-terracotta sandstone cliffs
   { name: 'SupaiA', t0: 0.53, t1: 0.57, r0: 134, g0: 84, b0: 63, r1: 142, g1: 90, b1: 67, hardness: 0.24 },
   { name: 'SupaiB', t0: 0.57, t1: 0.62, r0: 178, g0: 118, b0: 82, r1: 184, g1: 124, b1: 86, hardness: 0.85 },

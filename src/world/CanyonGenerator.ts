@@ -3,6 +3,7 @@ import { CanyonPath, DualWallRowSample } from './CanyonPath';
 import {
   canyonCliffAndTalusProfile,
   computeStrataCoord,
+  sampleFormationRetreat,
   strataWallProfile,
 } from './StrataProfile';
 import {
@@ -108,15 +109,15 @@ export function buildCanyonWorld(
   const chunkSpan = (totalGenEnd - totalGenStart) / chunkCount;
   const sStep = 2.1;
 
-  // Symmetric 131-column dual-wall cross-section: 18 hero rings (~2.1m vertical pitch matching sStep)
-  // and 24 upper-wall rings per side so close & mid-distance cliffs hold crisp sandstone ledges without aliasing.
+  // Symmetric 155-column dual-wall cross-section: 25 lower-gorge drop rings per side (23 wall + 2 bar)
+  // so inner-gorge cliffs hold real stepped terraces, V-ravines, and angular rock bastions below the run.
   const leftPlateauCols = 3;
   const leftUpperCols = 24;
   const leftHeroCols = 18;
   const leftTrailCols = 6;
-  const leftDropCols = 13;
+  const leftDropCols = 25;
   const riverCols = 3;
-  const rightDropCols = 13;
+  const rightDropCols = 25;
   const rightTrailCols = 6;
   const rightHeroCols = 18;
   const rightUpperCols = 24;
@@ -132,7 +133,7 @@ export function buildCanyonWorld(
     rightTrailCols +
     rightHeroCols +
     rightUpperCols +
-    rightPlateauCols; // 131
+    rightPlateauCols; // 155
 
   const sampleDualClamped = (s: number): DualWallRowSample => {
     if (s >= 0 && s <= path.totalLength) return path.sampleDualWall(s);
@@ -198,27 +199,89 @@ export function buildCanyonWorld(
       const rightBarEdgeX = riverRightX + rRight.x * rightBarWidth;
       const rightBarEdgeZ = riverRightZ + rRight.z * rightBarWidth;
 
-      // Active shelf geometry on Left Wall (collapses smoothly into natural cliff/talus when inactive)
+      // Compute exact trail-perpendicular right vectors on Left & Right walls so active trail shelves
+      // align 1:1 with BikePhysics.toWorld(s, d, y) on sharp curves, headlands, and Strata Drops!
+      const dwPrev = sampleDualClamped(s - 3);
+      const dwNext = sampleDualClamped(s + 3);
+      const ltx = dwNext.leftPos.x - dwPrev.leftPos.x;
+      const ltz = dwNext.leftPos.z - dwPrev.leftPos.z;
+      const ltLen = Math.hypot(ltx, ltz) || 1;
+      const leftTrailRightX = -ltz / ltLen;
+      const leftTrailRightZ = ltx / ltLen;
+
+      const rtx = dwNext.rightPos.x - dwPrev.rightPos.x;
+      const rtz = dwNext.rightPos.z - dwPrev.rightPos.z;
+      const rtLen = Math.hypot(rtx, rtz) || 1;
+      const rightTrailRightX = -rtz / rtLen;
+      const rightTrailRightZ = rtx / rtLen;
+
+      // Blend trail cross-section axis cleanly from river-perpendicular (when inactive) to exact trail-perpendicular (when active)
       const wL = dw.leftShelfWeight;
+      const wR = dw.rightShelfWeight;
+      const lAxisRawX = rRight.x * (1.0 - wL) + leftTrailRightX * wL;
+      const lAxisRawZ = rRight.z * (1.0 - wL) + leftTrailRightZ * wL;
+      const lAxisLen = Math.hypot(lAxisRawX, lAxisRawZ) || 1;
+      const lRightX = lAxisRawX / lAxisLen;
+      const lRightZ = lAxisRawZ / lAxisLen;
+
+      const rAxisRawX = rRight.x * (1.0 - wR) + rightTrailRightX * wR;
+      const rAxisRawZ = rRight.z * (1.0 - wR) + rightTrailRightZ * wR;
+      const rAxisLen = Math.hypot(rAxisRawX, rAxisRawZ) || 1;
+      const rAxisX = rAxisRawX / rAxisLen;
+      const rAxisZ = rAxisRawZ / rAxisLen;
+
+      // Active shelf geometry on Left Wall (exact match to trailPos + right2D * d!)
       const effLeftHW = dw.leftHalfWidth * wL;
       const effLeftFlare = dw.leftExtraOuterWidth * wL;
-      const leftPadIn = 0.85 * wL;
-      const leftPadOut = 0.65 * wL;
-      const leftInnerX = dw.leftPos.x - rRight.x * (effLeftHW + leftPadIn);
-      const leftInnerZ = dw.leftPos.z - rRight.z * (effLeftHW + leftPadIn);
-      const leftOuterX = dw.leftPos.x + rRight.x * (effLeftHW + effLeftFlare + leftPadOut);
-      const leftOuterZ = dw.leftPos.z + rRight.z * (effLeftHW + effLeftFlare + leftPadOut);
+      const leftPadIn = 1.15 * wL;
+      const leftPadOut = 0.75 * wL;
+      const leftInnerX = dw.leftPos.x - lRightX * (effLeftHW + leftPadIn);
+      const leftInnerZ = dw.leftPos.z - lRightZ * (effLeftHW + leftPadIn);
+      const leftOuterX = dw.leftPos.x + lRightX * (effLeftHW + effLeftFlare + leftPadOut);
+      const leftOuterZ = dw.leftPos.z + lRightZ * (effLeftHW + effLeftFlare + leftPadOut);
 
-      // Active shelf geometry on Right Wall (river/gorge edge is -rRight, cliff wall toe is +rRight!)
-      const wR = dw.rightShelfWeight;
+      // Active shelf geometry on Right Wall (river/gorge edge is -rAxis, cliff wall toe is +rAxis!)
       const effRightHW = dw.rightHalfWidth * wR;
       const effRightFlare = dw.rightExtraInnerWidth * wR;
-      const rightPadIn = 0.65 * wR;
-      const rightPadOut = 0.85 * wR;
-      const rightInnerX = dw.rightPos.x - rRight.x * (effRightHW + effRightFlare + rightPadIn);
-      const rightInnerZ = dw.rightPos.z - rRight.z * (effRightHW + effRightFlare + rightPadIn);
-      const rightOuterX = dw.rightPos.x + rRight.x * (effRightHW + rightPadOut);
-      const rightOuterZ = dw.rightPos.z + rRight.z * (effRightHW + rightPadOut);
+      const rightPadIn = 0.75 * wR;
+      const rightPadOut = 1.15 * wR;
+      const rightInnerX = dw.rightPos.x - rAxisX * (effRightHW + effRightFlare + rightPadIn);
+      const rightInnerZ = dw.rightPos.z - rAxisZ * (effRightHW + effRightFlare + rightPadIn);
+      const rightOuterX = dw.rightPos.x + rAxisX * (effRightHW + rightPadOut);
+      const rightOuterZ = dw.rightPos.z + rAxisZ * (effRightHW + rightPadOut);
+
+      // Active bridges intersecting this row's s-range (used in writeVert to guarantee unobstructed bridge portals & decks)
+      const rowBridgeGuards: {
+        posX: number;
+        posZ: number;
+        rightX: number;
+        rightZ: number;
+        deckY: number;
+        deckHW: number;
+        spanMask: number;
+        protectParallelTrail: boolean;
+      }[] = [];
+      for (const br of path.bridges) {
+        if (s >= br.sStart - 4 && s <= br.sEnd + 4) {
+          const uBr = (s - br.sStart) / Math.max(1, br.sEnd - br.sStart);
+          const spanMask = smoothstep(0.01, 0.08, uBr) * (1.0 - smoothstep(0.92, 0.99, uBr));
+          if (spanMask > 0.005) {
+            const bps = path.samplePath(Math.max(0, Math.min(path.totalLength, s)), br.branch);
+            // Protect parallel branch's active trail at the two Y-fork/merge shared walls (Bridge 0 start & Bridge 1 end)
+            const protectParallelTrail = (br.id === 0 && uBr < 0.45) || (br.id === 1 && uBr > 0.55);
+            rowBridgeGuards.push({
+              posX: bps.trailPos.x,
+              posZ: bps.trailPos.z,
+              rightX: bps.right2D.x,
+              rightZ: bps.right2D.z,
+              deckY: bps.ledgeY,
+              deckHW: br.deckHalfWidth,
+              spanMask,
+              protectParallelTrail,
+            });
+          }
+        }
+      }
 
       // Tributary side-canyon alcoves & talus cone tops on BOTH walls (stronger where wall is vista-only)
       const leftSideDrain = Math.max(0, path.noise.fbm2D(s * 0.0036, 61.7, 3) + 0.06);
@@ -255,6 +318,30 @@ export function buildCanyonWorld(
         tMask: number,
         talus: number
       ) => {
+        // Guarantee no cliff wall, overhang, or dead-end abutment lip ever pokes into or across a bridge span!
+        if (rowBridgeGuards.length > 0) {
+          for (let g = 0; g < rowBridgeGuards.length; g++) {
+            const bg = rowBridgeGuards[g];
+            if (bg.protectParallelTrail && tMask >= 0.25) continue;
+            const dx = wx - bg.posX;
+            const dz = wz - bg.posZ;
+            const lat = dx * bg.rightX + dz * bg.rightZ;
+            const absLat = Math.abs(lat);
+            const clearHW = bg.deckHW + 3.2 * bg.spanMask;
+            if (absLat < clearHW && wy > bg.deckY - 1.8) {
+              if (tMask < 0.25 && wy > bg.deckY + 1.1) {
+                const pushSign = lat >= 0 ? 1 : -1;
+                const pushAmt = (clearHW - absLat) * bg.spanMask;
+                wx += bg.rightX * pushSign * pushAmt;
+                wz += bg.rightZ * pushSign * pushAmt;
+              } else if (absLat < bg.deckHW + 1.4) {
+                const maxUnderY = bg.deckY - 0.35 - bg.spanMask * 2.6;
+                if (wy > maxUnderY) wy = maxUnderY;
+              }
+            }
+          }
+        }
+
         const idx = r * totalCols + col;
         positions[idx * 3] = wx;
         positions[idx * 3 + 1] = wy;
@@ -268,15 +355,95 @@ export function buildCanyonWorld(
       };
 
       const inactiveL = 1.0 - wL;
-      const bandHalfYL = 3.4 * inactiveL;
-      const bandHalfXL = 1.35 * inactiveL;
       const inactiveR = 1.0 - wR;
-      const bandHalfYR = 3.4 * inactiveR;
-      const bandHalfXR = 1.35 * inactiveR;
+      const approxDropSpanL = Math.hypot(leftBarEdgeX - leftOuterX, leftBarEdgeZ - leftOuterZ);
+      const approxDropHL = Math.max(40, dw.leftY - dw.riverY);
+      const approxDropSpanR = Math.hypot(rightInnerX - rightBarEdgeX, rightInnerZ - rightBarEdgeZ);
+      const approxDropHR = Math.max(40, dw.rightY - dw.riverY);
+
+      // Match inactive trail-band slope tightly to local drop-wall angle so inactive cliffs have ZERO diagonal bevel crease!
+      const localDropSlopeL = Math.max(0.06, Math.min(0.28, (approxDropSpanL / approxDropHL) * 0.52));
+      const localDropSlopeR = Math.max(0.06, Math.min(0.28, (approxDropSpanR / approxDropHR) * 0.52));
+      const bandHalfYL = 4.0 * inactiveL;
+      const bandHalfXL = bandHalfYL * localDropSlopeL;
+      const bandHalfYR = 4.0 * inactiveR;
+      const bandHalfXR = bandHalfYR * localDropSlopeR;
+
+      // Continuous vertical cliff-face retreat on hero zone (blends smoothly from steep inner-gorge wall when inactive)
+      const effHeroRetreatL = heroBaseRetreat * (0.42 + 0.58 * wL) + localDropSlopeL * leftHeroTopH * 0.58 * inactiveL;
+      const effHeroRetreatR = heroBaseRetreat * (0.42 + 0.58 * wR) + localDropSlopeR * rightHeroTopH * 0.58 * inactiveR;
+
+      // Sculpted lower-gorge inner canyon architecture: stepped geological terraces (Bright Angel bench,
+      // Muav limestone cliff, Tapeats sandstone ledge, Vishnu Schist gorge) + bold angular bastions + deep V-ravines!
+      const evalLowerGorgeDisplacement = (
+        hNorm: number,
+        wy: number,
+        approxX: number,
+        approxZ: number,
+        dropSpan: number,
+        dropH: number,
+        talusTop: number,
+        activeWeight: number,
+        seedOff: number
+      ): { horizFrac: number; reliefTowardWall: number; benchTalus: number } => {
+        const st = computeStrataCoord(approxX, wy, approxZ);
+        const stBot = computeStrataCoord(approxX, dw.riverY + 0.5, approxZ);
+        const stTop = computeStrataCoord(approxX, dw.riverY + 0.5 + dropH, approxZ);
+        const rBot = sampleFormationRetreat(stBot);
+        const rTop = sampleFormationRetreat(stTop);
+        const rCur = sampleFormationRetreat(st);
+        const lithoFrac = Math.max(0, Math.min(1, (rCur - rBot) / Math.max(0.06, rTop - rBot)));
+
+        const baseProf = canyonCliffAndTalusProfile(
+          hNorm,
+          path.noise.noise2D(s * 0.017 + seedOff, hNorm * 3.0),
+          talusTop,
+          st
+        );
+        // Couple real geological terrace steps strongly across the entire drop (not just upper half!)
+        const horizFrac = baseProf * 0.42 + lithoFrac * 0.58;
+
+        // Envelope: cleanly zero at river bar (hNorm->0) and smoothly blended at top so zero 1-ring bevel shelf forms
+        const botEnv = smoothstep(0.0, 0.13, hNorm);
+        const topStart = 0.66 + activeWeight * 0.12;
+        const topCut = 1.0 - smoothstep(topStart, 0.975, hNorm);
+        const depthScale = Math.min(1.0, Math.max(0.18, dropH / 220.0));
+        const env = botEnv * topCut * depthScale;
+
+        // 1. Broad side-canyon amphitheater alcoves & bold jutting triangular rock bastions
+        const tierBand = Math.floor(st * 7.5);
+        const macroAlcoveRaw = path.noise.fbm2D(s * 0.0085 + seedOff * 1.7, hNorm * 1.35 + seedOff, 3);
+        const alcoveCarve = Math.max(0, macroAlcoveRaw + 0.12) * 26.0; // recesses BACK into wall -> deep shadowed bays
+        const spurRaw = path.noise.fbm2D(s * 0.018 + tierBand * 4.3 + seedOff, hNorm * 2.1 + 2.7, 2);
+        const angularProw = angularButtress(spurRaw); // [-1..1] quantized sandstone prows & recessed slots
+
+        // 2. Sharp vertical V-cut erosional gullies / waterfall chimneys breaking up horizontal monotony
+        const vGully1 = 1.0 - Math.abs(path.noise.noise2D(s * 0.042 + seedOff * 3.1, hNorm * 0.55 + 1.4)) * 2.0;
+        const vGully2 = 1.0 - Math.abs(path.noise.noise2D(s * 0.095 + seedOff * 5.7, hNorm * 0.85 + 6.2)) * 2.0;
+        const chimneyNotch = Math.max(0, vGully1) * 11.5 + Math.max(0, vGully2) * 5.2;
+
+        // 3. Protruding mid-gorge stepped sandstone ledges & Vishnu Schist inner-gorge ribs
+        const cragRib = (path.noise.ridgeNoise2D(s * 0.036 + seedOff, st * 5.5 + 2.1) - 0.48) * 14.0;
+        const tontoShelf =
+          smoothstep(0.16, 0.22, st) * (1.0 - smoothstep(0.28, 0.34, st)) * 9.5; // Bright Angel stepped terrace
+
+        // Positive reliefTowardWall recesses INTO the cliffside (safe everywhere); negative juts OUTWARD toward gorge
+        const rawTowardWall = alcoveCarve + chimneyNotch - angularProw * 16.5 - cragRib - tontoShelf * 0.45;
+        // Clamp outward jut strictly inside river clearance while allowing bold deep recesses into the cliff!
+        const maxOutwardJut = Math.min(18.0, dropSpan * horizFrac * 0.62);
+        const reliefTowardWall = Math.max(-maxOutwardJut, Math.min(36.0, rawTowardWall * env));
+
+        // Talus & scree accumulate on the lower apron AND on soft shale terraces (Bright Angel / Supai benches)
+        const baseTalus = (1.0 - smoothstep(talusTop - 0.08, talusTop + 0.08, hNorm)) * (dropH > 85 ? 0.88 : 0.42);
+        const shaleBench = smoothstep(0.16, 0.21, st) * (1.0 - smoothstep(0.27, 0.32, st)) * 0.72;
+        const benchTalus = Math.max(baseTalus, shaleBench);
+
+        return { horizFrac, reliefTowardWall, benchTalus };
+      };
 
       // --- 1. LEFT DESERT PLATEAU RIM ---
       for (let i = 0; i < leftPlateauCols; i++) {
-        const distOut = bandHalfXL + heroBaseRetreat + leftUpperSpan + plateauSteps[i];
+        const distOut = bandHalfXL + effHeroRetreatL + leftUpperSpan + plateauSteps[i];
         const wx = leftInnerX - rRight.x * distOut;
         const wz = leftInnerZ - rRight.z * distOut;
         const relief = path.noise.fbm2D(wx * 0.0055, wz * 0.0055, 3) * 16.0;
@@ -290,8 +457,8 @@ export function buildCanyonWorld(
         // Pack vertical rings tighter in the lower/mid cliff zone (u^1.22) so hero->upper transition is seamless
         const u = Math.pow(rawU, 1.22);
         const wy = dw.leftY + leftHeroTopH + u * (totalLeftWallH - leftHeroTopH);
-        const approxX = leftInnerX - rRight.x * (bandHalfXL + heroBaseRetreat + u * leftUpperSpan);
-        const approxZ = leftInnerZ - rRight.z * (bandHalfXL + heroBaseRetreat + u * leftUpperSpan);
+        const approxX = leftInnerX - rRight.x * (bandHalfXL + effHeroRetreatL + u * leftUpperSpan);
+        const approxZ = leftInnerZ - rRight.z * (bandHalfXL + effHeroRetreatL + u * leftUpperSpan);
         const st = computeStrataCoord(approxX, wy, approxZ);
         // Upper wall above the hero cliff sits on bedrock benches (no mid-wall talus cone smeared on top of a cliff!)
         const upperTalusTop = inactiveL * leftTalusTop * 0.55;
@@ -311,8 +478,8 @@ export function buildCanyonWorld(
         const distFromToe =
           bandHalfXL +
           Math.max(
-            heroBaseRetreat * 0.75,
-            heroBaseRetreat + stepped * leftUpperSpan + spurs - joinSlab
+            effHeroRetreatL * 0.75,
+            effHeroRetreatL + stepped * leftUpperSpan + spurs - joinSlab
           );
         const wx = leftInnerX - rRight.x * distFromToe;
         const wz = leftInnerZ - rRight.z * distFromToe;
@@ -321,44 +488,52 @@ export function buildCanyonWorld(
       }
 
       // --- 3. LEFT HERO 3D-DISPLACED SANDSTONE CLIFF (0..38m above Left Shelf) ---
+      // Smoothly transition outward direction from lRight (trail-perpendicular at toe) to rRight (river-perpendicular at 38m)
+      // so the hero cliff NEVER swings across sharp trail bends or Strata Drops!
       for (let i = 0; i < leftHeroCols; i++) {
         const u = 1.0 - i / leftHeroCols;
         const hAbove = bandHalfYL + u * (leftHeroTopH - bandHalfYL);
-        const baseStep = Math.pow(u, 1.12) * heroBaseRetreat;
+        const baseStep = Math.pow(u, 1.0 + 0.12 * wL) * effHeroRetreatL;
         const slab = heroCliffSlabDisplacement(s, hAbove, path, 0);
-        // Smoothly fade slab relief near inactive join so drop->trail->hero slope has zero bevel crease
-        const inactiveSmooth = wL + inactiveL * smoothstep(0.08, 0.35, u);
-        const safeProtrude = Math.min(baseStep * 0.82, Math.max(-2.4, slab.protrusion * (0.58 + 0.42 * wL) * inactiveSmooth));
-        const distLeft = bandHalfXL + Math.max(0.15, baseStep - safeProtrude);
-        const wx = leftInnerX - rRight.x * distLeft;
-        const wz = leftInnerZ - rRight.z * distLeft;
+        const inactiveSmooth = wL + inactiveL * smoothstep(0.06, 0.32, u);
+        const headClear = wL > 0.1 ? smoothstep(2.4, 7.0, hAbove) : 1.0;
+        const safeProtrude = Math.min(
+          baseStep * (0.50 + 0.32 * headClear),
+          Math.max(-2.4, slab.protrusion * (0.58 + 0.42 * wL) * inactiveSmooth * (0.20 + 0.80 * headClear))
+        );
+        const distLeft = bandHalfXL + Math.max(0.65 * wL + 0.08 * inactiveL, baseStep - safeProtrude);
+        const dirBlend = smoothstep(0.15, 1.0, u);
+        const dirX = lRightX * (1.0 - dirBlend) + rRight.x * dirBlend;
+        const dirZ = lRightZ * (1.0 - dirBlend) + rRight.z * dirBlend;
+        const dirL = Math.hypot(dirX, dirZ) || 1;
+        const wx = leftInnerX - (dirX / dirL) * distLeft;
+        const wz = leftInnerZ - (dirZ / dirL) * distLeft;
         const wy = dw.leftY + hAbove + slab.yJitter * (0.4 + 0.6 * wL) * inactiveSmooth;
         const skirtSand = wL * (hAbove < 1.3 ? (1.0 - hAbove / 1.3) * 0.45 : 0.0);
         writeVert(wx, wy, wz, -1.1, skirtSand, 0.0);
       }
 
-      // --- 4. LEFT TRAIL LEDGE SHELF (blends smoothly into continuous cliff rock when inactive) ---
+      // --- 4. LEFT TRAIL LEDGE SHELF (aligned 1:1 with trailRight2D when active; seamless cliff when inactive) ---
       for (let i = 0; i < leftTrailCols; i++) {
         const frac = i / (leftTrailCols - 1);
         const latNorm = frac * 2.0 - 1.0;
         const slopeOffX = (frac - 0.5) * 2.0 * bandHalfXL;
         const slopeOffY = (0.5 - frac) * 2.0 * bandHalfYL;
-        const wx = leftInnerX + (leftOuterX - leftInnerX) * frac + rRight.x * slopeOffX;
-        const wz = leftInnerZ + (leftOuterZ - leftInnerZ) * frac + rRight.z * slopeOffX;
-        const innerBerm = latNorm < -0.78 ? Math.pow((-latNorm - 0.78) / 0.22, 1.6) * 0.38 * wL : 0.0;
-        // Craggy fractured caprock outer lip relief outside the tire zone
+        const wx = leftInnerX + (leftOuterX - leftInnerX) * frac + lRightX * slopeOffX;
+        const wz = leftInnerZ + (leftOuterZ - leftInnerZ) * frac + lRightZ * slopeOffX;
+        const innerBerm = latNorm < -0.78 ? Math.pow((-latNorm - 0.78) / 0.22, 1.6) * 0.34 * wL : 0.0;
         const outerLipCrag =
           i === leftTrailCols - 1
-            ? path.noise.noise2D(s * 0.38, 12.4) * 0.14 * wL
+            ? path.noise.noise2D(s * 0.38, 12.4) * 0.16 * wL
             : path.noise.noise2D(s * 0.32, frac * 3.0) * 0.03 * wL;
         const wy = dw.leftY + innerBerm + outerLipCrag + slopeOffY;
         writeVert(wx, wy, wz, latNorm, wL, 0.0);
       }
 
-      // --- 5. LEFT OUTER CLIFF DROP + CONICAL TALUS APRON + LEFT RIVER POINT BAR ---
+      // --- 5. LEFT OUTER CLIFF DROP + SCULPTED INNER GORGE BUTTRESSES & RAVINES + RIVER POINT BAR ---
       const leftDropTopY = dw.leftY - bandHalfYL;
-      const leftDropStartX = leftOuterX + rRight.x * bandHalfXL;
-      const leftDropStartZ = leftOuterZ + rRight.z * bandHalfXL;
+      const leftDropStartX = leftOuterX + lRightX * bandHalfXL;
+      const leftDropStartZ = leftOuterZ + lRightZ * bandHalfXL;
       const leftDropH = Math.max(0.5, leftDropTopY - (dw.riverY + 0.35));
       const leftDropSpan = Math.hypot(leftBarEdgeX - leftDropStartX, leftBarEdgeZ - leftDropStartZ);
       for (let i = 0; i < leftDropCols; i++) {
@@ -375,23 +550,23 @@ export function buildCanyonWorld(
           const wy = dw.riverY + 0.45 + hNorm * leftDropH;
           const approxX = leftDropStartX + (leftBarEdgeX - leftDropStartX) * wallFrac;
           const approxZ = leftDropStartZ + (leftBarEdgeZ - leftDropStartZ) * wallFrac;
-          const st = computeStrataCoord(approxX, wy, approxZ);
-          const profile = canyonCliffAndTalusProfile(
+          const lg = evalLowerGorgeDisplacement(
             hNorm,
-            path.noise.noise2D(s * 0.018, hNorm * 3.0 + 7.0),
+            wy,
+            approxX,
+            approxZ,
+            leftDropSpan,
+            leftDropH,
             leftTalusTop,
-            st
+            wL,
+            7.3
           );
-          const horizProg = 1.0 - profile;
-          const gullyRib =
-            path.noise.ridgeNoise2D(s * 0.045, wallFrac * 2.2 + 5.1) *
-            Math.min(8.0, leftDropSpan * 0.15) *
-            Math.sin(wallFrac * Math.PI);
-          const wx = leftDropStartX + (leftBarEdgeX - leftDropStartX) * horizProg + rRight.x * gullyRib;
-          const wz = leftDropStartZ + (leftBarEdgeZ - leftDropStartZ) * horizProg + rRight.z * gullyRib;
-          const talus = (1.0 - smoothstep(leftTalusTop - 0.06, leftTalusTop + 0.06, hNorm)) * (dw.leftY > 95 ? 0.90 : 0.40);
-          const toeSand = hNorm < 0.12 ? (1.0 - hNorm / 0.12) * 0.55 : 0.0;
-          writeVert(wx, wy, wz, toeSand > 0.05 ? 2.0 + Math.max(0, wy - dw.riverY) : 1.2, toeSand, talus);
+          const horizProg = 1.0 - lg.horizFrac;
+          // On Left wall, moving into the cliff wall is -rRight!
+          const wx = leftDropStartX + (leftBarEdgeX - leftDropStartX) * horizProg - rRight.x * lg.reliefTowardWall;
+          const wz = leftDropStartZ + (leftBarEdgeZ - leftDropStartZ) * horizProg - rRight.z * lg.reliefTowardWall;
+          const toeSand = hNorm < 0.10 ? (1.0 - hNorm / 0.10) * 0.55 : 0.0;
+          writeVert(wx, wy, wz, toeSand > 0.05 ? 2.0 + Math.max(0, wy - dw.riverY) : 1.2, toeSand, lg.benchTalus);
         }
       }
 
@@ -404,10 +579,10 @@ export function buildCanyonWorld(
         writeVert(wx, wy, wz, 2.0, 0.0, 0.0);
       }
 
-      // --- 7. RIGHT RIVER POINT BAR + CONICAL TALUS APRON + RIGHT OUTER CLIFF DROP ---
+      // --- 7. RIGHT RIVER POINT BAR + SCULPTED INNER GORGE BUTTRESSES & RAVINES + OUTER CLIFF DROP ---
       const rightDropTopY = dw.rightY - bandHalfYR;
-      const rightDropEndX = rightInnerX - rRight.x * bandHalfXR;
-      const rightDropEndZ = rightInnerZ - rRight.z * bandHalfXR;
+      const rightDropEndX = rightInnerX - rAxisX * bandHalfXR;
+      const rightDropEndZ = rightInnerZ - rAxisZ * bandHalfXR;
       const rightDropH = Math.max(0.5, rightDropTopY - (dw.riverY + 0.35));
       const rightDropSpan = Math.hypot(rightDropEndX - rightBarEdgeX, rightDropEndZ - rightBarEdgeZ);
       for (let i = 0; i < rightDropCols; i++) {
@@ -425,38 +600,38 @@ export function buildCanyonWorld(
           const wy = dw.riverY + 0.45 + hNorm * rightDropH;
           const approxX = rightBarEdgeX + (rightDropEndX - rightBarEdgeX) * hNorm;
           const approxZ = rightBarEdgeZ + (rightDropEndZ - rightBarEdgeZ) * hNorm;
-          const st = computeStrataCoord(approxX, wy, approxZ);
-          const profile = canyonCliffAndTalusProfile(
+          const lg = evalLowerGorgeDisplacement(
             hNorm,
-            path.noise.noise2D(s * 0.016, hNorm * 3.0 + 21.0),
+            wy,
+            approxX,
+            approxZ,
+            rightDropSpan,
+            rightDropH,
             rightTalusTop,
-            st
+            wR,
+            23.9
           );
-          const gullyRib =
-            path.noise.ridgeNoise2D(s * 0.044, hNorm * 2.2 + 15.1) *
-            Math.min(8.5, rightDropSpan * 0.15) *
-            Math.sin(hNorm * Math.PI);
-          const wx = rightBarEdgeX + (rightDropEndX - rightBarEdgeX) * profile - rRight.x * gullyRib;
-          const wz = rightBarEdgeZ + (rightDropEndZ - rightBarEdgeZ) * profile - rRight.z * gullyRib;
-          const talus = (1.0 - smoothstep(rightTalusTop - 0.06, rightTalusTop + 0.06, hNorm)) * (dw.rightY > 95 ? 0.92 : 0.42);
-          const toeSand = hNorm < 0.12 ? (1.0 - hNorm / 0.12) * 0.55 : 0.0;
-          writeVert(wx, wy, wz, toeSand > 0.05 ? 2.0 + Math.max(0, wy - dw.riverY) : -1.2, toeSand, talus);
+          // On Right wall, moving into the cliff wall is +rRight!
+          const wx = rightBarEdgeX + (rightDropEndX - rightBarEdgeX) * lg.horizFrac + rRight.x * lg.reliefTowardWall;
+          const wz = rightBarEdgeZ + (rightDropEndZ - rightBarEdgeZ) * lg.horizFrac + rRight.z * lg.reliefTowardWall;
+          const toeSand = hNorm < 0.10 ? (1.0 - hNorm / 0.10) * 0.55 : 0.0;
+          writeVert(wx, wy, wz, toeSand > 0.05 ? 2.0 + Math.max(0, wy - dw.riverY) : -1.2, toeSand, lg.benchTalus);
         }
       }
 
-      // --- 8. RIGHT TRAIL LEDGE SHELF (blends smoothly into continuous cliff rock when inactive) ---
+      // --- 8. RIGHT TRAIL LEDGE SHELF (aligned 1:1 with trailRight2D when active; seamless cliff when inactive) ---
       for (let i = 0; i < rightTrailCols; i++) {
         const frac = i / (rightTrailCols - 1);
         const latNorm = frac * 2.0 - 1.0;
         const slopeOffX = (frac - 0.5) * 2.0 * bandHalfXR;
         const slopeOffY = (frac - 0.5) * 2.0 * bandHalfYR;
-        const wx = rightInnerX + (rightOuterX - rightInnerX) * frac + rRight.x * slopeOffX;
-        const wz = rightInnerZ + (rightOuterZ - rightInnerZ) * frac + rRight.z * slopeOffX;
+        const wx = rightInnerX + (rightOuterX - rightInnerX) * frac + rAxisX * slopeOffX;
+        const wz = rightInnerZ + (rightOuterZ - rightInnerZ) * frac + rAxisZ * slopeOffX;
         // On the Right Wall, the cliff toe is at latNorm -> +1.0, and gorge lip is at latNorm -> -1.0!
-        const wallBerm = latNorm > 0.78 ? Math.pow((latNorm - 0.78) / 0.22, 1.6) * 0.38 * wR : 0.0;
+        const wallBerm = latNorm > 0.78 ? Math.pow((latNorm - 0.78) / 0.22, 1.6) * 0.34 * wR : 0.0;
         const gorgeLipCrag =
           i === 0
-            ? path.noise.noise2D(s * 0.38, 41.7) * 0.14 * wR
+            ? path.noise.noise2D(s * 0.38, 41.7) * 0.16 * wR
             : path.noise.noise2D(s * 0.32, frac * 3.0 + 9.0) * 0.03 * wR;
         const wy = dw.rightY + wallBerm + gorgeLipCrag + slopeOffY;
         writeVert(wx, wy, wz, latNorm, wR, 0.0);
@@ -466,13 +641,21 @@ export function buildCanyonWorld(
       for (let i = 0; i < rightHeroCols; i++) {
         const u = (i + 1) / rightHeroCols;
         const hAbove = bandHalfYR + u * (rightHeroTopH - bandHalfYR);
-        const baseStep = Math.pow(u, 1.12) * heroBaseRetreat;
+        const baseStep = Math.pow(u, 1.0 + 0.12 * wR) * effHeroRetreatR;
         const slab = heroCliffSlabDisplacement(s, hAbove, path, 1);
-        const inactiveSmooth = wR + inactiveR * smoothstep(0.08, 0.35, u);
-        const safeProtrude = Math.min(baseStep * 0.82, Math.max(-2.4, slab.protrusion * (0.58 + 0.42 * wR) * inactiveSmooth));
-        const distRight = bandHalfXR + Math.max(0.15, baseStep - safeProtrude);
-        const wx = rightOuterX + rRight.x * distRight;
-        const wz = rightOuterZ + rRight.z * distRight;
+        const inactiveSmooth = wR + inactiveR * smoothstep(0.06, 0.32, u);
+        const headClear = wR > 0.1 ? smoothstep(2.4, 7.0, hAbove) : 1.0;
+        const safeProtrude = Math.min(
+          baseStep * (0.50 + 0.32 * headClear),
+          Math.max(-2.4, slab.protrusion * (0.58 + 0.42 * wR) * inactiveSmooth * (0.20 + 0.80 * headClear))
+        );
+        const distRight = bandHalfXR + Math.max(0.65 * wR + 0.08 * inactiveR, baseStep - safeProtrude);
+        const dirBlend = smoothstep(0.15, 1.0, u);
+        const dirX = rAxisX * (1.0 - dirBlend) + rRight.x * dirBlend;
+        const dirZ = rAxisZ * (1.0 - dirBlend) + rRight.z * dirBlend;
+        const dirL = Math.hypot(dirX, dirZ) || 1;
+        const wx = rightOuterX + (dirX / dirL) * distRight;
+        const wz = rightOuterZ + (dirZ / dirL) * distRight;
         const wy = dw.rightY + hAbove + slab.yJitter * (0.4 + 0.6 * wR) * inactiveSmooth;
         const skirtSand = wR * (hAbove < 1.3 ? (1.0 - hAbove / 1.3) * 0.45 : 0.0);
         writeVert(wx, wy, wz, 1.1, skirtSand, 0.0);
@@ -483,8 +666,8 @@ export function buildCanyonWorld(
         const rawU = (i + 1) / rightUpperCols;
         const u = Math.pow(rawU, 1.22);
         const wy = dw.rightY + rightHeroTopH + u * (totalRightWallH - rightHeroTopH);
-        const approxX = rightOuterX + rRight.x * (bandHalfXR + heroBaseRetreat + u * rightUpperSpan);
-        const approxZ = rightOuterZ + rRight.z * (bandHalfXR + heroBaseRetreat + u * rightUpperSpan);
+        const approxX = rightOuterX + rRight.x * (bandHalfXR + effHeroRetreatR + u * rightUpperSpan);
+        const approxZ = rightOuterZ + rRight.z * (bandHalfXR + effHeroRetreatR + u * rightUpperSpan);
         const st = computeStrataCoord(approxX, wy, approxZ);
         const upperTalusTop = inactiveR * rightTalusTop * 0.55;
         const stepped = canyonCliffAndTalusProfile(
@@ -503,8 +686,8 @@ export function buildCanyonWorld(
         const distOut =
           bandHalfXR +
           Math.max(
-            heroBaseRetreat * 0.75,
-            heroBaseRetreat + stepped * rightUpperSpan + tierSpurs - joinSlab
+            effHeroRetreatR * 0.75,
+            effHeroRetreatR + stepped * rightUpperSpan + tierSpurs - joinSlab
           );
         const wx = rightOuterX + rRight.x * distOut;
         const wz = rightOuterZ + rRight.z * distOut;
@@ -515,7 +698,7 @@ export function buildCanyonWorld(
       // --- 11. RIGHT DESERT PLATEAU RIM ---
       for (let i = 0; i < rightPlateauCols; i++) {
         const pStep = plateauSteps[rightPlateauCols - 1 - i];
-        const distOut = bandHalfXR + heroBaseRetreat + rightUpperSpan + pStep;
+        const distOut = bandHalfXR + effHeroRetreatR + rightUpperSpan + pStep;
         const wx = rightOuterX + rRight.x * distOut;
         const wz = rightOuterZ + rRight.z * distOut;
         const relief = path.noise.fbm2D(wx * 0.005, wz * 0.005, 3) * 16.0;

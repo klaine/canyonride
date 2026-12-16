@@ -305,9 +305,9 @@ export class EncounterManager {
     this.postMat = new THREE.MeshStandardMaterial({
       map: uniforms.planks.map,
       normalMap: uniforms.planks.normalMap,
-      color: 0xb69574,
+      color: 0xc6a686,
       roughness: 0.92,
-      envMapIntensity: 0.45,
+      envMapIntensity: 0.50,
     });
     applyCanyonAerialHaze(this.postMat, uniforms, 'enc-post');
 
@@ -456,33 +456,45 @@ export class EncounterManager {
       const relAnchorY = topAnchorY - y;
       const deckRelY = ps.ledgeY - 0.18 - y;
 
-      // Twin weathered timber stanchions extending all the way down to the bridge deck stringers
+      // Twin weathered timber stanchions + rustic top crossbar & diagonal corner knee braces
+      const leftX = -railSpan - d;
+      const rightX = railSpan - d;
+      const spanW = rightX - leftX;
+      const midX = (leftX + rightX) * 0.5;
       for (const side of [-1, 1]) {
         const localX = side * railSpan - d;
         const postH = Math.max(1.2, relAnchorY - deckRelY);
-        const stMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.088, postH, 7), this.postMat);
+        const stMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.074, postH, 7), this.postMat);
         stMesh.position.set(localX, deckRelY + postH * 0.5, 0);
         stMesh.castShadow = true;
         stMesh.receiveShadow = true;
         g.add(stMesh);
 
+        // Diagonal 45-deg frontier timber knee brace tying post cleanly up into the overhead crossbeam
+        const brace = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.085, 0.085), this.postMat);
+        brace.position.set(localX - side * 0.24, relAnchorY - 0.24, 0);
+        brace.rotation.z = -side * Math.PI * 0.25;
+        brace.castShadow = true;
+        g.add(brace);
+
         // Iron lashing bracket where stanchion meets handrail
-        const clamp = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 0.18), this.bullseyeIronMat);
+        const clamp = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.13, 0.16), this.bullseyeIronMat);
         clamp.position.set(localX, ps.ledgeY + 1.05 - y, 0);
         g.add(clamp);
       }
 
-      // Gently sagging cross-span hemp rope tied between stanchion tops
-      const wirePts = [
-        new THREE.Vector3(-railSpan - d, relAnchorY - 0.05, 0),
-        new THREE.Vector3(0, 0.94, 0),
-        new THREE.Vector3(railSpan - d, relAnchorY - 0.05, 0),
-      ];
-      const wireGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(wirePts), 16, 0.022, 5, false);
-      const wire = new THREE.Mesh(wireGeo, this.ropeMat);
-      g.add(wire);
+      // Weathered timber overhead beam tying the gantry together + short rope sling to target ring
+      const crossBeam = new THREE.Mesh(new THREE.BoxGeometry(spanW + 0.45, 0.11, 0.11), this.postMat);
+      crossBeam.position.set(midX, relAnchorY, 0);
+      crossBeam.castShadow = true;
+      g.add(crossBeam);
 
-      const hook = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.18, 5), this.bullseyeIronMat);
+      const slingLen = Math.max(0.20, relAnchorY - 0.88);
+      const sling = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, slingLen, 5), this.ropeMat);
+      sling.position.set(0, 0.88 + slingLen * 0.5, 0);
+      g.add(sling);
+
+      const hook = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.14, 6), this.bullseyeIronMat);
       hook.position.set(0, 0.90, 0);
       g.add(hook);
     } else {

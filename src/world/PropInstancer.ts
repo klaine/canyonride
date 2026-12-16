@@ -378,15 +378,16 @@ export function buildCanyonProps(
       const isBlockedBridgeOrFork = (s: number) => {
         const ps = path.samplePath(s, branch);
         if (ps.onBridge) return true;
-        if (path.bridges.some((br) => br.branch === branch && s > br.sStart - 8 && s < br.sEnd + 8)) {
+        // Keep bridge approaches & landings clear on BOTH branches so cliff-toe rocks never block a bridge portal
+        if (path.bridges.some((br) => s > br.sStart - 14 && s < br.sEnd + 14)) {
           return true;
         }
-        if (Math.abs(s - path.forkZone.sSplitDecision) < 11) return true;
-        if (Math.abs(s - path.forkZone.sMergeEnd) < 9) return true;
+        if (Math.abs(s - path.forkZone.sSplitDecision) < 14) return true;
+        if (Math.abs(s - path.forkZone.sMergeEnd) < 12) return true;
         return false;
       };
 
-      // 1. Hero trailside outcrops & intermittent outer-gorge sandstone parapets (mirrored for Left vs Right wall!)
+      // 1. Hero trailside outcrops & intermittent outer-gorge sandstone parapets (strictly outside riding corridor!)
       for (let s = lo; s < hi; s += propRng.range(4.8, 8.6)) {
         if (isBlockedBridgeOrFork(s)) continue;
         const ps = path.samplePath(s, branch);
@@ -397,29 +398,36 @@ export function buildCanyonProps(
           path.drops.some((dr) => dr.branch === branch && s > dr.sLipStart - 12 && s < dr.sSlopeEnd + 10) ||
           path.kickers.some((k) => k.branch === branch && s > k.sStart - 6 && s < k.sEnd + 8);
 
-        // Inner cliff-toe stratified outcrops
-        const innerD = -wallSign * (ps.halfWidth + propRng.range(1.2, 3.6));
+        // Inner cliff-toe stratified outcrops (offset by true rock radius so they NEVER intrude onto the riding lane!)
+        const inSX = propRng.range(1.4, 2.8);
+        const inSY = propRng.range(1.0, 2.3);
+        const inSZ = propRng.range(1.4, 3.0);
+        const inRad = Math.max(inSX, inSZ) * 1.28;
+        const innerD = -wallSign * (ps.halfWidth + 0.65 + inRad * 0.92 + propRng.range(0.0, 1.2));
         dummy.position.set(
           ps.trailPos.x + ps.right2D.x * innerD,
-          ps.ledgeY + propRng.range(0.0, 1.2),
+          ps.ledgeY + propRng.range(0.0, 0.7),
           ps.trailPos.z + ps.right2D.z * innerD
         );
         dummy.rotation.set(
-          propRng.range(-0.18, 0.18),
+          propRng.range(-0.16, 0.16),
           propRng.range(0, Math.PI * 2),
-          propRng.range(-0.18, 0.18)
+          propRng.range(-0.16, 0.16)
         );
-        dummy.scale.set(propRng.range(1.6, 3.5), propRng.range(1.1, 2.7), propRng.range(1.6, 3.8));
-        dummy.position.y = Math.min(dummy.position.y, ps.ledgeY + dummy.scale.y * 0.28);
+        dummy.scale.set(inSX, inSY, inSZ);
+        dummy.position.y = Math.min(dummy.position.y, ps.ledgeY + inSY * 0.25);
         dummy.updateMatrix();
         variantMatrices[propRng.int(0, 2)].push(dummy.matrix.clone());
 
-        // Protruding 3D sandstone cliff-face ledges deeply embedded into the lower hero cliff wall (2..12m up)
-        if (propRng.chance(0.58)) {
-          const cliffH = propRng.range(2.2, 11.5);
+        // Protruding 3D sandstone cliff-face ledges high up (8..18m) & deeply embedded so they NEVER block path or camera
+        if (propRng.chance(0.50)) {
+          const cliffH = propRng.range(8.0, 18.0);
           const retreatEst = Math.pow(cliffH / 38.0, 1.12) * 12.5;
-          // Embed center 3.6..5.2m inside the cliff slope so outcrops jut naturally from rock and NEVER float!
-          const cragD = -wallSign * (ps.halfWidth + 1.2 + retreatEst + propRng.range(3.2, 5.0));
+          const crSX = propRng.range(3.0, 5.2);
+          const crSY = propRng.range(1.4, 2.6);
+          const crSZ = propRng.range(3.0, 5.2);
+          const crRad = Math.max(crSX, crSZ) * 1.28;
+          const cragD = -wallSign * (ps.halfWidth + 2.4 + retreatEst + crRad * 0.95);
           dummy.position.set(
             ps.trailPos.x + ps.right2D.x * cragD,
             ps.ledgeY + cliffH,
@@ -430,52 +438,55 @@ export function buildCanyonProps(
             propRng.range(0, Math.PI * 2),
             propRng.range(-0.08, 0.08)
           );
-          dummy.scale.set(propRng.range(3.8, 6.2), propRng.range(1.6, 3.2), propRng.range(3.8, 6.2));
+          dummy.scale.set(crSX, crSY, crSZ);
           dummy.updateMatrix();
           variantMatrices[propRng.int(0, 2)].push(dummy.matrix.clone());
         }
 
-        // Intermittent outer-gorge framing sandstone parapets (skip fork widen zone so bridge approach is wide open!)
+        // Intermittent outer-gorge framing sandstone parapets (strictly outside outer trail lip!)
         const inForkApproach =
           branch === 'main' && s > path.forkZone.sWidenStart - 6 && s < path.forkZone.sSplitDecision + 14;
         if (!nearFeature && !inForkApproach && Math.sin(s * 0.032 + 1.1) > 0.35 && propRng.chance(0.55)) {
-          const outerD = wallSign * (ps.halfWidth + propRng.range(1.4, 3.0));
+          const outSX = propRng.range(1.1, 2.2);
+          const outSY = propRng.range(0.8, 1.8);
+          const outSZ = propRng.range(1.2, 2.4);
+          const outRad = Math.max(outSX, outSZ) * 1.28;
+          const outerD = wallSign * (ps.halfWidth + 0.85 + outRad * 0.95);
           dummy.position.set(
             ps.trailPos.x + ps.right2D.x * outerD,
-            ps.ledgeY,
+            ps.ledgeY - outSY * propRng.range(0.28, 0.45),
             ps.trailPos.z + ps.right2D.z * outerD
           );
           dummy.rotation.set(
-            propRng.range(-0.15, 0.15),
+            propRng.range(-0.14, 0.14),
             propRng.range(0, Math.PI * 2),
-            propRng.range(-0.15, 0.15)
+            propRng.range(-0.14, 0.14)
           );
-          dummy.scale.set(propRng.range(1.2, 2.8), propRng.range(0.9, 2.3), propRng.range(1.4, 3.2));
-          dummy.position.y = ps.ledgeY - dummy.scale.y * propRng.range(0.06, 0.30);
+          dummy.scale.set(outSX, outSY, outSZ);
           dummy.updateMatrix();
           variantMatrices[propRng.int(0, 2)].push(dummy.matrix.clone());
         }
       }
 
-      // 2. Trail-margin cobbles & sandstone shards
+      // 2. Trail-margin cobbles & sandstone shards (small & tucked strictly to outer shoulders)
       for (let s = lo; s < hi; s += propRng.range(2.2, 3.8)) {
         if (isBlockedBridgeOrFork(s)) continue;
         const ps = path.samplePath(s, branch);
         const wallSign = ps.wallSide === 1 ? -1 : 1;
         const side = propRng.chance(0.58) ? -wallSign : wallSign;
-        const d = side * ps.halfWidth * propRng.range(0.64, 1.02);
+        const d = side * ps.halfWidth * propRng.range(0.88, 1.06);
         dummy.position.set(
           ps.trailPos.x + ps.right2D.x * d,
           ps.ledgeY + 0.01,
           ps.trailPos.z + ps.right2D.z * d
         );
         dummy.rotation.set(
-          propRng.range(-0.25, 0.25),
+          propRng.range(-0.22, 0.22),
           propRng.range(0, Math.PI * 2),
-          propRng.range(-0.25, 0.25)
+          propRng.range(-0.22, 0.22)
         );
-        const sc = propRng.range(0.18, 0.45);
-        dummy.scale.set(sc * propRng.range(1.0, 1.5), sc * 0.62, sc * propRng.range(0.9, 1.4));
+        const sc = propRng.range(0.14, 0.28);
+        dummy.scale.set(sc * propRng.range(1.0, 1.4), sc * 0.48, sc * propRng.range(0.9, 1.3));
         dummy.updateMatrix();
         variantMatrices[3].push(dummy.matrix.clone());
       }
@@ -494,7 +505,7 @@ export function buildCanyonProps(
         for (let c = 0; c < clumpCount; c++) {
           const onWallSide = propRng.chance(0.62);
           const side = onWallSide ? -wallSign : wallSign;
-          const d = side * ps.halfWidth * propRng.range(0.68, 1.04);
+          const d = side * ps.halfWidth * propRng.range(0.84, 1.06);
           dummy.position.set(
             ps.trailPos.x + ps.right2D.x * d,
             ps.ledgeY + (onWallSide ? 0.06 : -0.01),
@@ -518,7 +529,7 @@ export function buildCanyonProps(
         const ps = path.samplePath(s, branch);
         const wallSign = ps.wallSide === 1 ? -1 : 1;
         const side = propRng.chance(0.55) ? -wallSign : wallSign;
-        const d = side * ps.halfWidth * propRng.range(0.76, 0.98);
+        const d = side * ps.halfWidth * propRng.range(0.88, 1.05);
         dummy.position.set(
           ps.trailPos.x + ps.right2D.x * d,
           ps.ledgeY + 0.01,
@@ -537,8 +548,8 @@ export function buildCanyonProps(
         const wallSign = ps.wallSide === 1 ? -1 : 1;
         const onWallSide = propRng.chance(0.68);
         const d = onWallSide
-          ? -wallSign * (ps.halfWidth + propRng.range(0.25, 1.4))
-          : wallSign * (ps.halfWidth + propRng.range(0.35, 1.15));
+          ? -wallSign * (ps.halfWidth + propRng.range(0.75, 1.85))
+          : wallSign * (ps.halfWidth + propRng.range(0.75, 1.55));
         dummy.position.set(
           ps.trailPos.x + ps.right2D.x * d,
           ps.ledgeY + (onWallSide ? propRng.range(0.05, 0.45) : -0.18),
@@ -560,36 +571,50 @@ export function buildCanyonProps(
     populateTrailSegment('main', 12, path.totalLength - 22);
     populateTrailSegment('alt', path.bridges[0].sEnd + 4, path.forkZone.sMergeEnd - 6);
 
-    // 6. Riverbank Boulders & Multi-Lobe Riparian Tamarisk/Willow Scrub far below
-    for (let s = Math.max(18, sStart); s < Math.min(path.totalLength, sEnd); s += propRng.range(11, 19)) {
+    // 6. Riverbank Boulders, Fallen Inner-Gorge Megaboulders & Multi-Lobe Riparian Tamarisk/Willow Scrub far below
+    for (let s = Math.max(18, sStart); s < Math.min(path.totalLength, sEnd); s += propRng.range(9, 15)) {
       const ps = path.samplePath(s, 'main');
       for (const side of [-1, 1]) {
-        if (propRng.chance(0.72)) {
-          const bankDist = ps.riverHalfWidth + propRng.range(2.2, 8.5);
+        if (propRng.chance(0.76)) {
+          const bankDist = ps.riverHalfWidth + propRng.range(2.2, 11.0);
           dummy.position.set(
             ps.riverCenter.x + ps.riverRight2D.x * side * bankDist,
-            ps.riverY + 0.15,
+            ps.riverY + 0.18,
             ps.riverCenter.z + ps.riverRight2D.z * side * bankDist
           );
-          const sc = propRng.range(1.6, 3.4);
+          const sc = propRng.range(1.8, 3.8);
           dummy.scale.set(sc * 1.25, sc * 0.95, sc * 1.2);
           dummy.rotation.set(0, propRng.range(0, Math.PI * 2), 0);
           dummy.updateMatrix();
           juniperTransforms.push(dummy.matrix.clone());
         }
-      }
-      if (propRng.chance(0.55)) {
-        const side = propRng.chance(0.5) ? -1 : 1;
-        const bankDist = ps.riverHalfWidth + propRng.range(3.0, 10.0);
-        dummy.position.set(
-          ps.riverCenter.x + ps.riverRight2D.x * side * bankDist,
-          ps.riverY + 0.22,
-          ps.riverCenter.z + ps.riverRight2D.z * side * bankDist
-        );
-        dummy.rotation.set(0, propRng.range(0, Math.PI * 2), 0);
-        dummy.scale.set(propRng.range(1.1, 2.5), propRng.range(0.65, 1.4), propRng.range(1.1, 2.5));
-        dummy.updateMatrix();
-        variantMatrices[propRng.int(0, 2)].push(dummy.matrix.clone());
+
+        // Large fallen sandstone talus megaboulders anchoring the base of the inner gorge cliffs
+        // (strictly kept clear of the finish-line river sandbar trail!)
+        if (propRng.chance(0.62)) {
+          const talusDist = ps.riverHalfWidth + propRng.range(4.5, 16.5);
+          const scX = propRng.range(2.6, 6.2);
+          const scY = propRng.range(1.6, 4.2);
+          const scZ = propRng.range(2.6, 6.0);
+          const bx = ps.riverCenter.x + ps.riverRight2D.x * side * talusDist;
+          const bz = ps.riverCenter.z + ps.riverRight2D.z * side * talusDist;
+          const bRad = Math.max(scX, scZ) * 1.28;
+          const distToTrail = Math.hypot(bx - ps.trailPos.x, bz - ps.trailPos.z);
+          if (distToTrail < ps.halfWidth + bRad + 3.0 && Math.abs(ps.ledgeY - ps.riverY) < 18.0) continue;
+          dummy.position.set(
+            bx,
+            ps.riverY + propRng.range(0.0, 2.2) + scY * 0.15,
+            bz
+          );
+          dummy.rotation.set(
+            propRng.range(-0.18, 0.18),
+            propRng.range(0, Math.PI * 2),
+            propRng.range(-0.18, 0.18)
+          );
+          dummy.scale.set(scX, scY, scZ);
+          dummy.updateMatrix();
+          variantMatrices[propRng.int(0, 2)].push(dummy.matrix.clone());
+        }
       }
     }
 

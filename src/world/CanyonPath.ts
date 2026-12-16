@@ -427,8 +427,8 @@ export class CanyonPath {
 
   private bridgeVerticalCurve(br: BridgeDef, u: number): number {
     if (br.style === 'rope_suspension') {
-      // Parabolic catenary sag (0 at towers, deepest at center)
-      return br.midVerticalOffset * 4.0 * u * (1.0 - u);
+      // Smooth catenary sag that stays level through both cliff abutments so planks never dip below rock lips
+      return br.midVerticalOffset * Math.pow(Math.sin(Math.PI * u), 2.1);
     }
     // Natural sandstone arch crown rise (smooth sin^1.2 arch profile)
     return br.midVerticalOffset * Math.pow(Math.sin(Math.PI * u), 1.15);
@@ -561,16 +561,16 @@ export class CanyonPath {
         mainY[i] = leftWallY[i];
       } else if (s <= br1.sEnd) {
         const u = (s - br1.sStart) / (br1.sEnd - br1.sStart);
-        const su = smootherstep(0, 1, u);
-        // Land slightly toward gorge edge of wide merge terrace, then ease onto centerline
-        const mergeSpur = (1.0 - su) * 0.0;
-        void mergeSpur;
+        // Stay clear over the gorge until near br1.sEnd so rope-suspension br1 never clips the parallel Right Wall shelf
+        const su = smoothstep(0, 1, Math.pow(u, 1.32));
         const p = new THREE.Vector3().lerpVectors(leftWallPos[i], rightWallPos[i], su);
-        // Chord between exact takeoff & landing shelf heights + bridge sag/arch
+        // Chord between exact takeoff & landing shelf heights (blending smoothly into rightWallY near landing) + sag/arch
         const i0 = Math.round(br1.sStart);
         const i1 = Math.round(br1.sEnd);
         const chordY = leftWallY[i0] + (rightWallY[i1] - leftWallY[i0]) * u;
-        const y = chordY + this.bridgeVerticalCurve(br1, u);
+        const landMatch = smoothstep(0.76, 0.96, u);
+        const baseY = chordY * (1.0 - landMatch) + rightWallY[i] * landMatch;
+        const y = baseY + this.bridgeVerticalCurve(br1, u);
         p.y = y;
         mainPos[i] = p;
         mainY[i] = y;
@@ -630,25 +630,26 @@ export class CanyonPath {
         if (s >= dr.sLipStart && s <= dr.sSlopeEnd + 16) baseHW = Math.max(baseHW, 5.2);
       }
 
-      // Flare Left Wall headland outward at the Y-fork [sWidenStart .. br0.sStart + 10] so the bridge abutment sits on solid rock
+      // Flare Left Wall headland outward at the Y-fork [sWidenStart .. br0.sStart + 10] so BOTH main & alt branches
+      // stay solidly supported on rock all the way to the Bridge 0 abutment!
       const forkFlare =
-        smoothstep(this.forkZone.sWidenStart - 8, this.forkZone.sSplitDecision, s) *
+        smootherstep(this.forkZone.sWidenStart - 12, this.forkZone.sSplitDecision - 8, s) *
         (1.0 - smoothstep(br0.sStart + 2, br0.sStart + 18, s)) *
-        5.2;
+        6.4;
 
-      // Left wall active on [0 .. br1.sStart + 18] (dead-end bluff pinch!) and [br2.sEnd - 18 .. end]
-      const leftActiveUpper = 1.0 - smoothstep(br1.sStart + 4, br1.sStart + 34, s);
-      const leftActiveLower = smoothstep(br2.sEnd - 34, br2.sEnd - 4, s);
+      // Left wall active on [0 .. br1.sStart + 14] and [br2.sEnd - 14 .. end] (tight to bridge abutments so rock never pokes into spans!)
+      const leftActiveUpper = 1.0 - smoothstep(br1.sStart + 1, br1.sStart + 14, s);
+      const leftActiveLower = smoothstep(br2.sEnd - 14, br2.sEnd - 1, s);
       const leftShelfWeight = Math.max(leftActiveUpper, leftActiveLower);
 
-      // Right wall active from Bridge 0 arrival [br0.sEnd - 22] all the way to Bridge 2 departure [br2.sStart + 22]
-      const rightActiveIn = smoothstep(br0.sEnd - 30, br0.sEnd - 4, s);
-      const rightActiveOut = 1.0 - smoothstep(br2.sStart + 4, br2.sStart + 34, s);
+      // Right wall active from Bridge 0 arrival [br0.sEnd - 14] all the way to Bridge 2 departure [br2.sStart + 14]
+      const rightActiveIn = smoothstep(br0.sEnd - 14, br0.sEnd - 1, s);
+      const rightActiveOut = 1.0 - smoothstep(br2.sStart + 1, br2.sStart + 14, s);
       const rightShelfWeight = Math.min(rightActiveIn, rightActiveOut);
 
-      // Slight landing flare where Bridge 1 meets Right Wall so merge is roomy and forgiving
+      // Slight landing flare right at br1.sEnd where Bridge 1 meets Right Wall so merge is roomy without intruding early
       const mergeFlare =
-        smoothstep(br1.sEnd - 14, br1.sEnd + 2, s) * (1.0 - smoothstep(br1.sEnd + 16, br1.sEnd + 36, s)) * 2.4;
+        smoothstep(br1.sEnd - 6, br1.sEnd + 4, s) * (1.0 - smoothstep(br1.sEnd + 16, br1.sEnd + 36, s)) * 2.4;
 
       const rc = riverPt(s);
       this.dualWallRows.push({
@@ -853,13 +854,14 @@ export class CanyonPath {
     const ps = this.samplePath(s, branch);
     const hw = ps.halfWidth;
     const dw = this.sampleDualWall(s);
-    // On the widened Y-fork headland (Left Wall), only the outer gorge edge (+d) flares out for Bridge 0;
-    // on the Right-Wall merge terrace, only the inner gorge edge (-d) flares out for Bridge 1.
-    const extraRight = ps.wallSide === -1 ? dw.leftExtraOuterWidth : 0;
+    // On the widened Y-fork headland (Left Wall), only 'main' needs extraRight to flare onto the Bridge 0 spur
+    // (on 'alt', trailPos already peels +4.8m right onto the spur!). On the Right-Wall merge terrace, extraLeft flares for Bridge 1.
+    const extraRight = ps.wallSide === -1 && branch === 'main' ? dw.leftExtraOuterWidth : 0;
     const extraLeft = ps.wallSide === 1 ? dw.rightExtraInnerWidth : 0;
 
-    const minLedgeD = (ps.leftBound === 'wall' ? -hw : -(hw + 0.35)) - extraLeft;
-    const maxLedgeD = (ps.rightBound === 'wall' ? hw : hw + 0.35) + extraRight;
+    // Match exact visual trail edges: no overhanging mid-air lip past the gorge edge!
+    const minLedgeD = (ps.leftBound === 'wall' ? -hw : -(hw - 0.05)) - extraLeft;
+    const maxLedgeD = (ps.rightBound === 'wall' ? hw : hw - 0.05) + extraRight;
 
     let groundY = ps.ledgeY;
     let slopeTan = ps.slopeTan;
@@ -878,6 +880,14 @@ export class CanyonPath {
     } else if (d >= minLedgeD - 0.15 && d <= maxLedgeD + 0.15) {
       const edgeFrac = Math.min(1.1, Math.abs(d) / Math.max(1, hw));
       groundY += this.noise.noise2D(s * 0.35, d * 0.4) * 0.06 * edgeFrac;
+      // Match visual inner cliff-toe dirt berm so wheels ride cleanly up the bank instead of clipping through it
+      if (ps.leftBound === 'wall' && d < -hw * 0.72) {
+        const bermT = Math.min(1, (-d / Math.max(1, hw) - 0.72) / 0.28);
+        groundY += Math.pow(bermT, 1.6) * 0.32;
+      } else if (ps.rightBound === 'wall' && d > hw * 0.72) {
+        const bermT = Math.min(1, (d / Math.max(1, hw) - 0.72) / 0.28);
+        groundY += Math.pow(bermT, 1.6) * 0.32;
+      }
     }
 
     // Check strata drop overhang lips (only on active branch)
