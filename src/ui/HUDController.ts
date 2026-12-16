@@ -1,0 +1,237 @@
+import { CalloutItem } from '../entities/TrickSystem';
+import { CameraMode } from '../camera/CameraRig';
+
+export type GamePhase = 'title' | 'playing' | 'paused' | 'finished' | 'gameover';
+
+export interface HudSnapshot {
+  elevation: number;
+  progress: number;
+  runTime: number;
+  seed: string;
+  score: number;
+  multiplier: number;
+  comboRatio: number;
+  hp: number;
+  speedKmh: number;
+  grounded: boolean;
+  airTime: number;
+  preload: number;
+  ammo: number;
+  maxAmmo: number;
+  isReloading: boolean;
+  reloadProgress: number;
+  hitMarkerActive: boolean;
+  hitMarkerCritical: boolean;
+  cameraMode: CameraMode;
+  muted: boolean;
+  dropAhead: boolean;
+  isRespawning: boolean;
+  reticleX: number;
+  reticleY: number;
+}
+
+export interface FinishSummary {
+  won: boolean;
+  score: number;
+  runTime: number;
+  bestMultiplier: number;
+  tricksLanded: number;
+  eliminations: number;
+  accuracyPct: number;
+}
+
+export class HUDController {
+  private readonly reticle = document.getElementById('reticle')!;
+  private readonly reticleReloadArc = document.getElementById('reticle-reload-arc') as unknown as SVGCircleElement;
+  private readonly hitMarker = document.getElementById('hit-marker')!;
+
+  private readonly hudTop = document.getElementById('hud-top')!;
+  private readonly hudBottom = document.getElementById('hud-bottom')!;
+
+  private readonly hudElev = document.getElementById('hud-elev')!;
+  private readonly hudTimer = document.getElementById('hud-timer')!;
+  private readonly descentFill = document.getElementById('descent-fill')!;
+  private readonly descentMarker = document.getElementById('descent-marker')!;
+  private readonly hudSeedBadge = document.getElementById('hud-seed-badge')!;
+  private readonly hudProgressPct = document.getElementById('hud-progress-pct')!;
+
+  private readonly hudScore = document.getElementById('hud-score')!;
+  private readonly hudMultiplier = document.getElementById('hud-multiplier')!;
+  private readonly comboBarFill = document.getElementById('combo-bar-fill')!;
+  private readonly calloutFeed = document.getElementById('callout-feed')!;
+
+  private readonly hudHpNum = document.getElementById('hud-hp-num')!;
+  private readonly gritFill = document.getElementById('grit-fill')!;
+  private readonly hudSpeed = document.getElementById('hud-speed')!;
+  private readonly hudAirState = document.getElementById('hud-air-state')!;
+  private readonly preloadFill = document.getElementById('preload-fill')!;
+
+  private readonly hudAmmoText = document.getElementById('hud-ammo-text')!;
+  private readonly ammoPips = document.getElementById('ammo-pips')!;
+  private readonly hudCamLabel = document.getElementById('hud-cam-label')!;
+  private readonly hudMuteLabel = document.getElementById('hud-mute-label')!;
+
+  private readonly dropAlert = document.getElementById('drop-alert')!;
+  private readonly respawnBanner = document.getElementById('respawn-banner')!;
+
+  private readonly titleOverlay = document.getElementById('title-overlay')!;
+  private readonly pauseOverlay = document.getElementById('pause-overlay')!;
+  private readonly finishOverlay = document.getElementById('finish-overlay')!;
+
+  private readonly finishEyebrow = document.getElementById('finish-eyebrow')!;
+  private readonly finishTitle = document.getElementById('finish-title')!;
+  private readonly finishRank = document.getElementById('finish-rank')!;
+  private readonly statScore = document.getElementById('stat-score')!;
+  private readonly statTime = document.getElementById('stat-time')!;
+  private readonly statCombo = document.getElementById('stat-combo')!;
+  private readonly statTricks = document.getElementById('stat-tricks')!;
+  private readonly statKills = document.getElementById('stat-kills')!;
+  private readonly statAcc = document.getElementById('stat-acc')!;
+
+  readonly seedInput = document.getElementById('seed-input') as HTMLInputElement;
+  readonly startBtn = document.getElementById('start-run-btn') as HTMLButtonElement;
+  readonly randomSeedBtn = document.getElementById('random-seed-btn') as HTMLButtonElement;
+  readonly cameraToggleBtn = document.getElementById('camera-toggle-btn') as HTMLButtonElement;
+  readonly muteBtn = document.getElementById('mute-btn') as HTMLButtonElement;
+  readonly resumeBtn = document.getElementById('resume-btn') as HTMLButtonElement;
+  readonly pauseRestartBtn = document.getElementById('pause-restart-btn') as HTMLButtonElement;
+  readonly retrySeedBtn = document.getElementById('retry-seed-btn') as HTMLButtonElement;
+  readonly newCanyonBtn = document.getElementById('new-canyon-btn') as HTMLButtonElement;
+
+  private pipElements: HTMLElement[] = [];
+  private recoilTimeout = 0;
+
+  constructor() {
+    this.buildAmmoPips(8);
+  }
+
+  private buildAmmoPips(maxAmmo: number): void {
+    this.ammoPips.innerHTML = '';
+    this.pipElements = [];
+    for (let i = 0; i < maxAmmo; i++) {
+      const pip = document.createElement('div');
+      pip.className = 'ammo-pip';
+      this.ammoPips.appendChild(pip);
+      this.pipElements.push(pip);
+    }
+  }
+
+  setPhase(phase: GamePhase): void {
+    const isPlaying = phase === 'playing';
+    document.body.classList.toggle('playing-cursor', isPlaying);
+    this.hudTop.classList.toggle('hidden', phase === 'title');
+    this.hudBottom.classList.toggle('hidden', phase === 'title');
+    this.reticle.classList.toggle('hidden', !isPlaying);
+
+    this.titleOverlay.classList.toggle('hidden', phase !== 'title');
+    this.pauseOverlay.classList.toggle('hidden', phase !== 'paused');
+    this.finishOverlay.classList.toggle('hidden', phase !== 'finished' && phase !== 'gameover');
+
+    if (phase !== 'playing') {
+      this.dropAlert.classList.add('hidden');
+      this.respawnBanner.classList.add('hidden');
+    }
+  }
+
+  pulseReticleRecoil(): void {
+    this.reticle.classList.add('recoil');
+    window.clearTimeout(this.recoilTimeout);
+    this.recoilTimeout = window.setTimeout(() => {
+      this.reticle.classList.remove('recoil');
+    }, 65);
+  }
+
+  pushCallout(item: CalloutItem): void {
+    const li = document.createElement('li');
+    li.className = `callout-item kind-${item.kind}`;
+    li.textContent = item.points > 0 ? `${item.label} +${item.points}` : item.label;
+    this.calloutFeed.prepend(li);
+    while (this.calloutFeed.children.length > 4) {
+      this.calloutFeed.lastElementChild?.remove();
+    }
+    window.setTimeout(() => {
+      li.remove();
+    }, 2600);
+  }
+
+  clearCallouts(): void {
+    this.calloutFeed.innerHTML = '';
+  }
+
+  update(snap: HudSnapshot): void {
+    this.hudElev.textContent = `${Math.round(snap.elevation)}m`;
+    this.hudTimer.textContent = formatTime(snap.runTime);
+    const pct = Math.max(0, Math.min(100, snap.progress * 100));
+    this.descentFill.style.width = `${pct.toFixed(1)}%`;
+    this.descentMarker.style.left = `${pct.toFixed(1)}%`;
+    this.hudSeedBadge.textContent = `SEED: ${snap.seed}`;
+    this.hudProgressPct.textContent = `${Math.round(pct)}% TO RIVER`;
+
+    this.hudScore.textContent = Math.round(snap.score).toLocaleString();
+    this.hudMultiplier.textContent = `x${snap.multiplier}`;
+    this.comboBarFill.style.width = `${Math.max(0, Math.min(100, snap.comboRatio * 100)).toFixed(1)}%`;
+
+    this.hudHpNum.textContent = `${Math.round(snap.hp)}`;
+    this.gritFill.style.width = `${Math.max(0, Math.min(100, snap.hp))}%`;
+    this.gritFill.classList.toggle('low', snap.hp <= 30);
+
+    this.hudSpeed.textContent = `${Math.round(snap.speedKmh)}`;
+    this.hudAirState.textContent = snap.grounded
+      ? snap.preload > 0.08
+        ? 'PRELOADING'
+        : 'ON LEDGE'
+      : `AIR ${snap.airTime.toFixed(1)}S`;
+    this.preloadFill.style.width = `${(snap.preload * 100).toFixed(0)}%`;
+
+    this.hudAmmoText.textContent = snap.isReloading
+      ? 'RELOADING'
+      : `${snap.ammo} / ${snap.maxAmmo}`;
+    for (let i = 0; i < this.pipElements.length; i++) {
+      this.pipElements[i].classList.toggle('spent', i >= snap.ammo);
+    }
+
+    this.hudCamLabel.textContent = snap.cameraMode === 'third' ? '3RD PERSON' : 'HELMET CAM';
+    this.hudMuteLabel.textContent = snap.muted ? 'MUTED' : 'AUDIO ON';
+
+    this.dropAlert.classList.toggle('hidden', !snap.dropAhead || snap.isRespawning);
+    this.respawnBanner.classList.toggle('hidden', !snap.isRespawning);
+
+    // Reticle positioning & reload arc
+    this.reticle.style.transform = `translate3d(${snap.reticleX}px, ${snap.reticleY}px, 0)`;
+    this.reticle.classList.toggle('reloading', snap.isReloading);
+    if (snap.isReloading) {
+      const dashOffset = 132 * (1 - Math.max(0, Math.min(1, snap.reloadProgress)));
+      this.reticleReloadArc.style.strokeDashoffset = `${dashOffset}`;
+    }
+
+    this.hitMarker.classList.toggle('active', snap.hitMarkerActive);
+    this.hitMarker.classList.toggle('critical', snap.hitMarkerCritical);
+  }
+
+  showSummary(summary: FinishSummary): void {
+    this.setPhase(summary.won ? 'finished' : 'gameover');
+    this.finishEyebrow.textContent = summary.won ? 'COLORADO RIVER REACHED' : 'OUT OF GRIT ON THE LEDGE';
+    this.finishTitle.textContent = summary.won ? 'DESCENT COMPLETE' : 'WIPED OUT';
+
+    let rank = 'C';
+    if (!summary.won) rank = 'D';
+    else if (summary.score >= 16000 && summary.runTime <= 125) rank = 'S';
+    else if (summary.score >= 10000) rank = 'A';
+    else if (summary.score >= 5000) rank = 'B';
+
+    this.finishRank.textContent = rank;
+    this.statScore.textContent = Math.round(summary.score).toLocaleString();
+    this.statTime.textContent = formatTime(summary.runTime);
+    this.statCombo.textContent = `x${summary.bestMultiplier}`;
+    this.statTricks.textContent = `${summary.tricksLanded}`;
+    this.statKills.textContent = `${summary.eliminations}`;
+    this.statAcc.textContent = `${summary.accuracyPct}%`;
+  }
+}
+
+export function formatTime(seconds: number): string {
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.floor(seconds % 60);
+  const tenths = Math.floor((seconds * 10) % 10);
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${tenths}`;
+}

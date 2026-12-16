@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Canyon Ride — 3D Grand Canyon Enduro &amp; Gunslinger</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231a110d'/%3E%3Cpath d='M4 25 L11 9 L16 18 L21 11 L28 25 Z' fill='%23d95d24'/%3E%3Ccircle cx='22' cy='9' r='3.5' fill='%23f4b942'/%3E%3C/svg%3E"
+    />
+    <meta
+      name="description"
+      content="Ride down procedural Grand Canyon cliff ledges on a dirt bike, pull backflips and whips off strata drops, and shoot targets and canyon bandits with your pistol."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600&family=Teko:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <canvas id="game-canvas"></canvas>
+
+    <!-- Custom Aiming Reticle -->
+    <div id="reticle" class="reticle hidden" aria-hidden="true">
+      <svg viewBox="0 0 64 64" class="reticle-svg">
+        <circle cx="32" cy="32" r="14" class="reticle-ring" />
+        <circle cx="32" cy="32" r="21" class="reticle-reload-arc" id="reticle-reload-arc" />
+        <line x1="32" y1="6" x2="32" y2="15" class="reticle-tick" />
+        <line x1="32" y1="49" x2="32" y2="58" class="reticle-tick" />
+        <line x1="6" y1="32" x2="15" y2="32" class="reticle-tick" />
+        <line x1="49" y1="32" x2="58" y2="32" class="reticle-tick" />
+        <circle cx="32" cy="32" r="2.2" class="reticle-dot" />
+        <g id="hit-marker" class="hit-marker">
+          <line x1="20" y1="20" x2="26" y2="26" />
+          <line x1="44" y1="20" x2="38" y2="26" />
+          <line x1="20" y1="44" x2="26" y2="38" />
+          <line x1="44" y1="44" x2="38" y2="38" />
+        </g>
+      </svg>
+    </div>
+
+    <!-- Active Ride HUD -->
+    <header id="hud-top" class="hud-top hidden">
+      <div class="hud-panel descent-panel">
+        <div class="descent-labels">
+          <span class="tag-label">RIM <strong id="hud-elev">535m</strong></span>
+          <span class="timer-readout" id="hud-timer">00:00.0</span>
+          <span class="tag-label">RIVER <strong>10m</strong></span>
+        </div>
+        <div class="descent-track">
+          <div id="descent-fill" class="descent-fill"></div>
+          <div id="descent-marker" class="descent-marker"></div>
+        </div>
+        <div class="descent-sub">
+          <span id="hud-seed-badge">SEED: KAIBAB-402</span>
+          <span id="hud-progress-pct">0% TO RIVER</span>
+        </div>
+      </div>
+
+      <div class="hud-panel score-panel">
+        <div class="score-row">
+          <span class="tag-label">SCORE</span>
+          <span id="hud-score" class="score-value">0</span>
+        </div>
+        <div class="combo-row">
+          <span id="hud-multiplier" class="multiplier-value">x1</span>
+          <div class="combo-bar-track">
+            <div id="combo-bar-fill" class="combo-bar-fill"></div>
+          </div>
+        </div>
+        <ul id="callout-feed" class="callout-feed" aria-live="polite"></ul>
+      </div>
+    </header>
+
+    <footer id="hud-bottom" class="hud-bottom hidden">
+      <div class="hud-panel rider-panel">
+        <div class="grit-header">
+          <span class="tag-label">RIDER GRIT</span>
+          <span id="hud-hp-num" class="grit-num">100</span>
+        </div>
+        <div class="grit-track">
+          <div id="grit-fill" class="grit-fill"></div>
+        </div>
+        <div class="speed-row">
+          <div class="speed-block">
+            <span id="hud-speed" class="speed-num">0</span>
+            <span class="speed-unit">KM/H</span>
+          </div>
+          <div class="air-block">
+            <span id="hud-air-state" class="air-tag">GROUNDED</span>
+            <div class="preload-track">
+              <div id="preload-fill" class="preload-fill"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-panel weapon-panel">
+        <div class="weapon-header">
+          <span class="tag-label">DESERT PISTOL</span>
+          <span id="hud-ammo-text" class="ammo-text">8 / 8</span>
+        </div>
+        <div id="ammo-pips" class="ammo-pips"></div>
+        <div class="hud-actions">
+          <button type="button" id="camera-toggle-btn" class="hud-action-btn">
+            [V] <span id="hud-cam-label">3RD PERSON</span>
+          </button>
+          <button type="button" id="mute-btn" class="hud-action-btn">
+            [M] <span id="hud-mute-label">AUDIO ON</span>
+          </button>
+        </div>
+      </div>
+    </footer>
+
+    <div id="drop-alert" class="drop-alert hidden">STRATA DROP AHEAD</div>
+    <div id="respawn-banner" class="respawn-banner hidden">RECOVERING ON LEDGE...</div>
+
+    <!-- Title / Start Overlay -->
+    <main id="title-overlay" class="overlay-screen">
+      <section class="overlay-card title-card">
+        <div class="eyebrow">GRAND CANYON ENDURO DESCENT</div>
+        <h1 class="game-title">CANYON RIDE</h1>
+        <p class="subtitle">
+          Carve stepped terracotta cliff ledges from the upper rim down to the Colorado River.
+          Hit kickers and sheer strata drops, throw flips, and gun down canyon outlaws mid-flight.
+        </p>
+
+        <div class="seed-row">
+          <label for="seed-input" class="seed-label">CANYON SEED</label>
+          <div class="seed-controls">
+            <input
+              id="seed-input"
+              type="text"
+              value="KAIBAB-402"
+              maxlength="20"
+              spellcheck="false"
+              autocomplete="off"
+            />
+            <button type="button" id="random-seed-btn" class="secondary-btn">RANDOMIZE</button>
+          </div>
+        </div>
+
+        <div class="controls-grid">
+          <div class="ctrl-item"><strong>W / S</strong><span>Throttle / Brake (Front &amp; Backflip in Air)</span></div>
+          <div class="ctrl-item"><strong>A / D</strong><span>Carve Ledge (360 Spin in Air)</span></div>
+          <div class="ctrl-item"><strong>SHIFT + A/D</strong><span>Motocross Tailwhip in Air</span></div>
+          <div class="ctrl-item"><strong>SPACE</strong><span>Hold Preload · Release to Pop</span></div>
+          <div class="ctrl-item"><strong>Q / E</strong><span>One-Handed Nac-Nac / Superman Grab</span></div>
+          <div class="ctrl-item"><strong>MOUSE + CLICK</strong><span>Aim &amp; Shoot Pistol (R Reload · V Cam)</span></div>
+        </div>
+
+        <button type="button" id="start-run-btn" class="primary-btn">DROP INTO CANYON</button>
+      </section>
+    </main>
+
+    <!-- Pause Overlay -->
+    <section id="pause-overlay" class="overlay-screen hidden">
+      <div class="overlay-card compact-card">
+        <h2 class="modal-heading">RUN PAUSED</h2>
+        <p class="subtitle">Take a breather on the ledge, outlaw.</p>
+        <div class="modal-buttons">
+          <button type="button" id="resume-btn" class="primary-btn">RESUME RIDE</button>
+          <button type="button" id="pause-restart-btn" class="secondary-btn">RESTART SEED</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Finish / Game Over Summary Overlay -->
+    <section id="finish-overlay" class="overlay-screen hidden">
+      <div class="overlay-card finish-card">
+        <div class="finish-top">
+          <div>
+            <div id="finish-eyebrow" class="eyebrow">COLORADO RIVER REACHED</div>
+            <h2 id="finish-title" class="modal-heading">DESCENT COMPLETE</h2>
+          </div>
+          <div class="rank-badge">
+            <span class="rank-label">RANK</span>
+            <span id="finish-rank" class="rank-letter">S</span>
+          </div>
+        </div>
+
+        <div class="stats-grid">
+          <div class="stat-box"><span>TOTAL SCORE</span><strong id="stat-score">0</strong></div>
+          <div class="stat-box"><span>RUN TIME</span><strong id="stat-time">00:00.0</strong></div>
+          <div class="stat-box"><span>PEAK COMBO</span><strong id="stat-combo">x1</strong></div>
+          <div class="stat-box"><span>TRICKS LANDED</span><strong id="stat-tricks">0</strong></div>
+          <div class="stat-box"><span>OUTLAWS &amp; TARGETS</span><strong id="stat-kills">0</strong></div>
+          <div class="stat-box"><span>ACCURACY</span><strong id="stat-acc">0%</strong></div>
+        </div>
+
+        <div class="modal-buttons">
+          <button type="button" id="retry-seed-btn" class="primary-btn">REPLAY THIS CANYON</button>
+          <button type="button" id="new-canyon-btn" class="secondary-btn">NEW RANDOM CANYON</button>
+        </div>
+      </div>
+    </section>
+
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

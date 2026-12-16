@@ -1,0 +1,375 @@
+// Procedural Web Audio Synthesizer: dirt bike engine, wind rush, gravel, gunfire + canyon echo
+
+export class AudioEngine {
+  private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private sfxBus: GainNode | null = null;
+  private echoDelay: DelayNode | null = null;
+
+  private engineOscA: OscillatorNode | null = null;
+  private engineOscB: OscillatorNode | null = null;
+  private engineFilter: BiquadFilterNode | null = null;
+  private engineGain: GainNode | null = null;
+
+  private windFilter: BiquadFilterNode | null = null;
+  private windGain: GainNode | null = null;
+
+  private gravelFilter: BiquadFilterNode | null = null;
+  private gravelGain: GainNode | null = null;
+
+  private noiseBuffer: AudioBuffer | null = null;
+  private muted = false;
+  private initialized = false;
+
+  get isMuted(): boolean {
+    return this.muted;
+  }
+
+  unlock(): void {
+    if (!this.initialized) {
+      this.init();
+    }
+    if (this.ctx && this.ctx.state === 'suspended') {
+      void this.ctx.resume();
+    }
+  }
+
+  toggleMute(): boolean {
+    this.muted = !this.muted;
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 0.72, this.ctx.currentTime, 0.04);
+    }
+    return this.muted;
+  }
+
+  private init(): void {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    const ctx = new AudioCtx();
+    this.ctx = ctx;
+    this.initialized = true;
+
+    const master = ctx.createGain();
+    master.gain.value = this.muted ? 0 : 0.72;
+    master.connect(ctx.destination);
+    this.masterGain = master;
+
+    // Shared white/pink noise buffer
+    const len = ctx.sampleRate * 2;
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    let b0 = 0, b1 = 0, b2 = 0;
+    for (let i = 0; i < len; i++) {
+      const white = Math.random() * 2 - 1;
+      b0 = 0.997 * b0 + white * 0.029;
+      b1 = 0.985 * b1 + white * 0.032;
+      b2 = 0.950 * b2 + white * 0.048;
+      data[i] = (b0 + b1 + b2 + white * 0.18) * 1.4;
+    }
+    this.noiseBuffer = buf;
+
+    // Canyon slapback echo bus for gunfire & explosions
+    const sfxBus = ctx.createGain();
+    sfxBus.gain.value = 1.0;
+    sfxBus.connect(master);
+    this.sfxBus = sfxBus;
+
+    const delay = ctx.createDelay(1.0);
+    delay.delayTime.value = 0.23;
+    const fb = ctx.createGain();
+    fb.gain.value = 0.34;
+    const echoFilter = ctx.createBiquadFilter();
+    echoFilter.type = 'lowpass';
+    echoFilter.frequency.value = 1450;
+    const echoWet = ctx.createGain();
+    echoWet.gain.value = 0.38;
+
+    sfxBus.connect(delay);
+    delay.connect(echoFilter);
+    echoFilter.connect(fb);
+    fb.connect(delay);
+    echoFilter.connect(echoWet);
+    echoWet.connect(master);
+    this.echoDelay = delay;
+    void this.echoDelay;
+
+    // Dirt Bike 250cc 4-stroke thumper engine loop
+    const engineGain = ctx.createGain();
+    engineGain.gain.value = 0.0;
+    const engineFilter = ctx.createBiquadFilter();
+    engineFilter.type = 'lowpass';
+    engineFilter.frequency.value = 340;
+    engineFilter.Q.value = 2.6;
+
+    const shaper = ctx.createWaveShaper();
+    const curve = new Float32Array(256);
+    for (let i = 0; i < 256; i++) {
+      const x = (i * 2) / 256 - 1;
+      curve[i] = Math.tanh(x * 2.8);
+    }
+    shaper.curve = curve;
+
+    const oscA = ctx.createOscillator();
+    oscA.type = 'sawtooth';
+    oscA.frequency.value = 52;
+    const oscB = ctx.createOscillator();
+    oscB.type = 'triangle';
+    oscB.frequency.value = 104;
+
+    oscA.connect(shaper);
+    oscB.connect(shaper);
+    shaper.connect(engineFilter);
+    engineFilter.connect(engineGain);
+    engineGain.connect(master);
+
+    oscA.start();
+    oscB.start();
+    this.engineOscA = oscA;
+    this.engineOscB = oscB;
+    this.engineFilter = engineFilter;
+    this.engineGain = engineGain;
+
+    // Rushing Canyon Wind loop
+    const windSrc = ctx.createBufferSource();
+    windSrc.buffer = buf;
+    windSrc.loop = true;
+    const windFilter = ctx.createBiquadFilter();
+    windFilter.type = 'bandpass';
+    windFilter.frequency.value = 420;
+    windFilter.Q.value = 0.7;
+    const windGain = ctx.createGain();
+    windGain.gain.value = 0.0;
+    windSrc.connect(windFilter);
+    windFilter.connect(windGain);
+    windGain.connect(master);
+    windSrc.start();
+    this.windFilter = windFilter;
+    this.windGain = windGain;
+
+    // Gravel tire surface hiss
+    const gravSrc = ctx.createBufferSource();
+    gravSrc.buffer = buf;
+    gravSrc.loop = true;
+    const gravFilter = ctx.createBiquadFilter();
+    gravFilter.type = 'highpass';
+    gravFilter.frequency.value = 1100;
+    const gravGain = ctx.createGain();
+    gravGain.gain.value = 0.0;
+    gravSrc.connect(gravFilter);
+    gravFilter.connect(gravGain);
+    gravGain.connect(master);
+    gravSrc.start();
+    this.gravelFilter = gravFilter;
+    this.gravelGain = gravGain;
+  }
+
+  updateContinuous(
+    active: boolean,
+    speed: number,
+    throttle: boolean,
+    grounded: boolean,
+    slipFactor: number
+  ): void {
+    if (!this.ctx || !this.engineOscA || !this.engineOscB || !this.engineFilter || !this.engineGain) {
+      return;
+    }
+    const now = this.ctx.currentTime;
+    if (!active) {
+      this.engineGain.gain.setTargetAtTime(0, now, 0.08);
+      this.windGain?.gain.setTargetAtTime(0, now, 0.08);
+      this.gravelGain?.gain.setTargetAtTime(0, now, 0.08);
+      return;
+    }
+
+    const speedNorm = Math.min(1, speed / 30);
+    // Simulate shifting gears smoothly across speed range
+    const gearMod = ((speedNorm * 3.2) % 1.0) * 0.35 + speedNorm * 0.65;
+    const baseFreq = 46 + gearMod * 88 + (throttle ? 18 : 0) + (!grounded && throttle ? 26 : 0);
+
+    this.engineOscA.frequency.setTargetAtTime(baseFreq, now, 0.045);
+    this.engineOscB.frequency.setTargetAtTime(baseFreq * 1.98, now, 0.045);
+    this.engineFilter.frequency.setTargetAtTime(240 + speedNorm * 580 + (throttle ? 240 : 0), now, 0.05);
+    this.engineGain.gain.setTargetAtTime(0.065 + (throttle ? 0.045 : 0.01), now, 0.06);
+
+    if (this.windFilter && this.windGain) {
+      const airBoost = grounded ? 1.0 : 1.45;
+      this.windFilter.frequency.setTargetAtTime(280 + speedNorm * 950 * airBoost, now, 0.08);
+      this.windGain.gain.setTargetAtTime(Math.min(0.18, speedNorm * 0.11 * airBoost), now, 0.08);
+    }
+
+    if (this.gravelFilter && this.gravelGain) {
+      const gVol = grounded ? (0.015 + speedNorm * 0.03 + slipFactor * 0.075) : 0.0;
+      this.gravelGain.gain.setTargetAtTime(gVol, now, 0.04);
+    }
+  }
+
+  playPistolShot(): void {
+    if (!this.ctx || !this.sfxBus || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+
+    // Punchy body transient
+    const osc = this.ctx.createOscillator();
+    const oscGain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(210, now);
+    osc.frequency.exponentialRampToValueAtTime(42, now + 0.09);
+    oscGain.gain.setValueAtTime(0.45, now);
+    oscGain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+    osc.connect(oscGain);
+    oscGain.connect(this.sfxBus);
+    osc.start(now);
+    osc.stop(now + 0.12);
+
+    // High-crack gunpowder snap routed into canyon echo
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(2200, now);
+    bp.frequency.exponentialRampToValueAtTime(650, now + 0.14);
+    bp.Q.value = 0.8;
+    const nGain = this.ctx.createGain();
+    nGain.gain.setValueAtTime(0.55, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    src.connect(bp);
+    bp.connect(nGain);
+    nGain.connect(this.sfxBus);
+    src.start(now);
+    src.stop(now + 0.18);
+  }
+
+  playReloadClick(fastTrickReload = false): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(fastTrickReload ? 1280 : 920, now);
+    osc.frequency.exponentialRampToValueAtTime(420, now + 0.05);
+    g.gain.setValueAtTime(0.14, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.06);
+  }
+
+  playTargetPing(comboLevel = 1): void {
+    if (!this.ctx || !this.sfxBus) return;
+    const now = this.ctx.currentTime;
+    const pitchScale = 1 + Math.min(8, comboLevel - 1) * 0.06;
+    const osc = this.ctx.createOscillator();
+    const osc2 = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+
+    osc.type = 'sine';
+    osc2.type = 'triangle';
+    osc.frequency.setValueAtTime(1180 * pitchScale, now);
+    osc2.frequency.setValueAtTime(1775 * pitchScale, now);
+
+    g.gain.setValueAtTime(0.24, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+
+    osc.connect(g);
+    osc2.connect(g);
+    g.connect(this.sfxBus);
+    osc.start(now);
+    osc2.start(now);
+    osc.stop(now + 0.36);
+    osc2.stop(now + 0.36);
+  }
+
+  playExplosion(): void {
+    if (!this.ctx || !this.sfxBus || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+
+    const sub = this.ctx.createOscillator();
+    const subG = this.ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(115, now);
+    sub.frequency.exponentialRampToValueAtTime(26, now + 0.55);
+    subG.gain.setValueAtTime(0.75, now);
+    subG.gain.exponentialRampToValueAtTime(0.001, now + 0.6);
+    sub.connect(subG);
+    subG.connect(this.sfxBus);
+    sub.start(now);
+    sub.stop(now + 0.62);
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(1250, now);
+    lp.frequency.exponentialRampToValueAtTime(160, now + 0.72);
+    const nG = this.ctx.createGain();
+    nG.gain.setValueAtTime(0.62, now);
+    nG.gain.exponentialRampToValueAtTime(0.001, now + 0.75);
+    src.connect(lp);
+    lp.connect(nG);
+    nG.connect(this.sfxBus);
+    src.start(now);
+    src.stop(now + 0.78);
+  }
+
+  playLandingThud(intensity: number): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const clamped = Math.max(0.2, Math.min(1.0, intensity));
+
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(110, now);
+    osc.frequency.exponentialRampToValueAtTime(34, now + 0.16);
+    g.gain.setValueAtTime(0.32 * clamped, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.2);
+  }
+
+  playTrickChime(multiplier: number): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const scale = [293.66, 329.63, 392.0, 440.0, 523.25, 587.33, 659.25, 783.99];
+    const base = scale[Math.min(scale.length - 1, Math.max(0, multiplier - 1))];
+    [base, base * 1.5].forEach((freq, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.045);
+      g.gain.setValueAtTime(0.14, now + idx * 0.045);
+      g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.045 + 0.28);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now + idx * 0.045);
+      osc.stop(now + idx * 0.045 + 0.3);
+    });
+  }
+
+  playHitDamage(): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(190, now);
+    osc.frequency.exponentialRampToValueAtTime(55, now + 0.22);
+    g.gain.setValueAtTime(0.28, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.25);
+  }
+
+  dispose(): void {
+    if (this.ctx) {
+      void this.ctx.close();
+      this.ctx = null;
+    }
+  }
+}

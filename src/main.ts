@@ -1,0 +1,541 @@
+import * as THREE from 'three';
+import { generateRandomSeedString } from './core/SeededRandom';
+import { InputManager } from './core/InputManager';
+import { AudioEngine } from './core/AudioEngine';
+import { createStrataLUTTexture } from './world/StrataProfile';
+import { CanyonPath } from './world/CanyonPath';
+import { createProceduralRockTextures, ProceduralRockTextureSet } from './shaders/ProceduralRockTextures';
+import { createCanyonShaderUniforms, CanyonShaderUniforms } from './shaders/CanyonRockMaterial';
+import { createSkyEnvironment, SkyEnvironmentRig } from './world/SkyEnvironment';
+import { createRiverMesh } from './world/RiverMesh';
+import { buildCanyonWorld, CanyonWorldGeometry } from './world/CanyonGenerator';
+import { buildCanyonProps, PropInstancerRig } from './world/PropInstancer';
+import { createPostProcessing, detectSoftwareWebGL, PostPipeline } from './shaders/PostProcessing';
+import { DirtBike } from './entities/DirtBike';
+import { TrickSystem } from './entities/TrickSystem';
+import { BikePhysics } from './entities/BikePhysics';
+import { PistolCombat } from './entities/PistolCombat';
+import { EncounterManager } from './entities/EncounterManager';
+import { CameraRig } from './camera/CameraRig';
+import { HUDController, GamePhase } from './ui/HUDController';
+
+interface WorldBundle {
+  path: CanyonPath;
+  worldGeo: CanyonWorldGeometry;
+  riverMesh: THREE.Mesh;
+  props: PropInstancerRig;
+  encounters: EncounterManager;
+}
+
+class CanyonRideApp {
+  private readonly canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene = new THREE.Scene();
+  private readonly input = new InputManager();
+  private readonly audio = new AudioEngine();
+  private readonly hud = new HUDController();
+
+  private readonly isSoftware: boolean;
+  private readonly strataLUT: THREE.DataTexture;
+  private readonly rockTextures: ProceduralRockTextureSet;
+  private readonly shaderUniforms: CanyonShaderUniforms;
+  private readonly skyRig: SkyEnvironmentRig;
+  private readonly cameraRig: CameraRig;
+  private readonly post: PostPipeline;
+
+  private readonly bike = new DirtBike();
+  private readonly tricks = new TrickSystem();
+  private readonly combat: PistolCombat;
+
+  private world!: WorldBundle;
+  private physics!: BikePhysics;
+
+  private phase: GamePhase = 'title';
+  private seed = 'KAIBAB-402';
+  private runTime = 0;
+  private damageFlash = 0;
+  private elapsed = 0;
+  private lastFrameMs = performance.now();
+  private physicsAccum = 0;
+  private fpsAvg = 60;
+  private slowFrameStreak = 0;
+  private adaptiveFastMode = false;
+
+  constructor() {
+    // Allow sharing canyon seeds via URL query parameter (?seed=...)
+    const urlSeed = new URLSearchParams(window.location.search).get('seed');
+    if (urlSeed && urlSeed.trim().length > 0) {
+      this.seed = urlSeed.trim().toUpperCase().slice(0, 20);
+      this.hud.seedInput.value = this.seed;
+    }
+
+    this.renderer = new THREE.WebGLRenderer({
+      canvas: this.canvas,
+      antialias: false, // handled via MSAA render target on hardware GPU
+      powerPreference: 'high-performance',
+    });
+    this.isSoftware = detectSoftwareWebGL(this.renderer);
+    const pr = this.isSoftware ? 1.0 : Math.min(window.devicePixelRatio || 1, 1.5);
+    this.renderer.setPixelRatio(pr);
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = this.isSoftware ? THREE.BasicShadowMap : THREE.PCFShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.06;
+
+    this.strataLUT = createStrataLUTTexture();
+    const maxAniso = this.isSoftware ? 1 : this.renderer.capabilities.getMaxAnisotropy();
+    this.rockTextures = createProceduralRockTextures(maxAniso);
+    if (this.isSoftware) this.rockTextures.setFastFilterMode();
+    this.shaderUniforms = createCanyonShaderUniforms(this.strataLUT, this.rockTextures);
+    this.skyRig = createSkyEnvironment(
+      this.scene,
+      this.renderer,
+      this.shaderUniforms.uSunDir.value,
+      this.isSoftware
+    );
+    this.cameraRig = new CameraRig(window.innerWidth / Math.max(1, window.innerHeight));
+    this.post = createPostProcessing(this.renderer, this.scene, this.cameraRig.camera, this.isSoftware);
+
+    this.scene.add(this.bike.root);
+    this.combat = new PistolCombat(this.scene);
+
+    this.tricks.setCalloutListener((item) => {
+      this.hud.pushCallout(item);
+    });
+
+    this.loadSeedWorld(this.seed);
+    this.bindUI();
+    this.hud.setPhase('title');
+
+    window.addEventListener('resize', () => this.handleResize());
+    this.exposeTelemetry();
+
+    requestAnimationFrame((t) => this.loop(t));
+  }
+
+  private loadSeedWorld(seedStr: string): void {
+    const cleanSeed = seedStr.trim().toUpperCase() || 'KAIBAB-402';
+    this.seed = cleanSeed;
+    this.hud.seedInput.value = cleanSeed;
+
+    if (this.world) {
+      this.scene.remove(this.world.worldGeo.group);
+      this.scene.remove(this.world.riverMesh);
+      this.scene.remove(this.world.props.group);
+      this.scene.remove(this.world.encounters.group);
+      this.world.worldGeo.dispose();
+      this.world.riverMesh.geometry.dispose();
+      (this.world.riverMesh.material as THREE.Material).dispose();
+      this.world.props.dispose();
+      this.world.encounters.dispose();
+    }
+
+    const path = new CanyonPath(cleanSeed);
+    const worldGeo = buildCanyonWorld(path, this.shaderUniforms);
+    const riverMesh = createRiverMesh(path, this.shaderUniforms);
+    const props = buildCanyonProps(path, this.shaderUniforms, this.isSoftware);
+    const encounters = new EncounterManager(path, this.shaderUniforms, this.tricks);
+
+    this.scene.add(worldGeo.group, riverMesh, props.group, encounters.group);
+    this.world = { path, worldGeo, riverMesh, props, encounters };
+
+    this.physics = new BikePhysics(path, this.tricks);
+    this.tricks.resetRun();
+    this.combat.reset();
+    this.runTime = 0;
+    this.damageFlash = 0;
+    this.hud.clearCallouts();
+
+    this.bike.root.position.copy(this.physics.worldPos);
+    this.bike.root.quaternion.copy(this.physics.worldQuat);
+    this.world.worldGeo.updateVisibility(this.physics.s);
+    this.world.props.updateVisibility(this.physics.s);
+    this.cameraRig.reset(this.physics, path);
+  }
+
+  private bindUI(): void {
+    this.hud.startBtn.addEventListener('click', () => {
+      this.audio.unlock();
+      this.hud.startBtn.blur();
+      const inputSeed = this.hud.seedInput.value.trim().toUpperCase();
+      if (inputSeed && inputSeed !== this.seed) {
+        this.loadSeedWorld(inputSeed);
+      } else {
+        this.restartCurrentSeed();
+      }
+      this.startPlaying();
+    });
+
+    this.hud.randomSeedBtn.addEventListener('click', () => {
+      this.audio.unlock();
+      this.hud.randomSeedBtn.blur();
+      const nextSeed = generateRandomSeedString();
+      this.loadSeedWorld(nextSeed);
+    });
+
+    this.hud.cameraToggleBtn.addEventListener('click', () => {
+      this.hud.cameraToggleBtn.blur();
+      this.toggleCameraMode();
+    });
+
+    this.hud.muteBtn.addEventListener('click', () => {
+      this.audio.unlock();
+      this.hud.muteBtn.blur();
+      this.audio.toggleMute();
+    });
+
+    this.hud.resumeBtn.addEventListener('click', () => {
+      this.audio.unlock();
+      this.setPhase('playing');
+    });
+
+    this.hud.pauseRestartBtn.addEventListener('click', () => {
+      this.audio.unlock();
+      this.restartCurrentSeed();
+      this.startPlaying();
+    });
+
+    this.hud.retrySeedBtn.addEventListener('click', () => {
+      this.audio.unlock();
+      this.restartCurrentSeed();
+      this.startPlaying();
+    });
+
+    this.hud.newCanyonBtn.addEventListener('click', () => {
+      this.audio.unlock();
+      this.loadSeedWorld(generateRandomSeedString());
+      this.startPlaying();
+    });
+  }
+
+  private restartCurrentSeed(): void {
+    this.loadSeedWorld(this.seed);
+  }
+
+  private startPlaying(): void {
+    this.input.resetCenterAim();
+    this.setPhase('playing');
+  }
+
+  private setPhase(phase: GamePhase): void {
+    this.phase = phase;
+    this.hud.setPhase(phase);
+    if (phase !== 'playing') {
+      this.audio.updateContinuous(false, 0, false, true, 0);
+    }
+  }
+
+  private toggleCameraMode(): void {
+    const mode = this.cameraRig.toggleMode();
+    this.bike.setFirstPersonView(mode === 'first');
+  }
+
+  private handleResize(): void {
+    const w = window.innerWidth;
+    const h = Math.max(1, window.innerHeight);
+    const pr = this.isSoftware ? 1.0 : Math.min(window.devicePixelRatio || 1, 1.5);
+    this.cameraRig.camera.aspect = w / h;
+    this.cameraRig.camera.updateProjectionMatrix();
+    this.renderer.setPixelRatio(pr);
+    this.renderer.setSize(w, h);
+    this.post.resize(w, h, pr);
+  }
+
+  private loop(nowMs: number): void {
+    const frameWallMs = nowMs - this.lastFrameMs;
+    const rawDt = Math.min(0.05, Math.max(0.001, frameWallMs / 1000));
+    this.lastFrameMs = nowMs;
+    this.elapsed += rawDt;
+    const instFps = 1 / rawDt;
+    this.fpsAvg = this.fpsAvg * 0.94 + instFps * 0.06;
+
+    // Global hotkeys
+    if (this.input.wasPressed('KeyM')) {
+      this.audio.unlock();
+      this.audio.toggleMute();
+    }
+    if (this.input.wasPressed('KeyV') || this.input.wasPressed('KeyC')) {
+      this.toggleCameraMode();
+    }
+    if (this.input.wasPressed('Escape') || this.input.wasPressed('KeyP')) {
+      if (this.phase === 'playing') this.setPhase('paused');
+      else if (this.phase === 'paused') this.setPhase('playing');
+    }
+
+    this.shaderUniforms.uTime.value = this.elapsed;
+
+    if (this.phase === 'playing') {
+      this.stepPlaying(rawDt);
+    } else if (this.phase === 'title') {
+      this.bike.setFirstPersonView(false);
+      this.bike.updateVisuals(
+        rawDt,
+        0,
+        0,
+        0.12,
+        0.12,
+        'none',
+        this.physics.worldPos.clone().add(new THREE.Vector3(0, 1.4, -20))
+      );
+      this.cameraRig.update(rawDt, this.elapsed, this.physics, this.bike, this.world.path, true);
+      this.skyRig.update(this.physics.worldPos, this.physics.forwardDir, this.elapsed);
+      this.post.setEffects(0, 0);
+    }
+
+    this.post.render();
+    if (!this.isSoftware && !this.adaptiveFastMode) {
+      if (frameWallMs > 120) {
+        this.slowFrameStreak++;
+        if (this.slowFrameStreak >= 3) {
+          this.adaptiveFastMode = true;
+          this.post.forceDirectRender();
+          this.rockTextures.setFastFilterMode();
+          this.renderer.setPixelRatio(1.0);
+          this.renderer.setSize(window.innerWidth, Math.max(1, window.innerHeight));
+          this.renderer.shadowMap.type = THREE.BasicShadowMap;
+          this.skyRig.sunLight.shadow.mapSize.set(512, 512);
+          this.skyRig.sunLight.shadow.bias = -0.0024;
+          this.skyRig.sunLight.shadow.normalBias = 0.24;
+          this.skyRig.sunLight.shadow.map?.dispose();
+          this.skyRig.sunLight.shadow.map = null;
+          this.world.worldGeo.rockMaterial.envMapIntensity = 0.25;
+          this.world.worldGeo.mesaMaterial.envMapIntensity = 0.25;
+        }
+      } else {
+        this.slowFrameStreak = 0;
+      }
+    }
+    this.input.endFrame();
+
+    // Yield briefly in software WebGL so GPU rasterizer queue drains for compositor/screenshots
+    if (this.isSoftware || this.adaptiveFastMode) {
+      window.setTimeout(() => requestAnimationFrame((t) => this.loop(t)), 30);
+    } else {
+      requestAnimationFrame((t) => this.loop(t));
+    }
+  }
+
+  private stepPlaying(dt: number): void {
+    this.runTime += dt;
+    this.damageFlash = Math.max(0, this.damageFlash - dt * 2.6);
+
+    // Fixed-timestep bike physics (120Hz)
+    const fixedStep = 1 / 120;
+    this.physicsAccum += dt;
+    while (this.physicsAccum >= fixedStep) {
+      const pEvents = this.physics.step(fixedStep, this.input);
+      this.physicsAccum -= fixedStep;
+
+      if (pEvents.landed) {
+        this.audio.playLandingThud(pEvents.landed.grade === 'clean' ? 0.65 : 1.0);
+        this.world.encounters.spawnLandingDust(
+          this.physics.worldPos,
+          pEvents.landed.grade === 'clean' ? 1.0 : 1.6
+        );
+        if (pEvents.landed.grade === 'clean' && pEvents.landed.pointsAwarded > 0) {
+          this.audio.playTrickChime(this.tricks.multiplier);
+        } else if (pEvents.landed.grade === 'crash') {
+          this.damageFlash = 0.9;
+          this.cameraRig.addShake(0.75);
+          this.audio.playHitDamage();
+        }
+      }
+
+      if (pEvents.scrapedWall) {
+        this.damageFlash = 0.45;
+        this.cameraRig.addShake(0.35);
+        this.audio.playHitDamage();
+      }
+
+      if (pEvents.fellOffCliff) {
+        this.damageFlash = 0.95;
+        this.cameraRig.addShake(0.8);
+        this.audio.playHitDamage();
+      }
+
+      if (pEvents.finished) {
+        this.finishRun(true);
+        return;
+      }
+
+      if (this.physics.hp <= 0) {
+        this.finishRun(false);
+        return;
+      }
+    }
+
+    // Sync Bike Visual Transform
+    this.bike.root.position.copy(this.physics.worldPos);
+    this.bike.root.quaternion.copy(this.physics.worldQuat);
+    this.bike.setFirstPersonView(this.cameraRig.mode === 'first');
+    this.bike.updateVisuals(
+      dt,
+      this.physics.speed,
+      this.physics.steerVisual,
+      this.physics.frontComp,
+      this.physics.rearComp,
+      this.tricks.currentStuntPose,
+      this.combat.aimWorldPoint
+    );
+
+    // Update Camera BEFORE aiming/shooting so raycaster uses current view matrix
+    this.cameraRig.update(dt, this.elapsed, this.physics, this.bike, this.world.path, false);
+    this.cameraRig.camera.updateMatrixWorld();
+
+    // Update Pistol Gunplay
+    this.combat.update(
+      dt,
+      this.input,
+      this.cameraRig.camera,
+      this.bike,
+      !this.physics.grounded,
+      this.world.encounters.activeTargets,
+      () => {
+        this.audio.playPistolShot();
+        this.cameraRig.addShake(0.14);
+        this.hud.pulseReticleRecoil();
+      },
+      (trickReload) => {
+        this.audio.playReloadClick(trickReload);
+        if (trickReload) {
+          this.tricks.pushCallout('AIRBORNE TRICK RELOAD', 100, 'bonus', true);
+        }
+      },
+      (hit) => {
+        const res = this.world.encounters.handlePlayerShotHit(hit, !this.physics.grounded);
+        if (res.barrelExploded) {
+          this.audio.playExplosion();
+          this.cameraRig.addShake(res.explosionShake);
+        } else {
+          this.audio.playTargetPing(this.tricks.multiplier);
+        }
+      }
+    );
+
+    // Update Bandits, Targets, Projectiles & Particles
+    const playerVel = this.physics.forwardDir.clone().multiplyScalar(this.physics.speed);
+    const encRes = this.world.encounters.update(
+      dt,
+      this.elapsed,
+      this.physics.s,
+      this.physics.worldPos,
+      playerVel
+    );
+    if (encRes.playerHitDamage > 0) {
+      this.physics.applyDamage(encRes.playerHitDamage);
+      this.damageFlash = 0.85;
+      this.cameraRig.addShake(0.45);
+      this.audio.playHitDamage();
+      if (this.physics.hp <= 0) {
+        this.finishRun(false);
+        return;
+      }
+    }
+
+    // Update World Chunks, Props, Sky Shadows, Audio & Post
+    this.world.worldGeo.updateVisibility(this.physics.s);
+    this.world.props.updateVisibility(this.physics.s);
+    this.skyRig.update(this.physics.worldPos, this.physics.forwardDir, this.elapsed);
+
+    const slip = Math.abs(this.physics.headingOffset) * 1.4 + (this.input.brake ? 0.8 : 0);
+    this.audio.updateContinuous(
+      !this.physics.isRespawning,
+      this.physics.speed,
+      this.input.throttle,
+      this.physics.grounded,
+      slip
+    );
+
+    this.post.setEffects(Math.min(1, this.physics.speed / 31), this.damageFlash);
+
+    // Check upcoming drop for HUD alert
+    const dropAhead = this.world.path.drops.some(
+      (dr) => this.physics.s >= dr.sLipStart - 34 && this.physics.s <= dr.sLipStart + 1
+    );
+
+    const progress = (this.physics.s - 16) / (this.world.path.totalLength - 58);
+    this.hud.update({
+      elevation: this.physics.y,
+      progress,
+      runTime: this.runTime,
+      seed: this.seed,
+      score: this.tricks.score,
+      multiplier: this.tricks.multiplier,
+      comboRatio: this.tricks.comboTimer / this.tricks.comboMaxDuration,
+      hp: this.physics.hp,
+      speedKmh: this.physics.speed * 3.6,
+      grounded: this.physics.grounded,
+      airTime: this.physics.airTime,
+      preload: this.physics.preload,
+      ammo: this.combat.ammo,
+      maxAmmo: this.combat.maxAmmo,
+      isReloading: this.combat.isReloading,
+      reloadProgress: this.combat.reloadProgress,
+      hitMarkerActive: this.combat.hitMarkerTimer > 0,
+      hitMarkerCritical: this.combat.hitMarkerCritical,
+      cameraMode: this.cameraRig.mode,
+      muted: this.audio.isMuted,
+      dropAhead,
+      isRespawning: this.physics.isRespawning,
+      reticleX: this.input.mouseScreen.x,
+      reticleY: this.input.mouseScreen.y,
+    });
+  }
+
+  private finishRun(won: boolean): void {
+    const timeBonus = won ? Math.max(0, Math.round((130 - this.runTime) * 45)) : 0;
+    const finalScore = this.tricks.score + timeBonus;
+    const acc =
+      this.combat.shotsFired > 0
+        ? Math.round((this.combat.shotsHit / this.combat.shotsFired) * 100)
+        : 0;
+
+    this.setPhase(won ? 'finished' : 'gameover');
+    this.hud.showSummary({
+      won,
+      score: finalScore,
+      runTime: this.runTime,
+      bestMultiplier: this.tricks.bestMultiplier,
+      tricksLanded: this.tricks.tricksLanded,
+      eliminations: this.world.encounters.banditsEliminated + this.world.encounters.targetsHit,
+      accuracyPct: acc,
+    });
+  }
+
+  private exposeTelemetry(): void {
+    (window as unknown as Record<string, unknown>).__CANYON_RIDE__ = {
+      getState: () => ({
+        phase: this.phase,
+        seed: this.seed,
+        s: Math.round(this.physics.s * 10) / 10,
+        d: Math.round(this.physics.d * 100) / 100,
+        y: Math.round(this.physics.y * 10) / 10,
+        speedKmh: Math.round(this.physics.speed * 3.6),
+        grounded: this.physics.grounded,
+        airTime: Math.round(this.physics.airTime * 100) / 100,
+        hp: this.physics.hp,
+        score: this.tricks.score,
+        multiplier: this.tricks.multiplier,
+        tricksLanded: this.tricks.tricksLanded,
+        ammo: this.combat.ammo,
+        shotsFired: this.combat.shotsFired,
+        shotsHit: this.combat.shotsHit,
+        banditsEliminated: this.world.encounters.banditsEliminated,
+        targetsHit: this.world.encounters.targetsHit,
+        cameraMode: this.cameraRig.mode,
+        fps: Math.round(this.fpsAvg),
+      }),
+      startRun: () => {
+        this.audio.unlock();
+        this.restartCurrentSeed();
+        this.startPlaying();
+      },
+      toggleCamera: () => {
+        this.toggleCameraMode();
+      },
+    };
+  }
+}
+
+new CanyonRideApp();

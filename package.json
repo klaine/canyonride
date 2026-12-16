@@ -1,0 +1,20 @@
+{
+  "name": "canyonride",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Procedural 3D Grand Canyon dirt bike descent, trick, and pistol-shooting game built with Three.js",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.2"
+  }
+}
