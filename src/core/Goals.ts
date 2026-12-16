@@ -1,0 +1,221 @@
+import type { CalloutItem } from '../entities/TrickSystem';
+import { WALL_RIDE_LENGTH } from '../world/RunLayout';
+import type { CanyonPath } from '../world/CanyonPath';
+import { SeededRandom } from './SeededRandom';
+
+/** Everything a goal can ask about, counted as the run goes. */
+export interface RunTally {
+  cleanSections: number;
+  crashes: number;
+  gapsJumped: number;
+  logHops: number;
+  closeCalls: number;
+  wallRides: number;
+  riskLines: number;
+  flips: number;
+  spins: number;
+  tricksLanded: number;
+  /** Different tricks landed at least once. */
+  trickKinds: Set<string>;
+  /** Most tricks landed in a single jump. */
+  bestJump: number;
+  bestMultiplier: number;
+  longestAir: number;
+  targets: number;
+  airborneHits: number;
+  outlaws: number;
+  headshots: number;
+  barrels: number;
+  ridersDown: number;
+  finishTime: number | null;
+}
+
+export function createTally(): RunTally {
+  return {
+    cleanSections: 0,
+    crashes: 0,
+    gapsJumped: 0,
+    logHops: 0,
+    closeCalls: 0,
+    wallRides: 0,
+    riskLines: 0,
+    flips: 0,
+    spins: 0,
+    tricksLanded: 0,
+    trickKinds: new Set(),
+    bestJump: 0,
+    bestMultiplier: 1,
+    longestAir: 0,
+    targets: 0,
+    airborneHits: 0,
+    outlaws: 0,
+    headshots: 0,
+    barrels: 0,
+    ridersDown: 0,
+    finishTime: null,
+  };
+}
+
+/**
+ * Callouts are the one stream every system already reports through, so the tally listens to those.
+ * Mid-air trick callouts end in "(AIR)" and don't count until the jump is stomped.
+ */
+export function tallyCallout(tally: RunTally, { label, kind }: CalloutItem): void {
+  if (kind === 'crash') {
+    tally.crashes++;
+    return;
+  }
+  if (label.startsWith('STOMPED ')) {
+    const tricks = label.slice('STOMPED '.length).split(' + ');
+    tally.tricksLanded += tricks.length;
+    tally.bestJump = Math.max(tally.bestJump, tricks.length);
+    for (const trick of tricks) {
+      tally.trickKinds.add(trick.replace('DOUBLE ', '').replace('720', '360'));
+      if (trick.includes('FLIP')) tally.flips++;
+      if (trick.includes('SPIN')) tally.spins++;
+    }
+    return;
+  }
+  if (label.endsWith(' CLEAN')) tally.cleanSections++;
+  else if (label === 'GAP CLEARED') tally.gapsJumped++;
+  else if (label === 'LOG HOP') tally.logHops++;
+  else if (label === 'CLOSE CALL') tally.closeCalls++;
+  else if (label === 'WALL RIDE') tally.wallRides++;
+  else if (label === 'RISK LINE') tally.riskLines++;
+  else if (label === 'BARREL BLAST' || label === 'CHAIN BLAST') tally.barrels++;
+  else if (label === 'BULLSEYE' || label === 'AIRBORNE DEADEYE' || label === 'BLAST TARGET') tally.targets++;
+
+  if (label.startsWith('AIRBORNE ')) tally.airborneHits++;
+  if (label.includes('HEADSHOT')) tally.headshots++;
+  if (label.startsWith('RIDER ')) tally.ridersDown++;
+  if (kind === 'kill' || label.startsWith('RIDER ')) tally.outlaws++;
+}
+
+export type GoalState = 'open' | 'done' | 'failed';
+
+export interface Goal {
+  id: string;
+  text: string;
+  target: number;
+  count: (tally: RunTally) => number;
+  /** For goals that can be lost part-way, or only decided at the finish. */
+  state?: (tally: RunTally) => GoalState;
+}
+
+export function goalState(goal: Goal, tally: RunTally): GoalState {
+  if (goal.state) return goal.state(tally);
+  return goal.count(tally) >= goal.target ? 'done' : 'open';
+}
+
+interface GoalContext {
+  path: CanyonPath;
+  enemies: boolean;
+  parTime: number;
+  /** Run length relative to a 2.3 km run, for scaling counts. */
+  scale: number;
+}
+
+type GoalMaker = (ctx: GoalContext, rng: SeededRandom) => Goal | null;
+
+const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.round(seconds % 60)).padStart(2, '0')}`;
+const atLeast = (id: string, text: string, target: number, count: Goal['count']): Goal => ({ id, text, target, count });
+
+const RIDING: readonly GoalMaker[] = [
+  ({ path }) => {
+    const n = Math.max(3, Math.round(path.layout.sections.length * 0.55));
+    return atLeast('clean', `Ride ${n} sections clean`, n, (t) => t.cleanSections);
+  },
+  ({ parTime }) => {
+    const limit = Math.round(parTime * 1.12);
+    return {
+      id: 'time',
+      text: `Reach the river in ${clock(limit)}`,
+      target: 1,
+      count: (t) => (t.finishTime !== null && t.finishTime <= limit ? 1 : 0),
+      state: (t) => (t.finishTime === null ? 'open' : t.finishTime <= limit ? 'done' : 'failed'),
+    };
+  },
+  () => ({
+    id: 'upright',
+    text: 'Reach the river without going down',
+    target: 1,
+    count: (t) => (t.crashes === 0 && t.finishTime !== null ? 1 : 0),
+    state: (t) => (t.crashes > 0 ? 'failed' : t.finishTime !== null ? 'done' : 'open'),
+  }),
+  ({ path }) => {
+    const n = path.layout.hazards.filter((h) => h.kind === 'spine').length;
+    if (n === 0) return null;
+    return atLeast('risk', n === 1 ? 'Take the risk line' : `Take ${n} risk lines`, n, (t) => t.riskLines);
+  },
+  ({ path }) => {
+    const n = path.layout.hazards.filter((h) => h.kind === 'washout' && h.length < WALL_RIDE_LENGTH).length;
+    return n >= 2 ? atLeast('gaps', `Jump ${Math.min(3, n)} gaps`, Math.min(3, n), (t) => t.gapsJumped) : null;
+  },
+  ({ path }) =>
+    path.layout.hazards.filter((h) => h.kind === 'boulder').length >= 6
+      ? atLeast('close', 'Get 3 close calls', 3, (t) => t.closeCalls)
+      : null,
+  ({ path }) =>
+    path.layout.hazards.filter((h) => h.kind === 'log').length >= 3
+      ? atLeast('logs', 'Hop 2 fallen logs', 2, (t) => t.logHops)
+      : null,
+];
+
+const STYLE: readonly GoalMaker[] = [
+  ({ scale }) => {
+    const n = Math.max(2, Math.round(3 * scale));
+    return atLeast('flips', `Stomp ${n} flips`, n, (t) => t.flips);
+  },
+  () => atLeast('variety', 'Land 4 different tricks', 4, (t) => t.trickKinds.size),
+  () => atLeast('combo', 'Land 2 tricks in one jump', 2, (t) => t.bestJump),
+  (_ctx, rng) => {
+    const n = rng.int(6, 8);
+    return atLeast('multiplier', `Build a x${n} combo`, n, (t) => t.bestMultiplier);
+  },
+  () => atLeast('spin', 'Land a 360', 1, (t) => t.spins),
+  ({ path }) =>
+    path.drops.some((d) => d.dropHeight > 20)
+      ? atLeast('air', 'Stay in the air for 1.8 seconds', 1, (t) => (t.longestAir >= 1.8 ? 1 : 0))
+      : null,
+];
+
+const GUNS: readonly GoalMaker[] = [
+  ({ path, scale }) => {
+    const available = path.encounters.reduce((n, e) => n + e.targetCount + (e.hasAerialTarget ? 1 : 0), 0);
+    const n = Math.min(Math.round(5 * scale), Math.floor(available * 0.6));
+    return n >= 3 ? atLeast('targets', `Hit ${n} targets`, n, (t) => t.targets) : null;
+  },
+  () => atLeast('airshot', 'Hit 2 targets in mid-air', 2, (t) => t.airborneHits),
+  ({ path, enemies }) => {
+    const available = path.encounters.reduce((n, e) => n + e.banditCount, 0);
+    const n = Math.min(5, Math.floor(available * 0.5));
+    return enemies && n >= 3 ? atLeast('outlaws', `Take down ${n} outlaws`, n, (t) => t.outlaws) : null;
+  },
+  ({ enemies }) => (enemies ? atLeast('headshots', 'Land 2 headshots', 2, (t) => t.headshots) : null),
+  ({ path }) =>
+    path.encounters.reduce((n, e) => n + e.barrelCount, 0) >= 4
+      ? atLeast('barrels', 'Blow up 2 barrels', 2, (t) => t.barrels)
+      : null,
+  ({ path, enemies }) =>
+    enemies && path.layout.sections.some((s) => s.type === 'chase')
+      ? atLeast('riders', 'Take out both outlaw riders', 2, (t) => t.ridersDown)
+      : null,
+];
+
+/** Three goals for this canyon: one for riding, one for style, one for shooting. The same seed always sets the same three. */
+export function chooseGoals(path: CanyonPath, parTime: number, enemies: boolean): Goal[] {
+  const rng = new SeededRandom(`${path.seed}-goals-v1`);
+  const ctx: GoalContext = { path, enemies, parTime, scale: path.totalLength / 2300 };
+  return [RIDING, STYLE, GUNS].map((pool) => {
+    const options = pool.map((make) => make(ctx, rng)).filter((g): g is Goal => g !== null);
+    return rng.pick(options);
+  });
+}
+
+export type Medal = 'none' | 'bronze' | 'silver' | 'gold';
+
+/** One goal earns bronze, two silver, all three gold, and only if you reach the river. */
+export function medalFor(goalsDone: number, finished: boolean): Medal {
+  if (!finished) return 'none';
+  return (['none', 'bronze', 'silver', 'gold'] as const)[Math.min(3, goalsDone)];
+}

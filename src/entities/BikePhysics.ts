@@ -17,6 +17,8 @@ export interface PhysicsEvents {
   hitHazard?: { kind: HazardDef['kind']; crashed: boolean };
   /** Rode a whole section without taking any damage. */
   cleanSection?: boolean;
+  /** Made it down the hard side of a split trail. */
+  riskLine?: boolean;
   enteredSection?: TrailSection;
 }
 
@@ -77,6 +79,8 @@ export class BikePhysics {
   private hazardGrace = 0;
   private section: TrailSection | null = null;
   private enteredSectionAtStart = false;
+  /** Took the gorge side of the split trail being ridden, without going down since. */
+  private onRiskLine = false;
   /** Sections the rider has been hurt in this run. */
   private readonly spoiledSections = new Set<number>();
   private readonly seenSections = new Set<number>();
@@ -160,6 +164,7 @@ export class BikePhysics {
     this.section = null;
     this.spoiledSections.clear();
     this.seenSections.clear();
+    this.onRiskLine = false;
     this.syncWorldTransform();
     this.snapInterpolationToCurrent();
   }
@@ -797,6 +802,10 @@ export class BikePhysics {
         }
         continue;
       }
+      if (h.kind === 'spine') {
+        if (this.meetSpine(h, along, side, overlap, height, prevS, events)) return true;
+        continue;
+      }
       if (this.hazardGrace > 0) continue;
 
       if (h.kind === 'log') {
@@ -837,6 +846,46 @@ export class BikePhysics {
     return false;
   }
 
+  /** The rock fin between the two lines of a split trail. Returns true when the bike went down. */
+  private meetSpine(
+    h: HazardDef,
+    along: number,
+    side: number,
+    overlap: number,
+    height: number,
+    prevS: number,
+    events: PhysicsEvents
+  ): boolean {
+    const gorgeSide = side * h.d < 0;
+    const end = h.s + h.length / 2;
+    if (prevS < end && this.s >= end && gorgeSide && this.onRiskLine) {
+      this.tricks.bumpMultiplier(1);
+      this.tricks.pushCallout('RISK LINE', 700, 'bonus', true);
+      events.riskLine = true;
+    }
+    const start = h.s - h.length / 2;
+    if (prevS < start && this.s >= start) this.onRiskLine = gorgeSide;
+    if (Math.abs(along) > h.length / 2 || overlap <= 0 || height > h.height * 0.85) return false;
+
+    const headOn = prevS < start + 1.5;
+    if (headOn && overlap > 0.5) {
+      this.onRiskLine = false;
+      this.crashInto('spine', 'PICK A SIDE!', 16, events);
+      return true;
+    }
+    // Brushing along the side of it
+    this.d += Math.sign(side || 1) * overlap;
+    this.headingOffset = Math.sign(side || 1) * 0.06;
+    this.slideVel = 0;
+    if (this.hazardGrace <= 0) {
+      this.hazardGrace = HAZARD_GRACE;
+      this.applyDamage(4);
+      this.speed = Math.max(MIN_SPEED, this.speed * 0.85);
+      events.hitHazard = { kind: 'spine', crashed: false };
+    }
+    return false;
+  }
+
   /** Hit by something that doesn't put the bike down: hurts, slows and throws it sideways. */
   knock(damage: number, sideways: number, keepSpeed: number): void {
     if (this.isRespawning || this.finished) return;
@@ -851,6 +900,7 @@ export class BikePhysics {
     this.tricks.breakCombo();
     this.tricks.pushCallout(label, 0, 'crash', false);
     this.applyDamage(damage);
+    this.onRiskLine = false;
     this.triggerWipeoutRespawn(0.95);
     // respawnOnLedge backs up by RESPAWN_BACKUP
     if (resumeAt !== undefined) this.s = resumeAt + RESPAWN_BACKUP;
@@ -880,6 +930,8 @@ export class BikePhysics {
     if (this.branch === 'main') {
       // Back far enough to see what's coming: a run-up for gaps, a bike length or two for the rest
       for (const h of [...this.path.layout.hazards].sort((a, b) => b.s - a.s)) {
+        // The safe line already runs beside a spine
+        if (h.kind === 'spine') continue;
         const runUp = h.kind === 'washout' ? h.length / 2 + 30 : 11;
         if (this.s > h.s - runUp && this.s < h.s + h.length / 2 + 3) this.s = Math.max(16, h.s - runUp);
       }

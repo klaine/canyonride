@@ -55,7 +55,10 @@
       <div class="hud-panel descent-panel">
         <div class="descent-labels">
           <span class="tag-label">RIM <strong id="hud-elev">535m</strong></span>
-          <span class="timer-readout" id="hud-timer">00:00.0</span>
+          <span class="timer-block">
+            <span class="timer-readout" id="hud-timer">00:00.0</span>
+            <span id="hud-ghost-delta" class="ghost-delta" title="Against your best run"></span>
+          </span>
           <span class="tag-label">RIVER <strong>10m</strong></span>
         </div>
         <div class="descent-track">
@@ -66,6 +69,7 @@
           <span id="hud-seed-badge">SEED: KAIBAB-402</span>
           <span id="hud-progress-pct">0% TO RIVER</span>
         </div>
+        <ul id="hud-goals" class="goal-list goal-list-hud"></ul>
       </div>
 
       <div class="hud-panel score-panel">
@@ -236,6 +240,7 @@
               autocomplete="off"
             />
             <button type="button" id="random-seed-btn" class="secondary-btn">RANDOMIZE</button>
+            <button type="button" id="daily-btn" class="secondary-btn" title="A new canyon every day, the same for everyone">DAILY</button>
           </div>
           <div class="custom-params-grid">
             <label class="param-field" for="theme-select">
@@ -334,6 +339,14 @@
           </div>
         </div>
 
+        <div class="challenge-panel">
+          <div class="challenge-head">
+            <span class="param-label">THIS CANYON'S GOALS</span>
+            <span id="title-record" class="record-line"></span>
+          </div>
+          <ul class="goal-list"></ul>
+        </div>
+
         <div class="controls-grid controls-grid-desktop">
           <div class="ctrl-item"><strong>W / S</strong><span>Throttle / Brake (Front &amp; Backflip in Air)</span></div>
           <div class="ctrl-item"><strong>A / D</strong><span>Steer · Add Brake to Slide (360 Spin in Air)</span></div>
@@ -361,6 +374,7 @@
       <div class="overlay-card compact-card">
         <h2 class="modal-heading">RUN PAUSED</h2>
         <p class="subtitle">Take a breather on the ledge, outlaw.</p>
+        <ul class="goal-list goal-list-card"></ul>
         <div class="blur-params-grid pause-blur-grid">
           <label class="slider-field" for="pause-motion-blur-range">
             <div class="slider-label-row">
@@ -420,11 +434,16 @@
             <div id="finish-eyebrow" class="eyebrow">CANYON RIVER REACHED</div>
             <h2 id="finish-title" class="modal-heading">DESCENT COMPLETE</h2>
           </div>
+          <div id="finish-medal" class="medal-badge">
+            <span id="finish-medal-name" class="medal-name"></span>
+          </div>
           <div class="rank-badge">
             <span class="rank-label">RANK</span>
             <span id="finish-rank" class="rank-letter">S</span>
           </div>
         </div>
+
+        <ul class="goal-list goal-list-card"></ul>
 
         <div class="stats-grid">
           <div class="stat-box"><span>TOTAL SCORE</span><strong id="stat-score">0</strong></div>

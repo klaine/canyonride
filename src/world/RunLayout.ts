@@ -7,6 +7,9 @@ import type { CanyonBiomeId, CanyonTheme } from './CanyonTheme';
  * rider. Terrain, physics, props and HUD all read the features listed here, so a feature is placed exactly once.
  */
 
+/** Bump whenever the same seed would lay out a different run: old best times & ghosts no longer fit then. */
+export const LAYOUT_VERSION = 4;
+
 export type SurfaceId = 'dirt' | 'sand' | 'slickrock' | 'water';
 
 export type SectionType =
@@ -25,6 +28,7 @@ export type SectionType =
   | 'ford'
   | 'wallride'
   | 'camp'
+  | 'split'
   | MomentSection;
 
 /** Stretches of trail kept clear for something big to happen on (see BigMoments.ts). */
@@ -66,12 +70,12 @@ export interface SurfaceZone {
 /** All hazards sit on the main line. `d` is metres from the trail centre, + to the rider's right. */
 export interface HazardDef {
   id: number;
-  kind: 'boulder' | 'log' | 'washout';
+  kind: 'boulder' | 'log' | 'washout' | 'spine';
   s: number;
   d: number;
-  /** Boulder radius, half the log's length, or half the washout's width across the trail (m). */
+  /** Boulder radius, half the log's length, or half the width across the trail of a washout or rock spine (m). */
   halfSpan: number;
-  /** Extent along the trail (m); only washouts use it beyond their thickness. */
+  /** Extent along the trail (m); only washouts & spines are longer than they are thick. */
   length: number;
   height: number;
 }
@@ -137,6 +141,7 @@ export const SECTION_NAMES: Record<SectionType, string> = {
   ford: 'WATERFALL CROSSING',
   wallride: 'WALL RIDE',
   camp: 'BANDIT CAMP',
+  split: 'SPLIT TRAIL',
   rockslide: 'ROCKSLIDE!',
   flood: 'FLASH FLOOD!',
   storm: 'DUST WALL!',
@@ -145,6 +150,8 @@ export const SECTION_NAMES: Record<SectionType, string> = {
 
 /** The bike's closest approach to the cliff face (m); keep in step with BikePhysics' wall clamp. */
 export const WALL_CLEARANCE = 1.05;
+/** Half the thickness of the rock spine down a split trail (m). */
+export const SPINE_HALF_WIDTH = 0.95;
 /** Gaps longer than this (m) can only be passed along their banked wall. */
 export const WALL_RIDE_LENGTH = 20;
 
@@ -530,6 +537,39 @@ const SECTION_SPECS: Record<Exclude<SectionType, MomentSection>, SectionSpec> = 
       const outer = -wall * (halfWidth + 0.8);
       b.hazard({ kind: 'washout', s, d: (inner + outer) / 2, halfSpan: Math.abs(inner - outer) / 2, length, height: 6 });
       b.encounter(s, { hasAerialTarget: true });
+    },
+  },
+
+  // A spine of rock divides the trail: gaps & jumps for a big bonus on the gorge side, an easy ride by the wall
+  split: {
+    weight: 4,
+    length: [150, 180],
+    build(b, s0, s1) {
+      const { rng } = b;
+      const halfWidth = 7.6;
+      const s = (s0 + s1) / 2 + 4;
+      const wall = b.wallSide(s);
+      const length = s1 - s0 - 66;
+      b.out.widths.push({ sStart: s0 + 10, sEnd: s1 - 8, halfWidth });
+      b.hazard({ kind: 'spine', s, d: wall * 0.6, halfSpan: SPINE_HALF_WIDTH, length, height: 2.1 });
+      const gaps = length > 95 ? 2 : 1;
+      const spacing = length / gaps;
+      for (let i = 0; i < gaps; i++) {
+        const gapLength = rng.range(8.5, 10.5);
+        const start = s - length / 2 + spacing * (i + 0.5) - 1;
+        const near = wall * (0.6 - SPINE_HALF_WIDTH - 0.2);
+        const far = -wall * (halfWidth + 0.8);
+        b.hazard({
+          kind: 'washout',
+          s: start + gapLength / 2,
+          d: (near + far) / 2,
+          halfSpan: Math.abs(near - far) / 2,
+          length: gapLength,
+          height: 5,
+        });
+        b.kicker(start - 7.9, { length: 7.5, height: rng.range(1.5, 1.8), halfWidth: 2.4, dCenter: -wall * 4 });
+        b.encounter(start + gapLength * 0.5 + 2, { hasAerialTarget: true });
+      }
     },
   },
 

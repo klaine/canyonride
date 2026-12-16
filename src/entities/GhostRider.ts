@@ -1,0 +1,137 @@
+import * as THREE from 'three';
+import type { CanyonPath } from '../world/CanyonPath';
+import type { BikePhysics } from './BikePhysics';
+import type { DirtBike } from './DirtBike';
+
+/** Samples per second, and 16-bit values per sample: s, d, y, quaternion xyzw, branch. */
+const RATE = 10;
+const STRIDE = 8;
+/** Recordings longer than this stop growing (s). */
+const MAX_SECONDS = 420;
+
+/** Writes down where the rider was, compactly enough for localStorage (~35 KB for two minutes). */
+export class GhostRecorder {
+  private samples: number[] = [];
+
+  reset(): void {
+    this.samples = [];
+  }
+
+  update(runTime: number, rider: BikePhysics): void {
+    const due = Math.floor(runTime * RATE) + 1;
+    while (this.samples.length / STRIDE < due && due <= MAX_SECONDS * RATE) {
+      const q = rider.worldQuat;
+      this.samples.push(
+        // Tenths of a metre & centimetres, shifted to use the signed 16-bit range
+        Math.round(rider.s * 10) - 32768,
+        Math.round(rider.d * 100),
+        Math.round(rider.y * 100) - 32768,
+        ...[q.x, q.y, q.z, q.w].map((v) => Math.round(v * 32767)),
+        rider.branch === 'alt' ? 1 : 0
+      );
+    }
+  }
+
+  encode(): string {
+    const bytes = new Uint8Array(Int16Array.from(this.samples).buffer);
+    let text = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(text);
+  }
+}
+
+function decode(data: string): Int16Array | null {
+  try {
+    const text = atob(data);
+    const bytes = Uint8Array.from(text, (c) => c.charCodeAt(0));
+    const values = new Int16Array(bytes.buffer, 0, bytes.length >> 1);
+    return values.length >= STRIDE * 2 ? values : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Your best run so far, riding alongside as a pale, see-through bike. */
+export class GhostRider {
+  readonly root: THREE.Object3D;
+  private readonly material: THREE.MeshBasicMaterial;
+  private readonly path: CanyonPath;
+  private samples: Int16Array | null = null;
+  private readonly q0 = new THREE.Quaternion();
+  private readonly q1 = new THREE.Quaternion();
+  private readonly p1 = new THREE.Vector3();
+
+  constructor(path: CanyonPath, bike: DirtBike) {
+    this.path = path;
+    this.material = new THREE.MeshBasicMaterial({
+      color: 0x9fd8ff,
+      transparent: true,
+      opacity: 0.2,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.root = bike.root.clone(true);
+    this.root.traverse((o) => {
+      o.castShadow = false;
+      if (o instanceof THREE.Mesh) o.material = this.material;
+    });
+    this.root.visible = false;
+  }
+
+  load(data: string | null): void {
+    this.samples = data ? decode(data) : null;
+    this.root.visible = false;
+  }
+
+  private position(i: number, out: THREE.Vector3): THREE.Vector3 {
+    const v = this.samples!;
+    const o = i * STRIDE;
+    const s = (v[o] + 32768) / 10;
+    return out.copy(this.path.toWorld(s, v[o + 1] / 100, (v[o + 2] + 32768) / 100, v[o + 7] ? 'alt' : 'main'));
+  }
+
+  update(runTime: number, rider: BikePhysics): void {
+    const v = this.samples;
+    if (!v) return;
+    const last = v.length / STRIDE - 1;
+    const at = runTime * RATE;
+    if (at >= last) {
+      this.root.visible = false;
+      return;
+    }
+    const i = Math.floor(at);
+    const t = at - i;
+    const o = i * STRIDE;
+    this.position(i, this.root.position).lerp(this.position(i + 1, this.p1), t);
+    this.q0.set(v[o + 3], v[o + 4], v[o + 5], v[o + 6]).normalize();
+    this.q1.set(v[o + 11], v[o + 12], v[o + 13], v[o + 14]).normalize();
+    this.root.quaternion.slerpQuaternions(this.q0, this.q1, t);
+    // Fade out when it's right on top of the rider, and don't draw it miles away
+    const dist = this.root.position.distanceTo(rider.renderPos);
+    this.material.opacity = 0.2 * THREE.MathUtils.smoothstep(dist, 1.2, 5);
+    this.root.visible = dist > 1.2 && dist < 350;
+  }
+
+  /** Seconds the rider is ahead of (-) or behind (+) the ghost at this point on the trail, or null without one. */
+  delta(runTime: number, s: number): number | null {
+    const v = this.samples;
+    if (!v) return null;
+    const key = s * 10 - 32768;
+    let lo = 0;
+    let hi = v.length / STRIDE - 1;
+    if (key > v[hi * STRIDE]) return null;
+    // Crashes step the recording backwards a little; close enough for a split time
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (v[mid * STRIDE] <= key) lo = mid;
+      else hi = mid;
+    }
+    const span = v[hi * STRIDE] - v[lo * STRIDE];
+    const t = span > 0 ? (key - v[lo * STRIDE]) / span : 0;
+    return runTime - (lo + t) / RATE;
+  }
+
+  dispose(): void {
+    this.material.dispose();
+  }
+}

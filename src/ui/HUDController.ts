@@ -1,5 +1,6 @@
 import { CalloutItem } from '../entities/TrickSystem';
 import { CameraMode } from '../camera/CameraRig';
+import type { GoalState, Medal } from '../core/Goals';
 import type { CanyonBiomeId, CanyonCustomOptions, TimeOfDayId, WeatherId } from '../world/CanyonTheme';
 
 export type GamePhase = 'title' | 'playing' | 'paused' | 'finished' | 'gameover';
@@ -29,9 +30,18 @@ export interface HudSnapshot {
   /** What's coming up on the trail; a warning when the bike is too fast for it. */
   trailNote: { text: string; warning: boolean } | null;
   isRespawning: boolean;
+  /** Seconds behind (+) or ahead of (-) your best run here, when there is one. */
+  ghostDelta: number | null;
   damageFlash?: number;
   reticleX: number;
   reticleY: number;
+}
+
+export interface GoalView {
+  text: string;
+  progress: number;
+  target: number;
+  state: GoalState;
 }
 
 export interface FinishSummary {
@@ -45,6 +55,9 @@ export interface FinishSummary {
   /** A good time for this canyon's length (s), and that length relative to a 2.3 km run. */
   parTime: number;
   lengthScale: number;
+  medal: Medal;
+  newBestTime: boolean;
+  newBestScore: boolean;
 }
 
 export class HUDController {
@@ -81,6 +94,11 @@ export class HUDController {
   private readonly hudMuteLabel = document.getElementById('hud-mute-label')!;
 
   private readonly dropAlert = document.getElementById('drop-alert')!;
+  private readonly goalLists = Array.from(document.querySelectorAll<HTMLElement>('.goal-list'));
+  private readonly titleRecord = document.getElementById('title-record')!;
+  private readonly ghostDelta = document.getElementById('hud-ghost-delta')!;
+  private readonly finishMedal = document.getElementById('finish-medal')!;
+  private readonly finishMedalName = document.getElementById('finish-medal-name')!;
   private readonly sectionBanner = document.getElementById('section-banner')!;
   private readonly sectionCaption = document.getElementById('section-caption')!;
   private readonly sectionName = document.getElementById('section-name')!;
@@ -120,6 +138,7 @@ export class HUDController {
     document.querySelectorAll<HTMLElement>('[data-blur-val="depth"]')
   );
   readonly startBtn = document.getElementById('start-run-btn') as HTMLButtonElement;
+  readonly dailyBtn = document.getElementById('daily-btn') as HTMLButtonElement;
   readonly randomSeedBtn = document.getElementById('random-seed-btn') as HTMLButtonElement;
   readonly cameraToggleBtn = document.getElementById('camera-toggle-btn') as HTMLButtonElement;
   readonly muteBtn = document.getElementById('mute-btn') as HTMLButtonElement;
@@ -154,6 +173,8 @@ export class HUDController {
   private prevCamLabel = '';
   private prevMuteLabel = '';
   private prevTrailNote: string | null = null;
+  private prevGoals = '';
+  private prevGhostDelta = '';
   private prevRespawnHidden: boolean | null = null;
   private prevReticleX = -9999;
   private prevReticleY = -9999;
@@ -306,6 +327,42 @@ export class HUDController {
     }, 2600);
   }
 
+  /** Shows the canyon's three goals everywhere they appear: menu, ride, pause & finish. */
+  setGoals(goals: readonly GoalView[]): void {
+    const key = JSON.stringify(goals);
+    if (key === this.prevGoals) return;
+    const before = this.prevGoals ? (JSON.parse(this.prevGoals) as GoalView[]) : [];
+    this.prevGoals = key;
+    for (const list of this.goalLists) {
+      list.replaceChildren(
+        ...goals.map((goal, i) => {
+          const li = document.createElement('li');
+          li.className = goal.state === 'open' ? '' : goal.state;
+          if (goal.state === 'done' && before[i]?.text === goal.text && before[i].state === 'open') li.classList.add('just-done');
+          li.append(goal.text);
+          if (goal.target > 1) {
+            const count = document.createElement('span');
+            count.className = 'goal-progress';
+            count.textContent = `${Math.min(goal.progress, goal.target)}/${goal.target}`;
+            li.append(count);
+          }
+          return li;
+        })
+      );
+    }
+  }
+
+  setRecordLine(text: string): void {
+    this.titleRecord.textContent = text;
+  }
+
+  setDailyButton(streak: number, doneToday: boolean): void {
+    this.dailyBtn.textContent = doneToday ? `DAILY ✓ ${streak}` : streak > 0 ? `DAILY · ${streak}` : 'DAILY';
+    this.dailyBtn.title = doneToday
+      ? `Done for today. Streak: ${streak} day${streak === 1 ? '' : 's'}`
+      : 'A new canyon every day, the same for everyone';
+  }
+
   /** Announces a new section for a couple of seconds. */
   showSection(name: string, caption: string): void {
     this.sectionCaption.textContent = caption;
@@ -432,6 +489,14 @@ export class HUDController {
       this.hudMuteLabel.textContent = muteLabel;
     }
 
+    const delta = snap.ghostDelta;
+    const deltaText = delta === null ? '' : `${delta < 0 ? '−' : '+'}${Math.abs(delta).toFixed(1)}`;
+    if (deltaText !== this.prevGhostDelta) {
+      this.prevGhostDelta = deltaText;
+      this.ghostDelta.textContent = deltaText;
+      this.ghostDelta.classList.toggle('behind', delta !== null && delta > 0);
+    }
+
     const note = snap.isRespawning ? null : snap.trailNote;
     const noteKey = note ? `${note.warning ? '!' : ''}${note.text}` : '';
     if (noteKey !== this.prevTrailNote) {
@@ -498,6 +563,10 @@ export class HUDController {
     else if (summary.score >= 5000 * summary.lengthScale) rank = 'B';
 
     this.finishRank.textContent = rank;
+    this.finishMedal.className = `medal-badge ${summary.medal}`;
+    this.finishMedalName.textContent = summary.medal === 'none' ? '' : summary.medal.toUpperCase();
+    this.statScore.parentElement?.classList.toggle('new-best', summary.newBestScore);
+    this.statTime.parentElement?.classList.toggle('new-best', summary.newBestTime);
     this.statScore.textContent = Math.round(summary.score).toLocaleString();
     this.statTime.textContent = formatTime(summary.runTime);
     this.statCombo.textContent = `x${summary.bestMultiplier}`;

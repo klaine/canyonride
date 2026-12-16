@@ -36,8 +36,17 @@ export function buildPaceNotes(path: CanyonPath): PaceNote[] {
     const text = dr.dropHeight > BIG_DROP ? 'HUGE DROP · HIT IT STRAIGHT' : 'LEDGE DROP AHEAD';
     notes.push({ sStart: dr.sLipStart, sEnd: dr.sLipStart + 1, text });
   }
+  const spines = path.layout.hazards.filter((h) => h.kind === 'spine');
+  for (const h of spines) {
+    const start = h.s - h.length / 2;
+    // The spine sits a little toward the wall, so its own offset tells which side that is
+    const text = h.d > 0 ? '◀ RISK  ·  SAFE ▶' : '◀ SAFE  ·  RISK ▶';
+    notes.push({ sStart: start - 6, sEnd: start, text });
+  }
   for (const h of path.layout.hazards) {
     if (h.kind !== 'washout') continue;
+    // Gaps beside a spine only concern riders who chose that side, and they can see them coming
+    if (spines.some((sp) => Math.abs(sp.s - h.s) < sp.length / 2)) continue;
     // The gap is on the gorge side, and so is its ramp
     const jump = h.d > 0 ? 'TRAIL GONE · JUMP RIGHT OR EDGE LEFT' : 'TRAIL GONE · JUMP LEFT OR EDGE RIGHT';
     const ride = h.d > 0 ? 'WALL RIDE · STAY HIGH LEFT' : 'WALL RIDE · STAY HIGH RIGHT';

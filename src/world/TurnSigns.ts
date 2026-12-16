@@ -41,6 +41,31 @@ function createChevronTexture(dir: -1 | 1): THREE.CanvasTexture {
   return texture;
 }
 
+/** A painted board with a word and an arrow pointing the way. */
+export function createArrowBoardTexture(text: string, color: string, dir: -1 | 1): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 384;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = color;
+  ctx.fillRect(0, 0, 384, 128);
+  ctx.fillStyle = '#efe3cc';
+  ctx.font = '900 84px Impact, "Arial Black", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, 192 - dir * 46, 68);
+  const tip = 192 + dir * 168;
+  ctx.beginPath();
+  ctx.moveTo(tip, 64);
+  ctx.lineTo(tip - dir * 62, 20);
+  ctx.lineTo(tip - dir * 62, 108);
+  ctx.fill();
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  return texture;
+}
+
 export interface TurnSignRig {
   group: THREE.Group;
   dispose: () => void;

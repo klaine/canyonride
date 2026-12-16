@@ -37,11 +37,15 @@ import { DirtBike } from './entities/DirtBike';
 import { TrickSystem } from './entities/TrickSystem';
 import { BikePhysics } from './entities/BikePhysics';
 import { BigMoments } from './entities/BigMoments';
+import { GhostRecorder, GhostRider } from './entities/GhostRider';
+import { chooseGoals, createTally, Goal, goalState, Medal, medalFor, tallyCallout } from './core/Goals';
+import { dailySeed, finishDaily, getDaily, getRecord, loadGhost, saveGhost, saveRun } from './core/RunRecords';
+import { LAYOUT_VERSION } from './world/RunLayout';
 import type { MomentHooks } from './entities/moments/Moment';
 import { PistolCombat } from './entities/PistolCombat';
 import { EncounterManager } from './entities/EncounterManager';
 import { CameraMode, CameraRig } from './camera/CameraRig';
-import { HUDController, GamePhase } from './ui/HUDController';
+import { formatTime, HUDController, GamePhase } from './ui/HUDController';
 import { TouchControls } from './ui/TouchControls';
 import { IS_MOBILE_LITE } from './core/DeviceProfile';
 import { DynamicResolution } from './core/DynamicResolution';
@@ -58,6 +62,7 @@ interface WorldBundle {
   atmosphere: CanyonAtmosphereRig;
   encounters: EncounterManager;
   moments: BigMoments;
+  ghost: GhostRider;
   obstacles: WorldObstacleIndex;
 }
 
@@ -100,7 +105,13 @@ class CanyonRideApp {
   private runTime = 0;
   /** Easy riding: holds corners and steers around hazards. */
   private assist = false;
+  /** Assist was on at some point in this run, so it counts as an Assist run. */
+  private runAssisted = false;
+  private goalsDueIn = 0;
   private paceNotes: PaceNote[] = [];
+  private goals: Goal[] = [];
+  private tally = createTally();
+  private readonly recorder = new GhostRecorder();
   private damageFlash = 0;
   private elapsed = 0;
   private lastFrameMs = performance.now();
@@ -125,7 +136,10 @@ class CanyonRideApp {
     // Allow sharing canyon seeds & custom biome/time/weather via URL query parameters
     const params = new URLSearchParams(window.location.search);
     const urlSeed = params.get('seed');
-    if (urlSeed && urlSeed.trim().length > 0) {
+    if (params.has('daily')) {
+      this.seed = dailySeed(new Date());
+      this.hud.seedInput.value = this.seed;
+    } else if (urlSeed && urlSeed.trim().length > 0) {
       this.seed = urlSeed.trim().toUpperCase().slice(0, 20);
       this.hud.seedInput.value = this.seed;
     }
@@ -235,6 +249,7 @@ class CanyonRideApp {
 
     this.tricks.setCalloutListener((item) => {
       this.hud.pushCallout(item);
+      tallyCallout(this.tally, item);
     });
 
     // Apply initial desert sky & title preview immediately so the first frame paints an interactive menu + sky in <50ms!
@@ -405,6 +420,8 @@ class CanyonRideApp {
       this.scene.remove(this.world.atmosphere.group);
       this.scene.remove(this.world.encounters.group);
       this.scene.remove(this.world.moments.group);
+      this.scene.remove(this.world.ghost.root);
+      this.world.ghost.dispose();
       this.world.moments.dispose();
       this.world.worldGeo.dispose();
       this.world.riverMesh.geometry.dispose();
@@ -474,7 +491,8 @@ class CanyonRideApp {
       encounters: () => this.world.encounters,
       enemiesEnabled: () => this.enemiesEnabled,
     });
-    this.scene.add(worldGeo.group, riverMesh, props.group, atmosphere.group, encounters.group, moments.group);
+    const ghost = new GhostRider(path, this.bike);
+    this.scene.add(worldGeo.group, riverMesh, props.group, atmosphere.group, encounters.group, moments.group, ghost.root);
     worldGeo.group.updateMatrixWorld(true);
     props.group.updateMatrixWorld(true);
     const obstacles = new WorldObstacleIndex(
@@ -483,11 +501,12 @@ class CanyonRideApp {
       props.boulderChunks,
       [...worldGeo.solidStructures, ...props.solidSigns]
     );
-    this.world = { path, worldGeo, riverMesh, props, atmosphere, encounters, moments, obstacles };
+    this.world = { path, worldGeo, riverMesh, props, atmosphere, encounters, moments, ghost, obstacles };
 
     this.physics = new BikePhysics(path, this.tricks, worldGeo.sampleTerrainY);
     this.physics.assist = this.assist;
     this.paceNotes = buildPaceNotes(path);
+    this.refreshChallenge();
     this.applyDevStartOffset();
     this.tricks.resetRun();
     this.combat.reset();
@@ -564,6 +583,15 @@ class CanyonRideApp {
       this.requestSeedWorldAsync(nextSeed);
     });
 
+    this.hud.dailyBtn.addEventListener('click', () => {
+      this.audio.unlock();
+      this.hud.dailyBtn.blur();
+      // Everyone rides the same canyon, so it comes with its own weather & light
+      this.customOptions = {};
+      this.hud.setCustomOptions(this.customOptions);
+      this.requestSeedWorldAsync(dailySeed(new Date()));
+    });
+
     this.hud.seedInput.addEventListener('input', () => {
       const typed = this.hud.seedInput.value.trim().toUpperCase();
       if (typed.length > 0) {
@@ -600,6 +628,7 @@ class CanyonRideApp {
           this.enemiesEnabled = nextEnabled;
           this.hud.setEnemiesUI(this.enemiesEnabled);
           this.reloadEncounters();
+          this.refreshChallenge();
         }
       });
     }
@@ -697,6 +726,46 @@ class CanyonRideApp {
     }
   }
 
+  /** Best times, medals & ghosts are kept per canyon, and apart for Assist runs, which corner faster than anyone can. */
+  private recordKey(): string {
+    return `${LAYOUT_VERSION}|${this.loadedWorldKey}${this.runAssisted ? '|assist' : ''}`;
+  }
+
+  private parTime(): number {
+    return this.world.path.totalLength / PAR_SPEED;
+  }
+
+  /** Sets up goals, record and ghost for the canyon that's loaded, and starts the tally over. */
+  private refreshChallenge(): void {
+    this.runAssisted = this.assist;
+    const key = this.recordKey();
+    this.goals = chooseGoals(this.world.path, this.parTime(), this.enemiesEnabled);
+    this.tally = createTally();
+    this.recorder.reset();
+    this.world.ghost.load(loadGhost(key));
+    this.showGoals();
+
+    const record = getRecord(key);
+    const parts: string[] = [];
+    if (record && record.medal !== 'none') parts.push(`${record.medal.toUpperCase()} MEDAL`);
+    if (record?.bestTime != null) parts.push(`BEST ${formatTime(record.bestTime)}`);
+    if (record && record.bestScore > 0) parts.push(`${record.bestScore.toLocaleString()} PTS`);
+    this.hud.setRecordLine(parts.join(' · '));
+    const { streak, doneToday } = getDaily(new Date());
+    this.hud.setDailyButton(streak, doneToday);
+  }
+
+  private showGoals(): void {
+    this.hud.setGoals(
+      this.goals.map((goal) => ({
+        text: goal.text,
+        progress: goal.count(this.tally),
+        target: goal.target,
+        state: goalState(goal, this.tally),
+      }))
+    );
+  }
+
   private createMomentHooks(theme: CanyonTheme): MomentHooks {
     const dustColor = theme.hazeWarmColor.clone().lerp(theme.groundBounceColor, 0.55);
     return {
@@ -746,6 +815,8 @@ class CanyonRideApp {
     this.assist = enabled;
     this.hud.setAssistUI(enabled);
     if (this.physics) this.physics.assist = enabled;
+    this.runAssisted ||= enabled;
+    if (this.worldReady && this.phase === 'title') this.refreshChallenge();
     try {
       window.localStorage.setItem(ASSIST_KEY, enabled ? 'on' : 'off');
     } catch {
@@ -786,6 +857,7 @@ class CanyonRideApp {
     this.damageFlash = 0;
     this.hud.clearCallouts();
     this.hud.hideSection();
+    this.refreshChallenge();
 
     this.bike.root.position.copy(this.physics.renderPos);
     this.bike.root.quaternion.copy(this.physics.renderQuat);
@@ -820,6 +892,7 @@ class CanyonRideApp {
   private setPhase(phase: GamePhase): void {
     this.phase = phase;
     this.hud.setPhase(phase);
+    if (phase === 'title' && this.worldReady) this.refreshChallenge();
     this.touchControls.setPhase(phase);
     if (phase !== 'playing') {
       this.audio.updateContinuous(false, 0, false, true, 0);
@@ -1055,6 +1128,14 @@ class CanyonRideApp {
     }
 
     this.world.moments.update(dt, this.elapsed, this.physics);
+    this.recorder.update(this.runTime, this.physics);
+    this.tally.bestMultiplier = this.tricks.bestMultiplier;
+    if (!this.physics.offCliff) this.tally.longestAir = Math.max(this.tally.longestAir, this.physics.airTime);
+    this.goalsDueIn -= dt;
+    if (this.goalsDueIn <= 0) {
+      this.goalsDueIn = 0.2;
+      this.showGoals();
+    }
     if (this.physics.hp <= 0) {
       this.finishRun(false);
       return;
@@ -1068,6 +1149,7 @@ class CanyonRideApp {
     const onWoodBridge = curSample.onBridge?.style === 'rope_suspension';
     this.bike.root.position.copy(this.physics.renderPos);
     this.bike.root.quaternion.copy(this.physics.renderQuat);
+    this.world.ghost.update(this.runTime, this.physics);
     this.bike.setFirstPersonView(this.cameraRig.mode === 'first');
     this.bike.updateVisuals(
       dt,
@@ -1261,6 +1343,7 @@ class CanyonRideApp {
       cameraMode: this.cameraRig.mode,
       muted: this.audio.isMuted,
       trailNote: this.currentTrailNote(),
+      ghostDelta: this.world.ghost.delta(this.runTime, this.physics.s),
       isRespawning: this.physics.isRespawning,
       damageFlash: this.damageFlash,
       reticleX: this.input.mouseScreen.x,
@@ -1299,13 +1382,19 @@ class CanyonRideApp {
 
   private finishRun(won: boolean): void {
     const { totalLength } = this.world.path;
-    const parTime = totalLength / PAR_SPEED;
+    const parTime = this.parTime();
     const timeBonus = won ? Math.max(0, Math.round((parTime * 1.4 - this.runTime) * 45)) : 0;
     const finalScore = this.tricks.score + timeBonus;
     const acc =
       this.combat.shotsFired > 0
         ? Math.round((this.combat.shotsHit / this.combat.shotsFired) * 100)
         : 0;
+
+    this.tally.finishTime = won ? this.runTime : null;
+    this.showGoals();
+    const goalsDone = this.goals.filter((g) => goalState(g, this.tally) === 'done').length;
+    const medal = medalFor(goalsDone, won);
+    const { newBestTime, newBestScore } = this.recordRun(won, finalScore, medal);
 
     this.setPhase(won ? 'finished' : 'gameover');
     this.hud.showSummary({
@@ -1318,7 +1407,26 @@ class CanyonRideApp {
       accuracyPct: acc,
       parTime,
       lengthScale: totalLength / 2300,
+      medal,
+      newBestTime,
+      newBestScore,
     });
+  }
+
+  private recordRun(won: boolean, score: number, medal: Medal): { newBestTime: boolean; newBestScore: boolean } {
+    // Test runs dropped in part-way down the canyon don't count
+    if (import.meta.env.DEV && new URLSearchParams(window.location.search).has('startS')) {
+      return { newBestTime: false, newBestScore: false };
+    }
+    const now = new Date();
+    const key = this.recordKey();
+    const result = saveRun(key, { time: won ? this.runTime : null, score, medal }, now.getTime());
+    if (result.newBestTime) saveGhost(key, this.recorder.encode());
+    if (won && this.seed === dailySeed(now)) {
+      const { streak } = finishDaily(now);
+      this.hud.setDailyButton(streak, true);
+    }
+    return result;
   }
 
   private exposeTelemetry(): void {

@@ -1030,6 +1030,150 @@ body.mobile-lite .blur-params-grid {
   color: var(--bone-cream);
 }
 
+.goal-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  text-align: left;
+  font-family: var(--font-hud);
+  font-size: 0.76rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--bone-cream);
+}
+
+.goal-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.goal-list li::before {
+  content: '◇';
+  color: var(--muted-stone);
+}
+
+.goal-list li.done::before {
+  content: '◆';
+  color: var(--sun-gold);
+}
+
+.goal-list li.failed {
+  color: var(--muted-stone);
+  text-decoration: line-through;
+}
+
+.goal-list .goal-progress {
+  margin-left: auto;
+  color: var(--muted-stone);
+  font-variant-numeric: tabular-nums;
+}
+
+.goal-list li.done .goal-progress {
+  color: var(--sun-gold);
+}
+
+.goal-list-hud {
+  margin-top: 8px;
+  gap: 2px;
+  font-size: 0.66rem;
+}
+
+.goal-list-hud li.just-done {
+  animation: goal-done 1.6s ease-out;
+}
+
+@keyframes goal-done {
+  0% { color: var(--sun-gold); transform: translateX(6px); }
+  100% { transform: none; }
+}
+
+.goal-list-card {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(244, 185, 66, 0.16);
+}
+
+.challenge-panel {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(244, 185, 66, 0.16);
+}
+
+.challenge-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 7px;
+}
+
+.record-line {
+  font-family: var(--font-hud);
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--sun-gold);
+}
+
+.timer-block {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1.05;
+}
+
+.ghost-delta {
+  min-height: 0.85em;
+  font-family: var(--font-hud);
+  font-size: 0.64rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #9fd8ff;
+}
+
+.ghost-delta.behind {
+  color: #ff9d7a;
+}
+
+.medal-badge {
+  margin-left: auto;
+  margin-right: 12px;
+  width: 62px;
+  height: 62px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: #2a1a0c;
+  box-shadow: inset 0 0 0 4px rgba(255, 255, 255, 0.28), 0 4px 14px rgba(0, 0, 0, 0.4);
+}
+
+.medal-name {
+  font-family: var(--font-hud);
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+}
+
+.medal-badge.none { display: none; }
+.medal-badge.bronze { background: radial-gradient(circle at 35% 30%, #eab07c, #a5622f); }
+.medal-badge.silver { background: radial-gradient(circle at 35% 30%, #f4f4f2, #9aa0a6); }
+.medal-badge.gold { background: radial-gradient(circle at 35% 30%, #ffe79a, #d99a1e); }
+
+.stat-box.new-best strong {
+  color: var(--sun-gold);
+}
+
+.stat-box.new-best span::after {
+  content: ' · BEST!';
+  color: var(--sun-gold);
+}
+
 .stats-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -1657,5 +1801,41 @@ body.touch-active .hud-action-btn {
   }
   body.touch-active .drop-alert {
     top: calc(182px + env(safe-area-inset-top, 0px));
+  }
+}
+
+/* Small screens have no room for the goals while riding; they stay on the menu, pause & finish cards */
+body.touch-active .goal-list-hud {
+  display: none;
+}
+
+@media (max-width: 700px), (max-height: 500px) {
+  .section-banner strong {
+    font-size: 1.6rem;
+    white-space: nowrap;
+  }
+  .section-banner small {
+    font-size: 0.62rem;
+  }
+  .drop-alert {
+    width: max-content;
+    max-width: 92vw;
+    font-size: 1.05rem;
+    text-align: center;
+  }
+}
+
+@media (max-width: 700px) {
+  .seed-controls {
+    flex-wrap: wrap;
+  }
+  #seed-input {
+    flex: 1 1 100%;
+  }
+  .seed-controls .secondary-btn {
+    flex: 1 1 0;
+  }
+  body.touch-active .section-banner {
+    top: calc(236px + env(safe-area-inset-top, 0px));
   }
 }

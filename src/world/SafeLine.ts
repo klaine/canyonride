@@ -25,14 +25,12 @@ export function bakeSafeLine(length: number, ledgeAt: (s: number) => LedgeSlice,
   const lateral = (c: number) => c * STEP - REACH;
   const cost = new Float32Array(COLS).fill(0);
   const from = new Int8Array(rows * COLS);
-  const near = [...hazards].sort((a, b) => a.s - b.s);
-  let first = 0;
 
   for (let s = 0; s < rows; s++) {
     const { halfWidth, wallSide } = ledgeAt(s);
     const min = -halfWidth + (wallSide === -1 ? WALL_CLEARANCE + 0.1 : 0.9);
     const max = halfWidth - (wallSide === 1 ? WALL_CLEARANCE + 0.1 : 0.9);
-    while (first < near.length && near[first].s < s - 20) first++;
+    const near = hazards.filter((hz) => Math.abs(s - hz.s) < hz.length / 2 + SETTLE);
 
     const previous = cost.slice();
     for (let c = 0; c < COLS; c++) {
@@ -40,12 +38,10 @@ export function bakeSafeLine(length: number, ledgeAt: (s: number) => LedgeSlice,
       let here = 0.004 * d * d;
       if (d < min) here += 4 * (min - d);
       if (d > max) here += 4 * (d - max);
-      for (let h = first; h < near.length && near[h].s < s + 20; h++) {
-        const hz = near[h];
-        const along = Math.abs(s - hz.s) - hz.length / 2 - SETTLE;
+      for (const hz of near) {
         // Washouts leave only a narrow strip, so ask for less room beside them
-        const across = Math.abs(d - hz.d) - hz.halfSpan - (hz.kind === 'washout' ? 0.3 : MARGIN);
-        if (along < 0 && across < 0) here += BLOCKED * -across;
+        const across = Math.abs(d - hz.d) - hz.halfSpan - (hz.kind === 'washout' ? 0.3 : hz.kind === 'spine' ? 0.5 : MARGIN);
+        if (across < 0) here += BLOCKED * -across;
       }
       let best = Infinity;
       let bestMove = 0;

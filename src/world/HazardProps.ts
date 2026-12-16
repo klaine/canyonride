@@ -61,6 +61,26 @@ export function placeHazards(path: CanyonPath, sStart: number, sEnd: number, pla
         ps.ledgeY
       );
       scatter(7, 1.5, 0.05, 0.2);
+    } else if (h.kind === 'spine') {
+      // Standing slabs shoulder to shoulder, tallest in the middle
+      const lean = path.samplePath(h.s, 'main').wallSide || -1;
+      for (let along = -h.length / 2 + 0.7; along < h.length / 2 - 0.4; along += rng.range(1.15, 1.7)) {
+        const s = h.s + along;
+        const taper = 1 - Math.abs(along / (h.length / 2)) ** 6 * 0.5;
+        const v = rng.pick(BLOCKS);
+        const extent = place.rockExtent(v);
+        const wide = (h.halfSpan * rng.range(0.95, 1.12)) / extent.radius;
+        const tall = (h.height * taper * rng.range(0.8, 1.25)) / ((extent.maxY - extent.minY) * (1 - BURIED));
+        const base = extent.minY + (extent.maxY - extent.minY) * BURIED;
+        const ledge = path.samplePath(s, 'main').ledgeY;
+        place.rock(
+          v,
+          at(s, h.d + rng.range(-0.12, 0.12), -base * tall),
+          new THREE.Euler(0, rng.range(0, 6.28), lean * rng.range(-0.05, 0.12)),
+          new THREE.Vector3(wide, tall, wide * rng.range(0.9, 1.2)),
+          ledge
+        );
+      }
     } else if (h.kind === 'log') {
       // The trunk lies square across the trail, a little askew, on its lowest point
       const radius = h.height * 0.55;
