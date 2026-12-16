@@ -190,7 +190,7 @@ float sampleCanyonFarShadow(vec3 biasedWorldPos, float camDist) {
   float mask = edgeX * edgeY * distBlend;
   if (mask <= 0.005 || sc.z <= 0.002 || sc.z >= 0.998) return 1.0;
 
-  float refZ = sc.z - 0.0018;
+  float refZ = sc.z - 0.00095;
   const float texel = 1.0 / 1024.0;
   float lit = 0.0;
   lit += refZ <= texture2D(uFarShadowMap, sc.xy + vec2(-0.65, -0.35) * texel).r ? 1.0 : 0.0;
@@ -851,12 +851,12 @@ export function createCanyonRockMaterial(
 
   const mat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    roughness: 0.86,
-    metalness: 0.02,
-    envMapIntensity: 0.52,
+    roughness: 0.88,
+    metalness: 0.0,
+    envMapIntensity: 0.30,
   });
 
-  mat.customProgramCacheKey = () => `canyon-geology-v3-${suffix}-${isFarHorizon ? 'far' : 'near'}`;
+  mat.customProgramCacheKey = () => `canyon-geology-v5-${suffix}-${isFarHorizon ? 'far' : 'near'}`;
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uStrataLUT = uniforms.uStrataLUT;
@@ -1052,7 +1052,7 @@ export function createCanyonRockMaterial(
             slickrockMask = trailPresence * smoothstep(0.575 - slickBias, 0.695 - slickBias, slickNoise + edgeBreak);
           }
 
-          float farTrailSoften = smoothstep(70.0, 185.0, camDist) * smoothstep(0.52, 0.96, abs(vTrailInfo.x));
+          float farTrailSoften = (1.0 - isRiverBank) * smoothstep(70.0, 185.0, camDist) * smoothstep(0.52, 0.96, abs(vTrailInfo.x));
           float sandCoverage = sandZoneCoverage * (1.0 - slickrockMask * 0.80) * (1.0 - farTrailSoften * 0.72);
           float rockMask = 1.0 - sandCoverage;
         #else
@@ -1075,24 +1075,8 @@ export function createCanyonRockMaterial(
         float microSunShadow = 1.0;
 
         if (rockMask > 0.02) {
+          // Pure 3D world-locked coordinates (zero camera-perspective UV sliding or dFdx/dFdy mip swimming on close gorge walls!)
           vec3 rockSamplePos = wPos;
-          #ifndef CANYON_FAR_MESA
-            // 2-step world-space triplanar parallax on close steep cliffs (<65m) using packed uCliffArm.b heightmap
-            if (camDist < 65.0 && cliffVertical > 0.20) {
-              float pomFade = (1.0 - smoothstep(30.0, 65.0, camDist)) * cliffVertical;
-              vec3 viewToCam = normalize(cameraPosition - wPos);
-              vec3 tangView = viewToCam - wNorm * dot(viewToCam, wNorm);
-              float sideSum = max(triW.x + triW.z, 1e-4);
-              float hX = texture2D(uCliffArm, wPos.zy * 0.16).b;
-              float hZ = texture2D(uCliffArm, wPos.xy * 0.16).b;
-              float h0 = (hX * triW.x + hZ * triW.z) / sideSum;
-              vec3 p1 = wPos - tangView * ((0.5 - h0) * 0.42 * pomFade);
-              float hX2 = texture2D(uCliffArm, p1.zy * 0.16).b;
-              float hZ2 = texture2D(uCliffArm, p1.xy * 0.16).b;
-              float h1 = (hX2 * triW.x + hZ2 * triW.z) / sideSum;
-              rockSamplePos = wPos - tangView * ((0.5 - mix(h0, h1, 0.6)) * 0.48 * pomFade);
-            }
-          #endif
 
           // Unified single-pass stochastic hex-tile cliff & caprock sampling (~13.5m base scale — ZERO wallpaper repeat!)
           float scA = 0.074;
@@ -1337,16 +1321,16 @@ export function createCanyonRockMaterial(
           float fol = canyonFbm2(schCoord + vec2(macroNoise * 1.8, midNoise * 0.9));
           float dikeNoise = canyonFbm2(wPos.xz * 0.032 + vec2(wPos.y * 0.026, -wPos.y * 0.018) + vec2(fol * 1.4));
           float graniteVein = (1.0 - smoothstep(0.015, 0.075, abs(dikeNoise - 0.52))) * smoothstep(0.42, 0.74, fol);
-          vec3 darkBasement = clamp(strataSample.rgb * 0.85, vec3(0.04), vec3(0.42)) * (0.72 + 0.55 * fol);
+          vec3 darkBasement = clamp(strataSample.rgb * 0.85, vec3(0.04), vec3(0.42)) * rockDetailMult * (0.76 + 0.48 * fol);
           vec3 quartzTint = mix(vec3(0.45, 0.46, 0.48), vec3(0.56, 0.39, 0.33), smoothstep(0.01, 0.14, strataSample.r - strataSample.b));
-          vec3 mineralVein = mix(strataSample.rgb * 1.45 + vec3(0.12, 0.11, 0.10), quartzTint, 0.48);
-          rockAlbedo = mix(rockAlbedo, mix(darkBasement, mineralVein, graniteVein * 0.80), vishnuMask * 0.72);
+          vec3 mineralVein = mix(strataSample.rgb * 1.38 + vec3(0.10, 0.09, 0.08), quartzTint, 0.45) * mix(vec3(1.0), rockDetailMult, 0.72);
+          rockAlbedo = mix(rockAlbedo, mix(darkBasement, mineralVein, graniteVein * 0.80), vishnuMask * 0.68);
           chiselFacetOffW += vec3(vTan.x, 0.12, vTan.y) * ((fol - 0.5) * 0.85 * vishnuMask);
         }
 
         // --- BROAD VERTICAL DESERT VARNISH TAPESTRIES & FRESH ROCKFALL FRACTURE SCARS ---
         // Dramatic dark manganese water-runoff drapes & pale exposed fresh-sheared cliff scars cut vertically
-        // across horizontal sedimentary strata (especially vivid on towering lower-gorge Redwall & Muav walls!)
+        // across horizontal sedimentary strata (preserving full photoscanned rock grain!)
         float warpV = canyonNoise2(wPos.xz * 0.022 + wPos.y * 0.009);
         float broadCurtain = canyonFbm2(vec2((wPos.x - wPos.z) * 0.028 + warpV * 2.6, wPos.y * 0.0042));
         float fineStreak = canyonFbm2(vec2((wPos.x + wPos.z) * 0.075 + warpV * 1.9, wPos.y * 0.0085));
@@ -1357,7 +1341,7 @@ export function createCanyonRockMaterial(
           (1.0 - rubbleMask * 0.75) *
           smoothstep(0.14, 0.28, strataCoord) *
           smoothstep(0.48, 0.78, broadCurtain * 0.62 + fineStreak * 0.38);
-        rockAlbedo = mix(rockAlbedo, vec3(0.055, 0.038, 0.036), varnishMask * 0.66);
+        rockAlbedo = mix(rockAlbedo, vec3(0.058, 0.040, 0.038) * mix(vec3(1.0), rockDetailMult, 0.78), varnishMask * 0.64);
 
         // Freshly sheared rockfall scars expose brighter unweathered salmon-buff stone between dark varnish drapes
         float scarNoise = canyonFbm2(vec2((wPos.x - wPos.z) * 0.019 + 11.4, wPos.y * 0.008 + 5.2));
@@ -1367,8 +1351,8 @@ export function createCanyonRockMaterial(
           (1.0 - rubbleMask * 0.65) *
           smoothstep(0.64, 0.84, scarNoise) *
           smoothstep(0.16, 0.34, strataCoord);
-        vec3 freshRockCol = strataSample.rgb * 1.32 + vec3(0.055, 0.038, 0.024);
-        rockAlbedo = mix(rockAlbedo, freshRockCol, scarMask * 0.52);
+        vec3 freshRockCol = (strataSample.rgb * 1.28 + vec3(0.048, 0.032, 0.020)) * mix(vec3(1.0), rockDetailMult, 0.82);
+        rockAlbedo = mix(rockAlbedo, freshRockCol, scarMask * 0.50);
 
         // --- FAR-WALL & BENCH PINYON-JUNIPER / BLACKBRUSH DESERT SHRUB SPECKLE ---
         float shrubShadowAO = 1.0;
@@ -1441,20 +1425,9 @@ export function createCanyonRockMaterial(
           // Riverbanks keep slightly sandier fine gravel mixed with river cobbles
           gravelDensity = mix(gravelDensity, 0.52 + midNoise * 0.32, isRiverBank);
 
-          // 2. 3-Step Parallax Occlusion Mapping (POM) on our 512x512 angular faceted cobble/gravel heightmap (<42m)
+          // 2. Pure world-locked angular faceted cobble/gravel sampling (eliminates grazing-angle POM swimming on lower sandbars!)
           vec2 gUvCoarse = wPos.xz * 0.50;
-          float pomFade = (1.0 - smoothstep(18.0, 42.0, camDist)) * (1.0 - isRiverBank * 0.45);
           vec2 pomUv = gUvCoarse;
-          if (pomFade > 0.01) {
-            vec3 viewToCam = normalize(cameraPosition - wPos);
-            vec2 pomStep = (viewToCam.xz / max(viewToCam.y, 0.30)) * (0.044 * (0.42 + 0.58 * gravelDensity) * pomFade);
-            float h0 = texture2D(uTrailGravelNor, pomUv).a;
-            pomUv += pomStep * (h0 - 0.42) * 0.55;
-            float h1 = texture2D(uTrailGravelNor, pomUv).a;
-            pomUv += pomStep * (h1 - 0.42) * 0.38;
-            float h2 = texture2D(uTrailGravelNor, pomUv).a;
-            pomUv += pomStep * (h2 - 0.42) * 0.22;
-          }
 
           vec4 coarseNorH = texture2D(uTrailGravelNor, pomUv);
           vec4 coarseData = texture2D(uTrailGravelData, pomUv);
@@ -1558,9 +1531,9 @@ export function createCanyonRockMaterial(
               vec3 riverPebbleCol = vec3(0.24, 0.19, 0.12) * gLum;
               sandAlbedo = mix(sandAlbedo, riverPebbleCol, subBed * 0.65);
             }
-            sandAlbedo *= mix(1.0, 0.46, wetSandMask);
-            sandFinalRough = mix(sandFinalRough, 0.44, wetSandMask * 0.88);
-            sandWorldOff *= (1.0 - wetSandMask * 0.40);
+            sandAlbedo *= mix(1.0, 0.48, wetSandMask);
+            sandFinalRough = mix(sandFinalRough, 0.68, wetSandMask * 0.85);
+            sandWorldOff *= (1.0 - wetSandMask * 0.35);
           }
         }
 
@@ -1649,16 +1622,16 @@ export function createCanyonRockMaterial(
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-        // Dry desert sandstone stays matte (0.78..0.97) with zero waxy plastic sheen; only trail slickrock & wet shorelines catch low-roughness glint
-        float baseRockRough = mix(0.96, 0.82, formationHardness);
-        float rockRough = clamp(mix(baseRockRough, max(rockArm.y, 0.74), 0.45), 0.78, 0.97);
-        rockRough = mix(rockRough, 0.95, rubbleMask * 0.75);
-        rockRough = mix(rockRough, 0.72, slickrockMask * 0.75);
-        rockRough = mix(rockRough, 0.38, riverWetMask * 0.85);
+        // Dry desert sandstone stays matte (0.82..0.97) with zero waxy sheen; wet shorelines & rain stay damp-satin without glare
+        float baseRockRough = mix(0.96, 0.84, formationHardness);
+        float rockRough = clamp(mix(baseRockRough, max(rockArm.y, 0.78), 0.42), 0.82, 0.97);
+        rockRough = mix(rockRough, 0.96, rubbleMask * 0.75);
+        rockRough = mix(rockRough, 0.84, slickrockMask * 0.70);
+        rockRough = mix(rockRough, 0.64, riverWetMask * 0.80);
         roughnessFactor = mix(sandFinalRough, rockRough, rockMask);
         if (uWetness > 0.01) {
           float puddleSheen = smoothstep(0.45, 0.95, slopeUp) * (0.55 + 0.45 * max(slickrockMask, 1.0 - rockMask));
-          roughnessFactor = mix(roughnessFactor, mix(0.50, 0.22, puddleSheen), uWetness * 0.82);
+          roughnessFactor = mix(roughnessFactor, mix(0.72, 0.52, puddleSheen), uWetness * 0.75);
         }
         `
       )
@@ -1672,7 +1645,7 @@ export function createCanyonRockMaterial(
           #ifdef CANYON_PROP_ROCK
             float chiselMask = 0.0;
           #else
-            float chiselMask = 0.32 * rockMask * (1.0 - slickrockMask) * (1.0 - smoothstep(14.0, 38.0, camDist));
+            float chiselMask = 0.08 * rockMask * (1.0 - slickrockMask) * (1.0 - smoothstep(14.0, 38.0, camDist));
           #endif
           if (chiselMask > 0.005) {
             vec3 dPosWpX = dFdx(vCanyonWorldPos);
@@ -1733,16 +1706,18 @@ export function createCanyonRockMaterial(
           float tInv = sTerm > 0.0 ? 1.0 / max(max(ndl, ndv), 0.08) : 0.0;
           float orenNayarBoost = clamp(onA + onB * sTerm * tInv, 0.72, 1.32);
 
+          // Micro-cavity specular occlusion prevents grazing F0=0.04 Fresnel white glare on dry porous rock walls facing the low sun
+          float specOcc = mix(0.16, 0.52, clamp(max(riverWetMask, uWetness), 0.0, 1.0)) * mix(0.55, 1.0, finalAO);
           float directVis = mix(0.46, 1.0, finalAO) * microSunShadow * shrubShadowAO * macroSunVis * cloudSun;
           reflectedLight.directDiffuse *= directVis * orenNayarBoost;
-          reflectedLight.directSpecular *= directVis;
+          reflectedLight.directSpecular *= directVis * specOcc;
 
           // Directional sky-vault normal response inside shadows: upward-tilted rock shelves & stepped benches
           // catch cool bright sky while undercut overhangs & deep vertical ravines drop into crisp shadow!
           float skyDomeFacing = clamp(0.5 + 0.5 * finalWorldNormal.y, 0.0, 1.0);
           float skyDirectionalContrast = mix(0.44, 1.38, pow(skyDomeFacing, 1.22));
           reflectedLight.indirectDiffuse *= finalAO * macroAlcoveAO * skyDirectionalContrast;
-          reflectedLight.indirectSpecular *= finalAO * macroAlcoveAO * skyDirectionalContrast;
+          reflectedLight.indirectSpecular *= finalAO * macroAlcoveAO * skyDirectionalContrast * (0.28 + 0.35 * clamp(max(riverWetMask, uWetness), 0.0, 1.0));
 
           // Warm canyon wall inter-reflection using sculpted finalWorldNormal so shadowed lower-gorge buttresses,
           // rock fins, and vertical flutes catch vivid sunlit-opposite-wall bounce on one side & cool shade on the other!

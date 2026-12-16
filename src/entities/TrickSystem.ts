@@ -138,11 +138,11 @@ export class TrickSystem {
     const flipSpeed = 5.45;
     const spinSpeed = 4.95;
 
-    // Frontflip (W) / Backflip (S) — wait 0.30s after takeoff so holding W throttle over small bumps doesn't nose-dive
-    if (airTime > 0.30 && input.throttle) {
+    // Frontflip (W / Up Stick) / Backflip (S / Down Stick) — wait 0.30s after takeoff so holding throttle over small bumps doesn't nose-dive
+    if (airTime > 0.30 && input.airFrontflip) {
       dPitch = -flipSpeed * dt;
       this.airPitchAccum -= dPitch;
-    } else if (airTime > 0.30 && input.brake) {
+    } else if (airTime > 0.30 && input.airBackflip) {
       dPitch = flipSpeed * dt;
       this.airPitchAccum += dPitch;
     } else if (isDescending && airTime > 0.22) {
@@ -172,11 +172,12 @@ export class TrickSystem {
       this.pushCallout(`${label} (AIR)`, pts, 'trick', false);
     }
 
-    // Whip (Shift + A/D) vs 360 Spin (A/D)
-    const steerDir = (input.steerRight ? 1 : 0) - (input.steerLeft ? 1 : 0);
-    if (input.shift && steerDir !== 0 && airTime > 0.14) {
-      const targetWhip = -steerDir * 1.05;
-      const targetRoll = -steerDir * 0.78;
+    // Whip (Shift + A/D or Touch WHIP button) vs 360 Spin (A/D or Touch Stick X)
+    const whipDir = input.whipDir;
+    const steerDir = input.steerAxis;
+    if (Math.abs(whipDir) > 0.05 && airTime > 0.14) {
+      const targetWhip = -whipDir * 1.05;
+      const targetRoll = -whipDir * 0.78;
       this.whipYaw += (targetWhip - this.whipYaw) * Math.min(1, dt * 10);
       this.airRoll += (targetRoll - this.airRoll) * Math.min(1, dt * 10);
       if (!this.whipAwarded && Math.abs(this.whipYaw) > 0.75) {
@@ -189,7 +190,7 @@ export class TrickSystem {
       this.whipYaw *= Math.exp(-9.0 * dt);
       this.airRoll *= Math.exp(-9.0 * dt);
 
-      if (steerDir !== 0 && airTime > 0.14) {
+      if (Math.abs(steerDir) > 0.12 && airTime > 0.14) {
         const dSpin = -steerDir * spinSpeed * dt;
         this.spinYaw += dSpin;
         this.airSpinAccum += Math.abs(dSpin);
@@ -210,8 +211,8 @@ export class TrickSystem {
       }
     }
 
-    // Stunt Pose Modifiers: Q = One-Handed Nac-Nac, E = Superman Pistol-Grab
-    if (airTime > 0.14 && input.isDown('KeyE')) {
+    // Stunt Pose Modifiers: Q / Touch NAC = One-Handed Nac-Nac, E / Touch SUPER = Superman Pistol-Grab
+    if (airTime > 0.14 && input.supermanHeld) {
       this.currentStuntPose = 'superman';
       if (!this.superAwarded) {
         this.superAwarded = true;
@@ -219,7 +220,7 @@ export class TrickSystem {
         this.jumpLabels.push('SUPERMAN GRAB');
         this.pushCallout('SUPERMAN PISTOL-GRAB', 225, 'trick', false);
       }
-    } else if (airTime > 0.14 && input.isDown('KeyQ')) {
+    } else if (airTime > 0.14 && input.nacHeld) {
       this.currentStuntPose = 'nacnac';
       if (!this.nacAwarded) {
         this.nacAwarded = true;

@@ -38,6 +38,7 @@ import { PistolCombat } from './entities/PistolCombat';
 import { EncounterManager } from './entities/EncounterManager';
 import { CameraMode, CameraRig } from './camera/CameraRig';
 import { HUDController, GamePhase } from './ui/HUDController';
+import { TouchControls } from './ui/TouchControls';
 
 interface WorldBundle {
   path: CanyonPath;
@@ -56,6 +57,7 @@ class CanyonRideApp {
   private readonly input = new InputManager();
   private readonly audio = new AudioEngine();
   private readonly hud = new HUDController();
+  private readonly touchControls: TouchControls;
 
   private readonly isSoftware: boolean;
   private strataLUT: THREE.DataTexture;
@@ -152,6 +154,7 @@ class CanyonRideApp {
     this.hud.setCustomOptions(this.customOptions);
     this.hud.setEnemiesUI(this.enemiesEnabled);
     this.hud.setBlurSettingsUI(this.motionBlurPct, this.depthBlurPct);
+    this.touchControls = new TouchControls(this.input, this.canvas);
 
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
@@ -180,8 +183,13 @@ class CanyonRideApp {
       this.isSoftware
     );
     this.cameraRig = new CameraRig(window.innerWidth / Math.max(1, window.innerHeight));
-    if (urlCam === 'side' || urlCam === 'first' || urlCam === 'third') {
-      this.cameraRig.setMode(urlCam);
+    const parsedCam = this.parseCameraModeParam(urlCam);
+    if (parsedCam) {
+      this.cameraRig.setMode(parsedCam);
+    }
+    const urlZoom = params.get('zoom');
+    if (urlZoom !== null && !Number.isNaN(parseFloat(urlZoom))) {
+      this.cameraRig.setTopDistance(parseFloat(urlZoom), true);
     }
     this.hud.setCameraModeUI(this.cameraRig.mode);
     this.post = createPostProcessing(
@@ -229,9 +237,13 @@ class CanyonRideApp {
     document.head.appendChild(style);
     if (shot === 'ride') {
       this.devShotFreezeAt = Math.max(0.1, parseFloat(params.get('t') ?? '8') || 8);
-      const camParam = params.get('cam')?.toLowerCase();
-      if (camParam === 'first' || camParam === 'side' || camParam === 'third') {
+      const camParam = this.parseCameraModeParam(params.get('cam'));
+      if (camParam) {
         this.setCameraMode(camParam);
+      }
+      const zoomParam = params.get('zoom');
+      if (zoomParam !== null && !Number.isNaN(parseFloat(zoomParam))) {
+        this.cameraRig.setTopDistance(parseFloat(zoomParam), true);
       }
       this.restartCurrentSeed();
       const sParam = params.get('s');
@@ -473,7 +485,7 @@ class CanyonRideApp {
       pill.addEventListener('click', () => {
         pill.blur();
         const mode = pill.dataset.cam as CameraMode | undefined;
-        if (mode === 'third' || mode === 'side' || mode === 'first') {
+        if (mode === 'third' || mode === 'side' || mode === 'top' || mode === 'first') {
           this.setCameraMode(mode);
         }
       });
@@ -513,6 +525,22 @@ class CanyonRideApp {
       this.audio.toggleMute();
     });
 
+    this.hud.pauseBtn.addEventListener('click', () => {
+      this.audio.unlock();
+      this.hud.pauseBtn.blur();
+      if (this.phase === 'playing') this.setPhase('paused');
+      else if (this.phase === 'paused') this.setPhase('playing');
+    });
+
+    const onTapWeaponReload = () => {
+      if (this.phase === 'playing') {
+        this.audio.unlock();
+        this.combat.startReload(!this.physics.grounded);
+      }
+    };
+    this.hud.weaponReloadTap.addEventListener('click', onTapWeaponReload);
+    this.hud.ammoPipsTap.addEventListener('click', onTapWeaponReload);
+
     this.hud.resumeBtn.addEventListener('click', () => {
       this.audio.unlock();
       this.setPhase('playing');
@@ -522,6 +550,11 @@ class CanyonRideApp {
       this.audio.unlock();
       this.restartCurrentSeed();
       this.startPlaying();
+    });
+
+    this.hud.pauseMenuBtn.addEventListener('click', () => {
+      this.audio.unlock();
+      this.setPhase('title');
     });
 
     this.hud.retrySeedBtn.addEventListener('click', () => {
@@ -601,9 +634,17 @@ class CanyonRideApp {
   private setPhase(phase: GamePhase): void {
     this.phase = phase;
     this.hud.setPhase(phase);
+    this.touchControls.setPhase(phase);
     if (phase !== 'playing') {
       this.audio.updateContinuous(false, 0, false, true, 0);
     }
+  }
+
+  private parseCameraModeParam(raw: string | null | undefined): CameraMode | null {
+    const val = raw?.toLowerCase();
+    if (val === 'third' || val === 'side' || val === 'first') return val;
+    if (val === 'top' || val === 'above' || val === 'overhead') return 'top';
+    return null;
   }
 
   private setCameraMode(mode: CameraMode): void {
@@ -645,9 +686,22 @@ class CanyonRideApp {
     if (this.input.wasPressed('KeyV') || this.input.wasPressed('KeyC')) {
       this.toggleCameraMode();
     }
-    if (this.input.wasPressed('Escape') || this.input.wasPressed('KeyP')) {
+    if (this.input.pauseJustPressed) {
       if (this.phase === 'playing') this.setPhase('paused');
       else if (this.phase === 'paused') this.setPhase('playing');
+    }
+
+    let zoomSteps = this.input.consumeWheelDelta();
+    if (this.cameraRig.mode === 'top' && (this.phase === 'playing' || this.phase === 'title')) {
+      if (this.input.isDown('Minus') || this.input.isDown('NumpadSubtract')) {
+        zoomSteps += rawDt * 5.5;
+      }
+      if (this.input.isDown('Equal') || this.input.isDown('NumpadAdd')) {
+        zoomSteps -= rawDt * 5.5;
+      }
+      if (Math.abs(zoomSteps) > 1e-4) {
+        this.cameraRig.adjustTopDistance(zoomSteps);
+      }
     }
 
     this.shaderUniforms.uTime.value = this.elapsed;
@@ -790,11 +844,26 @@ class CanyonRideApp {
     this.cameraRig.update(dt, this.elapsed, this.physics, this.bike, this.world.path, false);
     this.cameraRig.camera.updateMatrixWorld();
 
-    // Update Pistol Gunplay (projects cursor onto 2.5D vertical trail plane in Side-Scroller mode!)
+    // Update Pistol Gunplay (projects cursor onto 2.5D vertical trail plane in Side-Scroller mode
+    // or sloped chest-height trail plane in From Above mode so rider aims horizontally toward reticle!)
     let sideAimPlane: { point: THREE.Vector3; normal: THREE.Vector3 } | undefined;
     if (this.cameraRig.mode === 'side') {
       this.tmpSidePlane.point.copy(curSample.trailPos);
       this.tmpSidePlane.normal.copy(curSample.right2D);
+      sideAimPlane = this.tmpSidePlane;
+    } else if (this.cameraRig.mode === 'top') {
+      this.tmpSidePlane.point.set(
+        this.physics.worldPos.x,
+        this.physics.worldPos.y + 1.22,
+        this.physics.worldPos.z
+      );
+      this.tmpSidePlane.normal
+        .set(
+          -curSample.tangent2D.x * curSample.slopeTan,
+          1.0,
+          -curSample.tangent2D.z * curSample.slopeTan
+        )
+        .normalize();
       sideAimPlane = this.tmpSidePlane;
     }
     this.combat.update(
@@ -899,12 +968,15 @@ class CanyonRideApp {
       slip
     );
 
+    const radialStreak =
+      this.cameraRig.mode === 'third' || this.cameraRig.mode === 'first' ? 1.0 : 0.0;
     this.post.setEffects(
       speedNorm,
       this.damageFlash,
       this.physics.worldPos,
       this.cameraRig.mode === 'first',
-      dt
+      dt,
+      radialStreak
     );
 
     // Check upcoming drop for HUD alert (zero per-frame closure allocation)
@@ -923,6 +995,13 @@ class CanyonRideApp {
     }
 
     const progress = (this.physics.s - 16) / (this.world.path.totalLength - 58);
+    this.touchControls.update(
+      this.physics.grounded,
+      this.physics.preload,
+      this.combat.ammo,
+      this.combat.maxAmmo,
+      this.combat.isReloading
+    );
     this.hud.update({
       elevation: this.physics.y,
       progress,
@@ -1024,6 +1103,8 @@ class CanyonRideApp {
         banditsEliminated: this.world.encounters.banditsEliminated,
         targetsHit: this.world.encounters.targetsHit,
         cameraMode: this.cameraRig.mode,
+        topCameraDistance: Math.round(this.cameraRig.topDistance * 10) / 10,
+        touchActive: this.input.isTouchActive,
         fps: Math.round(this.fpsAvg),
       }),
       startRun: () => {
@@ -1033,6 +1114,19 @@ class CanyonRideApp {
       },
       toggleCamera: () => {
         this.toggleCameraMode();
+      },
+      setCameraMode: (mode: CameraMode) => {
+        if (mode === 'third' || mode === 'side' || mode === 'top' || mode === 'first') {
+          this.setCameraMode(mode);
+        }
+      },
+      setTopDistance: (dist: number) => {
+        return this.cameraRig.setTopDistance(dist);
+      },
+      setTouchMode: (enabled: boolean) => {
+        this.input.setTouchMode(Boolean(enabled));
+        this.hud.setPhase(this.phase);
+        this.touchControls.setPhase(this.phase);
       },
     };
   }

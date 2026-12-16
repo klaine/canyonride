@@ -141,6 +141,9 @@ export class CanyonPath {
   readonly samples: PathSample[] = [];
   readonly altSamples: PathSample[] = [];
   readonly dualWallRows: DualWallRowSample[] = [];
+  private readonly downstreamRows: DualWallRowSample[] = [];
+  private readonly downstreamStep = 4.0;
+  readonly downstreamLength = 940;
 
   readonly bridges: BridgeDef[] = [];
   readonly forkZone: ForkZoneDef;
@@ -502,10 +505,11 @@ export class CanyonPath {
     const totalVertical = START_ELEVATION - FINISH_ELEVATION;
     const slopeDescent = Math.max(220, totalVertical - totalDrops);
 
-    const u = Math.max(0, Math.min(1, (s - 25) / (TOTAL_PATH_LENGTH - 95)));
+    const u = Math.max(0, Math.min(1, (s - 25) / (TOTAL_PATH_LENGTH - 115)));
     const smoothU = u * 0.88 + u * u * (3 - 2 * u) * 0.12;
     const biasExp = Math.pow(2.0, -this.theme.descentCurveBias);
-    const easeU = smoothU * 0.62 + Math.pow(u, biasExp) * 0.38;
+    const valleyFlare = 1.0 - Math.pow(1.0 - u, 1.28);
+    const easeU = smoothU * 0.46 + Math.pow(u, biasExp) * 0.30 + valleyFlare * 0.24;
     let y = START_ELEVATION - easeU * slopeDescent;
 
     for (const dr of this.drops) {
@@ -546,9 +550,18 @@ export class CanyonPath {
 
   /**
    * Computes lateral offset distance from river centerline to canyon wall shelf at `s`.
-   * Pulls both walls inward smoothly at bridge headlands to form dramatic narrow gorge crossings.
+   * Pulls both walls inward smoothly at bridge headlands to form dramatic narrow gorge crossings,
+   * while guaranteeing low-elevation riverside trails & the finish camp always sit strictly BESIDE
+   * the river shoreline with a wide natural sandbar bank (never overhanging above the water!).
    */
-  private computeWallDistanceFromRiver(s: number, elevY: number, side: -1 | 1): number {
+  private computeWallDistanceFromRiver(
+    s: number,
+    elevY: number,
+    side: -1 | 1,
+    riverHW: number,
+    riverY: number,
+    shelfHW: number
+  ): number {
     const elevNorm = Math.max(0, Math.min(1, (elevY - FINISH_ELEVATION) / (START_ELEVATION - FINISH_ELEVATION)));
     const baseRetreat = 25.0 + Math.pow(elevNorm, 0.86) * (126.0 * this.theme.canyonWidthScale);
     const seedPhase = side < 0 ? 77.4 : 141.9;
@@ -572,7 +585,14 @@ export class CanyonPath {
       dist = dist * (1.0 - pinch * 0.88) + narrowsTarget * (pinch * 0.88);
     }
 
-    return Math.max(24.0, dist);
+    // As the shelf descends near river elevation (<60m above water), guarantee a wide natural sloping riverbank
+    // between the river shoreline (riverHW) and the outer edge of the trail (dist - shelfHW) so the path runs
+    // cleanly NEXT to the river rather than overhanging above it!
+    const lowRiverProximity = 1.0 - smoothstep(10.0, 62.0, elevY - riverY);
+    const minBankClearance = 3.2 + lowRiverProximity * 7.8;
+    const minSafeDist = riverHW + shelfHW + minBankClearance;
+
+    return Math.max(24.0, minSafeDist, dist);
   }
 
   private bakePathSamples(): void {
@@ -628,7 +648,22 @@ export class CanyonPath {
       }
     }
 
-    // 2. Compute Left Wall & Right Wall shelf 3D anchor positions at every row s
+    // 2. Precompute per-row shelf half-width + Left Wall & Right Wall shelf 3D anchor positions at every row s
+    const baseHWArr: number[] = new Array(count);
+    for (let i = 0; i < count; i++) {
+      const s = i * this.sampleStep;
+      let bhw = Math.max(
+        3.55,
+        Math.min(5.15, 4.25 + this.theme.trailWidthBias + this.noise.noise2D(s * 0.018, 9.2) * 0.72)
+      );
+      if (s < 40) bhw = 7.0 - (s / 40) * 2.4;
+      if (s > 2170) bhw = 4.6 + smootherstep(2170, 2285, s) * 3.8;
+      for (const dr of this.drops) {
+        if (s >= dr.sLipStart && s <= dr.sSlopeEnd + 16) bhw = Math.max(bhw, 5.2);
+      }
+      baseHWArr[i] = bhw;
+    }
+
     const leftWallPos: THREE.Vector3[] = new Array(count);
     const rightWallPos: THREE.Vector3[] = new Array(count);
     const leftWallY: number[] = new Array(count);
@@ -652,8 +687,9 @@ export class CanyonPath {
       leftWallY[i] = ly;
       rightWallY[i] = ry;
 
-      const distL = this.computeWallDistanceFromRiver(s, ly, -1);
-      const distR = this.computeWallDistanceFromRiver(s, ry, 1);
+      const bhw = baseHWArr[i];
+      const distL = this.computeWallDistanceFromRiver(s, ly, -1, rc.hw, rc.y, bhw);
+      const distR = this.computeWallDistanceFromRiver(s, ry, 1, rc.hw, rc.y, bhw);
 
       leftWallPos[i] = new THREE.Vector3(rc.x - rRight.x * distL, ly, rc.z - rRight.z * distL);
       rightWallPos[i] = new THREE.Vector3(rc.x + rRight.x * distR, ry, rc.z + rRight.z * distR);
@@ -745,15 +781,7 @@ export class CanyonPath {
       }
 
       // --- 4. Store Dual-Wall Terrain Row Metadata for CanyonGenerator ---
-      let baseHW = Math.max(
-        3.55,
-        Math.min(5.15, 4.25 + this.theme.trailWidthBias + this.noise.noise2D(s * 0.018, 9.2) * 0.72)
-      );
-      if (s < 40) baseHW = 7.0 - (s / 40) * 2.4;
-      if (s > 2180) baseHW = 4.5 + ((s - 2180) / 120) * 9.5;
-      for (const dr of this.drops) {
-        if (s >= dr.sLipStart && s <= dr.sSlopeEnd + 16) baseHW = Math.max(baseHW, 5.2);
-      }
+      const baseHW = baseHWArr[i];
 
       // Flare Left Wall headland outward at the Y-fork to frame Bridge 0's right tower post (+7.4 + 2.9 = +10.3m)
       // cleanly with zero phantom extra ledge sticking out past the bridge!
@@ -796,9 +824,79 @@ export class CanyonPath {
       });
     }
 
-    // 5. Bake full PathSample arrays for both 'main' and 'alt'
+    // 5. Bake full PathSample arrays for both 'main' and 'alt' + downstream scenic river-bend continuation
     this.bakeBranchArray('main', mainPos, mainY, this.samples);
     this.bakeBranchArray('alt', altPos, altY, this.altSamples);
+    this.bakeDownstreamContinuation();
+  }
+
+  /**
+   * Bakes a smooth 940m sweeping canyon & river bend past `totalLength` (min radius >= 660m so inner walls
+   * never fold) so looking past the finish arch reveals a continuous curving Colorado River gorge instead of a world cutoff gap!
+   */
+  private bakeDownstreamContinuation(): void {
+    const endRow = this.dualWallRows[this.dualWallRows.length - 1];
+    const prevRow = this.dualWallRows[Math.max(0, this.dualWallRows.length - 5)];
+    let curX = endRow.riverCenter.x;
+    let curZ = endRow.riverCenter.z;
+    const dx0 = endRow.riverCenter.x - prevRow.riverCenter.x;
+    const dz0 = endRow.riverCenter.z - prevRow.riverCenter.z;
+    let heading = Math.atan2(dx0, dz0); // angle from +Z toward +X (around -Z is ~PI)
+
+    const steps = Math.round(this.downstreamLength / this.downstreamStep);
+    const distL0 = Math.hypot(endRow.leftPos.x - curX, endRow.leftPos.z - curZ);
+    const distR0 = Math.hypot(endRow.rightPos.x - curX, endRow.rightPos.z - curZ);
+
+    for (let k = 0; k <= steps; k++) {
+      const ds = k * this.downstreamStep;
+      const s = this.totalLength + ds;
+      if (k > 0) {
+        // Gentle sweeping right-hand canyon river bend (radius ~680m, ~56 deg total turn) closes the horizon naturally
+        const bendEnv = smoothstep(35, 240, ds) * (1.0 - smoothstep(740, 940, ds));
+        const turnRate = -0.00145 * bendEnv; // negative heading turn bends toward +riverRight2D
+        heading += turnRate * this.downstreamStep;
+        curX += Math.sin(heading) * this.downstreamStep;
+        curZ += Math.cos(heading) * this.downstreamStep;
+      }
+
+      const tangX = Math.sin(heading);
+      const tangZ = Math.cos(heading);
+      const rRight = new THREE.Vector3(-tangZ, 0, tangX);
+
+      const riverY = Math.max(4.5, endRow.riverY - ds * 0.0032);
+      const hwWave = Math.sin(s * 0.0065 + this.meanderPhase1) * 2.4;
+      const riverHW = Math.max(16.0, Math.min(26.0, endRow.riverHalfWidth + hwWave * smoothstep(0, 120, ds)));
+
+      const shelfFade = 1.0 - smoothstep(80, 320, ds);
+      const leftHW = endRow.leftHalfWidth * shelfFade + 4.8 * (1.0 - shelfFade);
+      const rightHW = endRow.rightHalfWidth;
+      const leftY = riverY + (endRow.leftY - endRow.riverY) * shelfFade + 1.55 * (1.0 - shelfFade);
+      const rightY = riverY + (endRow.rightY - endRow.riverY) * shelfFade + 2.4 * (1.0 - shelfFade);
+
+      const targetDistL = riverHW + leftHW + 10.5 + this.noise.noise2D(s * 0.004, 77.4) * 6.0 * (1.0 - shelfFade);
+      const targetDistR = riverHW + rightHW + 11.5 + this.noise.noise2D(s * 0.004, 141.9) * 7.0 * (1.0 - shelfFade);
+      const blendDist = smoothstep(0, 140, ds);
+      const distL = Math.max(riverHW + leftHW + 9.5, distL0 * (1.0 - blendDist) + targetDistL * blendDist);
+      const distR = Math.max(riverHW + rightHW + 9.5, distR0 * (1.0 - blendDist) + targetDistR * blendDist);
+
+      this.downstreamRows.push({
+        s,
+        riverCenter: new THREE.Vector3(curX, riverY, curZ),
+        riverRight2D: rRight,
+        riverY,
+        riverHalfWidth: riverHW,
+        leftPos: new THREE.Vector3(curX - rRight.x * distL, leftY, curZ - rRight.z * distL),
+        leftY,
+        leftHalfWidth: leftHW,
+        leftExtraOuterWidth: 0,
+        leftShelfWeight: endRow.leftShelfWeight * shelfFade,
+        rightPos: new THREE.Vector3(curX + rRight.x * distR, rightY, curZ + rRight.z * distR),
+        rightY,
+        rightHalfWidth: rightHW,
+        rightExtraInnerWidth: 0,
+        rightShelfWeight: 0,
+      });
+    }
   }
 
   private bakeBranchArray(
@@ -904,6 +1002,58 @@ export class CanyonPath {
         bridgeU,
       });
     }
+  }
+
+  /**
+   * Samples dual-wall canyon & river geometry across the entire world domain `[-64 .. totalLength + 940]`,
+   * sharing the exact same curving downstream river bend between CanyonTerrainKernel and RiverMesh!
+   */
+  sampleExtendedDualWall(s: number): DualWallRowSample {
+    if (s >= 0 && s <= this.totalLength) {
+      return this.sampleDualWall(s);
+    }
+    if (s < 0) {
+      const base = this.dualWallRows[0];
+      const next = this.dualWallRows[Math.min(this.dualWallRows.length - 1, 4)];
+      const tx = (next.riverCenter.x - base.riverCenter.x) / 4 || 0;
+      const tz = (next.riverCenter.z - base.riverCenter.z) / 4 || -0.9;
+      const len = Math.hypot(tx, tz) || 1;
+      const dir = new THREE.Vector3(tx / len, 0, tz / len);
+      return {
+        ...base,
+        s,
+        riverCenter: base.riverCenter.clone().addScaledVector(dir, s),
+        leftPos: base.leftPos.clone().addScaledVector(dir, s),
+        rightPos: base.rightPos.clone().addScaledVector(dir, s),
+        riverY: base.riverY - s * 0.004,
+      };
+    }
+
+    const ds = Math.min(this.downstreamLength, s - this.totalLength);
+    const fIdx = ds / this.downstreamStep;
+    const idx0 = Math.min(this.downstreamRows.length - 1, Math.floor(fIdx));
+    const idx1 = Math.min(this.downstreamRows.length - 1, idx0 + 1);
+    const t = fIdx - idx0;
+    if (idx0 === idx1 || t <= 0.0001) return this.downstreamRows[idx0];
+    const a = this.downstreamRows[idx0];
+    const b = this.downstreamRows[idx1];
+    return {
+      s,
+      riverCenter: new THREE.Vector3().lerpVectors(a.riverCenter, b.riverCenter, t),
+      riverRight2D: new THREE.Vector3().lerpVectors(a.riverRight2D, b.riverRight2D, t).normalize(),
+      riverY: a.riverY + (b.riverY - a.riverY) * t,
+      riverHalfWidth: a.riverHalfWidth + (b.riverHalfWidth - a.riverHalfWidth) * t,
+      leftPos: new THREE.Vector3().lerpVectors(a.leftPos, b.leftPos, t),
+      leftY: a.leftY + (b.leftY - a.leftY) * t,
+      leftHalfWidth: a.leftHalfWidth + (b.leftHalfWidth - a.leftHalfWidth) * t,
+      leftExtraOuterWidth: 0,
+      leftShelfWeight: a.leftShelfWeight + (b.leftShelfWeight - a.leftShelfWeight) * t,
+      rightPos: new THREE.Vector3().lerpVectors(a.rightPos, b.rightPos, t),
+      rightY: a.rightY + (b.rightY - a.rightY) * t,
+      rightHalfWidth: a.rightHalfWidth + (b.rightHalfWidth - a.rightHalfWidth) * t,
+      rightExtraInnerWidth: 0,
+      rightShelfWeight: 0,
+    };
   }
 
   sampleDualWall(s: number): DualWallRowSample {

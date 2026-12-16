@@ -202,10 +202,15 @@ export function createSkyEnvironment(
   const bakePMREM = (targetRenderer: THREE.WebGLRenderer, targetScene: THREE.Scene) => {
     const pmrem = new THREE.PMREMGenerator(targetRenderer);
     pmrem.compileEquirectangularShader();
+    // Suppress the direct HDR sun disc inside IBL so scene.environment provides natural sky + canyon bounce
+    // without double-stacking an HDR sun hotspot on top of the DirectionalLight specular!
+    const prevSunDisc = skyUniforms.uSunDiscScale.value;
+    skyUniforms.uSunDiscScale.value = 0.0;
     const skyBakeScene = new THREE.Scene();
     const bakeSky = new THREE.Mesh(new THREE.SphereGeometry(100, 32, 20), skyMat);
     skyBakeScene.add(bakeSky);
     const nextRT = pmrem.fromScene(skyBakeScene, 0.025);
+    skyUniforms.uSunDiscScale.value = prevSunDisc;
     if (envRT) envRT.dispose();
     envRT = nextRT;
     targetScene.environment = envRT.texture;
@@ -218,14 +223,14 @@ export function createSkyEnvironment(
   sunLight.castShadow = true;
   const shadowSize = isSoftwareRenderer ? 512 : 2048;
   sunLight.shadow.mapSize.set(shadowSize, shadowSize);
-  sunLight.shadow.camera.near = 25;
-  sunLight.shadow.camera.far = 310;
+  sunLight.shadow.camera.near = 60;
+  sunLight.shadow.camera.far = 2600;
   const sCam = 48;
   sunLight.shadow.camera.left = -sCam;
   sunLight.shadow.camera.right = sCam;
   sunLight.shadow.camera.top = sCam;
   sunLight.shadow.camera.bottom = -sCam;
-  sunLight.shadow.bias = isSoftwareRenderer ? -0.0024 : -0.0010;
+  sunLight.shadow.bias = isSoftwareRenderer ? -0.00045 : -0.00018;
   sunLight.shadow.normalBias = isSoftwareRenderer ? 0.24 : 0.075;
   scene.add(sunLight);
   scene.add(sunLight.target);
@@ -234,6 +239,7 @@ export function createSkyEnvironment(
   scene.add(hemiLight);
 
   // --- 2ND-CASCADE MID/FAR (+-225m) REAL-TIME SHADOW MAP (bridges, arches & cliff slabs 42..225m) ---
+  // Positioned 1550m sunward so even at river level (y=10m) the ortho camera stays well above the 535m canyon rim!
   const farCascadeHalf = 225;
   const farCascadeRes = 1024;
   let farShadowTarget: THREE.WebGLRenderTarget | null = null;
@@ -242,8 +248,8 @@ export function createSkyEnvironment(
     farCascadeHalf,
     farCascadeHalf,
     -farCascadeHalf,
-    20,
-    760
+    60,
+    2700
   );
   const farDepthMat = new THREE.MeshBasicMaterial({ colorWrite: false });
   const farFocus = new THREE.Vector3();
@@ -307,7 +313,8 @@ export function createSkyEnvironment(
 
   const updateLightBasis = (dir: THREE.Vector3) => {
     lightZ.copy(dir).normalize();
-    sunOffset.copy(lightZ).multiplyScalar(175);
+    // 1450m sunward offset ensures the near shadow camera stays above all 535m canyon rims even at y=10m river floor
+    sunOffset.copy(lightZ).multiplyScalar(1450);
     if (Math.abs(lightZ.y) > 0.98) {
       lightX.set(1, 0, 0);
     } else {
@@ -380,7 +387,7 @@ export function createSkyEnvironment(
       targetScene: THREE.Scene,
       macroOnlyGroup: THREE.Object3D,
       playerPos: THREE.Vector3,
-      forwardDir: THREE.Vector3,
+      _forwardDir: THREE.Vector3,
       uniforms: CanyonShaderUniforms,
       force = false
     ) {
@@ -391,16 +398,19 @@ export function createSkyEnvironment(
       farCascadeFrame = (farCascadeFrame + 1) & 3;
       if (!force && farCascadeFrame !== 1) return;
 
-      // Focus +-225m cascade 65m ahead of rider and snap to 0.44m light-space texel grid (zero swimming!)
-      farFocus.copy(playerPos).addScaledVector(forwardDir, 65);
+      // Center +-225m cascade on playerPos (NO forwardDir swing on switchbacks!) and snap all 3 light-space axes
+      farFocus.copy(playerPos);
       const farTexel = (2 * farCascadeHalf) / farCascadeRes;
       const fx = farFocus.dot(lightX);
       const fy = farFocus.dot(lightY);
+      const fz = farFocus.dot(lightZ);
       farFocus
         .addScaledVector(lightX, Math.round(fx / farTexel) * farTexel - fx)
-        .addScaledVector(lightY, Math.round(fy / farTexel) * farTexel - fy);
+        .addScaledVector(lightY, Math.round(fy / farTexel) * farTexel - fy)
+        .addScaledVector(lightZ, Math.round(fz / farTexel) * farTexel - fz);
 
-      farSunOffset.copy(lightZ).multiplyScalar(340);
+      farSunOffset.copy(lightZ).multiplyScalar(1550);
+      farShadowCam.up.copy(lightY);
       farShadowCam.position.copy(farFocus).add(farSunOffset);
       farShadowCam.lookAt(farFocus);
       farShadowCam.updateMatrixWorld(true);
@@ -416,13 +426,21 @@ export function createSkyEnvironment(
         uniforms.uHasFarShadow.value = 1;
       }
 
-      // Render ONLY macro terrain/bridge/arch geometry with a depth-only override pass (<0.05ms amortized!)
+      // Render ONLY elevated structures (bridges, arches, kickers, camps) into the 2nd cascade;
+      // terrain-on-terrain macro shadows >46m are already handled acne-free by the 16-ray baked DEM!
       hiddenTopChildren.length = 0;
       for (let i = 0; i < targetScene.children.length; i++) {
         const ch = targetScene.children[i];
         if (ch !== macroOnlyGroup && ch.visible && !(ch as THREE.Light).isLight) {
           ch.visible = false;
           hiddenTopChildren.push(ch);
+        }
+      }
+      for (let i = 0; i < macroOnlyGroup.children.length; i++) {
+        const mch = macroOnlyGroup.children[i];
+        if (mch.visible && mch.userData?.skipFarCascade === true) {
+          mch.visible = false;
+          hiddenTopChildren.push(mch);
         }
       }
 

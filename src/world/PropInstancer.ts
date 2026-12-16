@@ -1276,7 +1276,7 @@ export function buildCanyonProps(
     keySuffix: 'prop-rock-v3',
   });
   const heroDetail = isSoftware ? 2 : 3;
-  const farBoulderDetail = 1;
+  const farBoulderDetail = 2;
   const cobbleDetail = isSoftware ? 1 : 2;
   const rockVariants = [
     createSculptedRockGeometry(1, 'canyon_block', heroDetail),
@@ -1406,8 +1406,9 @@ export function buildCanyonProps(
     { normalUpBlend: 0.58, useInstLit: true, tintVariance: 0.16 }
   );
 
-  const chunkCount = 16;
-  const chunkSpan = path.totalLength / chunkCount;
+  const chunkCount = 17;
+  const propMaxS = path.totalLength + 260;
+  const chunkSpan = propMaxS / chunkCount;
   const propChunks: PropChunk[] = [];
   const boulderChunks: BoulderChunkColliderData[] = [];
   const solidSigns: SolidStructureColliderData[] = [];
@@ -1537,29 +1538,44 @@ export function buildCanyonProps(
           pushRock(propRng.int(0, 2), crLit.shadowDeficit, crLit.skyDeficit, -999, -999);
         }
 
-        // Intermittent outer-gorge framing sandstone parapets (strictly outside outer trail lip!)
+        // Intermittent outer-gorge framing sandstone parapets (deeply rooted into solid outer lip — NEVER hovering in air!)
         const inForkApproach =
           branch === 'main' && s > path.forkZone.sWidenStart - 6 && s < path.forkZone.sSplitDecision + 14;
-        if (!nearFeature && !inForkApproach && Math.sin(s * 0.032 + 1.1) > 0.35 && propRng.chance(0.55)) {
-          const outSX = propRng.range(1.1, 2.2);
-          const outSY = propRng.range(0.8, 1.8);
-          const outSZ = propRng.range(1.2, 2.4);
-          const outRad = Math.max(outSX, outSZ) * 1.28;
-          const outerD = wallSign * (ps.halfWidth + 0.85 + outRad * 0.95);
+        if (!nearFeature && !inForkApproach && Math.sin(s * 0.032 + 1.1) > 0.42 && propRng.chance(0.50)) {
+          const outSX = propRng.range(1.05, 1.85);
+          const outSY = propRng.range(1.25, 2.35);
+          const outSZ = propRng.range(1.15, 2.05);
+          // Anchor center right on the solid outer shoulder lip (cliff edge is at ps.halfWidth + 0.18)
+          // so the inner bulk rests on solid ledge ground while the deep base embeds into the drop face!
+          const outerD = wallSign * (ps.halfWidth + 0.04 + outSX * 0.20);
           const outX = ps.trailPos.x + ps.right2D.x * outerD;
           const outZ = ps.trailPos.z + ps.right2D.z * outerD;
-          const outY = ps.ledgeY - outSY * propRng.range(0.32, 0.48);
-          dummy.position.set(outX, outY, outZ);
-          dummy.rotation.set(
-            propRng.range(-0.14, 0.14),
-            propRng.range(0, Math.PI * 2),
-            propRng.range(-0.14, 0.14)
-          );
-          dummy.scale.set(outSX, outSY, outSZ);
-          dummy.updateMatrix();
-          const outLit = sampleRockLit(outX, ps.ledgeY + 0.4, outZ);
-          const nearRiverWaterY = ps.ledgeY - ps.riverY < 8.0 ? ps.riverY : -999;
-          pushRock(propRng.int(0, 2), outLit.shadowDeficit, outLit.skyDeficit, nearRiverWaterY, ps.ledgeY);
+          const innerCheckD = wallSign * (ps.halfWidth - 0.18);
+          const checkX = ps.trailPos.x + ps.right2D.x * innerCheckD;
+          const checkZ = ps.trailPos.z + ps.right2D.z * innerCheckD;
+          const sampledCenterY = worldGeo ? worldGeo.sampleTerrainY(s, outX, ps.ledgeY + 1.6, outZ) : ps.ledgeY;
+          const sampledShoulderY = worldGeo ? worldGeo.sampleTerrainY(s, checkX, ps.ledgeY + 1.6, checkZ) : ps.ledgeY;
+          if (
+            sampledCenterY !== null &&
+            sampledShoulderY !== null &&
+            sampledCenterY >= ps.ledgeY - 1.35 &&
+            sampledShoulderY >= ps.ledgeY - 0.55
+          ) {
+            const baseAnchorY = Math.min(sampledShoulderY, Math.max(sampledCenterY, ps.ledgeY - 0.45));
+            const outY = baseAnchorY - outSY * propRng.range(0.42, 0.54);
+            dummy.position.set(outX, outY, outZ);
+            dummy.rotation.set(
+              propRng.range(-0.10, 0.10),
+              propRng.range(0, Math.PI * 2),
+              propRng.range(-0.10, 0.10)
+            );
+            dummy.scale.set(outSX, outSY, outSZ);
+            dummy.updateMatrix();
+            const outLit = sampleRockLit(outX, ps.ledgeY + 0.4, outZ);
+            const nearRiverWaterY = ps.ledgeY - ps.riverY < 8.0 ? ps.riverY : -999;
+            // Strictly use broad-based canyon_block variants (0 or 1), never cantilevered cliff_overhang (2)!
+            pushRock(propRng.int(0, 1), outLit.shadowDeficit, outLit.skyDeficit, nearRiverWaterY, baseAnchorY);
+          }
         }
       }
 
@@ -1577,13 +1593,19 @@ export function buildCanyonProps(
         const trailLit = sampleRockLit(ps.trailPos.x, ps.ledgeY + 0.3, ps.trailPos.z);
 
         // 2a. Clustered angular scree cobbles along both cliff-wall & gorge-rim trail shoulders
+        // (Strictly clamped inside the solid outer drop lip so cobbles never overhang into empty air!)
         const clusterCount = propRng.int(2, 4);
-        const mainSide = propRng.chance(0.60) ? -wallSign : wallSign;
-        const baseD = mainSide * ps.halfWidth * propRng.range(0.66, 1.04);
+        const onWallShoulder = propRng.chance(0.64);
+        const mainSide = onWallShoulder ? -wallSign : wallSign;
+        const baseD = onWallShoulder
+          ? mainSide * ps.halfWidth * propRng.range(0.68, 1.04)
+          : mainSide * ps.halfWidth * propRng.range(0.62, 0.86);
         for (let c = 0; c < clusterCount; c++) {
           const sOff = propRng.range(-0.9, 0.9);
           const psC = Math.abs(sOff) > 0.15 ? path.samplePath(Math.min(path.totalLength - 2, Math.max(2, s + sOff)), branch) : ps;
-          const d = Math.max(-psC.halfWidth * 1.06, Math.min(psC.halfWidth * 1.06, baseD + propRng.range(-0.65, 0.65)));
+          const minAllowedD = wallSign === -1 ? -(psC.halfWidth - 0.22) : -psC.halfWidth * 1.06;
+          const maxAllowedD = wallSign === 1 ? psC.halfWidth - 0.22 : psC.halfWidth * 1.06;
+          const d = Math.max(minAllowedD, Math.min(maxAllowedD, baseD + propRng.range(-0.55, 0.55)));
           const sc = propRng.range(0.09, 0.27) * (c === 0 ? 1.15 : 0.78);
           const sy = sc * propRng.range(0.32, 0.56);
           dummy.position.set(
@@ -1639,9 +1661,11 @@ export function buildCanyonProps(
 
         const clumpCount = propRng.int(1, 2);
         for (let c = 0; c < clumpCount; c++) {
-          const onWallSide = propRng.chance(0.62);
+          const onWallSide = propRng.chance(0.64);
           const side = onWallSide ? -wallSign : wallSign;
-          const d = side * ps.halfWidth * propRng.range(0.84, 1.07);
+          const d = onWallSide
+            ? side * ps.halfWidth * propRng.range(0.84, 1.06)
+            : side * Math.min(ps.halfWidth - 0.18, ps.halfWidth * propRng.range(0.78, 0.94));
           const gx = ps.trailPos.x + ps.right2D.x * d;
           const gy = ps.ledgeY + (onWallSide ? 0.04 : -0.02);
           const gz = ps.trailPos.z + ps.right2D.z * d;
@@ -1663,8 +1687,11 @@ export function buildCanyonProps(
         if (isBlockedBridgeOrFork(s)) continue;
         const ps = path.samplePath(s, branch);
         const wallSign = ps.wallSide === 1 ? -1 : 1;
-        const side = propRng.chance(0.58) ? -wallSign : wallSign;
-        const d = side * ps.halfWidth * propRng.range(0.90, 1.08);
+        const onWallSide = propRng.chance(0.62);
+        const side = onWallSide ? -wallSign : wallSign;
+        const d = onWallSide
+          ? side * ps.halfWidth * propRng.range(0.90, 1.06)
+          : side * Math.min(ps.halfWidth - 0.22, ps.halfWidth * propRng.range(0.82, 0.93));
         const ax = ps.trailPos.x + ps.right2D.x * d;
         const ay = ps.ledgeY - 0.01;
         const az = ps.trailPos.z + ps.right2D.z * d;
@@ -1755,27 +1782,34 @@ export function buildCanyonProps(
       variantIdx: number,
       buryFrac: number
     ) => {
-      const sClamped = Math.max(6, Math.min(path.totalLength - 6, sPos));
-      const psR = path.samplePath(sClamped, 'main');
-      const bx = psR.riverCenter.x + psR.riverRight2D.x * signedDist;
-      const bz = psR.riverCenter.z + psR.riverRight2D.z * signedDist;
+      const sClamped = Math.max(6, Math.min(propMaxS - 6, sPos));
+      const dwR = path.sampleExtendedDualWall(sClamped);
+      const bx = dwR.riverCenter.x + dwR.riverRight2D.x * signedDist;
+      const bz = dwR.riverCenter.z + dwR.riverRight2D.z * signedDist;
       const bRad = Math.max(scX, scZ) * 1.24;
-      const distToTrail = Math.hypot(bx - psR.trailPos.x, bz - psR.trailPos.z);
-      // Strictly keep clear of the low finish-line bike trail!
-      if (distToTrail < psR.halfWidth + bRad + 3.2 && Math.abs(psR.ledgeY - psR.riverY) < 18.0) return;
+      if (sClamped <= path.totalLength + 12) {
+        const psR = path.samplePath(Math.min(path.totalLength, sClamped), 'main');
+        const distToTrail = Math.hypot(bx - psR.trailPos.x, bz - psR.trailPos.z);
+        // Strictly keep clear of the low finish-line bike trail!
+        if (distToTrail < psR.halfWidth + bRad + 3.2 && Math.abs(psR.ledgeY - psR.riverY) < 22.0) return;
+      }
 
-      let bedY = psR.riverY + 0.15;
+      let bedY = dwR.riverY + 0.15;
       let shadowDeficit = 0.32;
       let skyDeficit = 0.34;
       if (worldGeo) {
-        const env = worldGeo.sampleRiverEnvironment(sClamped, signedDist, bx, psR.riverY, bz);
-        bedY = psR.riverY - env.waterDepth;
+        const env = worldGeo.sampleRiverEnvironment(sClamped, signedDist, bx, dwR.riverY, bz);
+        bedY = dwR.riverY - env.waterDepth;
         shadowDeficit = env.shadowDeficit;
         skyDeficit = env.skyDeficit;
+        if (Math.abs(signedDist) >= dwR.riverHalfWidth - 0.5) {
+          const meshY = worldGeo.sampleTerrainY(sClamped, bx, bedY + 5.0, bz);
+          if (meshY !== null) bedY = meshY;
+        }
       }
 
       // Seat the boulder deeply into the actual riverbank / riverbed height so it NEVER hovers or perches awkwardly!
-      const centerY = bedY + scY * (0.48 - buryFrac);
+      const centerY = bedY + scY * (0.44 - buryFrac);
       dummy.position.set(bx, centerY, bz);
       dummy.rotation.set(
         propRng.range(-0.26, 0.26),
@@ -1784,22 +1818,33 @@ export function buildCanyonProps(
       );
       dummy.scale.set(scX, scY, scZ);
       dummy.updateMatrix();
-      pushRock(variantIdx, shadowDeficit, skyDeficit, psR.riverY, bedY);
+      pushRock(variantIdx, shadowDeficit, skyDeficit, dwR.riverY, bedY);
     };
 
-    for (let s = Math.max(18, sStart); s < Math.min(path.totalLength, sEnd); s += propRng.range(10, 19)) {
-      const ps = path.samplePath(s, 'main');
+    for (let s = Math.max(18, sStart); s < Math.min(propMaxS, sEnd); s += propRng.range(10, 19)) {
+      const dw = path.sampleExtendedDualWall(s);
       for (const side of [-1, 1]) {
         if (propRng.chance(willowChance)) {
-          const bankDist = ps.riverHalfWidth + propRng.range(2.6, 10.5);
-          const bx = ps.riverCenter.x + ps.riverRight2D.x * side * bankDist;
-          const bz = ps.riverCenter.z + ps.riverRight2D.z * side * bankDist;
-          let bushY = ps.riverY + 0.18;
+          const bankDist = dw.riverHalfWidth + propRng.range(2.6, 8.8);
+          const bx = dw.riverCenter.x + dw.riverRight2D.x * side * bankDist;
+          const bz = dw.riverCenter.z + dw.riverRight2D.z * side * bankDist;
+          if (s <= path.totalLength + 12) {
+            const psCheck = path.samplePath(Math.min(path.totalLength, s), 'main');
+            if (
+              Math.hypot(bx - psCheck.trailPos.x, bz - psCheck.trailPos.z) < psCheck.halfWidth + 3.4 &&
+              Math.abs(psCheck.ledgeY - psCheck.riverY) < 20.0
+            ) {
+              continue;
+            }
+          }
+          let bushY = dw.riverY + 0.18;
           let shadowD = 0.35;
           let skyD = 0.35;
           if (worldGeo) {
-            const env = worldGeo.sampleRiverEnvironment(s, side * bankDist, bx, ps.riverY, bz);
-            bushY = Math.max(ps.riverY + 0.08, ps.riverY - env.waterDepth - 0.06);
+            const env = worldGeo.sampleRiverEnvironment(s, side * bankDist, bx, dw.riverY, bz);
+            bushY = Math.max(dw.riverY + 0.08, dw.riverY - env.waterDepth - 0.06);
+            const meshY = worldGeo.sampleTerrainY(s, bx, bushY + 4.5, bz);
+            if (meshY !== null && meshY >= dw.riverY - 0.15) bushY = meshY - 0.05;
             shadowD = env.shadowDeficit;
             skyD = env.skyDeficit;
           }
@@ -1830,11 +1875,11 @@ export function buildCanyonProps(
 
         // 6a. Organic Riverbank Rockfall & Talus Megaboulder Clusters (1 hero + 2..4 flanking satellite boulders)
         if (propRng.chance(riverRockChance)) {
-          const heroDist = side * (ps.riverHalfWidth + propRng.range(2.2, 12.5));
+          const heroDist = side * (dw.riverHalfWidth + propRng.range(2.2, 11.5));
           const hSX = propRng.range(2.4, 5.2);
           const hSY = propRng.range(1.8, 3.8);
           const hSZ = propRng.range(2.2, 4.8);
-          const heroVariant = propRng.chance(0.55) ? propRng.int(3, 4) : propRng.int(0, 2);
+          const heroVariant = propRng.chance(0.55) ? propRng.int(3, 4) : propRng.int(0, 1);
           placeRiverRock(s, heroDist, hSX, hSY, hSZ, heroVariant, propRng.range(0.36, 0.50));
 
           const satCount = propRng.int(2, 4);
@@ -1852,7 +1897,7 @@ export function buildCanyonProps(
         // 6b. Half-Submerged Water's-Edge River Boulders (wet dark glossy lower halves emerging from shallow water!)
         if (propRng.chance(shoreRockChance)) {
           const shoreS = s + propRng.range(-3.5, 3.5);
-          const shoreDist = side * (ps.riverHalfWidth + propRng.range(-2.2, 1.8));
+          const shoreDist = side * (dw.riverHalfWidth + propRng.range(-2.2, 1.8));
           const wSX = propRng.range(1.4, 3.2);
           const wSY = propRng.range(1.0, 2.2);
           const wSZ = propRng.range(1.3, 3.0);
@@ -2113,7 +2158,7 @@ export function buildCanyonProps(
         const visible = pc.sEnd >= playerS - 160 && pc.sStart <= playerS + 680;
         pc.group.visible = visible;
         if (visible) {
-          const wantNear = pc.sEnd >= playerS - 85 && pc.sStart <= playerS + 145;
+          const wantNear = pc.sEnd >= playerS - 110 && pc.sStart <= playerS + 285;
           if (wantNear !== pc.isNearLod) {
             pc.isNearLod = wantNear;
             for (let j = 0; j < pc.nearMeshes.length; j++) pc.nearMeshes[j].visible = wantNear;

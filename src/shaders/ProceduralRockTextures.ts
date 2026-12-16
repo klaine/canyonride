@@ -637,15 +637,15 @@ export function createProceduralRockTextures(
     if (cliffLoadedCount >= 3) photoscanMix.value = 1.0;
   };
 
-  // Diffuse & ARM maps use hardware S3TC BC1 (~8x lower VRAM); cliff_side_disp_1k is packed into cliffArm.b
-  // to stay strictly within WebGL2's 16 fragment sampler limit; normal maps stay 8-bit lossless!
+  // Diffuse maps use hardware S3TC BC1 (~8x lower VRAM); ARM+Disp & normal maps stay 8-bit lossless
+  // so uncorrelated (AO, Roughness, Displacement) channels never suffer 1D BC1 RGB565 line quantization!
   streamInto(cliffDiff, 'cliff_side_diff_1k.jpg', true, markCliffLoaded, true);
   streamInto(cliffNor, 'cliff_side_nor_gl_1k.jpg', false, markCliffLoaded, false);
-  streamInto(cliffArm, 'cliff_side_arm_1k.jpg', false, markCliffLoaded, true, 'cliff_side_disp_1k.jpg');
+  streamInto(cliffArm, 'cliff_side_arm_1k.jpg', false, markCliffLoaded, false, 'cliff_side_disp_1k.jpg');
 
   streamInto(caprockDiff, 'rock_boulder_dry_diff_1k.jpg', true, undefined, true);
   streamInto(caprockNor, 'rock_boulder_dry_nor_gl_1k.jpg', false, undefined, false);
-  streamInto(caprockArm, 'rock_boulder_dry_arm_1k.jpg', false, undefined, true);
+  streamInto(caprockArm, 'rock_boulder_dry_arm_1k.jpg', false, undefined, false);
 
   streamInto(sandDiff, 'dense_sand_diff_1k.jpg', true, undefined, true);
   streamInto(sandNor, 'dense_sand_nor_gl_1k.jpg', false, undefined, false);

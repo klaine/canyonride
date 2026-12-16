@@ -214,8 +214,8 @@ export class PistolCombat {
       this.aimWorldPoint.copy(ray.origin).addScaledVector(ray.direction, 90);
     }
 
-    // Handle Reload
-    if (input.wasPressed('KeyR')) {
+    // Handle Reload (KeyR or Touch Reload button / ammo tap)
+    if (input.reloadJustPressed) {
       this.startReload(isAirborne);
     }
     if (this.isReloading) {
@@ -229,8 +229,8 @@ export class PistolCombat {
       }
     }
 
-    // Handle Firing (semi-auto click or steady hold fire at 5.5 RPS)
-    if (!this.isReloading && this.fireCooldown <= 0 && input.firingHeld) {
+    // Handle Firing (instant tap / semi-auto click or steady hold fire at 5.5 RPS)
+    if (!this.isReloading && this.fireCooldown <= 0 && (input.firingHeld || input.firingJustPressed)) {
       if (this.ammo <= 0) {
         this.startReload(isAirborne);
         return;
@@ -251,14 +251,17 @@ export class PistolCombat {
       const camWallDist = camObsHit ? camObsHit.distance : Infinity;
 
       // 2. Evaluate hit with bullet magnetism while strictly preventing shots through cliffs, boulders, bridges, or closer targets
+      // Slightly wider cone assist on touchscreens so high-speed tap/drag gunplay feels crisp and natural
+      const coneRadius = (sideAimPlane ? 3.9 : 3.1) + (input.isTouchActive ? 0.95 : 0);
       const hit = this.findBestConeHit(
         ray,
         muzzlePos,
         targets,
-        sideAimPlane ? 3.9 : 3.1,
+        coneRadius,
         obstacles,
         playerS,
-        camWallDist
+        camWallDist,
+        Boolean(sideAimPlane)
       );
 
       let endPoint: THREE.Vector3;
@@ -314,7 +317,8 @@ export class PistolCombat {
     coneDeg = 3.1,
     obstacles?: WorldObstacleIndex,
     playerS = 0,
-    camWallDist = Infinity
+    camWallDist = Infinity,
+    useAimPlane = false
   ): ShotHitResult | null {
     const maxRange = 155;
     const coneSin = Math.sin(THREE.MathUtils.degToRad(coneDeg));
@@ -337,7 +341,9 @@ export class PistolCombat {
       if (along < 1.5 || along > maxRange) continue;
 
       // Reject targets sitting behind a solid obstacle that the crosshair is directly aimed at
-      const targetGrace = Math.min(0.65, t.radius * 0.75);
+      const targetGrace = useAimPlane
+        ? Math.max(2.2, t.radius * 1.5)
+        : Math.min(0.65, t.radius * 0.75);
       if (along > camWallDist + targetGrace) continue;
 
       // Closest distance from target sphere center to camera aim ray

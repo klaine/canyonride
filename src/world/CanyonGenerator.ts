@@ -152,15 +152,18 @@ export function assembleCanyonWorldFromPayload(
     const mesh = new THREE.Mesh(geo, rockMaterial);
     mesh.receiveShadow = true;
     mesh.castShadow = true;
+    mesh.userData.skipFarCascade = true;
     group.add(mesh);
     chunks.push({ sStart: ch.sStart, sEnd: ch.sEnd, mesh });
-    terrainColliders.push({
-      sStart: ch.sStart,
-      sEnd: ch.sEnd,
-      numRows: ch.numRows,
-      totalCols: ch.totalCols,
-      positions: ch.positions,
-    });
+    if (ch.sStart <= path.totalLength + 40) {
+      terrainColliders.push({
+        sStart: ch.sStart,
+        sEnd: ch.sEnd,
+        numRows: ch.numRows,
+        totalCols: ch.totalCols,
+        positions: ch.positions,
+      });
+    }
   }
 
   const bridges = buildCanyonBridges(path, rockMaterial, uniforms);
@@ -237,7 +240,8 @@ export function assembleCanyonWorldFromPayload(
           bedY = sampleBedYFromProfile(riverProfiles[0].pts, signedDistFromCenter);
         } else if (s >= riverProfiles[riverProfiles.length - 1].s) {
           const lastProf = riverProfiles[riverProfiles.length - 1];
-          const relY = sampleBedYFromProfile(lastProf.pts, signedDistFromCenter) - path.samplePath(path.totalLength).riverY;
+          const lastRiverY = path.sampleExtendedDualWall(lastProf.s).riverY;
+          const relY = sampleBedYFromProfile(lastProf.pts, signedDistFromCenter) - lastRiverY;
           bedY = riverY + relY;
         } else {
           let lo = 0;
@@ -281,7 +285,7 @@ export function assembleCanyonWorldFromPayload(
     },
     updateVisibility(playerS: number) {
       for (const chunk of chunks) {
-        const visible = chunk.sEnd >= playerS - 180 && chunk.sStart <= playerS + 1280;
+        const visible = chunk.sEnd >= playerS - 180 && chunk.sStart <= playerS + 1360;
         chunk.mesh.visible = visible;
         chunk.mesh.castShadow = visible && chunk.sEnd >= playerS - 75 && chunk.sStart <= playerS + 75;
       }
@@ -905,17 +909,18 @@ function buildHorizonMesas(
   }
 
   // Hard geometric clearance guard: verify every butte cluster (including its flanking sub-buttes) stays >= 360m
-  // clear of every playable point on both main & alt branches for ANY canyon seed!
+  // clear of every playable & downstream canyon bend point across all seeds!
   const enforceCorridorClearance = (wx: number, wz: number, clusterMaxR: number): [number, number] => {
     const minClear = clusterMaxR + 360;
     let cx = wx;
     let cz = wz;
-    for (let iter = 0; iter < 4; iter++) {
+    const sMaxClear = path.totalLength + path.downstreamLength;
+    for (let iter = 0; iter < 5; iter++) {
       let worstDist = Infinity;
       let nearX = 0;
       let nearZ = 0;
-      for (let s = 0; s <= path.totalLength; s += 25) {
-        const dw = path.sampleDualWall(s);
+      for (let s = 0; s <= sMaxClear; s += 30) {
+        const dw = path.sampleExtendedDualWall(s);
         for (const pt of [dw.leftPos, dw.rightPos, dw.riverCenter]) {
           const d = Math.hypot(cx - pt.x, cz - pt.z);
           if (d < worstDist) {
@@ -976,6 +981,7 @@ function buildHorizonMesas(
       cluster.add(sub);
     }
 
+    cluster.userData.skipFarCascade = true;
     group.add(cluster);
   }
 
@@ -1024,5 +1030,6 @@ function buildHorizonMesas(
   rimGeo.computeBoundingSphere();
   disposables.push(rimGeo);
   const rimMesh = new THREE.Mesh(rimGeo, mesaMaterial);
+  rimMesh.userData.skipFarCascade = true;
   group.add(rimMesh);
 }

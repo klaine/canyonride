@@ -172,19 +172,20 @@ export class BikePhysics {
       this.speed = Math.max(6.0, this.speed * (1 - 0.03 * dt));
     }
 
-    // 2. Spline-Assisted Ledge & Bridge Steering (grounded)
-    const steerCmd = (input.steerRight ? 1 : 0) - (input.steerLeft ? 1 : 0);
+    // 2. Spline-Assisted Ledge & Bridge Steering (grounded — supports smooth analog [-1..1] touch stick)
+    const steerCmd = input.steerAxis;
+    const hasSteer = Math.abs(steerCmd) > 0.01;
     if (this.grounded) {
       if (sideScrollerMode) {
         // Side-Scroller Smart Lane Assist: keeps bike safely centered on narrow cliff shelves & bridges
-        // while still letting A/D gently dodge barrels or steer onto the optional Y-fork bridge!
+        // while still letting A/D or touch joystick gently dodge barrels or steer onto the optional Y-fork bridge!
         const fz = this.path.forkZone;
         const br0 = this.path.bridges[0];
         const inForkHeadland =
           this.branch === 'main' && this.s >= fz.sWidenStart - 6 && this.s <= br0.sStart + 2;
         const safeHalf = Math.max(1.0, ps.halfWidth - (ps.onBridge ? 1.15 : 1.35));
 
-        if (steerCmd !== 0) {
+        if (hasSteer) {
           const targetOffset = steerCmd * 0.36;
           this.headingOffset += (targetOffset - this.headingOffset) * Math.min(1, dt * 6.5);
         } else {
@@ -200,7 +201,7 @@ export class BikePhysics {
         } else if (this.d > maxSafeD && this.headingOffset > 0) {
           this.headingOffset = Math.min(0, this.headingOffset * 0.25);
         }
-      } else if (steerCmd !== 0) {
+      } else if (hasSteer) {
         const targetOffset = steerCmd * 0.48;
         this.headingOffset += (targetOffset - this.headingOffset) * Math.min(1, dt * 6.0);
       } else {
@@ -264,8 +265,11 @@ export class BikePhysics {
       return events;
     }
 
-    // 4. Preload & Pop (Space)
-    if (this.grounded && input.jumpHeld) {
+    // 4. Preload & Pop (Space / Touch POP button)
+    if (this.grounded && (input.jumpHeld || (input.isTouchActive && input.jumpJustPressed))) {
+      if (input.isTouchActive && this.preload < 0.18) {
+        this.preload = 0.18;
+      }
       this.preload = Math.min(1, this.preload + dt / 0.42);
     }
 

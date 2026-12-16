@@ -471,11 +471,11 @@ export class EncounterManager {
     });
     applyCanyonAerialHaze(this.bullseyeSideMat, uniforms, 'target-side');
 
-    this.bullseyeIronMat = new THREE.MeshPhysicalMaterial({
+    this.bullseyeIronMat = new THREE.MeshStandardMaterial({
       color: 0x352c27,
-      roughness: 0.52,
-      metalness: 0.80,
-      anisotropy: 0.56,
+      roughness: 0.58,
+      metalness: 0.72,
+      envMapIntensity: 0.48,
     });
     applyCanyonAerialHaze(this.bullseyeIronMat, uniforms, 'target-iron');
 
@@ -489,14 +489,16 @@ export class EncounterManager {
       color: 0xffffff,
       emissive: 0x1e0502,
       roughness: 0.96,
-      metalness: 0.46,
+      metalness: 0.42,
+      envMapIntensity: 0.48,
     });
     applyCanyonAerialHaze(this.barrelMat, uniforms, 'prop-barrel-v2');
 
     this.barrelLidMat = new THREE.MeshStandardMaterial({
       color: 0x3b2c25,
-      roughness: 0.62,
-      metalness: 0.68,
+      roughness: 0.66,
+      metalness: 0.62,
+      envMapIntensity: 0.48,
     });
     applyCanyonAerialHaze(this.barrelLidMat, uniforms, 'prop-barrel-lid');
 
@@ -690,11 +692,12 @@ export class EncounterManager {
           normalMap: pbr.normalMap,
           normalScale: new THREE.Vector2(0.60, 0.60),
           roughnessMap: pbr.roughnessMap,
-          roughness: 0.95,
-          metalness: 0.02,
-          sheen: 0.62,
-          sheenRoughness: 0.74,
-          sheenColor: new THREE.Color(0xdcb894),
+          roughness: 0.96,
+          metalness: 0.01,
+          sheen: 0.22,
+          sheenRoughness: 0.86,
+          sheenColor: new THREE.Color(0xcfb08e),
+          envMapIntensity: 0.40,
           side: THREE.DoubleSide,
         })
       );
@@ -737,10 +740,11 @@ export class EncounterManager {
           normalMap: coatRustPbr.normalMap,
           normalScale: new THREE.Vector2(0.45, 0.45),
           color: hex,
-          roughness: 0.84,
-          sheen: 0.66,
-          sheenRoughness: 0.70,
-          sheenColor: new THREE.Color(0xf0b294),
+          roughness: 0.88,
+          sheen: 0.24,
+          sheenRoughness: 0.84,
+          sheenColor: new THREE.Color(0xe2a88c),
+          envMapIntensity: 0.40,
         })
       );
       applyCanyonAerialHaze(m, uniforms, `bandit-scarf-${idx}`);
@@ -774,33 +778,34 @@ export class EncounterManager {
         normalMap: denimPbr.normalMap,
         normalScale: new THREE.Vector2(0.55, 0.55),
         roughnessMap: denimPbr.roughnessMap,
-        roughness: 0.95,
-        metalness: 0.02,
-        sheen: 0.58,
-        sheenRoughness: 0.76,
-        sheenColor: new THREE.Color(0xbca892),
+        roughness: 0.96,
+        metalness: 0.01,
+        sheen: 0.22,
+        sheenRoughness: 0.86,
+        sheenColor: new THREE.Color(0xb2a08c),
+        envMapIntensity: 0.38,
       })
     );
     const skinMat = addMat(
-      new THREE.MeshStandardMaterial({ color: 0xd49670, roughness: 0.74, metalness: 0.02 })
+      new THREE.MeshStandardMaterial({ color: 0xd49670, roughness: 0.78, metalness: 0.01, envMapIntensity: 0.38 })
     );
     const gunSteelMat = addMat(
-      new THREE.MeshPhysicalMaterial({
+      new THREE.MeshStandardMaterial({
         map: steelPbr.map,
         normalMap: steelPbr.normalMap,
         normalScale: new THREE.Vector2(0.45, 0.45),
         roughnessMap: steelPbr.roughnessMap,
-        roughness: 0.36,
-        metalness: 0.92,
-        anisotropy: 0.68,
+        roughness: 0.46,
+        metalness: 0.82,
+        envMapIntensity: 0.52,
       })
     );
     const gunBrassMat = addMat(
-      new THREE.MeshPhysicalMaterial({
-        color: 0xd9a642,
-        roughness: 0.25,
-        metalness: 0.93,
-        anisotropy: 0.55,
+      new THREE.MeshStandardMaterial({
+        color: 0xd4a240,
+        roughness: 0.40,
+        metalness: 0.82,
+        envMapIntensity: 0.52,
       })
     );
     const gunWalnutMat = addMat(

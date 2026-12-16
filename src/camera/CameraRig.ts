@@ -3,7 +3,7 @@ import { CanyonPath } from '../world/CanyonPath';
 import { BikePhysics } from '../entities/BikePhysics';
 import { DirtBike } from '../entities/DirtBike';
 
-export type CameraMode = 'third' | 'side' | 'first';
+export type CameraMode = 'third' | 'side' | 'top' | 'first';
 
 function smootherstep(e0: number, e1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
@@ -21,6 +21,12 @@ export class CameraRig {
   /** Crane azimuth for Side-Scroller mode: ~0.24 = Left Wall (+right gorge), PI/2 = rear bridge sweep, ~PI-0.24 = Right Wall (-right gorge) */
   private sideTheta = 0.24;
   private smoothBikeY = 535;
+  /** Scroll-controlled distance (in meters) for From Above ('top') camera mode */
+  readonly minTopDist = 10.5;
+  readonly maxTopDist = 68.0;
+  private topTargetDist = 25.0;
+  private topSmoothDist = 25.0;
+  private topGorgeBias = 1.0;
   private initialized = false;
   private trauma = 0;
 
@@ -59,8 +65,42 @@ export class CameraRig {
 
   toggleMode(): CameraMode {
     const next: CameraMode =
-      this.mode === 'third' ? 'side' : this.mode === 'side' ? 'first' : 'third';
+      this.mode === 'third'
+        ? 'side'
+        : this.mode === 'side'
+          ? 'top'
+          : this.mode === 'top'
+            ? 'first'
+            : 'third';
     return this.setMode(next);
+  }
+
+  get topDistance(): number {
+    return this.topTargetDist;
+  }
+
+  setTopDistance(distance: number, instant = false): number {
+    this.topTargetDist = THREE.MathUtils.clamp(distance, this.minTopDist, this.maxTopDist);
+    if (instant) {
+      this.topSmoothDist = this.topTargetDist;
+    }
+    return this.topTargetDist;
+  }
+
+  /**
+   * Adjusts From Above camera distance using normalized mouse-wheel steps
+   * (+wheelSteps zooms out higher above the canyon, -wheelSteps zooms closer to the rider).
+   */
+  adjustTopDistance(wheelSteps: number): number {
+    if (!Number.isFinite(wheelSteps) || Math.abs(wheelSteps) < 1e-4) {
+      return this.topTargetDist;
+    }
+    this.topTargetDist = THREE.MathUtils.clamp(
+      this.topTargetDist * Math.exp(wheelSteps * 0.115),
+      this.minTopDist,
+      this.maxTopDist
+    );
+    return this.topTargetDist;
   }
 
   addShake(amount: number): void {
@@ -73,6 +113,8 @@ export class CameraRig {
     const ps = path.samplePath(physics.s, physics.branch);
     this.smoothShoulder = ps.wallSide === 1 ? -0.62 : 0.62;
     this.sideTheta = ps.wallSide === 1 ? Math.PI - 0.24 : 0.24;
+    this.topGorgeBias = ps.onBridge ? 0.0 : ps.wallSide === 1 ? -1.0 : 1.0;
+    this.topSmoothDist = this.topTargetDist;
     this.smoothFwd.copy(ps.tangent2D).normalize();
     this.smoothBikeY = physics.worldPos.y;
     this.update(0.016, 0, physics, null, path, false);
@@ -144,6 +186,35 @@ export class CameraRig {
         return;
       }
 
+      if (this.mode === 'top') {
+        this.topSmoothDist +=
+          (this.topTargetDist - this.topSmoothDist) * (1 - Math.exp(-11.5 * dt));
+        const dist = this.topSmoothDist;
+        const sway = Math.sin(elapsed * 0.28);
+        const gorgeSide = ps.wallSide === 1 ? -1 : 1;
+        const camPos = this.tmpCamPos
+          .copy(physics.worldPos)
+          .addScaledVector(ps.tangent2D, -dist * 0.44 + sway * 1.1)
+          .addScaledVector(
+            ps.right2D,
+            gorgeSide * dist * 0.20 + Math.cos(elapsed * 0.22) * 1.1
+          );
+        camPos.y += dist * 0.86;
+        const lookTarget = this.tmpLookTarget
+          .copy(physics.worldPos)
+          .addScaledVector(ps.tangent2D, dist * 0.28 + 3.4)
+          .addScaledVector(ps.right2D, gorgeSide * dist * 0.05);
+        lookTarget.y += 0.85;
+
+        this.camera.position.copy(camPos);
+        this.camera.lookAt(lookTarget);
+        this.setCameraLens(0.25, 54);
+        this.smoothPos.copy(camPos);
+        this.smoothLook.copy(lookTarget);
+        this.initialized = true;
+        return;
+      }
+
       const orbitAngle = Math.sin(elapsed * 0.22) * 0.22;
       const camPos = this.tmpCamPos
         .copy(physics.worldPos)
@@ -185,6 +256,11 @@ export class CameraRig {
 
     if (this.mode === 'side') {
       this.updateSideScrollerCamera(dt, physics, path, shakeAmp);
+      return;
+    }
+
+    if (this.mode === 'top') {
+      this.updateTopDownCamera(dt, physics, path, shakeAmp);
       return;
     }
 
@@ -358,6 +434,125 @@ export class CameraRig {
 
     const targetFov = 50 + speedNorm * 4.5 + airBoost * 2.8 + rearSweepW * 8.5;
     const nextFov = this.camera.fov + (targetFov - this.camera.fov) * Math.min(1, dt * 5.5);
+    this.setCameraLens(0.25, nextFov);
+  }
+
+  /**
+   * Angled Overhead ("From Above") Follow Camera with Smooth Mouse-Wheel Distance Zoom:
+   * - ~51 deg pitched overhead perspective preserves 3D jump/drop elevation & W/A/S/D screen alignment
+   * - Mouse scroll smoothly zooms between 10.5m tight tactical overhead and 68m canyon-wide bird's-eye vista
+   * - Subtle open-gorge lateral bias + inner-cliff clearance guard prevents sheer canyon walls from occluding the rider
+   * - Forward look-ahead places rider in the lower-third of the frame so ~66% of the view shows upcoming trail & hazards
+   */
+  private updateTopDownCamera(
+    dt: number,
+    physics: BikePhysics,
+    path: CanyonPath,
+    shakeAmp: number
+  ): void {
+    const ps = path.samplePath(physics.s, physics.branch);
+    const psMid = path.samplePath(Math.min(path.totalLength, physics.s + 16), physics.branch);
+    const psFar = path.samplePath(Math.min(path.totalLength, physics.s + 32), physics.branch);
+
+    const targetFwd = this.tmpTargetFwd.copy(ps.tangent2D).lerp(psMid.tangent2D, 0.42).normalize();
+    const targetGorgeBias = ps.onBridge ? 0.0 : ps.wallSide === 1 ? -1.0 : 1.0;
+
+    if (!this.initialized) {
+      this.topSmoothDist = this.topTargetDist;
+      this.topGorgeBias = targetGorgeBias;
+      this.smoothFwd.copy(targetFwd);
+      this.smoothBikeY = physics.worldPos.y;
+    } else {
+      this.topSmoothDist +=
+        (this.topTargetDist - this.topSmoothDist) * (1 - Math.exp(-12.5 * dt));
+      this.topGorgeBias +=
+        (targetGorgeBias - this.topGorgeBias) * (1 - Math.exp(-2.8 * dt));
+      this.smoothFwd.lerp(targetFwd, 1 - Math.exp(-5.4 * dt)).normalize();
+      const yRate = physics.grounded ? 8.5 : 5.2;
+      this.smoothBikeY += (physics.worldPos.y - this.smoothBikeY) * (1 - Math.exp(-yRate * dt));
+    }
+
+    const fwd = this.smoothFwd;
+    const right = this.tmpChaseRight.set(-fwd.z, 0, fwd.x);
+
+    const speedNorm = Math.min(1, physics.speed / 31);
+    const airBoost = Math.min(1, Math.max(0, physics.airTime - 0.10) / 0.90);
+    const dropAhead = Math.max(0, ps.ledgeY - psFar.ledgeY);
+
+    const effDist =
+      this.topSmoothDist + airBoost * 2.4 + Math.min(3.4, dropAhead * 0.16);
+    const backDist = effDist * 0.46;
+    const camHeight = effDist * 0.87 + Math.min(2.2, dropAhead * 0.12);
+
+    const sBehind = Math.max(0, physics.s - backDist);
+    const psBehind = path.samplePath(sBehind, physics.branch);
+    const dwBehind = path.sampleDualWall(sBehind);
+    const gorgeSpan = dwBehind.leftPos.distanceTo(dwBehind.rightPos);
+    const gorgeOffset =
+      this.topGorgeBias * Math.min(effDist * 0.22, Math.max(4.0, gorgeSpan * 0.42));
+
+    // Blend anchor slightly toward trail centerline when zoomed high up so quick ledge carves don't whip the vista
+    const highZoomT = THREE.MathUtils.clamp(
+      (this.topSmoothDist - 14) / (this.maxTopDist - 14),
+      0,
+      1
+    );
+    const trailBlend = 0.22 + highZoomT * 0.36;
+    const anchorX = ps.trailPos.x * trailBlend + physics.worldPos.x * (1 - trailBlend);
+    const anchorZ = ps.trailPos.z * trailBlend + physics.worldPos.z * (1 - trailBlend);
+
+    const desiredPos = this.tmpDesiredPos.set(
+      anchorX - fwd.x * backDist + right.x * gorgeOffset,
+      this.smoothBikeY + camHeight,
+      anchorZ - fwd.z * backDist + right.z * gorgeOffset
+    );
+
+    // Keep overhead camera clear of sheer inner cliff overhangs around curved canyon bends
+    const heightAboveBehind = Math.max(0, desiredPos.y - psBehind.ledgeY);
+    const wallMargin = 2.0 + Math.min(5.5, heightAboveBehind * 0.12);
+    const latBehind = this.tmpVec.subVectors(desiredPos, psBehind.trailPos).dot(psBehind.right2D);
+    if (psBehind.leftBound === 'wall' && latBehind < -psBehind.halfWidth + wallMargin) {
+      desiredPos.addScaledVector(
+        psBehind.right2D,
+        -psBehind.halfWidth + wallMargin - latBehind
+      );
+    } else if (psBehind.rightBound === 'wall' && latBehind > psBehind.halfWidth - wallMargin) {
+      desiredPos.addScaledVector(
+        psBehind.right2D,
+        -(latBehind - (psBehind.halfWidth - wallMargin))
+      );
+    }
+
+    const lookAhead = effDist * 0.24 + 2.6 + speedNorm * 4.2 + airBoost * 1.2;
+    const lookDropBias = Math.min(4.6, dropAhead * 0.24);
+    const desiredLook = this.tmpDesiredLook.set(
+      anchorX + fwd.x * lookAhead + right.x * (gorgeOffset * 0.22),
+      this.smoothBikeY + 0.95 - lookDropBias,
+      anchorZ + fwd.z * lookAhead + right.z * (gorgeOffset * 0.22)
+    );
+
+    if (!this.initialized) {
+      this.smoothPos.copy(desiredPos);
+      this.smoothLook.copy(desiredLook);
+      this.initialized = true;
+    } else {
+      const posLerp = 1 - Math.exp(-10.0 * dt);
+      const lookLerp = 1 - Math.exp(-12.5 * dt);
+      this.smoothPos.lerp(desiredPos, posLerp);
+      this.smoothLook.lerp(desiredLook, lookLerp);
+    }
+
+    this.camera.position.copy(this.smoothPos);
+    if (shakeAmp > 0.001) {
+      const shakeScale = 0.34 * (1 + highZoomT * 0.35);
+      this.camera.position.x += (Math.random() - 0.5) * shakeAmp * shakeScale;
+      this.camera.position.y += (Math.random() - 0.5) * shakeAmp * shakeScale;
+      this.camera.position.z += (Math.random() - 0.5) * shakeAmp * shakeScale;
+    }
+    this.camera.lookAt(this.smoothLook);
+
+    const targetFov = 53 + speedNorm * 3.5;
+    const nextFov = this.camera.fov + (targetFov - this.camera.fov) * Math.min(1, dt * 6.0);
     this.setCameraLens(0.25, nextFov);
   }
 }

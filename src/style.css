@@ -28,10 +28,13 @@ body {
   width: 100%;
   height: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
   background: #1a110d;
   color: var(--bone-cream);
   font-family: var(--font-body);
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 #game-canvas {
@@ -40,10 +43,15 @@ body {
   width: 100%;
   height: 100%;
   display: block;
+  touch-action: none;
 }
 
 body.playing-cursor {
   cursor: none;
+}
+
+body.touch-active.playing-cursor {
+  cursor: auto;
 }
 
 .hidden {
@@ -143,9 +151,9 @@ body.playing-cursor {
 /* Top HUD */
 .hud-top {
   position: fixed;
-  top: 16px;
-  left: 20px;
-  right: 20px;
+  top: max(14px, env(safe-area-inset-top, 0px));
+  left: max(18px, env(safe-area-inset-left, 0px));
+  right: max(18px, env(safe-area-inset-right, 0px));
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
@@ -302,9 +310,9 @@ body.playing-cursor {
 /* Bottom HUD */
 .hud-bottom {
   position: fixed;
-  bottom: 18px;
-  left: 20px;
-  right: 20px;
+  bottom: max(16px, env(safe-area-inset-bottom, 0px));
+  left: max(18px, env(safe-area-inset-left, 0px));
+  right: max(18px, env(safe-area-inset-right, 0px));
   display: flex;
   justify-content: space-between;
   align-items: flex-end;
@@ -503,14 +511,25 @@ body.playing-cursor {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding: max(14px, env(safe-area-inset-top, 0px))
+    max(14px, env(safe-area-inset-right, 0px))
+    max(14px, env(safe-area-inset-bottom, 0px))
+    max(14px, env(safe-area-inset-left, 0px));
   background: radial-gradient(circle at center, rgba(16, 10, 8, 0.28), rgba(12, 8, 6, 0.72));
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   z-index: 50;
 }
 
 .overlay-card {
   width: min(560px, 94vw);
-  padding: 28px 32px;
+  max-height: calc(
+    100dvh - 28px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)
+  );
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  padding: 26px 30px;
   background: rgba(14, 9, 7, 0.88);
   border: 1px solid rgba(244, 185, 66, 0.34);
   border-radius: 8px;
@@ -650,7 +669,7 @@ body.playing-cursor {
 .toggle-params-row {
   display: grid;
   grid-template-columns: 1fr auto;
-  gap: 10px;
+  gap: 8px;
   align-items: end;
   margin-top: 10px;
 }
@@ -664,15 +683,15 @@ body.playing-cursor {
 
 .camera-mode-pills {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 5px;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
 }
 
 .enemies-pills {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
-  gap: 5px;
-  min-width: 96px;
+  gap: 4px;
+  min-width: 86px;
 }
 
 .cam-pill,
@@ -680,12 +699,12 @@ body.playing-cursor {
   background: rgba(255, 255, 255, 0.05);
   border: 1px solid rgba(244, 185, 66, 0.22);
   border-radius: 5px;
-  padding: 6px 7px;
+  padding: 6px 4px;
   color: var(--muted-stone);
   font-family: var(--font-hud);
-  font-size: 0.66rem;
+  font-size: 0.61rem;
   font-weight: 600;
-  letter-spacing: 0.07em;
+  letter-spacing: 0.04em;
   cursor: pointer;
   white-space: nowrap;
   transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
@@ -953,13 +972,492 @@ body.playing-cursor {
   color: var(--bone-cream);
 }
 
+.controls-grid-touch {
+  display: none;
+}
+
+body.touch-active .controls-grid-desktop {
+  display: none;
+}
+
+body.touch-active .controls-grid-touch {
+  display: grid;
+}
+
+body.touch-active .kbd-hint {
+  display: none;
+}
+
+.pause-menu-btn {
+  width: 100%;
+  margin-top: 10px;
+}
+
+/* --- Multi-Touch Virtual Controls (Phones & Tablets) --- */
+.touch-controls {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  touch-action: none;
+  z-index: 30;
+}
+
+.touch-stick-zone {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: min(44vw, 310px);
+  height: min(52vh, 290px);
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.touch-stick-base {
+  position: absolute;
+  left: calc(80px + env(safe-area-inset-left, 0px));
+  top: calc(100% - 82px - env(safe-area-inset-bottom, 0px));
+  width: 118px;
+  height: 118px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  opacity: 0.80;
+  transition: opacity 0.14s ease;
+}
+
+.touch-stick-base.active {
+  opacity: 1;
+}
+
+.touch-stick-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(244, 185, 66, 0.08) 0%,
+    rgba(18, 12, 9, 0.62) 72%
+  );
+  border: 1.5px solid rgba(244, 185, 66, 0.38);
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.45),
+    inset 0 0 18px rgba(244, 185, 66, 0.08);
+}
+
+.touch-stick-base.active .touch-stick-ring {
+  border-color: rgba(244, 185, 66, 0.68);
+}
+
+.touch-stick-knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 48px;
+  height: 48px;
+  margin-left: -24px;
+  margin-top: -24px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #ffd984, #d95d24 78%);
+  border: 2px solid rgba(255, 242, 208, 0.82);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.55);
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
+}
+
+.stick-hint {
+  position: absolute;
+  font-family: var(--font-hud);
+  font-size: 0.54rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  color: rgba(245, 239, 230, 0.52);
+  white-space: nowrap;
+  pointer-events: none;
+  transition: color 0.1s ease, transform 0.1s ease;
+}
+
+.stick-up {
+  top: -16px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.stick-down {
+  bottom: -16px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.stick-left {
+  left: -14px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 0.66rem;
+}
+
+.stick-right {
+  right: -14px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 0.66rem;
+}
+
+.touch-stick-base.dir-up .stick-up,
+.touch-stick-base.dir-down .stick-down,
+.touch-stick-base.dir-left .stick-left,
+.touch-stick-base.dir-right .stick-right {
+  color: var(--sun-gold);
+}
+
+.touch-actions {
+  position: absolute;
+  right: max(14px, env(safe-area-inset-right, 0px));
+  bottom: max(12px, env(safe-area-inset-bottom, 0px));
+  width: 222px;
+  height: 148px;
+  pointer-events: none;
+  touch-action: none;
+}
+
+.touch-btn {
+  position: absolute;
+  pointer-events: auto;
+  touch-action: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  padding: 0;
+  font-family: var(--font-hud);
+  color: var(--bone-cream);
+  background: rgba(18, 12, 9, 0.74);
+  border: 1.5px solid rgba(244, 185, 66, 0.40);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.48);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  cursor: pointer;
+  transition:
+    transform 0.08s ease,
+    background-color 0.12s ease,
+    border-color 0.12s ease,
+    opacity 0.16s ease;
+}
+
+.touch-btn strong {
+  font-size: 0.92rem;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.06em;
+}
+
+.touch-btn small {
+  font-size: 0.54rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--sun-gold);
+  margin-top: 2px;
+}
+
+.touch-btn.pressed {
+  transform: scale(0.92);
+  background: rgba(217, 93, 36, 0.86);
+  border-color: #ffe29a;
+}
+
+.touch-jump-btn {
+  right: 2px;
+  bottom: 2px;
+  width: 76px;
+  height: 76px;
+  background: radial-gradient(
+    circle at 35% 30%,
+    rgba(217, 93, 36, 0.88),
+    rgba(24, 14, 10, 0.90)
+  );
+  border: 2px solid rgba(244, 185, 66, 0.68);
+}
+
+.touch-jump-btn strong {
+  font-size: 1.05rem;
+}
+
+.touch-preload-svg {
+  position: absolute;
+  inset: -2px;
+  width: calc(100% + 4px);
+  height: calc(100% + 4px);
+  pointer-events: none;
+  transform: rotate(-90deg);
+}
+
+.touch-preload-bg {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.08);
+  stroke-width: 3.2;
+}
+
+.touch-preload-ring {
+  fill: none;
+  stroke: var(--sun-gold);
+  stroke-width: 3.8;
+  stroke-linecap: round;
+  stroke-dasharray: 213.6;
+  stroke-dashoffset: 213.6;
+}
+
+.touch-fire-btn {
+  right: 90px;
+  bottom: 6px;
+  width: 66px;
+  height: 66px;
+  background: radial-gradient(
+    circle at 35% 30%,
+    rgba(244, 185, 66, 0.26),
+    rgba(18, 12, 9, 0.86)
+  );
+  border-color: rgba(244, 185, 66, 0.54);
+}
+
+.fire-crosshair {
+  font-size: 1.25rem;
+  line-height: 1;
+  color: var(--bone-cream);
+}
+
+.touch-reload-btn {
+  right: 166px;
+  bottom: 14px;
+  width: 50px;
+  height: 50px;
+}
+
+.touch-reload-btn.ammo-low {
+  border-color: var(--danger-crimson);
+  box-shadow: 0 0 14px rgba(224, 62, 45, 0.45);
+}
+
+.touch-reload-btn.trick-ready {
+  border-color: var(--sun-gold);
+  background: rgba(244, 185, 66, 0.24);
+  box-shadow: 0 0 16px rgba(244, 185, 66, 0.45);
+}
+
+.touch-stunt-btn {
+  width: 56px;
+  height: 42px;
+  border-radius: 21px;
+  font-size: 0.70rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  opacity: 0.54;
+}
+
+.stunt-super {
+  right: 2px;
+  bottom: 90px;
+}
+
+.stunt-nac {
+  right: 65px;
+  bottom: 96px;
+}
+
+.stunt-whip {
+  right: 128px;
+  bottom: 84px;
+}
+
+.touch-controls.is-airborne .touch-stunt-btn {
+  opacity: 1;
+  border-color: var(--sun-gold);
+  background: rgba(34, 21, 13, 0.90);
+  box-shadow: 0 0 14px rgba(244, 185, 66, 0.32);
+}
+
+.weapon-header,
+.ammo-pips {
+  cursor: pointer;
+}
+
+/* Dock Rider & Weapon Telemetry cleanly inside the exact open corridor between Left Stick and Right Actions */
+body.touch-active .hud-bottom {
+  left: calc(150px + env(safe-area-inset-left, 0px));
+  right: calc(244px + env(safe-area-inset-right, 0px));
+  transform: none;
+  justify-content: center;
+  bottom: max(10px, env(safe-area-inset-bottom, 0px));
+  gap: 8px;
+  align-items: flex-end;
+}
+
+body.touch-active .rider-panel {
+  width: 152px;
+  padding: 6px 10px;
+}
+
+body.touch-active .grit-header {
+  margin-bottom: 3px;
+}
+
+body.touch-active .grit-track {
+  height: 5px;
+  margin-bottom: 5px;
+}
+
+body.touch-active .speed-num {
+  font-size: 1.80rem;
+}
+
+body.touch-active .air-block {
+  width: 72px;
+}
+
+body.touch-active .weapon-panel {
+  min-width: 0;
+  width: auto;
+  padding: 6px 10px;
+}
+
+body.touch-active .weapon-header {
+  margin-bottom: 4px;
+}
+
+body.touch-active .ammo-pips {
+  gap: 3px;
+  margin-bottom: 5px;
+}
+
+body.touch-active .ammo-pip {
+  height: 9px;
+}
+
+body.touch-active .hud-actions {
+  gap: 4px;
+}
+
+body.touch-active .hud-action-btn {
+  min-height: 28px;
+  padding: 4px 6px;
+  font-size: 0.60rem;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+@media (pointer: coarse), (max-width: 768px) {
+  #seed-input,
+  .param-select {
+    font-size: 16px;
+    min-height: 40px;
+  }
+  .cam-pill,
+  .enemy-pill {
+    min-height: 36px;
+  }
+  .param-slider {
+    height: 8px;
+  }
+  .param-slider::-webkit-slider-thumb {
+    width: 20px;
+    height: 20px;
+  }
+  .param-slider::-moz-range-thumb {
+    width: 20px;
+    height: 20px;
+  }
+}
+
+/* Compact landscape phones (e.g. 667x375 to 819x430) */
+@media (max-width: 819px) and (min-width: 640px) {
+  body.touch-active .touch-stick-base {
+    left: calc(64px + env(safe-area-inset-left, 0px));
+    top: calc(100% - 68px - env(safe-area-inset-bottom, 0px));
+    transform: translate(-50%, -50%) scale(0.82);
+  }
+  body.touch-active .touch-actions {
+    transform: scale(0.82);
+    transform-origin: bottom right;
+  }
+  body.touch-active .hud-bottom {
+    left: calc(118px + env(safe-area-inset-left, 0px));
+    right: calc(202px + env(safe-area-inset-right, 0px));
+    gap: 6px;
+  }
+  body.touch-active .rider-panel {
+    width: 126px;
+    padding: 5px 8px;
+  }
+  body.touch-active .weapon-panel {
+    min-width: 0;
+    width: auto;
+    padding: 5px 8px;
+  }
+  body.touch-active .speed-num {
+    font-size: 1.55rem;
+  }
+  body.touch-active .air-block {
+    width: 60px;
+  }
+  body.touch-active .air-tag {
+    font-size: 0.58rem;
+  }
+  body.touch-active .hud-action-btn {
+    min-height: 25px;
+    padding: 3px 5px;
+    font-size: 0.55rem;
+    letter-spacing: 0.02em;
+  }
+}
+
+@media (max-height: 500px) {
+  .overlay-card {
+    padding: 16px 20px;
+  }
+  .game-title {
+    font-size: 2.5rem;
+  }
+  .subtitle {
+    margin: 4px 0 10px;
+    font-size: 0.82rem;
+  }
+  .hud-top {
+    top: max(8px, env(safe-area-inset-top, 0px));
+  }
+  .descent-panel,
+  .score-panel {
+    padding: 6px 11px;
+  }
+  .score-value {
+    font-size: 1.85rem;
+  }
+  .drop-alert {
+    top: 72px;
+    font-size: 1.35rem;
+  }
+}
+
 @media (max-width: 700px) {
+  .toggle-params-row {
+    grid-template-columns: 1fr;
+  }
+  .camera-mode-pills {
+    grid-template-columns: repeat(2, 1fr);
+  }
   .controls-grid,
   .stats-grid {
     grid-template-columns: repeat(2, 1fr);
   }
   .descent-panel {
     width: 52vw;
+  }
+  .score-panel {
+    min-width: 145px;
+    padding: 8px 11px;
+  }
+  .score-value {
+    font-size: 1.9rem;
+  }
+  .combo-bar-track {
+    width: 72px;
   }
   .hud-bottom {
     gap: 10px;
@@ -968,5 +1466,35 @@ body.playing-cursor {
   .weapon-panel {
     min-width: 0;
     width: 46vw;
+  }
+}
+
+/* Portrait phones: dock telemetry strip right below top HUD so bottom corners stay 100% open for thumbs */
+@media (max-width: 639px) {
+  body.touch-active .hud-bottom {
+    top: calc(92px + env(safe-area-inset-top, 0px));
+    bottom: auto;
+    left: max(12px, env(safe-area-inset-left, 0px));
+    right: max(12px, env(safe-area-inset-right, 0px));
+    transform: none;
+    justify-content: space-between;
+  }
+  body.touch-active .rider-panel,
+  body.touch-active .weapon-panel {
+    width: calc(50% - 4px);
+    min-width: 0;
+    padding: 6px 9px;
+  }
+  body.touch-active .touch-stick-base {
+    left: calc(70px + env(safe-area-inset-left, 0px));
+    top: calc(100% - 76px - env(safe-area-inset-bottom, 0px));
+    transform: translate(-50%, -50%) scale(0.88);
+  }
+  body.touch-active .touch-actions {
+    transform: scale(0.88);
+    transform-origin: bottom right;
+  }
+  body.touch-active .drop-alert {
+    top: calc(178px + env(safe-area-inset-top, 0px));
   }
 }

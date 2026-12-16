@@ -206,10 +206,27 @@ export function computeCanyonTerrainPayload(
   const path = existing?.path ?? new CanyonPath(seed, effTheme);
 
   const totalGenStart = -56;
-  const totalGenEnd = path.totalLength + 112;
-  const chunkCount = 16;
-  const chunkSpan = (totalGenEnd - totalGenStart) / chunkCount;
-  const sStep = 2.1;
+  const playableGenEnd = path.totalLength + 64;
+  const vistaGenEnd = path.totalLength + path.downstreamLength;
+  const playableChunkCount = 16;
+  const vistaChunkCount = 4;
+  const playableSpan = (playableGenEnd - totalGenStart) / playableChunkCount;
+  const vistaSpan = (vistaGenEnd - playableGenEnd) / vistaChunkCount;
+  const chunkSpecs: { sStart: number; sEnd: number; step: number }[] = [];
+  for (let ci = 0; ci < playableChunkCount; ci++) {
+    chunkSpecs.push({
+      sStart: totalGenStart + ci * playableSpan,
+      sEnd: totalGenStart + (ci + 1) * playableSpan,
+      step: 2.1,
+    });
+  }
+  for (let vi = 0; vi < vistaChunkCount; vi++) {
+    chunkSpecs.push({
+      sStart: playableGenEnd + vi * vistaSpan,
+      sEnd: playableGenEnd + (vi + 1) * vistaSpan,
+      step: 6.2,
+    });
+  }
 
   const leftPlateauCols = 3;
   const leftUpperCols = 24;
@@ -235,23 +252,7 @@ export function computeCanyonTerrainPayload(
     rightUpperCols +
     rightPlateauCols;
 
-  const sampleDualClamped = (s: number): DualWallRowSample => {
-    if (s >= 0 && s <= path.totalLength) return path.sampleDualWall(s);
-    const clamped = s < 0 ? 0 : path.totalLength;
-    const base = path.sampleDualWall(clamped);
-    const ps = path.samplePath(clamped, 'main');
-    const ds = s - clamped;
-    return {
-      ...base,
-      s,
-      riverCenter: base.riverCenter.clone().addScaledVector(ps.tangent2D, ds),
-      leftPos: base.leftPos.clone().addScaledVector(ps.tangent2D, ds),
-      rightPos: base.rightPos.clone().addScaledVector(ps.tangent2D, ds),
-      leftY: s < 0 ? base.leftY : Math.max(8.5, base.leftY - ds * 0.02),
-      rightY: s < 0 ? base.rightY : Math.max(8.5, base.rightY - ds * 0.02),
-      riverY: s < 0 ? base.riverY : Math.max(5.5, base.riverY - ds * 0.005),
-    };
-  };
+  const sampleDualClamped = (s: number): DualWallRowSample => path.sampleExtendedDualWall(s);
 
   interface PendingChunkData {
     sStart: number;
@@ -269,9 +270,8 @@ export function computeCanyonTerrainPayload(
     leftPlateauCols + leftUpperCols + leftHeroCols + leftTrailCols + leftDropCols - 5;
   const riverProfileColCount = 5 + riverCols + 5;
 
-  for (let ci = 0; ci < chunkCount; ci++) {
-    const sStart = totalGenStart + ci * chunkSpan;
-    const sEnd = sStart + chunkSpan;
+  for (let ci = 0; ci < chunkSpecs.length; ci++) {
+    const { sStart, sEnd, step: sStep } = chunkSpecs[ci];
     const numRows = Math.max(2, Math.ceil((sEnd - sStart) / sStep) + 1);
     const actualStep = (sEnd - sStart) / (numRows - 1);
     const numRowsExt = numRows + 2;

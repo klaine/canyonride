@@ -343,7 +343,7 @@ export class DirtBike {
       this.addTex(p.roughnessMap);
     });
 
-    // Glossy clearcoated motocross fairings with factory rally graphics + matte mud/dust splatter roughness
+    // Satin rally motocross fairings with factory graphics + matte mud/dust splatter roughness
     const plasticOrange = this.addMat(
       new THREE.MeshPhysicalMaterial({
         map: motoPbr.map,
@@ -352,26 +352,27 @@ export class DirtBike {
         roughnessMap: motoPbr.roughnessMap,
         color: 0xffffff,
         roughness: 0.92,
-        metalness: 0.04,
-        clearcoat: 0.62,
+        metalness: 0.02,
+        clearcoat: 0.16,
         clearcoatRoughnessMap: motoPbr.roughnessMap,
-        clearcoatRoughness: 0.72,
+        clearcoatRoughness: 0.62,
+        envMapIntensity: 0.52,
       })
     );
     const plasticAccent = this.addMat(
-      new THREE.MeshPhysicalMaterial({
+      new THREE.MeshStandardMaterial({
         color: 0xdf541c,
-        roughness: 0.34,
-        metalness: 0.05,
-        clearcoat: 0.52,
-        clearcoatRoughness: 0.28,
+        roughness: 0.54,
+        metalness: 0.03,
+        envMapIntensity: 0.50,
       })
     );
     const frameDark = this.addMat(
       new THREE.MeshStandardMaterial({
         color: 0x1e2026,
-        roughness: 0.44,
-        metalness: 0.78,
+        roughness: 0.54,
+        metalness: 0.68,
+        envMapIntensity: 0.48,
       })
     );
     const carbonMat = this.addMat(
@@ -379,30 +380,29 @@ export class DirtBike {
         color: 0x22252b,
         normalMap: steelPbr.normalMap,
         normalScale: new THREE.Vector2(0.35, 0.35),
-        roughness: 0.42,
-        metalness: 0.38,
+        roughness: 0.50,
+        metalness: 0.32,
+        envMapIntensity: 0.45,
       })
     );
     const brushedAlum = this.addMat(
-      new THREE.MeshPhysicalMaterial({
+      new THREE.MeshStandardMaterial({
         map: steelPbr.map,
         normalMap: steelPbr.normalMap,
         normalScale: new THREE.Vector2(0.45, 0.45),
         roughnessMap: steelPbr.roughnessMap,
-        color: 0xd8dde4,
-        roughness: 0.40,
-        metalness: 0.90,
-        anisotropy: 0.68,
-        anisotropyRotation: 0.0,
+        color: 0xc8ced6,
+        roughness: 0.50,
+        metalness: 0.80,
+        envMapIntensity: 0.52,
       })
     );
     const chromeMetal = this.addMat(
-      new THREE.MeshPhysicalMaterial({
-        color: 0xe6ebf2,
-        roughness: 0.15,
-        metalness: 0.97,
-        anisotropy: 0.78,
-        anisotropyRotation: Math.PI * 0.5,
+      new THREE.MeshStandardMaterial({
+        color: 0xd8dee6,
+        roughness: 0.32,
+        metalness: 0.86,
+        envMapIntensity: 0.58,
       })
     );
     const titaniumHeat = this.addMat(
@@ -411,22 +411,25 @@ export class DirtBike {
         normalMap: steelPbr.normalMap,
         normalScale: new THREE.Vector2(0.35, 0.35),
         color: 0xa88a6e,
-        roughness: 0.28,
-        metalness: 0.88,
+        roughness: 0.42,
+        metalness: 0.78,
+        envMapIntensity: 0.52,
       })
     );
     const goldAnodized = this.addMat(
       new THREE.MeshStandardMaterial({
-        color: 0xdfa63a,
-        roughness: 0.24,
-        metalness: 0.88,
+        color: 0xd8a038,
+        roughness: 0.38,
+        metalness: 0.78,
+        envMapIntensity: 0.52,
       })
     );
     const darkRimMat = this.addMat(
       new THREE.MeshStandardMaterial({
         color: 0x1a1c20,
-        roughness: 0.30,
-        metalness: 0.82,
+        roughness: 0.46,
+        metalness: 0.70,
+        envMapIntensity: 0.48,
       })
     );
     const tireRubber = this.addMat(
@@ -454,21 +457,20 @@ export class DirtBike {
       })
     );
     const numberPlateMat = this.addMat(
-      new THREE.MeshPhysicalMaterial({
+      new THREE.MeshStandardMaterial({
         map: plateTex,
         color: 0xffffff,
-        roughness: 0.44,
-        metalness: 0.04,
-        clearcoat: 0.38,
-        clearcoatRoughness: 0.32,
+        roughness: 0.58,
+        metalness: 0.02,
+        envMapIntensity: 0.45,
       })
     );
     const creamPlastic = this.addMat(
-      new THREE.MeshPhysicalMaterial({
+      new THREE.MeshStandardMaterial({
         color: 0xefe5d2,
-        roughness: 0.40,
-        metalness: 0.04,
-        clearcoat: 0.42,
+        roughness: 0.56,
+        metalness: 0.02,
+        envMapIntensity: 0.45,
       })
     );
     const headLightMat = this.addMat(
@@ -1078,11 +1080,12 @@ export class DirtBike {
         normalScale: new THREE.Vector2(0.70, 0.70),
         roughnessMap: leatherPbr.roughnessMap,
         color: 0xffffff,
-        roughness: 0.90,
-        metalness: 0.05,
-        sheen: 0.42,
-        sheenRoughness: 0.72,
-        sheenColor: new THREE.Color(0xd2a87e),
+        roughness: 0.92,
+        metalness: 0.03,
+        sheen: 0.18,
+        sheenRoughness: 0.86,
+        sheenColor: new THREE.Color(0xc89e76),
+        envMapIntensity: 0.42,
       })
     );
     const darkLeather = this.addMat(
@@ -1092,7 +1095,8 @@ export class DirtBike {
         roughnessMap: leatherPbr.roughnessMap,
         color: 0x2c1e16,
         roughness: 0.86,
-        metalness: 0.08,
+        metalness: 0.05,
+        envMapIntensity: 0.40,
       })
     );
     const packCanvas = this.addMat(
@@ -1104,9 +1108,10 @@ export class DirtBike {
         color: 0xffffff,
         roughness: 0.96,
         metalness: 0.0,
-        sheen: 0.64,
-        sheenRoughness: 0.76,
-        sheenColor: new THREE.Color(0xdec49e),
+        sheen: 0.22,
+        sheenRoughness: 0.88,
+        sheenColor: new THREE.Color(0xd2b894),
+        envMapIntensity: 0.38,
       })
     );
     const bedrollCanvas = this.addMat(
@@ -1114,17 +1119,19 @@ export class DirtBike {
         normalMap: canvasPbr.normalMap,
         normalScale: new THREE.Vector2(0.50, 0.50),
         color: 0x5c664a,
-        roughness: 0.92,
-        sheen: 0.58,
-        sheenRoughness: 0.74,
-        sheenColor: new THREE.Color(0xc2c8a4),
+        roughness: 0.94,
+        sheen: 0.20,
+        sheenRoughness: 0.86,
+        sheenColor: new THREE.Color(0xb6bc9a),
+        envMapIntensity: 0.38,
       })
     );
     const brassMetal = this.addMat(
       new THREE.MeshStandardMaterial({
-        color: 0xd9a844,
-        roughness: 0.26,
-        metalness: 0.92,
+        color: 0xd4a242,
+        roughness: 0.40,
+        metalness: 0.82,
+        envMapIntensity: 0.52,
       })
     );
     const denimPants = this.addMat(
@@ -1134,15 +1141,21 @@ export class DirtBike {
         normalScale: new THREE.Vector2(0.55, 0.55),
         roughnessMap: denimPbr.roughnessMap,
         color: 0xffffff,
-        roughness: 0.95,
-        metalness: 0.02,
-        sheen: 0.62,
-        sheenRoughness: 0.75,
-        sheenColor: new THREE.Color(0xb8a894),
+        roughness: 0.96,
+        metalness: 0.01,
+        sheen: 0.22,
+        sheenRoughness: 0.86,
+        sheenColor: new THREE.Color(0xaea08e),
+        envMapIntensity: 0.38,
       })
     );
     const armorPolymer = this.addMat(
-      new THREE.MeshStandardMaterial({ color: 0x1d1f24, roughness: 0.46, metalness: 0.20 })
+      new THREE.MeshStandardMaterial({
+        color: 0x1d1f24,
+        roughness: 0.56,
+        metalness: 0.14,
+        envMapIntensity: 0.44,
+      })
     );
     const bootDark = this.addMat(
       new THREE.MeshStandardMaterial({
@@ -1150,12 +1163,18 @@ export class DirtBike {
         normalScale: new THREE.Vector2(0.45, 0.45),
         roughnessMap: leatherPbr.roughnessMap,
         color: 0x1e1815,
-        roughness: 0.78,
-        metalness: 0.10,
+        roughness: 0.82,
+        metalness: 0.06,
+        envMapIntensity: 0.42,
       })
     );
     const buckleAlum = this.addMat(
-      new THREE.MeshStandardMaterial({ color: 0xcbd1da, roughness: 0.25, metalness: 0.88 })
+      new THREE.MeshStandardMaterial({
+        color: 0xc2c8d0,
+        roughness: 0.42,
+        metalness: 0.80,
+        envMapIntensity: 0.52,
+      })
     );
     const scarfCrimson = this.addMat(
       new THREE.MeshPhysicalMaterial({
@@ -1163,51 +1182,55 @@ export class DirtBike {
         normalMap: scarfPbr.normalMap,
         normalScale: new THREE.Vector2(0.45, 0.45),
         color: 0xffffff,
-        roughness: 0.84,
-        sheen: 0.72,
-        sheenRoughness: 0.68,
-        sheenColor: new THREE.Color(0xf29c85),
+        roughness: 0.88,
+        sheen: 0.26,
+        sheenRoughness: 0.82,
+        sheenColor: new THREE.Color(0xe2907a),
+        envMapIntensity: 0.40,
         side: THREE.DoubleSide,
       })
     );
     const helmetShell = this.addMat(
       new THREE.MeshPhysicalMaterial({
-        color: 0xf2e9d9,
-        roughness: 0.24,
-        metalness: 0.08,
-        clearcoat: 0.72,
-        clearcoatRoughness: 0.18,
+        color: 0xeee5d5,
+        roughness: 0.38,
+        metalness: 0.04,
+        clearcoat: 0.22,
+        clearcoatRoughness: 0.36,
+        envMapIntensity: 0.52,
       })
     );
     const helmetStripe = this.addMat(
       new THREE.MeshPhysicalMaterial({
         color: 0xdc501c,
-        roughness: 0.28,
-        metalness: 0.08,
-        clearcoat: 0.62,
-        clearcoatRoughness: 0.20,
+        roughness: 0.42,
+        metalness: 0.04,
+        clearcoat: 0.18,
+        clearcoatRoughness: 0.38,
+        envMapIntensity: 0.52,
       })
     );
     const goggleIridium = this.addMat(
       new THREE.MeshPhysicalMaterial({
-        color: 0xffa629,
-        emissive: 0x3b1c02,
-        roughness: 0.08,
-        metalness: 0.94,
-        clearcoat: 1.0,
-        clearcoatRoughness: 0.05,
+        color: 0xe89424,
+        emissive: 0x261201,
+        roughness: 0.24,
+        metalness: 0.80,
+        clearcoat: 0.24,
+        clearcoatRoughness: 0.22,
+        envMapIntensity: 0.56,
       })
     );
     const gunBluedSteel = this.addMat(
-      new THREE.MeshPhysicalMaterial({
+      new THREE.MeshStandardMaterial({
         map: bluedSteel.map,
         normalMap: bluedSteel.normalMap,
         normalScale: new THREE.Vector2(0.45, 0.45),
         roughnessMap: bluedSteel.roughnessMap,
         color: 0xffffff,
-        roughness: 0.34,
-        metalness: 0.93,
-        anisotropy: 0.72,
+        roughness: 0.44,
+        metalness: 0.84,
+        envMapIntensity: 0.54,
       })
     );
     const gunWalnut = this.addMat(
@@ -1320,11 +1343,12 @@ export class DirtBike {
         normalScale: new THREE.Vector2(0.65, 0.65),
         roughnessMap: leatherPbr.roughnessMap,
         color: 0xffffff,
-        roughness: 0.90,
-        metalness: 0.05,
-        sheen: 0.48,
-        sheenRoughness: 0.72,
-        sheenColor: new THREE.Color(0xd2a87e),
+        roughness: 0.92,
+        metalness: 0.03,
+        sheen: 0.18,
+        sheenRoughness: 0.86,
+        sheenColor: new THREE.Color(0xc89e76),
+        envMapIntensity: 0.42,
         side: THREE.DoubleSide,
       })
     );

@@ -183,26 +183,26 @@ void main() {
   // True 3D opaque scene-depth coupling (detects submerged 3D instanced river boulders & rocky banks!)
   float boulderContactMask = 0.0;
   float opticalBedClarity = 0.0;
-  if (uHasSceneDepth > 0.5 && camDist < 420.0) {
+  if (uHasSceneDepth > 0.5 && camDist < 125.0) {
     vec4 prevClip = uPrevViewProj * vec4(vCanyonWorldPos, 1.0);
-    if (prevClip.w > 0.2) {
+    if (prevClip.w > 0.25) {
       vec3 prevNdc = prevClip.xyz / prevClip.w;
       vec2 prevUv = prevNdc.xy * 0.5 + 0.5;
-      if (prevUv.x > 0.002 && prevUv.x < 0.998 && prevUv.y > 0.002 && prevUv.y < 0.998) {
+      if (prevUv.x > 0.004 && prevUv.x < 0.996 && prevUv.y > 0.004 && prevUv.y < 0.996) {
         float rawSceneZ = texture2D(tSceneDepth, prevUv).r;
         if (rawSceneZ < 0.9998) {
           float sceneViewDist = (uCamNear * uCamFar) / ((uCamNear - uCamFar) * rawSceneZ + uCamFar);
           float rayThickness = sceneViewDist - prevClip.w;
-          if (rayThickness >= -0.15 && rayThickness < 8.0) {
+          if (rayThickness >= 0.03 && rayThickness < 4.2) {
             float vertOpticalDepth = max(0.0, rayThickness * max(0.26, abs(viewDir.y)));
             // If a submerged 3D boulder rises shallower than the macro riverbed, tighten local water depth!
             if (vertOpticalDepth < effDepth + 0.35) {
               float prevEff = effDepth;
               effDepth = min(effDepth, vertOpticalDepth + lapPulse * 0.45);
               // Detect 3D rock obstacle emerging mid-stream (shallow optical depth where riverbed was deep!)
-              float obstacleRise = smoothstep(0.15, 0.85, prevEff - vertOpticalDepth);
-              boulderContactMask = obstacleRise * (1.0 - smoothstep(0.06, 0.58, vertOpticalDepth));
-              opticalBedClarity = 1.0 - smoothstep(0.04, 0.72, vertOpticalDepth);
+              float obstacleRise = smoothstep(0.18, 0.88, prevEff - vertOpticalDepth);
+              boulderContactMask = obstacleRise * (1.0 - smoothstep(0.06, 0.55, vertOpticalDepth));
+              opticalBedClarity = 1.0 - smoothstep(0.04, 0.68, vertOpticalDepth);
             }
           }
         }
@@ -308,13 +308,13 @@ void main() {
   vec3 sssGlow = uWaterAerated * 0.76 * crestThin * (0.28 + 0.72 * backLight) * sunVis;
   waterBody += sssGlow;
 
-  // --- 3. DUAL-LOBE GGX SUN GLINTS + SOFT SKY-CORRIDOR SHEEN ---
-  float specTight = ggxSpec(N, V, sunDir, 0.042);
-  float specBroad = ggxSpec(N, V, sunDir, 0.175);
-  float specDepthGate = smoothstep(0.12, 0.55, effDepth);
-  vec3 sunSpec = uSunGlowColor * (specTight * 0.58 + specBroad * 0.18) * sunVis * specDepthGate * smoothstep(0.0, 0.20, sunDir.y);
-  // Clamp extreme single-pixel fireflies while preserving crisp bloom-catching diamond glints
-  sunSpec = min(sunSpec, vec3(1.85));
+  // --- 3. DUAL-LOBE GGX SUN GLINTS + SOFT SKY-CORRIDOR SHEEN (MODERATED FOR NATURAL DESERT WATER) ---
+  float specTight = ggxSpec(N, V, sunDir, 0.095);
+  float specBroad = ggxSpec(N, V, sunDir, 0.260);
+  float specDepthGate = smoothstep(0.14, 0.60, effDepth);
+  vec3 sunSpec = uSunGlowColor * (specTight * 0.22 + specBroad * 0.10) * sunVis * specDepthGate * smoothstep(0.0, 0.20, sunDir.y);
+  // Keep river sun glints warm and natural without triggering harsh bloom fireflies
+  sunSpec = min(sunSpec, vec3(0.72));
 
   // --- 4. ORGANIC LACY WHITEWATER FOAM (RAPIDS, EDDIES & LAPPING SHORELINE) ---
   vec2 foamUv1 = ROT_A * (vFlowCoord - vec2(0.0, uTime * 2.25)) * 0.58;
@@ -366,10 +366,10 @@ export function createRiverMesh(
   worldGeo?: CanyonWorldGeometry,
   theme?: CanyonTheme
 ): THREE.Mesh {
-  // High-res sampling matching the sculpted terrain canyon extent (-56..totalLength+110m) so no river tail floats past the canyon walls
+  // High-res sampling matching the full sculpted terrain & downstream bend extent (-56..totalLength+downstreamLength)
   const rowS: number[] = [];
-  const sMaxRiver = path.totalLength + 108;
-  for (let s = -54; s <= sMaxRiver; s += 4.5) rowS.push(s);
+  const sMaxRiver = path.totalLength + path.downstreamLength - 4;
+  for (let s = -54; s <= sMaxRiver; s += s > path.totalLength + 60 ? 6.0 : 4.5) rowS.push(s);
   if (rowS[rowS.length - 1] < sMaxRiver) rowS.push(sMaxRiver);
 
   const numRows = rowS.length;
@@ -391,30 +391,17 @@ export function createRiverMesh(
 
   for (let r = 0; r < numRows; r++) {
     const s = rowS[r];
-    const clampedS = Math.max(0, Math.min(path.totalLength, s));
-    const ps = path.samplePath(clampedS);
-
-    const dirZ = -0.90;
-    const centerPosX =
-      s === clampedS
-        ? ps.riverCenter.x
-        : ps.riverCenter.x + (s - clampedS) * 0.14 * Math.sin(s * 0.0018);
-    const centerPosZ =
-      s === clampedS
-        ? ps.riverCenter.z
-        : ps.riverCenter.z + (s - clampedS) * dirZ;
-
-    const ry =
-      s < 0
-        ? ps.riverY + (-s / path.totalLength) * 9.0
-        : Math.max(5.5, ps.riverY - Math.max(0, s - path.totalLength) * 0.003);
+    const dw = path.sampleExtendedDualWall(s);
+    const centerPosX = dw.riverCenter.x;
+    const centerPosZ = dw.riverCenter.z;
+    const ry = dw.riverY;
 
     // Extend generously into both gently sloping sandbars (waterDepth <= 0 feathers cleanly to alpha = 0!)
-    const hw = ps.riverHalfWidth + 6.5;
+    const hw = dw.riverHalfWidth + 6.5;
 
-    // Local downstream tangent derived strictly perpendicular to riverRight2D
-    const rRightX = ps.riverRight2D.x;
-    const rRightZ = ps.riverRight2D.z;
+    // Local downstream tangent derived strictly perpendicular to riverRight2D (1:1 coupled with CanyonTerrainKernel!)
+    const rRightX = dw.riverRight2D.x;
+    const rRightZ = dw.riverRight2D.z;
     const rTangX = rRightZ;
     const rTangZ = -rRightX;
 
@@ -441,19 +428,19 @@ export function createRiverMesh(
       let shadowDeficit = 0.25;
       let skyDeficit = 0.28;
 
-      if (worldGeo && s >= -56 && s <= path.totalLength + 112) {
+      if (worldGeo && s >= -56 && s <= path.totalLength + path.downstreamLength) {
         const env = worldGeo.sampleRiverEnvironment(s, signedDist, wx, ry, wz);
         waterDepth = env.waterDepth;
         shadowDeficit = env.shadowDeficit;
         skyDeficit = env.skyDeficit;
       } else {
         // Smooth fallback profile beyond terrain chunk ends
-        const normR = Math.abs(signedDist) / Math.max(1.0, ps.riverHalfWidth);
+        const normR = Math.abs(signedDist) / Math.max(1.0, dw.riverHalfWidth);
         waterDepth = normR < 1.0 ? 0.35 + (1.0 - normR * normR) * 3.1 : 0.35 - (normR - 1.0) * 2.4;
       }
 
       // Rapids churn strongest in mid-channel and shallow rocky shoals
-      const centerWeight = 1.0 - Math.min(1.0, Math.abs(signedDist) / (ps.riverHalfWidth + 1.0)) * 0.35;
+      const centerWeight = 1.0 - Math.min(1.0, Math.abs(signedDist) / (dw.riverHalfWidth + 1.0)) * 0.35;
       const rapid = Math.max(0, Math.min(1, baseRapid * centerWeight));
 
       const idx = r * cols + c;

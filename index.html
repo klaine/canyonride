@@ -2,7 +2,13 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#1a110d" />
     <title>Canyon Ride — 3D Desert Canyon Enduro &amp; Gunslinger</title>
     <link
       rel="icon"
@@ -100,21 +106,102 @@
       </div>
 
       <div class="hud-panel weapon-panel">
-        <div class="weapon-header">
+        <div class="weapon-header" id="weapon-reload-tap" title="Tap to reload">
           <span class="tag-label">DESERT PISTOL</span>
           <span id="hud-ammo-text" class="ammo-text">8 / 8</span>
         </div>
-        <div id="ammo-pips" class="ammo-pips"></div>
+        <div id="ammo-pips" class="ammo-pips" title="Tap to reload"></div>
         <div class="hud-actions">
           <button type="button" id="camera-toggle-btn" class="hud-action-btn">
-            [V] <span id="hud-cam-label">3RD PERSON</span>
+            <span class="kbd-hint">[V] </span><span id="hud-cam-label">3RD PERSON</span>
           </button>
           <button type="button" id="mute-btn" class="hud-action-btn">
-            [M] <span id="hud-mute-label">AUDIO ON</span>
+            <span class="kbd-hint">[M] </span><span id="hud-mute-label">AUDIO ON</span>
+          </button>
+          <button type="button" id="pause-btn" class="hud-action-btn" aria-label="Pause game">
+            <span class="kbd-hint">[P] </span>PAUSE
           </button>
         </div>
       </div>
     </footer>
+
+    <!-- Multi-Touch Virtual Controls (Phones & Tablets) -->
+    <div id="touch-controls" class="touch-controls hidden" aria-label="Touch gameplay controls">
+      <div id="touch-stick-zone" class="touch-stick-zone">
+        <div id="touch-stick-base" class="touch-stick-base">
+          <span class="stick-hint stick-up">▲ GAS / FLIP</span>
+          <span class="stick-hint stick-down">▼ BRK / FLIP</span>
+          <span class="stick-hint stick-left">◀</span>
+          <span class="stick-hint stick-right">▶</span>
+          <div class="touch-stick-ring"></div>
+          <div id="touch-stick-knob" class="touch-stick-knob"></div>
+        </div>
+      </div>
+
+      <div id="touch-actions" class="touch-actions">
+        <button
+          type="button"
+          id="touch-whip-btn"
+          class="touch-btn touch-stunt-btn stunt-whip"
+          data-stunt-kind="whip"
+          aria-label="Motocross Tailwhip"
+        >
+          <span>WHIP</span>
+        </button>
+        <button
+          type="button"
+          id="touch-nac-btn"
+          class="touch-btn touch-stunt-btn stunt-nac"
+          data-stunt-kind="nac"
+          aria-label="One-Handed Nac-Nac"
+        >
+          <span>NAC</span>
+        </button>
+        <button
+          type="button"
+          id="touch-super-btn"
+          class="touch-btn touch-stunt-btn stunt-super"
+          data-stunt-kind="super"
+          aria-label="Superman Grab"
+        >
+          <span>SUPER</span>
+        </button>
+
+        <button
+          type="button"
+          id="touch-reload-btn"
+          class="touch-btn touch-reload-btn"
+          aria-label="Reload pistol"
+        >
+          <strong id="touch-reload-ammo">8</strong>
+          <small id="touch-reload-sub">RLD</small>
+        </button>
+
+        <button
+          type="button"
+          id="touch-fire-btn"
+          class="touch-btn touch-fire-btn"
+          aria-label="Fire and drag to aim pistol"
+        >
+          <span class="fire-crosshair">⊕</span>
+          <small>FIRE</small>
+        </button>
+
+        <button
+          type="button"
+          id="touch-jump-btn"
+          class="touch-btn touch-jump-btn"
+          aria-label="Hold to preload suspension, release to pop jump"
+        >
+          <svg viewBox="0 0 76 76" class="touch-preload-svg" aria-hidden="true">
+            <circle cx="38" cy="38" r="34" class="touch-preload-bg" />
+            <circle cx="38" cy="38" r="34" id="touch-preload-ring" class="touch-preload-ring" />
+          </svg>
+          <strong id="touch-jump-label">POP</strong>
+          <small>HOLD</small>
+        </button>
+      </div>
+    </div>
 
     <div id="drop-alert" class="drop-alert hidden">STRATA DROP AHEAD</div>
     <div id="respawn-banner" class="respawn-banner hidden">RECOVERING ON LEDGE...</div>
@@ -187,6 +274,7 @@
               <div class="camera-mode-pills" role="group" aria-label="Camera mode">
                 <button type="button" class="cam-pill active" data-cam="third">3RD PERSON</button>
                 <button type="button" class="cam-pill" data-cam="side">SIDE SCROLLER</button>
+                <button type="button" class="cam-pill" data-cam="top">FROM ABOVE</button>
                 <button type="button" class="cam-pill" data-cam="first">HELMET CAM</button>
               </div>
             </div>
@@ -234,13 +322,22 @@
           </div>
         </div>
 
-        <div class="controls-grid">
+        <div class="controls-grid controls-grid-desktop">
           <div class="ctrl-item"><strong>W / S</strong><span>Throttle / Brake (Front &amp; Backflip in Air)</span></div>
           <div class="ctrl-item"><strong>A / D</strong><span>Carve Ledge (360 Spin in Air)</span></div>
           <div class="ctrl-item"><strong>SHIFT + A/D</strong><span>Motocross Tailwhip in Air</span></div>
           <div class="ctrl-item"><strong>SPACE</strong><span>Hold Preload · Release to Pop</span></div>
           <div class="ctrl-item"><strong>Q / E</strong><span>One-Handed Nac-Nac / Superman Grab</span></div>
-          <div class="ctrl-item"><strong>MOUSE + CLICK</strong><span>Aim &amp; Shoot Pistol (R Reload · V Cam)</span></div>
+          <div class="ctrl-item"><strong>MOUSE + CLICK</strong><span>Aim &amp; Shoot (R Reload · V Cam · Scroll Zoom)</span></div>
+        </div>
+
+        <div class="controls-grid controls-grid-touch">
+          <div class="ctrl-item"><strong>LEFT STICK</strong><span>Analog Carve · Gas / Brake · Flips &amp; 360s</span></div>
+          <div class="ctrl-item"><strong>TAP / DRAG VIEW</strong><span>Aim &amp; Shoot Canyon Targets Directly</span></div>
+          <div class="ctrl-item"><strong>HOLD POP</strong><span>Preload Suspension · Release to Launch</span></div>
+          <div class="ctrl-item"><strong>WHIP / NAC / SUPER</strong><span>Hold or Slide Stunt Arc Mid-Air</span></div>
+          <div class="ctrl-item"><strong>FIRE PAD / RLD</strong><span>Drag-Aim Fire · Airborne Trick Reload</span></div>
+          <div class="ctrl-item"><strong>CAM / PAUSE</strong><span>3rd · Side · From Above · Helmet View</span></div>
         </div>
 
         <button type="button" id="start-run-btn" class="primary-btn">DROP INTO CANYON</button>
@@ -290,6 +387,9 @@
           <button type="button" id="resume-btn" class="primary-btn">RESUME RIDE</button>
           <button type="button" id="pause-restart-btn" class="secondary-btn">RESTART SEED</button>
         </div>
+        <button type="button" id="pause-menu-btn" class="secondary-btn pause-menu-btn">
+          CANYON SETUP &amp; SEED
+        </button>
       </div>
     </section>
 

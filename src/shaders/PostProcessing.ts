@@ -101,6 +101,7 @@ const CanyonDepthCinematicShader = {
     uSpeedNorm: { value: 0.0 },
     uMotionStrength: { value: 0.0 },
     uMotionBlurScale: { value: 1.0 },
+    uRadialStreakScale: { value: 1.0 },
     uDepthBlurStrength: { value: 1.0 },
     uIsFirstPerson: { value: 0.0 },
     uFrameSeed: { value: 0.0 },
@@ -131,6 +132,7 @@ const CanyonDepthCinematicShader = {
     uniform float uSpeedNorm;
     uniform float uMotionStrength;
     uniform float uMotionBlurScale;
+    uniform float uRadialStreakScale;
     uniform float uDepthBlurStrength;
     uniform float uIsFirstPerson;
     uniform float uFrameSeed;
@@ -173,25 +175,6 @@ const CanyonDepthCinematicShader = {
       if (uIsFirstPerson < 0.5 && !isSky) {
         vec3 rel = (worldPos - uBikeCenter) / vec3(1.15, 0.88, 1.35);
         bikeProtect = smoothstep(0.82, 1.38, length(rel));
-      }
-
-      // --- 0. DESERT CONVECTIVE HEAT-HAZE SHIMMER (>65m in hot dry clear/dust themes, depth-guarded) ---
-      if (uHeatShimmer > 0.005 && !isSky && linearDepth > 62.0) {
-        float distShimmer = smoothstep(62.0, 290.0, linearDepth) * bikeProtect;
-        // Strongest rising thermal plumes over lower sunlit canyon benches & gorge floor
-        float lowAirMask = clamp(1.15 - max(0.0, worldPos.y - 30.0) * 0.0022, 0.30, 1.0);
-        float amp = uHeatShimmer * distShimmer * lowAirMask * 0.00145;
-        if (amp > 0.00004) {
-          float wA = sin(vUv.y * 115.0 - uTime * 4.6 + vUv.x * 38.0);
-          float wB = cos(vUv.y * 185.0 - uTime * 6.8 - vUv.x * 62.0);
-          vec2 shimUv = clamp(vUv + vec2((wA + 0.55 * wB) * amp, wB * amp * 0.45), vec2(0.001), vec2(0.999));
-          float shimDepth = texture2D(tDepth, shimUv).r;
-          // Depth guard prevents foreground rock edges or aiming targets from bleeding into distant heat haze
-          if (shimDepth < 0.9999 && abs(shimDepth - rawDepth) < 0.0012) {
-            float shimAo = mix(1.0, texture2D(tAo, shimUv).r, uAoIntensity);
-            color = texture2D(tDiffuse, shimUv).rgb * shimAo;
-          }
-        }
       }
 
       // --- 1. CONFIGURABLE DEPTH BLUR / DEPTH OF FIELD ---
@@ -239,12 +222,14 @@ const CanyonDepthCinematicShader = {
           motionVec += reprojVel * uMotionStrength;
         }
 
-        // Subtle forward-parallax speed streak on close rushing geometry & screen edges (center aiming zone stays 100% clear)
-        vec2 centered = vUv - vec2(0.5, 0.47);
-        float edgeR = length(centered);
-        float radialMask = smoothstep(0.24, 0.78, edgeR);
-        float proximityBoost = isSky ? 0.06 : (0.28 + 0.72 * (1.0 - smoothstep(4.0, 42.0, linearDepth)));
-        motionVec += centered * (uSpeedNorm * uSpeedNorm * 0.0145 * radialMask * proximityBoost * uMotionBlurScale);
+        // Subtle forward-parallax speed streak on close rushing geometry & screen edges in forward-facing chase/helmet views
+        if (uRadialStreakScale > 0.005) {
+          vec2 centered = vUv - vec2(0.5, 0.47);
+          float edgeR = length(centered);
+          float radialMask = smoothstep(0.24, 0.78, edgeR);
+          float proximityBoost = isSky ? 0.06 : (0.28 + 0.72 * (1.0 - smoothstep(4.0, 42.0, linearDepth)));
+          motionVec += centered * (uSpeedNorm * uSpeedNorm * 0.0145 * radialMask * proximityBoost * uMotionBlurScale * uRadialStreakScale);
+        }
 
         motionVec *= bikeProtect;
         float vLen = length(motionVec);
@@ -438,7 +423,8 @@ export interface PostPipeline {
     damageFlash: number,
     bikeWorldPos?: THREE.Vector3,
     isFirstPerson?: boolean,
-    dt?: number
+    dt?: number,
+    radialStreakScale?: number
   ) => void;
   getSceneDepthState: () => SceneDepthState | null;
   resize: (width: number, height: number, pixelRatio: number) => void;
@@ -593,12 +579,12 @@ export function createPostProcessing(
   }
   composer.addPass(depthCinematicPass);
 
-  // Crisp golden-hour bloom (sun disc, chrome/river glints, brake light, muzzle flashes & explosions — never washes out sky)
+  // Restrained emissive-only bloom (sun disc, brake light, lanterns, muzzle flashes & explosions — never glints on sunlit metal or rock)
   const bloomPass = new UnrealBloomPass(
     new THREE.Vector2(width, height),
-    0.16,
-    0.46,
-    0.92
+    0.09,
+    0.36,
+    1.18
   );
   composer.addPass(bloomPass);
 
@@ -608,7 +594,7 @@ export function createPostProcessing(
   composer.addPass(gradePass);
 
   const aoClipBox = new THREE.Box3();
-  const aoHalfExtent = new THREE.Vector3(68, 68, 68);
+  const aoHalfExtent = new THREE.Vector3(92, 92, 92);
   const currViewProj = new THREE.Matrix4();
   const prevViewProj = new THREE.Matrix4();
   const invViewProj = new THREE.Matrix4();
@@ -672,7 +658,8 @@ export function createPostProcessing(
       damageFlash: number,
       bikeWorldPos?: THREE.Vector3,
       isFirstPerson = false,
-      dt = 0.016
+      dt = 0.016,
+      radialStreakScale = 1.0
     ) {
       if (!directFallback) {
         const clampedSpeed = THREE.MathUtils.clamp(speedNorm, 0, 1);
@@ -693,11 +680,19 @@ export function createPostProcessing(
         depthCinematicPass.uniforms.uSpeedNorm.value = clampedSpeed;
         depthCinematicPass.uniforms.uTime.value += dt;
         depthCinematicPass.uniforms.uMotionBlurScale.value = motionBlurScaleRef;
+        depthCinematicPass.uniforms.uRadialStreakScale.value = THREE.MathUtils.clamp(
+          radialStreakScale,
+          0,
+          1
+        );
         depthCinematicPass.uniforms.uDepthBlurStrength.value = depthBlurScaleRef;
+        const motionDampen = 0.45 + 0.55 * THREE.MathUtils.clamp(radialStreakScale, 0, 1);
         depthCinematicPass.uniforms.uMotionStrength.value =
           motionBlurScaleRef <= 0.005
             ? 0.0
-            : (clampedSpeed > 0.04 ? 0.35 + clampedSpeed * 0.65 : 0.0) * motionBlurScaleRef;
+            : (clampedSpeed > 0.04 ? 0.35 + clampedSpeed * 0.65 : 0.0) *
+              motionBlurScaleRef *
+              motionDampen;
         depthCinematicPass.uniforms.uIsFirstPerson.value = isFirstPerson ? 1.0 : 0.0;
         if (bikeWorldPos) {
           // Center bike protection ellipsoid around rider & chassis (above tire/plank contact)

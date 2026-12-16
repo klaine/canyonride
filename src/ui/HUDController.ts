@@ -113,8 +113,12 @@ export class HUDController {
   readonly randomSeedBtn = document.getElementById('random-seed-btn') as HTMLButtonElement;
   readonly cameraToggleBtn = document.getElementById('camera-toggle-btn') as HTMLButtonElement;
   readonly muteBtn = document.getElementById('mute-btn') as HTMLButtonElement;
+  readonly pauseBtn = document.getElementById('pause-btn') as HTMLButtonElement;
+  readonly weaponReloadTap = document.getElementById('weapon-reload-tap') as HTMLElement;
+  readonly ammoPipsTap = document.getElementById('ammo-pips') as HTMLElement;
   readonly resumeBtn = document.getElementById('resume-btn') as HTMLButtonElement;
   readonly pauseRestartBtn = document.getElementById('pause-restart-btn') as HTMLButtonElement;
+  readonly pauseMenuBtn = document.getElementById('pause-menu-btn') as HTMLButtonElement;
   readonly retrySeedBtn = document.getElementById('retry-seed-btn') as HTMLButtonElement;
   readonly newCanyonBtn = document.getElementById('new-canyon-btn') as HTMLButtonElement;
 
@@ -182,12 +186,21 @@ export class HUDController {
     sync(this.weatherSelect, opts.weather ?? 'auto');
   }
 
+  private formatCameraModeLabel(mode: CameraMode): string {
+    return mode === 'third'
+      ? '3RD PERSON'
+      : mode === 'side'
+        ? 'SIDE SCROLLER'
+        : mode === 'top'
+          ? 'FROM ABOVE'
+          : 'HELMET CAM';
+  }
+
   setCameraModeUI(mode: CameraMode): void {
     for (const btn of this.camPills) {
       btn.classList.toggle('active', btn.dataset.cam === mode);
     }
-    this.hudCamLabel.textContent =
-      mode === 'third' ? '3RD PERSON' : mode === 'side' ? 'SIDE SCROLLER' : 'HELMET CAM';
+    this.hudCamLabel.textContent = this.formatCameraModeLabel(mode);
   }
 
   setEnemiesUI(enabled: boolean): void {
@@ -229,7 +242,8 @@ export class HUDController {
 
   setPhase(phase: GamePhase): void {
     const isPlaying = phase === 'playing';
-    document.body.classList.toggle('playing-cursor', isPlaying);
+    const hideMouseCursor = isPlaying && !document.body.classList.contains('touch-active');
+    document.body.classList.toggle('playing-cursor', hideMouseCursor);
     this.hudTop.classList.toggle('hidden', phase === 'title');
     this.hudBottom.classList.toggle('hidden', phase === 'title');
     this.reticle.classList.toggle('hidden', !isPlaying);
@@ -365,12 +379,7 @@ export class HUDController {
       }
     }
 
-    const camLabel =
-      snap.cameraMode === 'third'
-        ? '3RD PERSON'
-        : snap.cameraMode === 'side'
-          ? 'SIDE SCROLLER'
-          : 'HELMET CAM';
+    const camLabel = this.formatCameraModeLabel(snap.cameraMode);
     if (camLabel !== this.prevCamLabel) {
       this.prevCamLabel = camLabel;
       this.hudCamLabel.textContent = camLabel;
