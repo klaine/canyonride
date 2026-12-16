@@ -10,7 +10,20 @@ export function hashSeed(seed: string): number {
 }
 
 export function generateRandomSeedString(): string {
-  const prefixes = ['KAIBAB', 'REDWALL', 'SUPAI', 'VISHNU', 'TOROWEAP', 'BRIGHT', 'SHINARUMP', 'COCONINO'];
+  const prefixes = [
+    'KAIBAB',
+    'VERMILION',
+    'ZION',
+    'BLACKGORGE',
+    'VISHNU',
+    'BRYCE',
+    'ESCALANTE',
+    'PAINTED',
+    'SUPAI',
+    'MARBLE',
+    'REDWALL',
+    'TOROWEAP',
+  ];
   const prefix = prefixes[Math.floor(Math.random() * prefixes.length)];
   const num = Math.floor(100 + Math.random() * 900);
   return `${prefix}-${num}`;

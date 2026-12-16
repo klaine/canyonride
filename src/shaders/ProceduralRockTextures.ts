@@ -24,6 +24,10 @@ export interface ProceduralRockTextureSet {
   gravelNor: { value: THREE.Texture };
   // Procedural transverse wind-ripple normal + micro-roughness overlay
   sandRippleNormalRough: THREE.DataTexture;
+  // High-res 512x512 angular faceted rocky gravel + embedded cobbles (RGB=normal, A=height for POM/micro-shadow)
+  trailGravelNor: THREE.DataTexture;
+  // Packed 512x512 gravel metadata (R=crevice AO, G=stone mask, B=mineral tint index, A=roughness)
+  trailGravelData: THREE.DataTexture;
   // Photoscanned weathered timber planks for suspension bridges & ramps
   planks: PlankTextureSet;
   /** 0 while using instant procedural fallback, 1 once cliff photoscan diffuse is resident */
@@ -196,6 +200,201 @@ export function createProceduralRockTextures(maxAnisotropy = 8): ProceduralRockT
   const sandRippleNormalRough = new THREE.DataTexture(sandNormalData, rSize, rSize, THREE.RGBAFormat);
   configureTex(sandRippleNormalRough, false);
 
+  // --- 1b. High-Res 512x512 Angular Faceted Rocky Gravel & Embedded Cobble Height / Normal / AO Maps ---
+  const gSize = 512;
+  const gMask = gSize - 1;
+  const gTotal = gSize * gSize;
+  const gHeight = new Float32Array(gTotal);
+  const gStone = new Float32Array(gTotal);
+  const gTint = new Float32Array(gTotal);
+  const gRough = new Float32Array(gTotal);
+  const gCrevice = new Float32Array(gTotal).fill(1.0);
+
+  // Coarse pitted compacted dirt matrix underneath the gravel stones
+  for (let y = 0; y < gSize; y++) {
+    const v = y / gSize;
+    for (let x = 0; x < gSize; x++) {
+      const u = x / gSize;
+      const idx = y * gSize + x;
+      const baseMacro = periodicFbm2(u, v, 5, 3, 907);
+      const baseMid = periodicFbm2(u, v, 18, 2, 1013);
+      const grit = periodicNoise2(u, v, 96, 1117);
+      gHeight[idx] = 0.06 + baseMacro * 0.13 + baseMid * 0.08 + grit * 0.05;
+      gTint[idx] = 0.45 + (baseMid - 0.5) * 0.25;
+      gRough[idx] = clamp01(0.92 + (grit - 0.5) * 0.10);
+    }
+  }
+
+  let rngState = 0x5c3a1f29;
+  const nextRand = () => {
+    rngState = (rngState + 0x6d2b79f5) | 0;
+    let t = Math.imul(rngState ^ (rngState >>> 15), 1 | rngState);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const randRange = (a: number, b: number) => a + (b - a) * nextRand();
+
+  const faceCos = new Float32Array(7);
+  const faceSin = new Float32Array(7);
+  const faceCut = new Float32Array(7);
+
+  const stampAngularStone = (
+    cx: number,
+    cy: number,
+    rx: number,
+    ry: number,
+    rot: number,
+    peakH: number,
+    stoneMaskVal: number,
+    tintVal: number,
+    roughVal: number
+  ) => {
+    const numFaces = 5 + ((nextRand() * 3) | 0); // 5..7 planar fracture sides
+    const baseAngle = nextRand() * TWO_PI;
+    for (let f = 0; f < numFaces; f++) {
+      const a = baseAngle + (f / numFaces) * TWO_PI + randRange(-0.24, 0.24);
+      faceCos[f] = Math.cos(a);
+      faceSin[f] = Math.sin(a);
+      faceCut[f] = randRange(0.70, 0.96);
+    }
+    const cosR = Math.cos(-rot);
+    const sinR = Math.sin(-rot);
+    const invRx = 1 / rx;
+    const invRy = 1 / ry;
+    const tiltX = randRange(-0.18, 0.18);
+    const tiltY = randRange(-0.18, 0.18);
+    const crownFlat = randRange(0.42, 0.68);
+
+    const bound = Math.ceil(Math.max(rx, ry) * 1.32);
+    const x0 = Math.floor(cx) - bound;
+    const x1 = Math.floor(cx) + bound;
+    const y0 = Math.floor(cy) - bound;
+    const y1 = Math.floor(cy) + bound;
+
+    for (let py = y0; py <= y1; py++) {
+      const dy = py - cy;
+      const wy = py & gMask;
+      const rowOff = wy * gSize;
+      for (let px = x0; px <= x1; px++) {
+        const dx = px - cx;
+        const lx = (dx * cosR - dy * sinR) * invRx;
+        const ly = (dx * sinR + dy * cosR) * invRy;
+        const r2 = lx * lx + ly * ly;
+        if (r2 > 1.72) continue;
+
+        let maxProj = 0;
+        for (let f = 0; f < numFaces; f++) {
+          const proj = (lx * faceCos[f] + ly * faceSin[f]) / faceCut[f];
+          if (proj > maxProj) maxProj = proj;
+        }
+        const polyD = maxProj * 0.84 + Math.sqrt(r2) * 0.18;
+        if (polyD >= 1.28) continue;
+
+        const idx = rowOff + (px & gMask);
+        if (polyD < 1.0) {
+          // Flat-topped / chipped angular rock shoulder rising sharply out of the packed dirt
+          const shoulder = 1.0 - smoothstep(crownFlat, 1.0, polyD);
+          const bevel = Math.pow(shoulder, 0.65);
+          const chip = (lx * tiltX + ly * tiltY) * 0.24 * bevel;
+          const baseUnder = Math.min(gHeight[idx], 0.24);
+          const stoneH = baseUnder + peakH * bevel + chip;
+          if (stoneH > gHeight[idx]) {
+            const seam = Math.abs(stoneH - gHeight[idx]);
+            if (gStone[idx] > 0.3 && seam < 0.08) {
+              gCrevice[idx] = Math.min(gCrevice[idx], 0.58 + seam * 3.5);
+            }
+            gHeight[idx] = stoneH;
+            const cov = smoothstep(1.0, 0.78, polyD) * stoneMaskVal;
+            if (cov > gStone[idx] * 0.85) {
+              gStone[idx] = Math.max(gStone[idx], cov);
+              gTint[idx] = tintVal;
+              gRough[idx] = roughVal;
+            }
+          }
+        } else {
+          // Subtle seated dirt-contact collar AO around each embedded stone
+          const collar = 1.0 - (polyD - 1.0) / 0.28;
+          gCrevice[idx] = Math.min(gCrevice[idx], 1.0 - collar * 0.34 * stoneMaskVal);
+        }
+      }
+    }
+  };
+
+  // Tier 1: Fine angular crushed grit & tiny pebbles (carpet the dirt matrix)
+  for (let i = 0; i < 1500; i++) {
+    const cx = nextRand() * gSize;
+    const cy = nextRand() * gSize;
+    const rx = randRange(2.6, 6.8);
+    const ry = rx * randRange(0.54, 0.94);
+    stampAngularStone(cx, cy, rx, ry, nextRand() * TWO_PI, randRange(0.14, 0.30), 0.72, nextRand(), randRange(0.78, 0.94));
+  }
+
+  // Tier 2: Medium chunky crushed canyon gravel (organically clustered into rocky pockets)
+  for (let i = 0; i < 380; i++) {
+    const cx = nextRand() * gSize;
+    const cy = nextRand() * gSize;
+    const cluster = periodicFbm2(cx / gSize, cy / gSize, 3, 2, 1301);
+    if (cluster < 0.34 && nextRand() > 0.35) continue;
+    const rx = randRange(7.5, 16.5);
+    const ry = rx * randRange(0.52, 0.90);
+    stampAngularStone(cx, cy, rx, ry, nextRand() * TWO_PI, randRange(0.28, 0.52), 0.92, nextRand(), randRange(0.74, 0.90));
+  }
+
+  // Tier 3: Large embedded flat sandstone cobbles & fractured rock chunks
+  for (let i = 0; i < 58; i++) {
+    const cx = nextRand() * gSize;
+    const cy = nextRand() * gSize;
+    const rx = randRange(17.0, 34.0);
+    const ry = rx * randRange(0.50, 0.86);
+    stampAngularStone(cx, cy, rx, ry, nextRand() * TWO_PI, randRange(0.44, 0.72), 1.0, nextRand(), randRange(0.72, 0.88));
+  }
+
+  // Normalize height to [0..1]
+  let maxGH = 0.001;
+  for (let i = 0; i < gTotal; i++) {
+    if (gHeight[i] > maxGH) maxGH = gHeight[i];
+  }
+  const invMaxGH = 1.0 / maxGH;
+  for (let i = 0; i < gTotal; i++) gHeight[i] *= invMaxGH;
+
+  // Compute true multi-pixel local cavity AO from (height - localAverage) * contactCrevice
+  const blurTmp = new Float32Array(gTotal);
+  const blurMean = new Float32Array(gTotal);
+  const bRad = 5;
+  const invSpan = 1 / (bRad * 2 + 1);
+  for (let y = 0; y < gSize; y++) {
+    const row = y * gSize;
+    for (let x = 0; x < gSize; x++) {
+      let sum = 0;
+      for (let k = -bRad; k <= bRad; k++) sum += gHeight[row + ((x + k) & gMask)];
+      blurTmp[row + x] = sum * invSpan;
+    }
+  }
+  for (let y = 0; y < gSize; y++) {
+    for (let x = 0; x < gSize; x++) {
+      let sum = 0;
+      for (let k = -bRad; k <= bRad; k++) sum += blurTmp[((y + k) & gMask) * gSize + x];
+      blurMean[y * gSize + x] = sum * invSpan;
+    }
+  }
+
+  const gravelDataRgba = new Uint8Array(gTotal * 4);
+  for (let i = 0; i < gTotal; i++) {
+    const cav = clamp01(0.74 + (gHeight[i] - blurMean[i]) * 2.65) * gCrevice[i];
+    const p4 = i * 4;
+    gravelDataRgba[p4] = Math.round(clamp01(cav) * 255);
+    gravelDataRgba[p4 + 1] = Math.round(clamp01(gStone[i]) * 255);
+    gravelDataRgba[p4 + 2] = Math.round(clamp01(gTint[i]) * 255);
+    gravelDataRgba[p4 + 3] = Math.round(clamp01(gRough[i]) * 255);
+  }
+
+  const trailGravelNorData = buildNormalDataFromHeight(gHeight, gSize, 4.4, gHeight);
+  const trailGravelNor = new THREE.DataTexture(trailGravelNorData, gSize, gSize, THREE.RGBAFormat);
+  configureTex(trailGravelNor, false);
+
+  const trailGravelData = new THREE.DataTexture(gravelDataRgba, gSize, gSize, THREE.RGBAFormat);
+  configureTex(trailGravelData, false);
+
   // --- 2. Lightweight Procedural Fallbacks (active for ~30ms until photoscans decode, or if offline) ---
   const pSize = 128;
   const pTotal = pSize * pSize;
@@ -332,6 +531,8 @@ export function createProceduralRockTextures(maxAnisotropy = 8): ProceduralRockT
     gravelDiff,
     gravelNor,
     sandRippleNormalRough,
+    trailGravelNor,
+    trailGravelData,
     planks,
     photoscanMix,
     setFastFilterMode() {

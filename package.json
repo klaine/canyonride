@@ -3,7 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "Procedural 3D Grand Canyon dirt bike descent, trick, and pistol-shooting game built with Three.js",
+  "description": "Procedural 3D desert canyon dirt bike descent, trick, and pistol-shooting game built with Three.js",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

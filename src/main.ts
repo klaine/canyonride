@@ -2,7 +2,15 @@ import * as THREE from 'three';
 import { generateRandomSeedString } from './core/SeededRandom';
 import { InputManager } from './core/InputManager';
 import { AudioEngine } from './core/AudioEngine';
-import { createStrataLUTTexture } from './world/StrataProfile';
+import { createStrataColumn, createStrataLUTTexture } from './world/StrataProfile';
+import {
+  CanyonBiomeId,
+  CanyonCustomOptions,
+  CanyonTheme,
+  TimeOfDayId,
+  WeatherId,
+  createCanyonTheme,
+} from './world/CanyonTheme';
 import { CanyonPath } from './world/CanyonPath';
 import { createProceduralRockTextures, ProceduralRockTextureSet } from './shaders/ProceduralRockTextures';
 import { createCanyonShaderUniforms, CanyonShaderUniforms } from './shaders/CanyonRockMaterial';
@@ -12,13 +20,14 @@ import { sunScaleAt } from './world/CloudShadows';
 import { buildCanyonWorld, CanyonWorldGeometry } from './world/CanyonGenerator';
 import { buildCanyonProps, PropInstancerRig } from './world/PropInstancer';
 import { buildCanyonAtmosphere, CanyonAtmosphereRig } from './world/CanyonAtmosphere';
+import { WorldObstacleIndex } from './world/WorldObstacles';
 import { createPostProcessing, detectSoftwareWebGL, PostPipeline } from './shaders/PostProcessing';
 import { DirtBike } from './entities/DirtBike';
 import { TrickSystem } from './entities/TrickSystem';
 import { BikePhysics } from './entities/BikePhysics';
 import { PistolCombat } from './entities/PistolCombat';
 import { EncounterManager } from './entities/EncounterManager';
-import { CameraRig } from './camera/CameraRig';
+import { CameraMode, CameraRig } from './camera/CameraRig';
 import { HUDController, GamePhase } from './ui/HUDController';
 
 interface WorldBundle {
@@ -28,6 +37,7 @@ interface WorldBundle {
   props: PropInstancerRig;
   atmosphere: CanyonAtmosphereRig;
   encounters: EncounterManager;
+  obstacles: WorldObstacleIndex;
 }
 
 class CanyonRideApp {
@@ -39,7 +49,7 @@ class CanyonRideApp {
   private readonly hud = new HUDController();
 
   private readonly isSoftware: boolean;
-  private readonly strataLUT: THREE.DataTexture;
+  private strataLUT: THREE.DataTexture;
   private readonly rockTextures: ProceduralRockTextureSet;
   private readonly shaderUniforms: CanyonShaderUniforms;
   private readonly skyRig: SkyEnvironmentRig;
@@ -52,9 +62,18 @@ class CanyonRideApp {
 
   private world!: WorldBundle;
   private physics!: BikePhysics;
+  private currentTheme!: CanyonTheme;
 
   private phase: GamePhase = 'title';
   private seed = 'KAIBAB-402';
+  private customOptions: CanyonCustomOptions = {
+    biome: 'auto',
+    timeOfDay: 'auto',
+    weather: 'auto',
+  };
+  private enemiesEnabled = true;
+  private motionBlurPct = 100;
+  private depthBlurPct = 100;
   private runTime = 0;
   private damageFlash = 0;
   private elapsed = 0;
@@ -66,12 +85,56 @@ class CanyonRideApp {
   private devShotFreezeAt = -1;
 
   constructor() {
-    // Allow sharing canyon seeds via URL query parameter (?seed=...)
-    const urlSeed = new URLSearchParams(window.location.search).get('seed');
+    // Allow sharing canyon seeds & custom biome/time/weather via URL query parameters
+    const params = new URLSearchParams(window.location.search);
+    const urlSeed = params.get('seed');
     if (urlSeed && urlSeed.trim().length > 0) {
       this.seed = urlSeed.trim().toUpperCase().slice(0, 20);
       this.hud.seedInput.value = this.seed;
     }
+
+    const validBiomes: readonly string[] = ['kaibab', 'vermilion', 'black_gorge', 'bryce', 'painted', 'marble'];
+    const validTimes: readonly string[] = ['dawn', 'morning', 'noon', 'golden', 'sunset'];
+    const validWeathers: readonly string[] = ['clear', 'partly_cloudy', 'overcast', 'dust_storm', 'monsoon'];
+    const urlBiome = params.get('biome')?.toLowerCase();
+    const urlTime = params.get('time')?.toLowerCase();
+    const urlWeather = params.get('weather')?.toLowerCase();
+    const urlCam = params.get('cam')?.toLowerCase();
+    const urlEnemies = params.get('enemies')?.toLowerCase();
+    if (urlBiome && validBiomes.includes(urlBiome)) this.customOptions.biome = urlBiome as CanyonBiomeId;
+    if (urlTime && validTimes.includes(urlTime)) this.customOptions.timeOfDay = urlTime as TimeOfDayId;
+    if (urlWeather && validWeathers.includes(urlWeather)) this.customOptions.weather = urlWeather as WeatherId;
+    if (urlEnemies === 'off' || urlEnemies === 'false' || urlEnemies === '0') {
+      this.enemiesEnabled = false;
+    }
+
+    // Load saved visual blur preferences (overridable via ?motionBlur=0..200&depthBlur=0..200)
+    try {
+      const saved = window.localStorage.getItem('canyonride_graphics_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved) as { motionBlurPct?: unknown; depthBlurPct?: unknown };
+        if (typeof parsed.motionBlurPct === 'number' && Number.isFinite(parsed.motionBlurPct)) {
+          this.motionBlurPct = THREE.MathUtils.clamp(Math.round(parsed.motionBlurPct), 0, 200);
+        }
+        if (typeof parsed.depthBlurPct === 'number' && Number.isFinite(parsed.depthBlurPct)) {
+          this.depthBlurPct = THREE.MathUtils.clamp(Math.round(parsed.depthBlurPct), 0, 200);
+        }
+      }
+    } catch {
+      // ignore storage access errors in restricted contexts
+    }
+    const urlMotion = params.get('motionBlur');
+    const urlDepth = params.get('depthBlur');
+    if (urlMotion !== null && !Number.isNaN(parseFloat(urlMotion))) {
+      this.motionBlurPct = THREE.MathUtils.clamp(Math.round(parseFloat(urlMotion)), 0, 200);
+    }
+    if (urlDepth !== null && !Number.isNaN(parseFloat(urlDepth))) {
+      this.depthBlurPct = THREE.MathUtils.clamp(Math.round(parseFloat(urlDepth)), 0, 200);
+    }
+
+    this.hud.setCustomOptions(this.customOptions);
+    this.hud.setEnemiesUI(this.enemiesEnabled);
+    this.hud.setBlurSettingsUI(this.motionBlurPct, this.depthBlurPct);
 
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
@@ -100,6 +163,10 @@ class CanyonRideApp {
       this.isSoftware
     );
     this.cameraRig = new CameraRig(window.innerWidth / Math.max(1, window.innerHeight));
+    if (urlCam === 'side' || urlCam === 'first' || urlCam === 'third') {
+      this.cameraRig.setMode(urlCam);
+    }
+    this.hud.setCameraModeUI(this.cameraRig.mode);
     this.post = createPostProcessing(
       this.renderer,
       this.scene,
@@ -107,6 +174,7 @@ class CanyonRideApp {
       this.isSoftware,
       this.shaderUniforms.uSunDir.value
     );
+    this.post.setBlurSettings(this.motionBlurPct / 100, this.depthBlurPct / 100);
 
     this.scene.add(this.bike.root);
     this.combat = new PistolCombat(this.scene);
@@ -142,7 +210,10 @@ class CanyonRideApp {
     document.head.appendChild(style);
     if (shot === 'ride') {
       this.devShotFreezeAt = Math.max(0.1, parseFloat(params.get('t') ?? '8') || 8);
-      if (params.get('cam') === 'first') this.toggleCameraMode();
+      const camParam = params.get('cam')?.toLowerCase();
+      if (camParam === 'first' || camParam === 'side' || camParam === 'third') {
+        this.setCameraMode(camParam);
+      }
       this.restartCurrentSeed();
       const sParam = params.get('s');
       if (sParam !== null) {
@@ -182,17 +253,45 @@ class CanyonRideApp {
       this.world.encounters.dispose();
     }
 
-    const path = new CanyonPath(cleanSeed);
-    const worldGeo = buildCanyonWorld(path, this.shaderUniforms);
-    const riverMesh = createRiverMesh(path, this.shaderUniforms);
-    const props = buildCanyonProps(path, this.shaderUniforms, this.isSoftware);
-    const atmosphere = buildCanyonAtmosphere(path, this.shaderUniforms);
-    const encounters = new EncounterManager(path, this.shaderUniforms, this.tricks);
+    const theme = createCanyonTheme(cleanSeed, this.customOptions);
+    this.currentTheme = theme;
+    const strataColumn = createStrataColumn(theme.formations, cleanSeed);
+
+    if (this.strataLUT) this.strataLUT.dispose();
+    this.strataLUT = strataColumn.texture;
+    this.shaderUniforms.uStrataLUT.value = strataColumn.texture;
+    this.shaderUniforms.uSunDir.value.copy(theme.sunDir);
+    this.shaderUniforms.uHazeCoolColor.value.copy(theme.hazeCoolColor);
+    this.shaderUniforms.uHazeWarmColor.value.copy(theme.hazeWarmColor);
+    this.shaderUniforms.uHazeDensity.value = theme.hazeDensity;
+    if (this.shaderUniforms.uCloudShadowStrength) {
+      this.shaderUniforms.uCloudShadowStrength.value = theme.cloudShadowStrength;
+    }
+    this.renderer.toneMappingExposure = theme.exposure;
+
+    this.skyRig.applyTheme(theme, this.renderer, this.scene);
+    this.post.setLighting(theme.sunDir, theme.sunShaftColor, theme.sunShaftScale);
+    this.hud.setBiomePreview(theme.displayName, theme.timeLabel, theme.weatherLabel);
+
+    const path = new CanyonPath(cleanSeed, theme);
+    const worldGeo = buildCanyonWorld(path, this.shaderUniforms, theme, strataColumn);
+    const riverMesh = createRiverMesh(path, this.shaderUniforms, worldGeo, theme);
+    const props = buildCanyonProps(path, this.shaderUniforms, this.isSoftware, worldGeo, theme);
+    const atmosphere = buildCanyonAtmosphere(path, this.shaderUniforms, theme);
+    const encounters = new EncounterManager(path, this.shaderUniforms, this.tricks, this.enemiesEnabled);
 
     this.scene.add(worldGeo.group, riverMesh, props.group, atmosphere.group, encounters.group);
-    this.world = { path, worldGeo, riverMesh, props, atmosphere, encounters };
+    worldGeo.group.updateMatrixWorld(true);
+    props.group.updateMatrixWorld(true);
+    const obstacles = new WorldObstacleIndex(
+      worldGeo.terrainColliders,
+      props.rockVariantGeos,
+      props.boulderChunks,
+      [...worldGeo.solidStructures, ...props.solidSigns]
+    );
+    this.world = { path, worldGeo, riverMesh, props, atmosphere, encounters, obstacles };
 
-    this.physics = new BikePhysics(path, this.tricks);
+    this.physics = new BikePhysics(path, this.tricks, worldGeo.sampleTerrainY);
     this.tricks.resetRun();
     this.combat.reset();
     this.runTime = 0;
@@ -204,6 +303,8 @@ class CanyonRideApp {
     this.world.worldGeo.updateVisibility(this.physics.s);
     this.world.props.updateVisibility(this.physics.s);
     this.cameraRig.reset(this.physics, path);
+    // Pre-compile all explosion shaders & scene programs with persistent PointLights so detonations never stutter
+    encounters.prewarm(this.renderer, this.cameraRig.camera, this.scene);
   }
 
   private bindUI(): void {
@@ -225,6 +326,57 @@ class CanyonRideApp {
       const nextSeed = generateRandomSeedString();
       this.loadSeedWorld(nextSeed);
     });
+
+    this.hud.seedInput.addEventListener('input', () => {
+      const typed = this.hud.seedInput.value.trim().toUpperCase();
+      if (typed.length > 0) {
+        const preview = createCanyonTheme(typed, this.customOptions);
+        this.hud.setBiomePreview(preview.displayName, preview.timeLabel, preview.weatherLabel);
+      }
+    });
+
+    const onCustomParamChange = () => {
+      this.customOptions = this.hud.getCustomOptions();
+      this.hud.setCustomOptions(this.customOptions);
+      const targetSeed = this.hud.seedInput.value.trim().toUpperCase() || this.seed;
+      this.loadSeedWorld(targetSeed);
+    };
+    this.hud.themeSelect.addEventListener('change', onCustomParamChange);
+    this.hud.timeSelect.addEventListener('change', onCustomParamChange);
+    this.hud.weatherSelect.addEventListener('change', onCustomParamChange);
+
+    for (const pill of this.hud.camPills) {
+      pill.addEventListener('click', () => {
+        pill.blur();
+        const mode = pill.dataset.cam as CameraMode | undefined;
+        if (mode === 'third' || mode === 'side' || mode === 'first') {
+          this.setCameraMode(mode);
+        }
+      });
+    }
+
+    for (const pill of this.hud.enemyPills) {
+      pill.addEventListener('click', () => {
+        pill.blur();
+        const nextEnabled = pill.dataset.enemies !== 'off';
+        if (nextEnabled !== this.enemiesEnabled) {
+          this.enemiesEnabled = nextEnabled;
+          this.hud.setEnemiesUI(this.enemiesEnabled);
+          this.reloadEncounters();
+        }
+      });
+    }
+
+    for (const slider of this.hud.motionBlurInputs) {
+      slider.addEventListener('input', () => {
+        this.applyBlurSettings(parseFloat(slider.value) || 0, this.depthBlurPct);
+      });
+    }
+    for (const slider of this.hud.depthBlurInputs) {
+      slider.addEventListener('input', () => {
+        this.applyBlurSettings(this.motionBlurPct, parseFloat(slider.value) || 0);
+      });
+    }
 
     this.hud.cameraToggleBtn.addEventListener('click', () => {
       this.hud.cameraToggleBtn.blur();
@@ -261,6 +413,40 @@ class CanyonRideApp {
     });
   }
 
+  private applyBlurSettings(motionPct: number, depthPct: number, persist = true): void {
+    this.motionBlurPct = THREE.MathUtils.clamp(Math.round(motionPct), 0, 200);
+    this.depthBlurPct = THREE.MathUtils.clamp(Math.round(depthPct), 0, 200);
+    this.hud.setBlurSettingsUI(this.motionBlurPct, this.depthBlurPct);
+    this.post.setBlurSettings(this.motionBlurPct / 100, this.depthBlurPct / 100);
+    if (persist) {
+      try {
+        window.localStorage.setItem(
+          'canyonride_graphics_v1',
+          JSON.stringify({
+            motionBlurPct: this.motionBlurPct,
+            depthBlurPct: this.depthBlurPct,
+          })
+        );
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }
+
+  private reloadEncounters(): void {
+    if (!this.world) return;
+    this.scene.remove(this.world.encounters.group);
+    this.world.encounters.dispose();
+    const encounters = new EncounterManager(
+      this.world.path,
+      this.shaderUniforms,
+      this.tricks,
+      this.enemiesEnabled
+    );
+    this.world.encounters = encounters;
+    this.scene.add(encounters.group);
+  }
+
   private restartCurrentSeed(): void {
     this.loadSeedWorld(this.seed);
   }
@@ -278,9 +464,16 @@ class CanyonRideApp {
     }
   }
 
+  private setCameraMode(mode: CameraMode): void {
+    const next = this.cameraRig.setMode(mode);
+    this.bike.setFirstPersonView(next === 'first');
+    this.hud.setCameraModeUI(next);
+  }
+
   private toggleCameraMode(): void {
     const mode = this.cameraRig.toggleMode();
     this.bike.setFirstPersonView(mode === 'first');
+    this.hud.setCameraModeUI(mode);
   }
 
   private handleResize(): void {
@@ -383,7 +576,7 @@ class CanyonRideApp {
     const fixedStep = 1 / 120;
     this.physicsAccum += dt;
     while (this.physicsAccum >= fixedStep) {
-      const pEvents = this.physics.step(fixedStep, this.input);
+      const pEvents = this.physics.step(fixedStep, this.input, this.cameraRig.mode === 'side');
       this.physicsAccum -= fixedStep;
 
       if (pEvents.landed) {
@@ -447,7 +640,11 @@ class CanyonRideApp {
     this.cameraRig.update(dt, this.elapsed, this.physics, this.bike, this.world.path, false);
     this.cameraRig.camera.updateMatrixWorld();
 
-    // Update Pistol Gunplay
+    // Update Pistol Gunplay (projects cursor onto 2.5D vertical trail plane in Side-Scroller mode!)
+    const sideAimPlane =
+      this.cameraRig.mode === 'side'
+        ? { point: curSample.trailPos, normal: curSample.right2D }
+        : undefined;
     this.combat.update(
       dt,
       this.input,
@@ -467,13 +664,28 @@ class CanyonRideApp {
         }
       },
       (hit) => {
-        const res = this.world.encounters.handlePlayerShotHit(hit, !this.physics.grounded);
+        const res = this.world.encounters.handlePlayerShotHit(
+          hit,
+          !this.physics.grounded,
+          this.world.obstacles
+        );
         if (res.barrelExploded) {
           this.audio.playExplosion();
-          this.cameraRig.addShake(res.explosionShake);
+          const dist = res.explosionPos ? this.physics.worldPos.distanceTo(res.explosionPos) : 25;
+          const prox = THREE.MathUtils.clamp(1.25 - dist / 65, 0.40, 1.15);
+          this.cameraRig.addShake(res.explosionShake * prox);
+          if (res.explosionPos) {
+            this.post.triggerShockwave(res.explosionPos, prox);
+          }
         } else {
           this.audio.playTargetPing(this.tricks.multiplier);
         }
+      },
+      sideAimPlane,
+      this.world.obstacles,
+      this.physics.s,
+      (impactPoint, impactNormal) => {
+        this.world.encounters.spawnObstacleImpact(impactPoint, impactNormal);
       }
     );
 
@@ -486,8 +698,18 @@ class CanyonRideApp {
       this.physics.worldPos,
       playerVel,
       this.physics.grounded,
-      onWoodBridge
+      onWoodBridge,
+      this.world.obstacles
     );
+    if (encRes.barrelExploded) {
+      this.audio.playExplosion();
+      const dist = encRes.explosionPos ? this.physics.worldPos.distanceTo(encRes.explosionPos) : 25;
+      const prox = THREE.MathUtils.clamp(1.20 - dist / 65, 0.38, 1.10);
+      this.cameraRig.addShake(encRes.explosionShake * prox);
+      if (encRes.explosionPos) {
+        this.post.triggerShockwave(encRes.explosionPos, prox);
+      }
+    }
     if (encRes.playerHitDamage > 0) {
       this.physics.applyDamage(encRes.playerHitDamage);
       this.damageFlash = 0.85;
@@ -520,7 +742,8 @@ class CanyonRideApp {
       speedNorm,
       this.damageFlash,
       this.physics.worldPos,
-      this.cameraRig.mode === 'first'
+      this.cameraRig.mode === 'first',
+      dt
     );
 
     // Check upcoming drop for HUD alert
@@ -537,6 +760,7 @@ class CanyonRideApp {
       progress,
       runTime: this.runTime,
       seed: this.seed,
+      biomeLabel: this.currentTheme.displayName,
       score: this.tricks.score,
       multiplier: this.tricks.multiplier,
       comboRatio: this.tricks.comboTimer / this.tricks.comboMaxDuration,
@@ -565,9 +789,15 @@ class CanyonRideApp {
    * drifting cloud shadow as the terrain (terrain shaders compensate via uCloudSunScale).
    */
   private updateCloudLighting(): void {
-    const scale = sunScaleAt(this.physics.worldPos, this.shaderUniforms.uSunDir.value, this.elapsed);
+    const shadowStrength = this.currentTheme?.cloudShadowStrength ?? 0.62;
+    const scale = sunScaleAt(
+      this.physics.worldPos,
+      this.shaderUniforms.uSunDir.value,
+      this.elapsed,
+      shadowStrength
+    );
     this.shaderUniforms.uCloudSunScale.value = scale;
-    this.skyRig.sunLight.intensity = 4.1 * scale;
+    this.skyRig.sunLight.intensity = this.skyRig.baseSunIntensity * scale;
   }
 
   private finishRun(won: boolean): void {
@@ -595,6 +825,13 @@ class CanyonRideApp {
       getState: () => ({
         phase: this.phase,
         seed: this.seed,
+        biome: this.currentTheme.biomeId,
+        biomeName: this.currentTheme.displayName,
+        timeOfDay: this.currentTheme.timeOfDayId,
+        timeLabel: this.currentTheme.timeLabel,
+        weather: this.currentTheme.weatherId,
+        weatherLabel: this.currentTheme.weatherLabel,
+        enemiesEnabled: this.enemiesEnabled,
         s: Math.round(this.physics.s * 10) / 10,
         d: Math.round(this.physics.d * 100) / 100,
         y: Math.round(this.physics.y * 10) / 10,

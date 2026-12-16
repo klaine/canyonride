@@ -284,32 +284,51 @@ export class AudioEngine {
     if (!this.ctx || !this.sfxBus || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
 
+    // 1. Supersonic shockwave crack transient
+    const crackSrc = this.ctx.createBufferSource();
+    crackSrc.buffer = this.noiseBuffer;
+    const crackHp = this.ctx.createBiquadFilter();
+    crackHp.type = 'bandpass';
+    crackHp.frequency.setValueAtTime(2400, now);
+    crackHp.frequency.exponentialRampToValueAtTime(420, now + 0.14);
+    crackHp.Q.value = 0.7;
+    const crackG = this.ctx.createGain();
+    crackG.gain.setValueAtTime(0.68, now);
+    crackG.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    crackSrc.connect(crackHp);
+    crackHp.connect(crackG);
+    crackG.connect(this.sfxBus);
+    crackSrc.start(now);
+    crackSrc.stop(now + 0.18);
+
+    // 2. Deep chest-thumping sub-bass concussion shock drop
     const sub = this.ctx.createOscillator();
     const subG = this.ctx.createGain();
     sub.type = 'sine';
-    sub.frequency.setValueAtTime(115, now);
-    sub.frequency.exponentialRampToValueAtTime(26, now + 0.55);
-    subG.gain.setValueAtTime(0.75, now);
-    subG.gain.exponentialRampToValueAtTime(0.001, now + 0.6);
+    sub.frequency.setValueAtTime(140, now);
+    sub.frequency.exponentialRampToValueAtTime(22, now + 0.72);
+    subG.gain.setValueAtTime(0.92, now);
+    subG.gain.exponentialRampToValueAtTime(0.001, now + 0.85);
     sub.connect(subG);
     subG.connect(this.sfxBus);
     sub.start(now);
-    sub.stop(now + 0.62);
+    sub.stop(now + 0.88);
 
+    // 3. Rolling fiery fuel-drum roar echoing across the canyon walls
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
     const lp = this.ctx.createBiquadFilter();
     lp.type = 'lowpass';
-    lp.frequency.setValueAtTime(1250, now);
-    lp.frequency.exponentialRampToValueAtTime(160, now + 0.72);
+    lp.frequency.setValueAtTime(1650, now);
+    lp.frequency.exponentialRampToValueAtTime(115, now + 1.25);
     const nG = this.ctx.createGain();
-    nG.gain.setValueAtTime(0.62, now);
-    nG.gain.exponentialRampToValueAtTime(0.001, now + 0.75);
+    nG.gain.setValueAtTime(0.76, now);
+    nG.gain.exponentialRampToValueAtTime(0.001, now + 1.32);
     src.connect(lp);
     lp.connect(nG);
     nG.connect(this.sfxBus);
     src.start(now);
-    src.stop(now + 0.78);
+    src.stop(now + 1.35);
   }
 
   playLandingThud(intensity: number): void {

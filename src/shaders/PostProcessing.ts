@@ -25,8 +25,11 @@ const CanyonDepthCinematicShader = {
     uSunDir: { value: new THREE.Vector3(0.56, 0.36, -0.74).normalize() },
     uSunScreenPos: { value: new THREE.Vector2(0.75, 0.82) },
     uSunShaftStrength: { value: 0.0 },
+    uSunShaftColor: { value: new THREE.Color(1.0, 0.78, 0.48) },
     uSpeedNorm: { value: 0.0 },
     uMotionStrength: { value: 0.0 },
+    uMotionBlurScale: { value: 1.0 },
+    uDepthBlurStrength: { value: 1.0 },
     uIsFirstPerson: { value: 0.0 },
     uFrameSeed: { value: 0.0 },
   },
@@ -48,8 +51,11 @@ const CanyonDepthCinematicShader = {
     uniform vec3 uSunDir;
     uniform vec2 uSunScreenPos;
     uniform float uSunShaftStrength;
+    uniform vec3 uSunShaftColor;
     uniform float uSpeedNorm;
     uniform float uMotionStrength;
+    uniform float uMotionBlurScale;
+    uniform float uDepthBlurStrength;
     uniform float uIsFirstPerson;
     uniform float uFrameSeed;
     varying vec2 vUv;
@@ -84,32 +90,38 @@ const CanyonDepthCinematicShader = {
         bikeProtect = smoothstep(0.82, 1.38, length(rel));
       }
 
-      // --- 1. SUBTLE DEPTH OF FIELD (near lens foreground <3.6m + far canyon background >260m) ---
-      float nearCoc = isSky ? 0.0 : smoothstep(3.6, 1.0, linearDepth) * (1.0 - uIsFirstPerson * 0.45);
-      float farCoc = smoothstep(260.0, 1100.0, linearDepth) * 0.62;
-      float coc = max(nearCoc * 0.95, farCoc) * bikeProtect;
+      // --- 1. CONFIGURABLE DEPTH BLUR / DEPTH OF FIELD ---
+      if (uDepthBlurStrength > 0.005) {
+        float extraDof = max(0.0, uDepthBlurStrength - 1.0);
+        float nearStart = 3.6 + extraDof * 1.1;
+        float farStart = max(135.0, 260.0 - extraDof * 105.0);
+        float farEnd = max(480.0, 1100.0 - extraDof * 420.0);
+        float nearCoc = isSky ? 0.0 : smoothstep(nearStart, 1.0, linearDepth) * (1.0 - uIsFirstPerson * 0.45);
+        float farCoc = smoothstep(farStart, farEnd, linearDepth) * (0.62 + extraDof * 0.34);
+        float coc = max(nearCoc * 0.95, farCoc) * bikeProtect * min(uDepthBlurStrength, 1.85);
 
-      if (coc > 0.03) {
-        float radiusPx = coc * 2.55;
-        float angle0 = ignHash(gl_FragCoord.xy + vec2(uFrameSeed * 7.1, 3.7)) * 6.2831853;
-        vec3 dofSum = color;
-        float dofW = 1.0;
+        if (coc > 0.03) {
+          float radiusPx = coc * (2.55 + extraDof * 1.05);
+          float angle0 = ignHash(gl_FragCoord.xy + vec2(uFrameSeed * 7.1, 3.7)) * 6.2831853;
+          vec3 dofSum = color;
+          float dofW = 1.0;
 
-        // 6-tap rotated golden-angle bokeh ring with depth-leak guard
-        for (int i = 0; i < 6; i++) {
-          float ang = angle0 + float(i) * 1.04719755;
-          float rad = (i < 3 ? 0.62 : 1.0) * radiusPx;
-          vec2 tapUv = clamp(vUv + vec2(cos(ang), sin(ang)) * texel * rad, vec2(0.001), vec2(0.999));
-          float tapD = texture2D(tDepth, tapUv).r;
-          // Prevent sharp foreground from bleeding onto blurred background (and vice-versa on far CoC)
-          float depthOk = nearCoc > farCoc
-            ? 1.0
-            : smoothstep(-0.00018, 0.00004, tapD - rawDepth + 0.00008);
-          float w = mix(0.25, 1.0, depthOk);
-          dofSum += texture2D(tDiffuse, tapUv).rgb * w;
-          dofW += w;
+          // 6-tap rotated golden-angle bokeh ring with depth-leak guard
+          for (int i = 0; i < 6; i++) {
+            float ang = angle0 + float(i) * 1.04719755;
+            float rad = (i < 3 ? 0.62 : 1.0) * radiusPx;
+            vec2 tapUv = clamp(vUv + vec2(cos(ang), sin(ang)) * texel * rad, vec2(0.001), vec2(0.999));
+            float tapD = texture2D(tDepth, tapUv).r;
+            // Prevent sharp foreground from bleeding onto blurred background (and vice-versa on far CoC)
+            float depthOk = nearCoc > farCoc
+              ? 1.0
+              : smoothstep(-0.00018, 0.00004, tapD - rawDepth + 0.00008);
+            float w = mix(0.25, 1.0, depthOk);
+            dofSum += texture2D(tDiffuse, tapUv).rgb * w;
+            dofW += w;
+          }
+          color = mix(color, dofSum / dofW, clamp(coc * 0.88, 0.0, 0.92));
         }
-        color = mix(color, dofSum / dofW, clamp(coc * 0.88, 0.0, 0.85));
       }
 
       // --- 2. CAMERA-VELOCITY REPROJECTION + PARALLAX SPEED MOTION BLUR ---
@@ -127,11 +139,11 @@ const CanyonDepthCinematicShader = {
         float edgeR = length(centered);
         float radialMask = smoothstep(0.24, 0.78, edgeR);
         float proximityBoost = isSky ? 0.06 : (0.28 + 0.72 * (1.0 - smoothstep(4.0, 42.0, linearDepth)));
-        motionVec += centered * (uSpeedNorm * uSpeedNorm * 0.0145 * radialMask * proximityBoost);
+        motionVec += centered * (uSpeedNorm * uSpeedNorm * 0.0145 * radialMask * proximityBoost * uMotionBlurScale);
 
         motionVec *= bikeProtect;
         float vLen = length(motionVec);
-        float maxBlur = 0.022;
+        float maxBlur = 0.022 * max(0.35, uMotionBlurScale);
         if (vLen > maxBlur) {
           motionVec *= maxBlur / vLen;
           vLen = maxBlur;
@@ -181,7 +193,7 @@ const CanyonDepthCinematicShader = {
         float scatterPhase = pow(sunAlign, 3.6) * 0.65 + pow(sunAlign, 12.0) * 0.48;
         // Paint volumetric shafts across the canyon cliffs & gorge without blowing out the open sky
         float depthWeight = isSky ? 0.06 : smoothstep(16.0, 210.0, linearDepth);
-        vec3 shaftCol = vec3(1.0, 0.78, 0.48) * shaftOcc * scatterPhase * depthWeight * uSunShaftStrength;
+        vec3 shaftCol = uSunShaftColor * shaftOcc * scatterPhase * depthWeight * uSunShaftStrength;
         color += shaftCol;
       }
 
@@ -199,6 +211,10 @@ const CanyonGradeVignetteShader = {
     uSpeedNorm: { value: 0 },
     uDamageFlash: { value: 0 },
     uGrainSeed: { value: 0 },
+    uShockCenter: { value: new THREE.Vector2(0.5, 0.5) },
+    uShockProgress: { value: 0 },
+    uShockStrength: { value: 0 },
+    uAspect: { value: 1.6 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -212,6 +228,10 @@ const CanyonGradeVignetteShader = {
     uniform float uSpeedNorm;
     uniform float uDamageFlash;
     uniform float uGrainSeed;
+    uniform vec2 uShockCenter;
+    uniform float uShockProgress;
+    uniform float uShockStrength;
+    uniform float uAspect;
     varying vec2 vUv;
 
     float filmHash(vec2 p) {
@@ -221,16 +241,43 @@ const CanyonGradeVignetteShader = {
     }
 
     void main() {
-      vec2 centered = vUv - 0.5;
+      vec2 sampleUv = vUv;
+      float shockChroma = 0.0;
+      float shockFlash = 0.0;
+
+      // Screen-space radial concussion shockwave ripple + warm blast exposure punch on barrel detonations
+      if (uShockStrength > 0.002) {
+        vec2 delta = vUv - uShockCenter;
+        vec2 aspectDelta = vec2(delta.x * uAspect, delta.y);
+        float sd = length(aspectDelta);
+        float ringR = uShockProgress * 1.35;
+        float distFromRing = sd - ringR;
+        float envelope = exp(-(distFromRing * distFromRing) / 0.0065);
+        float wave = sin(distFromRing * 34.0) * envelope;
+        float decay = pow(1.0 - uShockProgress, 1.25) * uShockStrength;
+
+        vec2 dirUv = sd > 0.0005 ? (delta / sd) : vec2(0.0);
+        sampleUv = clamp(vUv + dirUv * (wave * 0.026 * decay), vec2(0.001), vec2(0.999));
+        shockChroma = envelope * decay * 0.011;
+        // Brief warm fiery flash radiating from blast epicenter during first 35% of wave
+        float epicenter = exp(-sd * sd * 3.5);
+        shockFlash = (1.0 - smoothstep(0.0, 0.42, uShockProgress)) * uShockStrength * (0.14 + epicenter * 0.24);
+      }
+
+      vec2 centered = sampleUv - 0.5;
       float r = length(centered);
 
-      // Micro optical lens chromatic dispersion at outer edges only at high speed (0 at screen center)
-      float caAmt = smoothstep(0.36, 0.92, r) * (0.0005 + uSpeedNorm * uSpeedNorm * 0.0024);
+      // Micro optical lens chromatic dispersion at outer edges at high speed + shockwave prismatic split
+      float caAmt = smoothstep(0.36, 0.92, r) * (0.0005 + uSpeedNorm * uSpeedNorm * 0.0024) + shockChroma;
       vec2 caOff = centered * caAmt;
       vec3 col;
-      col.r = texture2D(tDiffuse, clamp(vUv + caOff, 0.001, 0.999)).r;
-      col.g = texture2D(tDiffuse, vUv).g;
-      col.b = texture2D(tDiffuse, clamp(vUv - caOff, 0.001, 0.999)).b;
+      col.r = texture2D(tDiffuse, clamp(sampleUv + caOff, 0.001, 0.999)).r;
+      col.g = texture2D(tDiffuse, sampleUv).g;
+      col.b = texture2D(tDiffuse, clamp(sampleUv - caOff, 0.001, 0.999)).b;
+
+      if (shockFlash > 0.001) {
+        col += vec3(1.0, 0.62, 0.24) * shockFlash;
+      }
 
       // Subtle desert cinematic split-toning: cool slate-blue lift in deep shadows, warm golden-ochre in sunlit highlights
       float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
@@ -265,11 +312,15 @@ const CanyonGradeVignetteShader = {
 
 export interface PostPipeline {
   isSoftware: boolean;
+  setLighting: (sunDirection: THREE.Vector3, shaftColor: THREE.Color, shaftScale?: number) => void;
+  setBlurSettings: (motionBlurIntensity: number, depthBlurIntensity: number) => void;
+  triggerShockwave: (worldPos: THREE.Vector3, strength?: number) => void;
   setEffects: (
     speedNorm: number,
     damageFlash: number,
     bikeWorldPos?: THREE.Vector3,
-    isFirstPerson?: boolean
+    isFirstPerson?: boolean,
+    dt?: number
   ) => void;
   resize: (width: number, height: number, pixelRatio: number) => void;
   forceDirectRender: () => void;
@@ -300,6 +351,9 @@ export function createPostProcessing(
   if (isSoftware) {
     return {
       isSoftware: true,
+      setLighting() {},
+      setBlurSettings() {},
+      triggerShockwave() {},
       setEffects() {},
       resize() {},
       forceDirectRender() {},
@@ -384,8 +438,17 @@ export function createPostProcessing(
   const invViewProj = new THREE.Matrix4();
   const sunWorldTarget = new THREE.Vector3();
   const sunNdc = new THREE.Vector3();
+  const shockNdc = new THREE.Vector3();
   const camForward = new THREE.Vector3();
   const sunDirRef = sunDirection ? sunDirection.clone().normalize() : new THREE.Vector3(0.56, 0.36, -0.74).normalize();
+  let sunShaftScaleRef = 1.0;
+
+  let shockActive = false;
+  let shockProgress = 0;
+  let shockStrength = 0;
+  let motionBlurScaleRef = 1.0;
+  let depthBlurScaleRef = 1.0;
+  gradePass.uniforms.uAspect.value = width / Math.max(1, height);
 
   let hasPrevMatrix = false;
   let frameCounter = 0;
@@ -393,19 +456,65 @@ export function createPostProcessing(
 
   return {
     isSoftware: false,
+    setLighting(nextSunDir: THREE.Vector3, shaftColor: THREE.Color, shaftScale = 1.0) {
+      sunDirRef.copy(nextSunDir).normalize();
+      sunShaftScaleRef = Math.max(0, shaftScale);
+      depthCinematicPass.uniforms.uSunDir.value.copy(sunDirRef);
+      depthCinematicPass.uniforms.uSunShaftColor.value.copy(shaftColor);
+    },
+    setBlurSettings(motionBlurIntensity: number, depthBlurIntensity: number) {
+      motionBlurScaleRef = THREE.MathUtils.clamp(motionBlurIntensity, 0, 2);
+      depthBlurScaleRef = THREE.MathUtils.clamp(depthBlurIntensity, 0, 2);
+      depthCinematicPass.uniforms.uMotionBlurScale.value = motionBlurScaleRef;
+      depthCinematicPass.uniforms.uDepthBlurStrength.value = depthBlurScaleRef;
+      if (motionBlurScaleRef <= 0.005) {
+        depthCinematicPass.uniforms.uMotionStrength.value = 0.0;
+      }
+    },
+    triggerShockwave(worldPos: THREE.Vector3, strength = 1.0) {
+      if (directFallback) return;
+      camera.updateMatrixWorld();
+      shockNdc.copy(worldPos).project(camera);
+      const onScreen = shockNdc.z >= -1 && shockNdc.z <= 1;
+      const ux = onScreen ? THREE.MathUtils.clamp(shockNdc.x * 0.5 + 0.5, 0.08, 0.92) : 0.5;
+      const uy = onScreen ? THREE.MathUtils.clamp(shockNdc.y * 0.5 + 0.5, 0.08, 0.92) : 0.5;
+      gradePass.uniforms.uShockCenter.value.set(ux, uy);
+      shockActive = true;
+      shockProgress = 0;
+      shockStrength = THREE.MathUtils.clamp(strength, 0.25, 1.25);
+      gradePass.uniforms.uShockProgress.value = 0;
+      gradePass.uniforms.uShockStrength.value = shockStrength;
+    },
     setEffects(
       speedNorm: number,
       damageFlash: number,
       bikeWorldPos?: THREE.Vector3,
-      isFirstPerson = false
+      isFirstPerson = false,
+      dt = 0.016
     ) {
       if (!directFallback) {
         const clampedSpeed = THREE.MathUtils.clamp(speedNorm, 0, 1);
         gradePass.uniforms.uSpeedNorm.value = clampedSpeed;
         gradePass.uniforms.uDamageFlash.value = damageFlash;
+        if (shockActive) {
+          shockProgress += dt / 0.48;
+          if (shockProgress >= 1.0) {
+            shockActive = false;
+            shockProgress = 0;
+            shockStrength = 0;
+            gradePass.uniforms.uShockStrength.value = 0;
+          } else {
+            gradePass.uniforms.uShockProgress.value = shockProgress;
+            gradePass.uniforms.uShockStrength.value = shockStrength;
+          }
+        }
         depthCinematicPass.uniforms.uSpeedNorm.value = clampedSpeed;
+        depthCinematicPass.uniforms.uMotionBlurScale.value = motionBlurScaleRef;
+        depthCinematicPass.uniforms.uDepthBlurStrength.value = depthBlurScaleRef;
         depthCinematicPass.uniforms.uMotionStrength.value =
-          clampedSpeed > 0.04 ? 0.35 + clampedSpeed * 0.65 : 0.0;
+          motionBlurScaleRef <= 0.005
+            ? 0.0
+            : (clampedSpeed > 0.04 ? 0.35 + clampedSpeed * 0.65 : 0.0) * motionBlurScaleRef;
         depthCinematicPass.uniforms.uIsFirstPerson.value = isFirstPerson ? 1.0 : 0.0;
         if (bikeWorldPos) {
           // Center bike protection ellipsoid around rider & chassis (above tire/plank contact)
@@ -422,6 +531,7 @@ export function createPostProcessing(
         composer.setPixelRatio(pr);
         composer.setSize(w, h);
         bloomPass.resolution.set(w, h);
+        gradePass.uniforms.uAspect.value = w / Math.max(1, h);
         depthCinematicPass.uniforms.uResolution.value.set(
           Math.max(1, Math.floor(w * pr)),
           Math.max(1, Math.floor(h * pr))
@@ -465,7 +575,7 @@ export function createPostProcessing(
             sunNdc.y * 0.5 + 0.5
           );
           depthCinematicPass.uniforms.uSunShaftStrength.value =
-            THREE.MathUtils.smoothstep(sunFacing, 0.05, 0.55) * 0.16;
+            THREE.MathUtils.smoothstep(sunFacing, 0.05, 0.55) * 0.16 * sunShaftScaleRef;
         } else {
           depthCinematicPass.uniforms.uSunShaftStrength.value = 0.0;
         }

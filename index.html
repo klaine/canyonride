@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Canyon Ride — 3D Grand Canyon Enduro &amp; Gunslinger</title>
+    <title>Canyon Ride — 3D Desert Canyon Enduro &amp; Gunslinger</title>
     <link
       rel="icon"
       type="image/svg+xml"
@@ -11,7 +11,7 @@
     />
     <meta
       name="description"
-      content="Ride down procedural Grand Canyon cliff ledges on a dirt bike, pull backflips and whips off strata drops, and shoot targets and canyon bandits with your pistol."
+      content="Ride down procedural desert canyon cliff ledges on a dirt bike, pull backflips and whips off strata drops, and shoot targets and canyon bandits with your pistol."
     />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -122,15 +122,18 @@
     <!-- Title / Start Overlay -->
     <main id="title-overlay" class="overlay-screen">
       <section class="overlay-card title-card">
-        <div class="eyebrow">GRAND CANYON ENDURO DESCENT</div>
+        <div class="eyebrow">DESERT CANYON ENDURO DESCENT</div>
         <h1 class="game-title">CANYON RIDE</h1>
         <p class="subtitle">
-          Carve stepped terracotta cliff ledges from the upper rim down to the Colorado River.
+          Carve stepped terracotta cliff ledges from the upper rim down to the canyon river.
           Hit kickers and sheer strata drops, throw flips, and gun down canyon outlaws mid-flight.
         </p>
 
         <div class="seed-row">
-          <label for="seed-input" class="seed-label">CANYON SEED</label>
+          <div class="seed-label-row">
+            <label for="seed-input" class="seed-label">CANYON SEED</label>
+            <span id="seed-biome-tag" class="seed-biome-tag">GRAND KAIBAB · GOLDEN HOUR · PARTLY CLOUDY</span>
+          </div>
           <div class="seed-controls">
             <input
               id="seed-input"
@@ -141,6 +144,93 @@
               autocomplete="off"
             />
             <button type="button" id="random-seed-btn" class="secondary-btn">RANDOMIZE</button>
+          </div>
+          <div class="custom-params-grid">
+            <label class="param-field" for="theme-select">
+              <span class="param-label">CANYON THEME</span>
+              <select id="theme-select" class="param-select">
+                <option value="auto">Auto (Seed)</option>
+                <option value="kaibab">Grand Kaibab</option>
+                <option value="vermilion">Zion Sunset</option>
+                <option value="black_gorge">Black Gorge</option>
+                <option value="bryce">Bryce Dawn</option>
+                <option value="painted">Painted Badlands</option>
+                <option value="marble">Marble Chasm</option>
+              </select>
+            </label>
+            <label class="param-field" for="time-select">
+              <span class="param-label">TIME OF DAY</span>
+              <select id="time-select" class="param-select">
+                <option value="auto">Auto (Biome)</option>
+                <option value="dawn">Apricot Dawn</option>
+                <option value="morning">Desert Morning</option>
+                <option value="noon">Alpine Noon</option>
+                <option value="golden">Golden Hour</option>
+                <option value="sunset">Crimson Sunset</option>
+              </select>
+            </label>
+            <label class="param-field" for="weather-select">
+              <span class="param-label">WEATHER</span>
+              <select id="weather-select" class="param-select">
+                <option value="auto">Auto (Seed)</option>
+                <option value="clear">Clear Skies</option>
+                <option value="partly_cloudy">Partly Cloudy</option>
+                <option value="overcast">Storm Clouds</option>
+                <option value="dust_storm">Sirocco Dust</option>
+                <option value="monsoon">Monsoon Rain</option>
+              </select>
+            </label>
+          </div>
+          <div class="toggle-params-row">
+            <div class="camera-mode-row">
+              <span class="param-label">CAMERA VIEW</span>
+              <div class="camera-mode-pills" role="group" aria-label="Camera mode">
+                <button type="button" class="cam-pill active" data-cam="third">3RD PERSON</button>
+                <button type="button" class="cam-pill" data-cam="side">SIDE SCROLLER</button>
+                <button type="button" class="cam-pill" data-cam="first">HELMET CAM</button>
+              </div>
+            </div>
+            <div class="enemies-toggle-row">
+              <span class="param-label">ENEMIES</span>
+              <div class="enemies-pills" role="group" aria-label="Toggle enemies">
+                <button type="button" class="enemy-pill active" data-enemies="on">ON</button>
+                <button type="button" class="enemy-pill" data-enemies="off">OFF</button>
+              </div>
+            </div>
+          </div>
+          <div class="blur-params-grid">
+            <label class="slider-field" for="motion-blur-range">
+              <div class="slider-label-row">
+                <span class="param-label">MOTION BLUR</span>
+                <span class="slider-val" data-blur-val="motion">100%</span>
+              </div>
+              <input
+                id="motion-blur-range"
+                class="param-slider"
+                data-blur-input="motion"
+                type="range"
+                min="0"
+                max="200"
+                step="5"
+                value="100"
+              />
+            </label>
+            <label class="slider-field" for="depth-blur-range">
+              <div class="slider-label-row">
+                <span class="param-label">DEPTH BLUR</span>
+                <span class="slider-val" data-blur-val="depth">100%</span>
+              </div>
+              <input
+                id="depth-blur-range"
+                class="param-slider"
+                data-blur-input="depth"
+                type="range"
+                min="0"
+                max="200"
+                step="5"
+                value="100"
+              />
+            </label>
           </div>
         </div>
 
@@ -162,6 +252,40 @@
       <div class="overlay-card compact-card">
         <h2 class="modal-heading">RUN PAUSED</h2>
         <p class="subtitle">Take a breather on the ledge, outlaw.</p>
+        <div class="blur-params-grid pause-blur-grid">
+          <label class="slider-field" for="pause-motion-blur-range">
+            <div class="slider-label-row">
+              <span class="param-label">MOTION BLUR</span>
+              <span class="slider-val" data-blur-val="motion">100%</span>
+            </div>
+            <input
+              id="pause-motion-blur-range"
+              class="param-slider"
+              data-blur-input="motion"
+              type="range"
+              min="0"
+              max="200"
+              step="5"
+              value="100"
+            />
+          </label>
+          <label class="slider-field" for="pause-depth-blur-range">
+            <div class="slider-label-row">
+              <span class="param-label">DEPTH BLUR</span>
+              <span class="slider-val" data-blur-val="depth">100%</span>
+            </div>
+            <input
+              id="pause-depth-blur-range"
+              class="param-slider"
+              data-blur-input="depth"
+              type="range"
+              min="0"
+              max="200"
+              step="5"
+              value="100"
+            />
+          </label>
+        </div>
         <div class="modal-buttons">
           <button type="button" id="resume-btn" class="primary-btn">RESUME RIDE</button>
           <button type="button" id="pause-restart-btn" class="secondary-btn">RESTART SEED</button>
@@ -174,7 +298,7 @@
       <div class="overlay-card finish-card">
         <div class="finish-top">
           <div>
-            <div id="finish-eyebrow" class="eyebrow">COLORADO RIVER REACHED</div>
+            <div id="finish-eyebrow" class="eyebrow">CANYON RIVER REACHED</div>
             <h2 id="finish-title" class="modal-heading">DESCENT COMPLETE</h2>
           </div>
           <div class="rank-badge">

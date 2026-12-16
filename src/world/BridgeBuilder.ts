@@ -2,9 +2,11 @@ import * as THREE from 'three';
 import { BridgeDef, CanyonPath } from './CanyonPath';
 import { SeededRandom } from '../core/SeededRandom';
 import { applyCanyonAerialHaze, CanyonShaderUniforms } from '../shaders/CanyonRockMaterial';
+import type { SolidStructureColliderData } from './WorldObstacles';
 
 export interface CanyonBridgesRig {
   group: THREE.Group;
+  solidObjects: SolidStructureColliderData[];
   dispose: () => void;
 }
 
@@ -277,9 +279,11 @@ export function buildCanyonBridges(
   applyPennantWindShader(pennantMat, uniforms);
   disposables.push(pennantMat);
 
+  const solidObjects: SolidStructureColliderData[] = [];
+
   for (const br of path.bridges) {
     if (br.style === 'rope_suspension') {
-      buildRopeSuspensionBridge(
+      const brObj = buildRopeSuspensionBridge(
         path,
         br,
         plankMat,
@@ -291,15 +295,23 @@ export function buildCanyonBridges(
         group,
         disposables
       );
+      solidObjects.push({ sStart: br.sStart - 12, sEnd: br.sEnd + 12, object: brObj });
     } else {
-      buildNaturalSandstoneArch(path, br, rockMaterial, group, disposables);
+      const archObj = buildNaturalSandstoneArch(path, br, rockMaterial, group, disposables);
+      solidObjects.push({ sStart: br.sStart - 10, sEnd: br.sEnd + 10, object: archObj });
     }
   }
 
-  buildForkJunctionSignpost(path, rockMaterial, heavyTimberMat, uniforms, group, disposables);
+  const forkObj = buildForkJunctionSignpost(path, rockMaterial, heavyTimberMat, uniforms, group, disposables);
+  solidObjects.push({
+    sStart: path.forkZone.sSplitDecision - 18,
+    sEnd: path.forkZone.sSplitDecision + 4,
+    object: forkObj,
+  });
 
   return {
     group,
+    solidObjects,
     dispose() {
       for (const d of disposables) d.dispose();
     },
@@ -339,7 +351,7 @@ function buildRopeSuspensionBridge(
   pennantMat: THREE.MeshStandardMaterial,
   parent: THREE.Group,
   disposables: { dispose: () => void }[]
-): void {
+): THREE.Group {
   const bridgeGroup = new THREE.Group();
   const rng = new SeededRandom(`${path.seed}-rope-br-${br.id}`);
 
@@ -760,6 +772,9 @@ function buildRopeSuspensionBridge(
       }
     }
 
+    hangerInst.userData.nonBlocking = true;
+    clampInst.userData.nonBlocking = true;
+    boltInst.userData.nonBlocking = true;
     hangerInst.instanceMatrix.needsUpdate = true;
     clampInst.instanceMatrix.needsUpdate = true;
     boltInst.instanceMatrix.needsUpdate = true;
@@ -767,6 +782,7 @@ function buildRopeSuspensionBridge(
 
     if (pennantEntries.length > 0) {
       const pennantInst = new THREE.InstancedMesh(pennantGeo, pennantMat, pennantEntries.length);
+      pennantInst.userData.nonBlocking = true;
       const tmpCol = new THREE.Color();
       for (let i = 0; i < pennantEntries.length; i++) {
         const pe = pennantEntries[i];
@@ -824,18 +840,21 @@ function buildRopeSuspensionBridge(
     const sadR = new THREE.Mesh(saddleGeo, ironMat);
     sadR.position.set(railOffset, towerHeightAboveDeck + 0.42, 0);
 
-    // Backstay anchor bollards & tensioned anchor cables behind the tower
+    // Backstay anchor bollards & tensioned anchor cables splayed cleanly outside even the widest biome trail shoulders
     const backZ = isEnd ? -4.8 : 4.8;
+    const sApproach = isEnd ? Math.min(path.totalLength, sTower + 5) : Math.max(0, sTower - 5);
+    const psApproach = path.samplePath(sApproach, br.branch);
+    const backSpread = Math.max(railOffset + 1.15, psApproach.halfWidth + 0.65);
     for (const side of [-1, 1]) {
       const bollard = new THREE.Mesh(bollardGeo, timberMat);
-      bollard.position.set(side * (railOffset + 0.35), -0.1, backZ);
+      bollard.position.set(side * backSpread, -0.1, backZ);
       bollard.castShadow = true;
       tower.add(bollard);
 
       const backCableGeo = buildTubeAlongPoints(
         [
           new THREE.Vector3(side * railOffset, towerHeightAboveDeck, 0),
-          new THREE.Vector3(side * (railOffset + 0.35), 0.25, backZ),
+          new THREE.Vector3(side * backSpread, 0.25, backZ),
         ],
         0.065,
         5
@@ -851,6 +870,7 @@ function buildRopeSuspensionBridge(
   }
 
   parent.add(bridgeGroup);
+  return bridgeGroup;
 }
 
 /**
@@ -864,7 +884,7 @@ function buildNaturalSandstoneArch(
   rockMaterial: THREE.MeshStandardMaterial,
   parent: THREE.Group,
   disposables: { dispose: () => void }[]
-): void {
+): THREE.Mesh {
   const rings = 56;
   // Closed cross-section loop of 14 vertices around the wind-carved sandstone arch rib:
   // organic stepped rocky ledges along both outer shoulders + bare weathered slickrock top with only a faint sandy center track!
@@ -959,6 +979,7 @@ function buildNaturalSandstoneArch(
   archMesh.castShadow = true;
   archMesh.receiveShadow = true;
   parent.add(archMesh);
+  return archMesh;
 }
 
 /**
@@ -972,13 +993,14 @@ function buildForkJunctionSignpost(
   uniforms: CanyonShaderUniforms,
   parent: THREE.Group,
   disposables: { dispose: () => void }[]
-): void {
-  const sSign = path.forkZone.sSplitDecision - 2.0;
+): THREE.Group {
+  const sSign = path.forkZone.sSplitDecision - 10.0;
   const psMain = path.samplePath(sSign, 'main');
-  const psAlt = path.samplePath(sSign, 'alt');
 
-  const midX = (psMain.trailPos.x + psAlt.trailPos.x) * 0.5 + psMain.right2D.x * 0.4;
-  const midZ = (psMain.trailPos.z + psAlt.trailPos.z) * 0.5 + psMain.right2D.z * 0.4;
+  // Anchor the Y-junction cairn & signpost squarely on the left cliff-wall apron (outside BOTH main & alt lanes)
+  const shoulderD = -(psMain.halfWidth + 0.68);
+  const midX = psMain.trailPos.x + psMain.right2D.x * shoulderD;
+  const midZ = psMain.trailPos.z + psMain.right2D.z * shoulderD;
   const baseY = psMain.ledgeY;
   const yaw = Math.atan2(-psMain.tangent2D.x, -psMain.tangent2D.z);
 
@@ -994,15 +1016,15 @@ function buildForkJunctionSignpost(
 
   // Stacked sandstone cairn base
   for (let k = 0; k < 3; k++) {
-    const r = 0.72 - k * 0.16;
-    const h = 0.36 - k * 0.04;
+    const r = 0.56 - k * 0.13;
+    const h = 0.34 - k * 0.04;
     const cGeo = new THREE.CylinderGeometry(r * 0.85, r, h, 7);
     const cnt = cGeo.attributes.position.count;
     cGeo.setAttribute('aTrailInfo', new THREE.BufferAttribute(new Float32Array(cnt * 2), 2));
     cGeo.setAttribute('aGeoMeta', new THREE.BufferAttribute(new Float32Array(cnt * 3), 3));
     disposables.push(cGeo);
     const stone = new THREE.Mesh(cGeo, rockMaterial);
-    stone.position.y = 0.16 + k * 0.31;
+    stone.position.y = 0.16 + k * 0.30;
     stone.rotation.y = k * 0.9;
     stone.castShadow = true;
     stone.receiveShadow = true;
@@ -1011,7 +1033,7 @@ function buildForkJunctionSignpost(
 
   // Tall weathered timber signpost mast + two directional arrow boards
   const mastGeo = new THREE.CylinderGeometry(0.11, 0.14, 3.3, 7);
-  const arrowGeo = new THREE.BoxGeometry(1.45, 0.42, 0.10);
+  const arrowGeo = new THREE.BoxGeometry(1.25, 0.40, 0.10);
   disposables.push(mastGeo, arrowGeo);
 
   const mast = new THREE.Mesh(mastGeo, timberMat);
@@ -1020,16 +1042,17 @@ function buildForkJunctionSignpost(
 
   // Upper board pointing right toward the diverging gorge bridge!
   const signAlt = new THREE.Mesh(arrowGeo, boardAltMat);
-  signAlt.position.set(0.42, 2.82, 0);
+  signAlt.position.set(0.32, 2.86, 0);
   signAlt.rotation.y = -0.24;
   signAlt.castShadow = true;
 
-  // Lower board pointing left along the canyon cliff ledge
+  // Lower board pointing ahead along the canyon cliff ledge
   const signMain = new THREE.Mesh(arrowGeo, boardMainMat);
-  signMain.position.set(-0.42, 2.26, 0);
+  signMain.position.set(-0.24, 2.34, 0);
   signMain.rotation.y = 0.18;
   signMain.castShadow = true;
 
   forkGroup.add(mast, signAlt, signMain);
   parent.add(forkGroup);
+  return forkGroup;
 }

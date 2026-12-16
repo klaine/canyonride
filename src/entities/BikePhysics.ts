@@ -45,11 +45,17 @@ export class BikePhysics {
   private readonly euler = new THREE.Euler(0, 0, 0, 'YXZ');
   private readonly path: CanyonPath;
   private readonly tricks: TrickSystem;
+  private readonly sampleVisualTerrainY?: (s: number, wx: number, wy: number, wz: number) => number | null;
   private wallScrapeCooldown = 0;
 
-  constructor(path: CanyonPath, tricks: TrickSystem) {
+  constructor(
+    path: CanyonPath,
+    tricks: TrickSystem,
+    sampleVisualTerrainY?: (s: number, wx: number, wy: number, wz: number) => number | null
+  ) {
     this.path = path;
     this.tricks = tricks;
+    this.sampleVisualTerrainY = sampleVisualTerrainY;
     this.resetToStart();
   }
 
@@ -130,7 +136,7 @@ export class BikePhysics {
     this.hp = Math.min(this.maxHp, this.hp + amount);
   }
 
-  step(dt: number, input: InputManager): PhysicsEvents {
+  step(dt: number, input: InputManager, sideScrollerMode = false): PhysicsEvents {
     const events: PhysicsEvents = {};
     if (this.finished) return events;
 
@@ -169,7 +175,32 @@ export class BikePhysics {
     // 2. Spline-Assisted Ledge & Bridge Steering (grounded)
     const steerCmd = (input.steerRight ? 1 : 0) - (input.steerLeft ? 1 : 0);
     if (this.grounded) {
-      if (steerCmd !== 0) {
+      if (sideScrollerMode) {
+        // Side-Scroller Smart Lane Assist: keeps bike safely centered on narrow cliff shelves & bridges
+        // while still letting A/D gently dodge barrels or steer onto the optional Y-fork bridge!
+        const fz = this.path.forkZone;
+        const br0 = this.path.bridges[0];
+        const inForkHeadland =
+          this.branch === 'main' && this.s >= fz.sWidenStart - 6 && this.s <= br0.sStart + 2;
+        const safeHalf = Math.max(1.0, ps.halfWidth - (ps.onBridge ? 1.15 : 1.35));
+
+        if (steerCmd !== 0) {
+          const targetOffset = steerCmd * 0.36;
+          this.headingOffset += (targetOffset - this.headingOffset) * Math.min(1, dt * 6.5);
+        } else {
+          const centerOffset = THREE.MathUtils.clamp(-this.d * 0.24, -0.34, 0.34);
+          this.headingOffset += (centerOffset - this.headingOffset) * Math.min(1, dt * 6.0);
+        }
+
+        // Prevent accidental depth-axis cliff falls in side-scroller mode (except steering right at the Y-fork spur)
+        const minSafeD = -safeHalf;
+        const maxSafeD = inForkHeadland ? ps.halfWidth + 5.8 : safeHalf;
+        if (this.d < minSafeD && this.headingOffset < 0) {
+          this.headingOffset = Math.max(0, this.headingOffset * 0.25);
+        } else if (this.d > maxSafeD && this.headingOffset > 0) {
+          this.headingOffset = Math.min(0, this.headingOffset * 0.25);
+        }
+      } else if (steerCmd !== 0) {
         const targetOffset = steerCmd * 0.48;
         this.headingOffset += (targetOffset - this.headingOffset) * Math.min(1, dt * 6.0);
       } else {
@@ -192,7 +223,10 @@ export class BikePhysics {
     this.d += dd;
 
     const fz = this.path.forkZone;
-    if (this.branch === 'main' && prevS < fz.sSplitDecision && this.s >= fz.sSplitDecision) {
+    const br0 = this.path.bridges[0];
+    // Continuous Y-fork decision window across the widened headland so steering right onto Bridge 0
+    // (early, mid, or late) ALWAYS locks cleanly onto 'alt' and NEVER rides through Bridge 0's railings!
+    if (this.branch === 'main' && this.s >= fz.sSplitDecision - 14 && this.s <= br0.sStart + 5) {
       const psM = this.path.samplePath(this.s, 'main');
       const psA = this.path.samplePath(this.s, 'alt');
       const wx = psM.trailPos.x + psM.right2D.x * this.d;
@@ -203,6 +237,18 @@ export class BikePhysics {
         this.switchBranchSeamless('alt');
         this.tricks.pushCallout('GORGE BRIDGE HIGH LINE!', 200, 'bonus', true);
         events.switchedBranch = 'alt';
+      }
+    } else if (this.branch === 'alt' && this.s < br0.sStart - 0.5 && this.s >= fz.sSplitDecision - 14) {
+      // Allow steering back left onto 'main' before committing onto Bridge 0
+      const psM = this.path.samplePath(this.s, 'main');
+      const psA = this.path.samplePath(this.s, 'alt');
+      const wx = psA.trailPos.x + psA.right2D.x * this.d;
+      const wz = psA.trailPos.z + psA.right2D.z * this.d;
+      const distMainSq = (wx - psM.trailPos.x) ** 2 + (wz - psM.trailPos.z) ** 2;
+      const distAltSq = (wx - psA.trailPos.x) ** 2 + (wz - psA.trailPos.z) ** 2;
+      if (distMainSq + 0.45 < distAltSq) {
+        this.switchBranchSeamless('main');
+        events.switchedBranch = 'main';
       }
     } else if (this.branch === 'alt' && prevS < fz.sMergeEnd && this.s >= fz.sMergeEnd) {
       this.switchBranchSeamless('main');
@@ -223,7 +269,7 @@ export class BikePhysics {
       this.preload = Math.min(1, this.preload + dt / 0.42);
     }
 
-    const surf = this.path.getSurfaceInfo(this.s, this.d, this.y, this.branch);
+    let surf = this.path.getSurfaceInfo(this.s, this.d, this.y, this.branch);
 
     let poppedNow = false;
     if (this.grounded && input.jumpJustReleased && this.preload > 0.05) {
@@ -236,11 +282,35 @@ export class BikePhysics {
     }
 
     // 5. Generalized Left & Right Boundary Collision (Cliff Wall vs Rope Railing vs Sheer Gorge Drop!)
-    // Use generous bike + handlebar + lean half-width margins (1.05m against rock walls, 0.68m against bridge curbs/ropes)
+    // - Generous half-width margins (1.05m against rock walls, 0.70m against bridge curbs/ropes)
+    // - Rope suspension cables & vertical hangers reach up to 5.6m high, so railing bounds hold through jumps too!
+    // - Gently funnel riders approaching a rope suspension bridge tower so entering slightly wide stays inside the rails.
+    let dClamped = false;
+
+    if (!surf.onBridgeStyle) {
+      for (const br of this.path.bridges) {
+        if (br.branch === this.branch && br.style === 'rope_suspension' && this.s >= br.sStart - 8 && this.s < br.sStart) {
+          const funnelT = Math.max(0, Math.min(1, (this.s - (br.sStart - 8)) / 8));
+          const maxEntranceD = surf.halfWidth * (1 - funnelT) + (br.deckHalfWidth - 0.72) * funnelT;
+          // On the right side of the Y-fork headland (alt), only clamp outer right & inner left once approaching bridge towers
+          if (this.d < -maxEntranceD && (br.id !== 0 || this.s >= br.sStart - 3.5)) {
+            this.d = -maxEntranceD;
+            this.headingOffset = Math.max(0.04, this.headingOffset);
+            dClamped = true;
+          } else if (this.d > maxEntranceD) {
+            this.d = maxEntranceD;
+            this.headingOffset = Math.min(-0.04, this.headingOffset);
+            dClamped = true;
+          }
+        }
+      }
+    }
+
     if (surf.leftBound === 'wall') {
       const minWallD = surf.minLedgeD + 1.05;
       if (this.d < minWallD) {
         this.d = minWallD;
+        dClamped = true;
         if (this.headingOffset < -0.14) {
           this.headingOffset = 0.14;
           this.speed *= 0.84;
@@ -253,10 +323,11 @@ export class BikePhysics {
           this.headingOffset = Math.max(0.05, this.headingOffset);
         }
       }
-    } else if (surf.leftBound === 'railing' && this.y < surf.ledgeY + 1.15) {
-      const minRailD = -surf.halfWidth + 0.68;
+    } else if (surf.leftBound === 'railing' && this.y < surf.ledgeY + 6.0 && this.y > surf.ledgeY - 2.5) {
+      const minRailD = -surf.halfWidth + 0.72;
       if (this.d < minRailD) {
         this.d = minRailD;
+        dClamped = true;
         this.headingOffset = Math.max(0.07, -this.headingOffset * 0.4);
         this.speed *= 0.96;
       }
@@ -267,6 +338,7 @@ export class BikePhysics {
       const maxWallD = surf.maxLedgeD - 1.05;
       if (this.d > maxWallD) {
         this.d = maxWallD;
+        dClamped = true;
         if (this.headingOffset > 0.14) {
           this.headingOffset = -0.14;
           this.speed *= 0.84;
@@ -279,28 +351,50 @@ export class BikePhysics {
           this.headingOffset = Math.min(-0.05, this.headingOffset);
         }
       }
-    } else if (surf.rightBound === 'railing' && this.y < surf.ledgeY + 1.15) {
-      const maxRailD = surf.halfWidth - 0.68;
+    } else if (surf.rightBound === 'railing' && this.y < surf.ledgeY + 6.0 && this.y > surf.ledgeY - 2.5) {
+      const maxRailD = surf.halfWidth - 0.72;
       if (this.d > maxRailD) {
         this.d = maxRailD;
+        dClamped = true;
         this.headingOffset = Math.min(-0.07, -this.headingOffset * 0.4);
         this.speed *= 0.96;
       }
     }
 
-    // 6. Vertical Motion, Launch Detection, and Gorge Plunge
+    // CRITICAL: Re-query surface after wall/railing clamping so groundY & isOnLedge never use stale unclamped `d`!
+    if (dClamped) {
+      surf = this.path.getSurfaceInfo(this.s, this.d, this.y, this.branch);
+    }
+
+    // 6. Vertical Motion, Launch Detection, Real-Mesh Shoulder Grounding & Gorge Plunge
     const GRAVITY = 23.5;
 
+    // Helper: probe real 3D rendered terrain mesh ONLY when off the analytic ledge (prevents EVER falling through solid visible ground!)
+    const queryRealMeshGround = (): number | null => {
+      if (!this.sampleVisualTerrainY || surf.onBridgeStyle) return null;
+      const curPs = this.path.samplePath(this.s, this.branch);
+      const wx = curPs.trailPos.x + curPs.right2D.x * this.d;
+      const wz = curPs.trailPos.z + curPs.right2D.z * this.d;
+      return this.sampleVisualTerrainY(this.s, wx, Math.max(this.y, curPs.ledgeY), wz);
+    };
+
     if (this.grounded && !poppedNow) {
-      // Immediately launch off an open gorge cliff lip instead of snapping/clipping down the vertical drop wall!
       const steppedOffLeftDrop = surf.leftBound === 'drop' && this.d < surf.minLedgeD;
       const steppedOffRightDrop = surf.rightBound === 'drop' && this.d > surf.maxLedgeD;
       if (steppedOffLeftDrop || steppedOffRightDrop) {
-        this.grounded = false;
-        this.offCliff = true;
-        this.airTime = 0.02;
-        this.vy = Math.min(this.vy, this.speed * ps.slopeTan);
-        this.preload = 0;
+        // Before dropping into free-fall, verify if actual visible solid ground still supports the tires right here!
+        const meshY = queryRealMeshGround();
+        if (meshY !== null && this.y - meshY <= 0.55 && meshY >= surf.ledgeY - 4.5) {
+          this.y = meshY;
+          this.vy = Math.min(0, this.speed * surf.slopeTan);
+          this.offCliff = false;
+        } else {
+          this.grounded = false;
+          this.offCliff = true;
+          this.airTime = 0.02;
+          this.vy = Math.min(this.vy, this.speed * ps.slopeTan);
+          this.preload = 0;
+        }
       } else {
         const prevSlopeVel = this.vy;
         const targetGroundY = surf.groundY;
@@ -361,14 +455,33 @@ export class BikePhysics {
       this.pitch += dPitch;
 
       const landSurf = this.path.getSurfaceInfo(this.s, this.d, this.y, this.branch);
-      if (this.y <= landSurf.groundY && this.vy < 4.0) {
-        const fellLeft = landSurf.leftBound !== 'wall' && this.d < landSurf.minLedgeD;
-        const fellRight = landSurf.rightBound !== 'wall' && this.d > landSurf.maxLedgeD;
-        if (!landSurf.isOnLedge && (fellLeft || fellRight)) {
+      const fellLeft = landSurf.leftBound === 'drop' && this.d < landSurf.minLedgeD;
+      const fellRight = landSurf.rightBound === 'drop' && this.d > landSurf.maxLedgeD;
+      let effectiveGroundY = landSurf.groundY;
+      let canLandHere = landSurf.isOnLedge || (!fellLeft && !fellRight);
+
+      // If airborne outside the analytic ledge, probe the real 3D terrain mesh so bike never ghosts through solid slopes/sandbars!
+      if (!canLandHere) {
+        const meshY = queryRealMeshGround();
+        if (meshY !== null) {
+          effectiveGroundY = meshY;
+          if (meshY >= landSurf.ledgeY - 4.0) {
+            canLandHere = true;
+          } else if (this.y < meshY) {
+            // Sliding down a lower steep cliff/sandbar before plunge respawn: stay on top of the visual mesh
+            this.y = meshY;
+            this.vy = Math.min(0, this.vy * 0.4);
+          }
+        }
+      }
+
+      if (this.y <= effectiveGroundY && this.vy < 4.0) {
+        if (!canLandHere) {
           this.offCliff = true;
         } else {
-          this.y = landSurf.groundY;
+          this.y = effectiveGroundY;
           this.grounded = true;
+          this.offCliff = false;
           const landPitch = Math.atan(landSurf.slopeTan);
           const report = this.tricks.evaluateLanding(this.airTime, this.pitch, landPitch);
           events.landed = report;
@@ -393,9 +506,12 @@ export class BikePhysics {
       }
     }
 
-    // Detect plunging off an open cliff or bridge edge into the gorge
-    const overDropLeft = surf.leftBound !== 'wall' && this.d < surf.minLedgeD - 0.15;
-    const overDropRight = surf.rightBound !== 'wall' && this.d > surf.maxLedgeD + 0.15;
+    // Detect plunging off an open cliff or bridge edge into the gorge (clear offCliff if safely back over solid ground)
+    const overDropLeft = surf.leftBound === 'drop' && this.d < surf.minLedgeD - 0.15;
+    const overDropRight = surf.rightBound === 'drop' && this.d > surf.maxLedgeD + 0.15;
+    if (surf.isOnLedge && this.y >= surf.ledgeY - 1.2) {
+      this.offCliff = false;
+    }
     if (overDropLeft || overDropRight || this.y < surf.ledgeY - 14.0) {
       if (!this.isRespawning && !this.offCliff) {
         this.offCliff = true;

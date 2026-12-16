@@ -1,5 +1,11 @@
 import * as THREE from 'three';
 import { CanyonPath, PathBranch } from './CanyonPath';
+import type { CanyonWorldGeometry } from './CanyonGenerator';
+import type { CanyonTheme } from './CanyonTheme';
+import type {
+  BoulderChunkColliderData,
+  SolidStructureColliderData,
+} from './WorldObstacles';
 import { SeededRandom } from '../core/SeededRandom';
 import {
   applyCanyonAerialHaze,
@@ -10,92 +16,564 @@ import {
 
 export interface PropInstancerRig {
   group: THREE.Group;
+  rockVariantGeos: THREE.BufferGeometry[];
+  boulderChunks: BoulderChunkColliderData[];
+  solidSigns: SolidStructureColliderData[];
   updateVisibility: (playerS: number) => void;
   dispose: () => void;
 }
 
-function createSandstoneBlockGeometry(variantSeed: number, detail = 2): THREE.BufferGeometry {
-  const geo = new THREE.IcosahedronGeometry(1.0, detail);
-  const pos = geo.attributes.position as THREE.BufferAttribute;
-  const rng = new SeededRandom(`rock-${variantSeed}`);
+type RockArchetype = 'canyon_block' | 'river_boulder' | 'trail_cobble' | 'trail_flagstone';
 
-  const planes: { nx: number; ny: number; nz: number; dist: number }[] = [];
-  for (let i = 0; i < 9; i++) {
+function rockHash3(ix: number, iy: number, iz: number, seed: number): number {
+  let h =
+    (Math.imul(ix, 374761393) +
+      Math.imul(iy, 668265263) +
+      Math.imul(iz, 2147483647) +
+      Math.imul(seed, 1442695041)) |
+    0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+function rockNoise3(x: number, y: number, z: number, seed: number): number {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const iz = Math.floor(z);
+  const fx = x - ix;
+  const fy = y - iy;
+  const fz = z - iz;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uy = fy * fy * (3 - 2 * fy);
+  const uz = fz * fz * (3 - 2 * fz);
+
+  const n000 = rockHash3(ix, iy, iz, seed);
+  const n100 = rockHash3(ix + 1, iy, iz, seed);
+  const n010 = rockHash3(ix, iy + 1, iz, seed);
+  const n110 = rockHash3(ix + 1, iy + 1, iz, seed);
+  const n001 = rockHash3(ix, iy, iz + 1, seed);
+  const n101 = rockHash3(ix + 1, iy, iz + 1, seed);
+  const n011 = rockHash3(ix, iy + 1, iz + 1, seed);
+  const n111 = rockHash3(ix + 1, iy + 1, iz + 1, seed);
+
+  const nx00 = n000 + (n100 - n000) * ux;
+  const nx10 = n010 + (n110 - n010) * ux;
+  const nx01 = n001 + (n101 - n001) * ux;
+  const nx11 = n011 + (n111 - n011) * ux;
+  const nxy0 = nx00 + (nx10 - nx00) * uy;
+  const nxy1 = nx01 + (nx11 - nx01) * uy;
+  return nxy0 + (nxy1 - nxy0) * uz;
+}
+
+function rockFbm3(x: number, y: number, z: number, seed: number, octaves = 3): number {
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  let freq = 1;
+  for (let i = 0; i < octaves; i++) {
+    sum += amp * rockNoise3(x * freq, y * freq, z * freq, seed + i * 29);
+    norm += amp;
+    freq *= 2.07;
+    amp *= 0.5;
+  }
+  return sum / norm;
+}
+
+function rockRidge3(x: number, y: number, z: number, seed: number): number {
+  const n = rockNoise3(x, y, z, seed);
+  const r = 1.0 - Math.abs(n * 2.0 - 1.0);
+  return r * r;
+}
+
+/**
+ * Converts Three.js's non-indexed IcosahedronGeometry into an indexed shared-vertex sphere so
+ * computeVertexNormals() yields organic smooth rock shading instead of faceted low-poly triangles.
+ */
+function createWeldedIcosahedron(detail: number): THREE.BufferGeometry {
+  const raw = new THREE.IcosahedronGeometry(1.0, detail);
+  const rawPos = raw.attributes.position as THREE.BufferAttribute;
+  const vertMap = new Map<string, number>();
+  const uniquePos: number[] = [];
+  const indices: number[] = [];
+
+  for (let i = 0; i < rawPos.count; i++) {
+    const x = rawPos.getX(i);
+    const y = rawPos.getY(i);
+    const z = rawPos.getZ(i);
+    const key = `${Math.round(x * 10000)},${Math.round(y * 10000)},${Math.round(z * 10000)}`;
+    let idx = vertMap.get(key);
+    if (idx === undefined) {
+      idx = uniquePos.length / 3;
+      vertMap.set(key, idx);
+      uniquePos.push(x, y, z);
+    }
+    indices.push(idx);
+  }
+  raw.dispose();
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(uniquePos, 3));
+  geo.setIndex(indices);
+  return geo;
+}
+
+/**
+ * Sculpts high-resolution welded geological boulders & cobbles with smooth-beveled fracture planes,
+ * multi-octave 3D crag/ridge displacement, and baked per-vertex crevice & base AO (`aVertexAO`).
+ */
+function createSculptedRockGeometry(
+  variantSeed: number,
+  archetype: RockArchetype,
+  detail: number
+): THREE.BufferGeometry {
+  const geo = createWeldedIcosahedron(detail);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const rng = new SeededRandom(`rock-v3-${archetype}-${variantSeed}`);
+  const nSeed = variantSeed * 97 + (archetype === 'river_boulder' ? 311 : 17);
+
+  // Soft-beveled planar fracture cuts (fewer & gentler on water-worn river boulders, sharper on sandstone blocks)
+  const planeCount = archetype === 'river_boulder' ? 6 : archetype === 'canyon_block' ? 9 : 7;
+  const planes: { nx: number; ny: number; nz: number; dist: number; softness: number }[] = [];
+  for (let i = 0; i < planeCount; i++) {
     const theta = rng.range(0, Math.PI * 2);
-    const y = rng.range(-0.65, 0.65);
+    const y = rng.range(-0.72, 0.72);
     const r = Math.sqrt(Math.max(0.01, 1 - y * y));
     planes.push({
       nx: Math.cos(theta) * r,
       ny: y,
       nz: Math.sin(theta) * r,
-      dist: rng.range(0.58, 0.86),
+      dist: archetype === 'river_boulder' ? rng.range(0.72, 0.94) : rng.range(0.62, 0.88),
+      softness: archetype === 'river_boulder' ? 0.24 : 0.12,
     });
   }
 
+  // Asymmetric elongation factors unique per variant so no two boulders feel identical
+  const asymX = rng.range(0.96, 1.24);
+  const asymZ = rng.range(0.88, 1.16);
+  const tiltX = rng.range(-0.16, 0.16);
+  const tiltZ = rng.range(-0.16, 0.16);
+
+  const vertAO = new Float32Array(pos.count);
   const v = new THREE.Vector3();
+
   for (let i = 0; i < pos.count; i++) {
     v.set(pos.getX(i), pos.getY(i), pos.getZ(i));
+    const ux = v.x;
+    const uy = v.y;
+    const uz = v.z;
 
+    // 1. Broad asymmetric organic massing before fracture slicing
+    const macroMass = (rockFbm3(ux * 1.35 + 2.1, uy * 1.35 - 1.4, uz * 1.35 + 3.7, nSeed, 3) - 0.5) * 0.34;
+    v.multiplyScalar(1.0 + macroMass);
+
+    // 2. Smoothly beveled planar rock fracture cuts (avoids harsh N64 origami edges)
+    let cutDepth = 0;
     for (const p of planes) {
       const d = v.x * p.nx + v.y * p.ny + v.z * p.nz;
-      if (d > p.dist) {
-        const excess = d - p.dist;
-        v.x -= p.nx * excess * 0.92;
-        v.y -= p.ny * excess * 0.92;
-        v.z -= p.nz * excess * 0.92;
+      const diff = d - p.dist;
+      if (diff > -p.softness) {
+        // C1 smooth hinge: ramps smoothly from 0 at -softness into linear planar slice above +softness
+        const t = Math.max(0, Math.min(1, (diff + p.softness) / (2 * p.softness)));
+        const excess = diff > p.softness ? diff : p.softness * t * t;
+        const factor = archetype === 'river_boulder' ? 0.72 : 0.86;
+        v.x -= p.nx * excess * factor;
+        v.y -= p.ny * excess * factor;
+        v.z -= p.nz * excess * factor;
+        cutDepth += excess;
       }
     }
 
-    const shelfRaw = (v.y + 1.0) * 1.8 + variantSeed * 0.35;
-    const shelfIdx = Math.floor(shelfRaw);
-    const shelfFrac = shelfRaw - shelfIdx;
-    const stepLedge = shelfFrac > 0.22 && shelfFrac < 0.86 ? 1.12 : 0.86;
-    const flatTop = v.y > 0.52 ? 0.52 + (v.y - 0.52) * 0.25 : v.y;
+    // 3. Archetype-specific geological sculpting (stratified sandstone vs water-worn river schist vs cobbles)
+    const cragFbm = rockFbm3(ux * 2.8 + 5.2, uy * 2.8 + 1.1, uz * 2.8 - 3.4, nSeed + 41, 3) - 0.5;
+    const ridge = rockRidge3(ux * 3.4 - 1.7, uy * 3.4 + 4.3, uz * 3.4 + 2.2, nSeed + 83);
+    const fineChip = (rockNoise3(ux * 6.5, uy * 6.5, uz * 6.5, nSeed + 127) - 0.5) * 0.055;
 
-    v.x *= 1.24 * stepLedge;
-    v.z *= 1.14 * stepLedge;
-    v.y = flatTop * 0.68;
+    let creviceDepth = 0;
+    if (archetype === 'canyon_block') {
+      // Smooth sedimentary bedding grooves + angular chipped rock ribs
+      const bedY = uy * 4.2 + cragFbm * 1.1 + variantSeed * 0.7;
+      const bedNotch = Math.pow(0.5 + 0.5 * Math.sin(bedY * Math.PI * 2.0), 4.0);
+      const disp = cragFbm * 0.22 + (ridge - 0.45) * 0.14 - bedNotch * 0.085 + fineChip;
+      v.multiplyScalar(1.0 + disp);
+      // Slight flared seated base & natural weathered upper table
+      const baseFlare = uy < 0 ? 1.0 + -uy * 0.14 : 1.0;
+      v.x *= asymX * baseFlare;
+      v.z *= asymZ * baseFlare;
+      v.y = (v.y > 0.56 ? 0.56 + (v.y - 0.56) * 0.48 : v.y) * 0.76 + (ux * tiltX + uz * tiltZ);
+      creviceDepth = bedNotch * 0.42 + Math.max(0, 0.45 - ridge) * 0.35 + Math.max(0, -cragFbm) * 0.5;
+    } else if (archetype === 'river_boulder') {
+      // Water-worn rounded-angular Vishnu Schist & granite whaleback boulders with river erosion flutes
+      const flute = Math.sin(uy * 7.5 + cragFbm * 3.2) * 0.045;
+      const hollow = Math.max(0, 0.38 - ridge) * 0.16;
+      const disp = cragFbm * 0.16 + flute - hollow + fineChip * 0.7;
+      v.multiplyScalar(1.0 + disp);
+      // Heavy bulbous grounded lower shoulders + rounded asymmetric dome top (never a flat pancake!)
+      const lowerHeft = uy < 0.1 ? 1.0 + Math.max(0, 0.1 - uy) * 0.22 : 1.0 - (uy - 0.1) * 0.12;
+      v.x *= asymX * lowerHeft;
+      v.z *= asymZ * lowerHeft;
+      v.y = v.y * 0.84 + (ux * tiltX * 1.2 + uz * tiltZ * 1.2);
+      creviceDepth = hollow * 2.2 + Math.max(0, -cragFbm) * 0.45;
+    } else if (archetype === 'trail_flagstone') {
+      // Flat weathered broken sandstone slab for flush trail embedding
+      const disp = cragFbm * 0.14 + (ridge - 0.5) * 0.08 + fineChip * 0.6;
+      v.multiplyScalar(1.0 + disp);
+      v.x *= asymX * 1.15;
+      v.z *= asymZ * 1.05;
+      v.y = (v.y > 0.28 ? 0.28 + (v.y - 0.28) * 0.22 : v.y) * 0.52;
+      creviceDepth = Math.max(0, -cragFbm) * 0.4;
+    } else {
+      // Natural weathered angular trail cobble
+      const disp = cragFbm * 0.18 + (ridge - 0.45) * 0.10 + fineChip * 0.7;
+      v.multiplyScalar(1.0 + disp);
+      v.x *= asymX;
+      v.z *= asymZ;
+      v.y *= 0.68;
+      creviceDepth = Math.max(0, -cragFbm) * 0.45 + Math.max(0, 0.4 - ridge) * 0.3;
+    }
 
     pos.setXYZ(i, v.x, v.y, v.z);
+
+    // Bake realistic per-vertex cavity + underside ambient occlusion
+    const bottomAO = Math.max(0, Math.min(1, 0.58 + (uy + 0.7) * 0.34));
+    const cavity = Math.max(0.34, Math.min(1.0, 1.0 - creviceDepth * 0.78 - cutDepth * 0.10));
+    vertAO[i] = Math.max(0.32, Math.min(1.0, bottomAO * cavity));
   }
 
+  geo.setAttribute('aVertexAO', new THREE.BufferAttribute(vertAO, 1));
   geo.computeVertexNormals();
   return geo;
 }
 
+interface FoliageSprigTextures {
+  map: THREE.DataTexture;
+  normalMap: THREE.DataTexture;
+}
+
+/**
+ * Generates a 256x256 alpha-cutout desert shrub branch sprig diffuse + normal DataTexture
+ * (pure math, works in both WebGL and headless Node).
+ * - 'sage_juniper': gnarled grey-brown twigs with dense dusty silver-sage & Utah juniper scale-needle clusters
+ * - 'river_willow': slender arching olive-brown stems with delicate feathery riparian willow / tamarisk leaves
+ */
+function createFoliageSprigTextures(style: 'sage_juniper' | 'river_willow'): FoliageSprigTextures {
+  const size = 256;
+  const total = size * size;
+  const rgba = new Uint8Array(total * 4);
+  const height = new Float32Array(total);
+  const alphaF = new Float32Array(total);
+  const rng = new SeededRandom(`foliage-sprig-${style}`);
+
+  const paintPixel = (
+    px: number,
+    py: number,
+    r: number,
+    g: number,
+    b: number,
+    a: number,
+    h: number
+  ) => {
+    if (px < 0 || px >= size || py < 0 || py >= size) return;
+    const idx = py * size + px;
+    if (h >= height[idx] - 0.04 || alphaF[idx] < 0.2) {
+      const blend = Math.max(0, Math.min(1, a));
+      const prevA = alphaF[idx];
+      const outA = Math.max(prevA, blend);
+      const w = prevA < 0.05 ? 1.0 : Math.min(1.0, blend * 1.15);
+      const p4 = idx * 4;
+      rgba[p4] = Math.round(rgba[p4] * (1 - w) + Math.min(255, Math.max(0, r)) * w);
+      rgba[p4 + 1] = Math.round(rgba[p4 + 1] * (1 - w) + Math.min(255, Math.max(0, g)) * w);
+      rgba[p4 + 2] = Math.round(rgba[p4 + 2] * (1 - w) + Math.min(255, Math.max(0, b)) * w);
+      rgba[p4 + 3] = Math.round(outA * 255);
+      alphaF[idx] = outA;
+      if (h > height[idx]) height[idx] = h;
+    }
+  };
+
+  const drawSegment = (
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    rad0: number,
+    rad1: number,
+    col: [number, number, number],
+    hBase: number
+  ) => {
+    const dist = Math.hypot(x1 - x0, y1 - y0);
+    const steps = Math.max(4, Math.ceil(dist * 1.6));
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
+      const cx = x0 + (x1 - x0) * t;
+      const cy = y0 + (y1 - y0) * t;
+      const rad = rad0 + (rad1 - rad0) * t;
+      const rCeil = Math.ceil(rad + 1.2);
+      const ix0 = Math.floor(cx) - rCeil;
+      const ix1 = Math.floor(cx) + rCeil;
+      const iy0 = Math.floor(cy) - rCeil;
+      const iy1 = Math.floor(cy) + rCeil;
+      for (let py = iy0; py <= iy1; py++) {
+        for (let px = ix0; px <= ix1; px++) {
+          const d = Math.hypot(px - cx, py - cy);
+          if (d > rad + 0.8) continue;
+          const cov = Math.max(0, Math.min(1, (rad + 0.6 - d) / 1.1));
+          const shade = 0.72 + 0.35 * (1.0 - d / Math.max(0.5, rad));
+          paintPixel(px, py, col[0] * shade, col[1] * shade, col[2] * shade, cov, hBase + cov * 0.25);
+        }
+      }
+    }
+  };
+
+  const drawLeafCluster = (
+    cx: number,
+    cy: number,
+    ang: number,
+    len: number,
+    wid: number,
+    baseCol: [number, number, number],
+    tipCol: [number, number, number],
+    hBase: number,
+    lobed: boolean
+  ) => {
+    const cosA = Math.cos(ang);
+    const sinA = Math.sin(ang);
+    const bound = Math.ceil(Math.max(len, wid) * 1.25 + 2);
+    const x0 = Math.floor(cx) - bound;
+    const x1 = Math.floor(cx) + bound;
+    const y0 = Math.floor(cy) - bound;
+    const y1 = Math.floor(cy) + bound;
+
+    for (let py = y0; py <= y1; py++) {
+      for (let px = x0; px <= x1; px++) {
+        const dx = px - cx;
+        const dy = py - cy;
+        const along = dx * cosA + dy * sinA;
+        const across = -dx * sinA + dy * cosA;
+        const u = along / len; // 0..1 along leaflet
+        if (u < -0.10 || u > 1.08) continue;
+
+        // Serrated / feathery botanical leaflet envelope
+        const taper = Math.sin(Math.max(0, Math.min(1, u)) * Math.PI);
+        const serrate = lobed ? 0.76 + 0.28 * Math.sin(u * Math.PI * 5.0) : 0.85 + 0.16 * Math.sin(u * Math.PI * 7.0);
+        const halfW = wid * Math.pow(Math.max(0.001, taper), 0.72) * serrate;
+        const distNorm = Math.abs(across) / Math.max(0.4, halfW);
+        if (distNorm > 1.15) continue;
+
+        const cov = Math.max(0, Math.min(1, (1.08 - distNorm) * 2.8));
+        const rib = 1.0 - Math.min(1.0, distNorm * 0.65);
+        const cr = (baseCol[0] + (tipCol[0] - baseCol[0]) * u) * (0.80 + 0.28 * rib);
+        const cg = (baseCol[1] + (tipCol[1] - baseCol[1]) * u) * (0.80 + 0.28 * rib);
+        const cb = (baseCol[2] + (tipCol[2] - baseCol[2]) * u) * (0.80 + 0.28 * rib);
+        paintPixel(px, py, cr, cg, cb, cov, hBase + rib * 0.35 + u * 0.12);
+      }
+    }
+  };
+
+  const isSage = style === 'sage_juniper';
+  const barkCol: [number, number, number] = isSage ? [84, 71, 58] : [76, 62, 46];
+  const twigTips: { x: number; y: number; ang: number }[] = [];
+
+  // Primary woody stem rising from bottom center (v = 0.05 -> v = 0.84)
+  const stemX0 = size * 0.50;
+  const stemY0 = size * 0.04;
+  const stemX1 = size * (0.50 + rng.range(-0.04, 0.04));
+  const stemY1 = size * 0.56;
+  drawSegment(stemX0, stemY0, stemX1, stemY1, 4.2, 2.1, barkCol, 0.28);
+
+  // Forked woody sub-twigs fanning up and outward organically
+  const subCount = isSage ? 7 : 8;
+  for (let b = 0; b < subCount; b++) {
+    const tStem = 0.22 + (b / Math.max(1, subCount - 1)) * 0.76;
+    const sx = stemX0 + (stemX1 - stemX0) * tStem;
+    const sy = stemY0 + (stemY1 - stemY0) * tStem;
+    const side = b % 2 === 0 ? -1 : 1;
+    const spread = isSage ? rng.range(0.32, 1.02) : rng.range(0.24, 0.88);
+    const ang = Math.PI * 0.5 + side * spread * (1.0 - tStem * 0.35) + rng.range(-0.14, 0.14);
+    const len = size * rng.range(0.24, 0.42) * (1.08 - tStem * 0.25);
+    const ex = Math.max(18, Math.min(size - 18, sx + Math.cos(ang) * len));
+    const ey = Math.max(24, Math.min(size - 14, sy + Math.sin(ang) * len));
+    drawSegment(sx, sy, ex, ey, 2.2 * (1.0 - tStem * 0.35), 0.9, barkCol, 0.30);
+
+    const nodes = 5;
+    for (let n = 1; n <= nodes; n++) {
+      const nt = n / nodes;
+      twigTips.push({
+        x: sx + (ex - sx) * nt,
+        y: sy + (ey - sy) * nt,
+        ang: ang + rng.range(-0.45, 0.45),
+      });
+    }
+  }
+  // Crown apex twig
+  drawSegment(stemX1, stemY1, size * 0.5 + rng.range(-10, 10), size * 0.88, 2.0, 0.8, barkCol, 0.30);
+  for (let n = 0; n < 4; n++) {
+    twigTips.push({
+      x: stemX1 + rng.range(-10, 10),
+      y: stemY1 + (size * 0.32 * (n + 1)) / 4,
+      ang: Math.PI * 0.5 + rng.range(-0.55, 0.55),
+    });
+  }
+
+  // Paint dense overlapping feathery desert sage/juniper needle tufts or willow lance-leaves along every sub-twig
+  for (const node of twigTips) {
+    const tuftCount = isSage ? rng.int(4, 6) : rng.int(4, 7);
+    for (let k = 0; k < tuftCount; k++) {
+      const aOff = node.ang + rng.range(-1.15, 1.15);
+      const isDry = rng.chance(isSage ? 0.14 : 0.08);
+      const hLayer = 0.36 + rng.range(0.0, 0.45);
+      const shade = 0.72 + (node.y / size) * 0.38;
+
+      let baseCol: [number, number, number];
+      let tipCol: [number, number, number];
+      if (isDry) {
+        baseCol = [94 * shade, 76 * shade, 50 * shade];
+        tipCol = [142 * shade, 118 * shade, 82 * shade];
+      } else if (isSage) {
+        // Authentic desert canyon dusty warm silver-sage & sun-bleached juniper olive
+        baseCol = [66 * shade, 70 * shade, 48 * shade];
+        tipCol = [124 * shade, 126 * shade, 92 * shade];
+      } else {
+        // Feathery riparian desert willow / tamarisk olive-sage
+        baseCol = [48 * shade, 68 * shade, 40 * shade];
+        tipCol = [96 * shade, 122 * shade, 72 * shade];
+      }
+
+      const len = isSage ? rng.range(18, 34) : rng.range(24, 44);
+      const wid = isSage ? rng.range(6.5, 12.5) : rng.range(3.8, 7.2);
+      drawLeafCluster(
+        node.x + rng.range(-4, 4),
+        node.y + rng.range(-4, 4),
+        aOff,
+        len,
+        wid,
+        baseCol,
+        tipCol,
+        hLayer,
+        isSage
+      );
+    }
+  }
+
+  // Dilate RGB slightly into alpha=0 border pixels so mipmap linear filtering never produces black fringes!
+  const dilate = new Uint8Array(rgba);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = y * size + x;
+      if (rgba[idx * 4 + 3] > 20) continue;
+      let sr = 0, sg = 0, sb = 0, cnt = 0;
+      for (let oy = -2; oy <= 2; oy++) {
+        const ny = y + oy;
+        if (ny < 0 || ny >= size) continue;
+        for (let ox = -2; ox <= 2; ox++) {
+          const nx = x + ox;
+          if (nx < 0 || nx >= size) continue;
+          const n4 = (ny * size + nx) * 4;
+          if (rgba[n4 + 3] > 80) {
+            sr += rgba[n4];
+            sg += rgba[n4 + 1];
+            sb += rgba[n4 + 2];
+            cnt++;
+          }
+        }
+      }
+      if (cnt > 0) {
+        const p4 = idx * 4;
+        dilate[p4] = Math.round(sr / cnt);
+        dilate[p4 + 1] = Math.round(sg / cnt);
+        dilate[p4 + 2] = Math.round(sb / cnt);
+      }
+    }
+  }
+  rgba.set(dilate);
+
+  // Compute crisp Sobel normal map from foliage sprig height buffer
+  const norm = new Uint8Array(total * 4);
+  for (let y = 0; y < size; y++) {
+    const ym = Math.max(0, y - 1);
+    const yp = Math.min(size - 1, y + 1);
+    for (let x = 0; x < size; x++) {
+      const xm = Math.max(0, x - 1);
+      const xp = Math.min(size - 1, x + 1);
+      const dx = (height[y * size + xp] - height[y * size + xm]) * 3.2;
+      const dy = (height[yp * size + x] - height[ym * size + x]) * 3.2;
+      const inv = 1.0 / Math.hypot(-dx, -dy, 1.0);
+      const p4 = (y * size + x) * 4;
+      norm[p4] = Math.round((-dx * inv * 0.5 + 0.5) * 255);
+      norm[p4 + 1] = Math.round((-dy * inv * 0.5 + 0.5) * 255);
+      norm[p4 + 2] = Math.round((inv * 0.5 + 0.5) * 255);
+      norm[p4 + 3] = 255;
+    }
+  }
+
+  const setup = (data: Uint8Array, srgb: boolean) => {
+    const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.needsUpdate = true;
+    return tex;
+  };
+
+  return {
+    map: setup(rgba, true),
+    normalMap: setup(norm, false),
+  };
+}
+
+/**
+ * Fine 44-blade sun-cured Arizona canyon bunchgrass & Indian ricegrass tuft
+ * (slender arching/drooping blades + delicate rising seed-plume stalks; muted earth/straw/olive palette).
+ */
 function createBunchgrassGeometry(): THREE.BufferGeometry {
-  const bladeCount = 12;
-  const segsPerBlade = 3;
+  const bladeCount = 44;
+  const plumeCount = 6;
+  const segsPerBlade = 4;
   const positions: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
-  const rng = new SeededRandom('desert-bunchgrass');
+  const rng = new SeededRandom('desert-bunchgrass-v3');
 
-  const rootCol = new THREE.Color(0x362e18);
-  const midCol = new THREE.Color(0x887a45);
-  const tipCol = new THREE.Color(0xd6bf82);
+  const rootCol = new THREE.Color(0x271f15);
+  const midDry = new THREE.Color(0x6d5d3b);
+  const midOlive = new THREE.Color(0x4b512e);
+  const tipStraw = new THREE.Color(0xa6946b);
+  const tipOlive = new THREE.Color(0x7c7b4d);
   const tmpCol = new THREE.Color();
+  const bladeMid = new THREE.Color();
+  const bladeTip = new THREE.Color();
 
   let vertOffset = 0;
   for (let b = 0; b < bladeCount; b++) {
-    const az = (b / bladeCount) * Math.PI * 2 + rng.range(-0.24, 0.24);
-    const lean = rng.range(0.26, 0.78);
-    const height = rng.range(0.45, 0.88);
-    const baseW = rng.range(0.032, 0.050);
-    const baseR = rng.range(0.04, 0.16);
+    const ringFrac = b / bladeCount;
+    const az = b * 2.399963 + rng.range(-0.18, 0.18); // golden angle distribution
+    const isOuter = ringFrac > 0.45;
+    const lean = isOuter ? rng.range(0.52, 1.12) : rng.range(0.18, 0.56);
+    const height = isOuter ? rng.range(0.24, 0.58) : rng.range(0.42, 0.78);
+    const droop = isOuter ? rng.range(0.28, 0.52) : rng.range(0.14, 0.30);
+    const baseW = rng.range(0.011, 0.021);
+    const baseR = isOuter ? rng.range(0.06, 0.18) : rng.range(0.01, 0.08);
+    const twist = rng.range(-0.55, 0.55);
+
+    const dryMix = rng.range(0.0, 1.0);
+    bladeMid.copy(midOlive).lerp(midDry, dryMix);
+    bladeTip.copy(tipOlive).lerp(tipStraw, Math.min(1.0, dryMix + 0.28));
 
     const cosA = Math.cos(az);
     const sinA = Math.sin(az);
-    const sideX = -sinA;
-    const sideZ = cosA;
 
     for (let s = 0; s <= segsPerBlade; s++) {
       const t = s / segsPerBlade;
-      const arch = Math.pow(t, 1.45) * lean * height;
+      const arch = Math.pow(t, 1.48) * lean * height;
       const cx = cosA * (baseR + arch);
       const cz = sinA * (baseR + arch);
-      const cy = height * (t - 0.18 * t * t);
-      const halfW = baseW * (1.0 - t * 0.90);
+      const cy = height * (t - droop * t * t * t) - 0.02;
+      const halfW = baseW * (1.0 - t * 0.92);
+
+      const tAz = az + twist * t;
+      const sideX = -Math.sin(tAz);
+      const sideZ = Math.cos(tAz);
 
       positions.push(
         cx - sideX * halfW,
@@ -106,12 +584,53 @@ function createBunchgrassGeometry(): THREE.BufferGeometry {
         cz + sideZ * halfW
       );
 
-      if (t < 0.45) tmpCol.copy(rootCol).lerp(midCol, t / 0.45);
-      else tmpCol.copy(midCol).lerp(tipCol, (t - 0.45) / 0.55);
+      if (t < 0.42) tmpCol.copy(rootCol).lerp(bladeMid, t / 0.42);
+      else tmpCol.copy(bladeMid).lerp(bladeTip, (t - 0.42) / 0.58);
 
       colors.push(tmpCol.r, tmpCol.g, tmpCol.b, tmpCol.r, tmpCol.g, tmpCol.b);
     }
 
+    for (let s = 0; s < segsPerBlade; s++) {
+      const i0 = vertOffset + s * 2;
+      const i1 = i0 + 1;
+      const i2 = i0 + 2;
+      const i3 = i0 + 3;
+      indices.push(i0, i1, i2, i1, i3, i2);
+    }
+    vertOffset += (segsPerBlade + 1) * 2;
+  }
+
+  // Tall fine golden seed-plume stalks rising above the bunchgrass clump
+  const plumeCol = new THREE.Color(0xb8a57a);
+  for (let p = 0; p < plumeCount; p++) {
+    const az = p * 2.399963 + rng.range(-0.3, 0.3);
+    const height = rng.range(0.68, 0.96);
+    const lean = rng.range(0.22, 0.48);
+    const cosA = Math.cos(az);
+    const sinA = Math.sin(az);
+    const sideX = -sinA;
+    const sideZ = cosA;
+
+    for (let s = 0; s <= segsPerBlade; s++) {
+      const t = s / segsPerBlade;
+      const arch = Math.pow(t, 1.65) * lean * height;
+      const cx = cosA * (0.03 + arch);
+      const cz = sinA * (0.03 + arch);
+      const cy = height * (t - 0.16 * t * t) - 0.02;
+      // Thin stalk swelling slightly into a feathery wheat seed-plume near the tip
+      const halfW = t > 0.62 ? 0.022 * Math.sin(((t - 0.62) / 0.38) * Math.PI) + 0.005 : 0.006;
+
+      positions.push(
+        cx - sideX * halfW,
+        cy,
+        cz - sideZ * halfW,
+        cx + sideX * halfW,
+        cy,
+        cz + sideZ * halfW
+      );
+      tmpCol.copy(rootCol).lerp(t > 0.6 ? plumeCol : midDry, Math.min(1, t * 1.25));
+      colors.push(tmpCol.r, tmpCol.g, tmpCol.b, tmpCol.r, tmpCol.g, tmpCol.b);
+    }
     for (let s = 0; s < segsPerBlade; s++) {
       const i0 = vertOffset + s * 2;
       const i1 = i0 + 1;
@@ -130,76 +649,92 @@ function createBunchgrassGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
+/**
+ * Realistic 28-leaf Fibonacci-spiral Desert Agave / Banana Yucca rosette:
+ * - 8 dried curling tan-brown dead lower skirt leaves hugging the ground
+ * - 20 recurved 3D V-channeled glaucous sage-blue succulent sword leaves tapering to dark terminal spines
+ */
 function createAgaveGeometry(): THREE.BufferGeometry {
-  const bladeCount = 13;
+  const leafCount = 28;
+  const segs = 4;
   const positions: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
+  const rng = new SeededRandom('desert-agave-v3');
 
-  const coreCol = new THREE.Color(0x283823);
-  const tipCol = new THREE.Color(0x5c7952);
+  const coreCol = new THREE.Color(0x1b241b);
+  const midSage = new THREE.Color(0x475a4a);
+  const edgeBloom = new THREE.Color(0x6d7d6a);
+  const spineCol = new THREE.Color(0x2d1b12);
+  const deadBase = new THREE.Color(0x3a2c1c);
+  const deadTip = new THREE.Color(0x6e563a);
+  const tmp = new THREE.Color();
 
   let vertOffset = 0;
-  for (let b = 0; b < bladeCount; b++) {
-    const ring = b < 5 ? 0 : 1;
-    const ringFrac = ring === 0 ? b / 5 : (b - 5) / 8;
-    const az = ringFrac * Math.PI * 2 + ring * 0.35;
-    const tilt = ring === 0 ? 0.36 : 0.88;
-    const len = ring === 0 ? 0.56 : 0.74;
-    const w = 0.086;
+  for (let b = 0; b < leafCount; b++) {
+    const frac = b / (leafCount - 1); // 0 = innermost upright, 1 = outermost dead skirt
+    const isDeadSkirt = frac > 0.72;
+    const az = b * 2.399963 + rng.range(-0.08, 0.08);
+    const tilt = 0.22 + frac * 1.18 + rng.range(-0.05, 0.05);
+    const len = isDeadSkirt ? rng.range(0.42, 0.62) : 0.44 + Math.sin(frac * Math.PI * 0.85) * 0.34 + rng.range(-0.04, 0.04);
+    const maxW = isDeadSkirt ? 0.048 : 0.052 + (1.0 - Math.abs(frac - 0.4) * 1.2) * 0.024;
+    const recurve = isDeadSkirt ? 0.24 : 0.14 * frac;
 
     const dirX = Math.cos(az) * Math.sin(tilt);
     const dirY = Math.cos(tilt);
     const dirZ = Math.sin(az) * Math.sin(tilt);
     const sideX = -Math.sin(az);
     const sideZ = Math.cos(az);
+    // Upward perpendicular to leaf direction for V-channel concavity
+    const upX = -Math.cos(az) * Math.cos(tilt);
+    const upY = Math.sin(tilt);
+    const upZ = -Math.sin(az) * Math.cos(tilt);
 
-    const midX = dirX * len * 0.52;
-    const midY = dirY * len * 0.52 + 0.04;
-    const midZ = dirZ * len * 0.52;
-    const tipX = dirX * len;
-    const tipY = dirY * len;
-    const tipZ = dirZ * len;
+    for (let s = 0; s <= segs; s++) {
+      const t = s / segs;
+      const wProfile = Math.sin(Math.pow(t, 0.65) * Math.PI * 0.82 + 0.32) * (1.0 - t * 0.92);
+      const halfW = maxW * Math.max(0.02, wProfile);
+      const grooveDepth = halfW * (isDeadSkirt ? 0.25 : 0.48) * (1.0 - t * 0.7);
+      const archDip = -recurve * t * t * len;
 
-    positions.push(
-      -sideX * w,
-      0.02,
-      -sideZ * w,
-      sideX * w,
-      0.02,
-      sideZ * w,
-      midX - sideX * w * 0.72,
-      midY,
-      midZ - sideZ * w * 0.72,
-      midX + sideX * w * 0.72,
-      midY,
-      midZ + sideZ * w * 0.72,
-      tipX,
-      tipY,
-      tipZ
-    );
+      const cx = dirX * len * t + Math.cos(az) * 0.03;
+      const cy = Math.max(0.01, dirY * len * t + 0.02 + archDip);
+      const cz = dirZ * len * t + Math.sin(az) * 0.03;
 
-    colors.push(
-      coreCol.r,
-      coreCol.g,
-      coreCol.b,
-      coreCol.r,
-      coreCol.g,
-      coreCol.b,
-      tipCol.r,
-      tipCol.g,
-      tipCol.b,
-      tipCol.r,
-      tipCol.g,
-      tipCol.b,
-      tipCol.r * 1.08,
-      tipCol.g * 1.08,
-      tipCol.b * 1.08
-    );
+      // 3-vertex V-grooved cross section (left raised rim, sunken central keel, right raised rim)
+      positions.push(
+        cx - sideX * halfW + upX * grooveDepth,
+        cy + upY * grooveDepth,
+        cz - sideZ * halfW + upZ * grooveDepth,
+        cx,
+        cy,
+        cz,
+        cx + sideX * halfW + upX * grooveDepth,
+        cy + upY * grooveDepth,
+        cz + sideZ * halfW + upZ * grooveDepth
+      );
 
-    const o = vertOffset;
-    indices.push(o, o + 1, o + 2, o + 1, o + 3, o + 2, o + 2, o + 3, o + 4);
-    vertOffset += 5;
+      if (isDeadSkirt) {
+        tmp.copy(deadBase).lerp(deadTip, t);
+        colors.push(tmp.r, tmp.g, tmp.b, tmp.r * 0.85, tmp.g * 0.85, tmp.b * 0.85, tmp.r, tmp.g, tmp.b);
+      } else {
+        const edgeC = new THREE.Color().copy(coreCol).lerp(edgeBloom, Math.min(1, t * 1.2));
+        const midC = new THREE.Color().copy(coreCol).lerp(midSage, Math.min(1, t * 1.15));
+        if (t > 0.85) {
+          edgeC.lerp(spineCol, (t - 0.85) / 0.15);
+          midC.lerp(spineCol, (t - 0.85) / 0.15);
+        }
+        colors.push(edgeC.r, edgeC.g, edgeC.b, midC.r, midC.g, midC.b, edgeC.r, edgeC.g, edgeC.b);
+      }
+    }
+
+    for (let s = 0; s < segs; s++) {
+      const r0 = vertOffset + s * 3;
+      const r1 = vertOffset + (s + 1) * 3;
+      indices.push(r0, r0 + 1, r1, r0 + 1, r1 + 1, r1);
+      indices.push(r0 + 1, r0 + 2, r1 + 1, r0 + 2, r1 + 2, r1 + 1);
+    }
+    vertOffset += (segs + 1) * 3;
   }
 
   const geo = new THREE.BufferGeometry();
@@ -211,72 +746,92 @@ function createAgaveGeometry(): THREE.BufferGeometry {
 }
 
 /**
- * Multi-lobe gnarled desert blackbrush / dwarf pinyon-juniper shrub with woody trunk base
- * and irregular olive-sage canopy tufts (replaces low-poly icosahedron gems & bridges close-up
- * scrub seamlessly into the terrain shader's distant shrub speckles).
+ * Welded articulated Southwest Prickly Pear Cactus (Opuntia) with flattened waxy sage-olive pads
+ * and warm terracotta-ochre fruit buds along upper rims.
  */
-function createDesertJuniperGeometry(): THREE.BufferGeometry {
-  const rng = new SeededRandom('juniper-scrub-v2');
+function createPricklyPearGeometry(): THREE.BufferGeometry {
+  const rng = new SeededRandom('desert-opuntia-v1');
   const positions: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
+  const padBase = createWeldedIcosahedron(2);
+  const pPos = padBase.attributes.position as THREE.BufferAttribute;
+  const pIdx = padBase.index!.array;
 
-  const appendPart = (
-    partGeo: THREE.BufferGeometry,
+  const corkCol = new THREE.Color(0x524634);
+  const padDark = new THREE.Color(0x3b4831);
+  const padLit = new THREE.Color(0x63704e);
+  const fruitCol = new THREE.Color(0x8c3a23);
+  const tmp = new THREE.Color();
+
+  const appendPad = (
     ox: number,
     oy: number,
     oz: number,
     sx: number,
     sy: number,
     sz: number,
-    colLow: THREE.Color,
-    colHigh: THREE.Color,
-    jitterAmp: number
+    rotX: number,
+    rotY: number,
+    rotZ: number,
+    isBase: boolean,
+    isFruit = false
   ) => {
+    const euler = new THREE.Euler(rotX, rotY, rotZ, 'YXZ');
+    const q = new THREE.Quaternion().setFromEuler(euler);
+    const v = new THREE.Vector3();
     const baseVert = positions.length / 3;
-    const p = partGeo.attributes.position as THREE.BufferAttribute;
-    const tmp = new THREE.Color();
-    for (let i = 0; i < p.count; i++) {
-      let x = p.getX(i);
-      let y = p.getY(i);
-      let z = p.getZ(i);
-      const j = 1.0 + (Math.sin(x * 7.3 + y * 5.1 + z * 6.7 + ox * 13.0) * 0.5 + rng.range(-0.5, 0.5)) * jitterAmp;
-      x = x * sx * j + ox;
-      y = y * sy * j + oy;
-      z = z * sz * j + oz;
-      positions.push(x, y, z);
 
-      const hFrac = Math.max(0, Math.min(1, y / 1.15));
-      tmp.copy(colLow).lerp(colHigh, hFrac);
+    for (let i = 0; i < pPos.count; i++) {
+      v.set(pPos.getX(i), pPos.getY(i), pPos.getZ(i));
+      // Slight pear-shaped taper toward base + subtle organic areole dimples
+      const pearTaper = isFruit ? 1.0 : 0.84 + (v.y + 1.0) * 0.14;
+      const dimple = isFruit ? 0 : Math.sin(v.x * 11.0 + v.y * 9.0) * Math.cos(v.y * 10.0) * 0.035;
+      v.x *= sx * pearTaper * (1.0 + dimple);
+      v.y *= sy * (1.0 + dimple * 0.5);
+      v.z *= sz * (1.0 + dimple);
+      v.applyQuaternion(q);
+      v.x += ox;
+      v.y += oy;
+      v.z += oz;
+      positions.push(v.x, v.y, v.z);
+
+      if (isFruit) {
+        tmp.copy(fruitCol).multiplyScalar(0.85 + Math.max(0, pPos.getY(i)) * 0.25);
+      } else {
+        const hNorm = Math.max(0, Math.min(1, (pPos.getY(i) + 1.0) * 0.5));
+        tmp.copy(padDark).lerp(padLit, hNorm);
+        if (isBase && hNorm < 0.45) tmp.lerp(corkCol, (0.45 - hNorm) / 0.45);
+        tmp.multiplyScalar(0.92 + Math.max(0, dimple) * 2.2);
+      }
       colors.push(tmp.r, tmp.g, tmp.b);
     }
-    if (partGeo.index) {
-      const idx = partGeo.index.array;
-      for (let i = 0; i < idx.length; i++) indices.push(baseVert + idx[i]);
-    } else {
-      for (let i = 0; i < p.count; i++) indices.push(baseVert + i);
-    }
+    for (let i = 0; i < pIdx.length; i++) indices.push(baseVert + pIdx[i]);
   };
 
-  // Gnarled twisted desert wood stem
-  const stem = new THREE.CylinderGeometry(0.06, 0.13, 0.48, 5);
-  appendPart(stem, 0, 0.20, 0, 1, 1, 1, new THREE.Color(0x3a2a1d), new THREE.Color(0x564332), 0.08);
-  stem.dispose();
-
-  // 4 overlapping irregular foliage canopy puffs
-  const puff = new THREE.IcosahedronGeometry(0.46, 1);
-  const darkSage = new THREE.Color(0x28321e);
-  const sunSage = new THREE.Color(0x57633b);
-  const lobes = [
-    { x: -0.18, y: 0.52, z: 0.10, sx: 1.15, sy: 0.72, sz: 1.05 },
-    { x: 0.22, y: 0.58, z: -0.08, sx: 1.05, sy: 0.78, sz: 1.12 },
-    { x: 0.02, y: 0.74, z: 0.06, sx: 0.95, sy: 0.68, sz: 0.92 },
-    { x: -0.08, y: 0.44, z: -0.22, sx: 0.88, sy: 0.62, sz: 0.90 },
-  ];
-  for (const lb of lobes) {
-    appendPart(puff, lb.x, lb.y, lb.z, lb.sx, lb.sy, lb.sz, darkSage, sunSage, 0.22);
+  // Rooted main cladode + 4 branching daughter pads + tiny desert prickly-pear buds
+  appendPad(0, 0.22, 0, 0.20, 0.26, 0.052, 0.08, 0.1, -0.06, true);
+  appendPad(0.20, 0.46, 0.05, 0.18, 0.23, 0.046, 0.14, 0.55, -0.42, false);
+  appendPad(-0.18, 0.44, -0.06, 0.17, 0.22, 0.045, -0.10, -0.45, 0.46, false);
+  appendPad(0.02, 0.64, -0.02, 0.15, 0.20, 0.042, -0.12, 1.15, 0.12, false);
+  appendPad(-0.28, 0.26, 0.14, 0.16, 0.20, 0.046, 0.22, 1.25, 0.55, true);
+  // Subtle desert pear buds along upper pad crowns
+  for (let f = 0; f < 3; f++) {
+    appendPad(
+      rng.range(-0.20, 0.22),
+      rng.range(0.62, 0.82),
+      rng.range(-0.08, 0.08),
+      0.036,
+      0.048,
+      0.036,
+      rng.range(-0.2, 0.2),
+      rng.range(0, Math.PI),
+      rng.range(-0.2, 0.2),
+      false,
+      true
+    );
   }
-  puff.dispose();
+  padBase.dispose();
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -286,77 +841,383 @@ function createDesertJuniperGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
+/**
+ * Builds a genuinely realistic desert shrub split into:
+ * 1. `woodGeo`: gnarled, crooked multi-forked weathered trunk, roots & secondary twigs
+ * 2. `foliageGeo`: 34..38 curved, V-folded 3D alpha-cutout sprig cards clustered organically around branch tips
+ *    with radial interior ambient occlusion (completely replaces low-poly green icosahedron blobs!).
+ */
+function createBranchingShrubGeometries(style: 'sage_juniper' | 'river_willow'): {
+  woodGeo: THREE.BufferGeometry;
+  foliageGeo: THREE.BufferGeometry;
+} {
+  const isSage = style === 'sage_juniper';
+  const rng = new SeededRandom(`branching-shrub-${style}-v3`);
+
+  // --- 1. Gnarled woody skeleton ---
+  const wPos: number[] = [];
+  const wCol: number[] = [];
+  const wIdx: number[] = [];
+  const barkDark = new THREE.Color(isSage ? 0x352b22 : 0x30261c);
+  const barkSilver = new THREE.Color(isSage ? 0x6a5d4f : 0x564636);
+  const tmpCol = new THREE.Color();
+
+  const addBranchTube = (pts: THREE.Vector3[], rStart: number, rEnd: number, radialSegs = 5) => {
+    const baseVert = wPos.length / 3;
+    const rings = pts.length;
+    const tang = new THREE.Vector3();
+    const refUp = new THREE.Vector3();
+    const right = new THREE.Vector3();
+    const perp = new THREE.Vector3();
+
+    for (let r = 0; r < rings; r++) {
+      const t = r / (rings - 1);
+      const rad = rStart + (rEnd - rStart) * t;
+      if (r === 0) tang.subVectors(pts[1], pts[0]).normalize();
+      else if (r === rings - 1) tang.subVectors(pts[r], pts[r - 1]).normalize();
+      else tang.subVectors(pts[r + 1], pts[r - 1]).normalize();
+
+      refUp.set(Math.abs(tang.y) > 0.9 ? 1 : 0, Math.abs(tang.y) > 0.9 ? 0 : 1, 0);
+      right.crossVectors(tang, refUp).normalize();
+      perp.crossVectors(right, tang).normalize();
+
+      tmpCol.copy(barkDark).lerp(barkSilver, Math.min(1, t * 0.85 + 0.15));
+      for (let s = 0; s < radialSegs; s++) {
+        const a = (s / radialSegs) * Math.PI * 2;
+        const ca = Math.cos(a);
+        const sa = Math.sin(a);
+        wPos.push(
+          pts[r].x + (right.x * ca + perp.x * sa) * rad,
+          pts[r].y + (right.y * ca + perp.y * sa) * rad,
+          pts[r].z + (right.z * ca + perp.z * sa) * rad
+        );
+        wCol.push(tmpCol.r, tmpCol.g, tmpCol.b);
+      }
+    }
+
+    for (let r = 0; r < rings - 1; r++) {
+      const r0 = baseVert + r * radialSegs;
+      const r1 = baseVert + (r + 1) * radialSegs;
+      for (let s = 0; s < radialSegs; s++) {
+        const sNext = (s + 1) % radialSegs;
+        wIdx.push(r0 + s, r0 + sNext, r1 + s, r0 + sNext, r1 + sNext, r1 + s);
+      }
+    }
+  };
+
+  interface FoliageAnchor {
+    pos: THREE.Vector3;
+    dir: THREE.Vector3;
+    ao: number;
+  }
+  const anchors: FoliageAnchor[] = [];
+
+  const primaryCount = isSage ? 5 : 6;
+  for (let b = 0; b < primaryCount; b++) {
+    const az = (b / primaryCount) * Math.PI * 2 + rng.range(-0.34, 0.34);
+    const spread = isSage ? rng.range(0.32, 0.62) : rng.range(0.42, 0.78);
+    const hTop = isSage ? rng.range(0.62, 0.98) : rng.range(0.88, 1.32);
+
+    const p0 = new THREE.Vector3(Math.cos(az) * 0.04, -0.06, Math.sin(az) * 0.04);
+    const p1 = new THREE.Vector3(
+      Math.cos(az + rng.range(-0.25, 0.25)) * spread * 0.38,
+      hTop * 0.36,
+      Math.sin(az + rng.range(-0.25, 0.25)) * spread * 0.38
+    );
+    const p2 = new THREE.Vector3(
+      Math.cos(az + rng.range(-0.32, 0.32)) * spread * 0.76,
+      hTop * 0.74,
+      Math.sin(az + rng.range(-0.32, 0.32)) * spread * 0.76
+    );
+    const p3 = new THREE.Vector3(
+      Math.cos(az) * spread * (isSage ? 0.98 : 1.18),
+      hTop * (isSage ? 1.0 : 0.94),
+      Math.sin(az) * spread * (isSage ? 0.98 : 1.18)
+    );
+    addBranchTube([p0, p1, p2, p3], isSage ? 0.055 : 0.042, 0.012, 5);
+
+    const tipDir = new THREE.Vector3().subVectors(p3, p2).normalize();
+    anchors.push({ pos: p2.clone(), dir: tipDir.clone(), ao: 0.68 });
+    anchors.push({ pos: p3.clone(), dir: tipDir.clone(), ao: 0.96 });
+
+    // 2 forked secondary twigs off each primary limb
+    for (let st = 0; st < 2; st++) {
+      const subStart = st === 0 ? p1.clone().lerp(p2, 0.55) : p2.clone();
+      const sAz = az + (st === 0 ? -1 : 1) * rng.range(0.45, 0.95);
+      const sLen = isSage ? rng.range(0.24, 0.42) : rng.range(0.32, 0.55);
+      const subMid = subStart
+        .clone()
+        .add(new THREE.Vector3(Math.cos(sAz) * sLen * 0.55, sLen * (isSage ? 0.48 : 0.36), Math.sin(sAz) * sLen * 0.55));
+      const subEnd = subStart
+        .clone()
+        .add(new THREE.Vector3(Math.cos(sAz) * sLen, sLen * (isSage ? 0.72 : 0.22), Math.sin(sAz) * sLen));
+      addBranchTube([subStart, subMid, subEnd], 0.022, 0.008, 4);
+
+      const sDir = new THREE.Vector3().subVectors(subEnd, subStart).normalize();
+      anchors.push({ pos: subMid, dir: sDir, ao: 0.74 });
+      anchors.push({ pos: subEnd, dir: sDir, ao: 0.98 });
+    }
+  }
+  // Central crown anchor
+  anchors.push({ pos: new THREE.Vector3(0, isSage ? 0.68 : 0.95, 0), dir: new THREE.Vector3(0, 1, 0), ao: 0.82 });
+
+  // --- 2. Curved, V-folded 3D Alpha-Cutout Foliage Sprig Cards ---
+  const fPos: number[] = [];
+  const fUv: number[] = [];
+  const fCol: number[] = [];
+  const fIdx: number[] = [];
+
+  const appendCurvedSprigCard = (
+    origin: THREE.Vector3,
+    yaw: number,
+    pitch: number,
+    roll: number,
+    cardW: number,
+    cardH: number,
+    aoInner: number,
+    aoOuter: number
+  ) => {
+    const baseVert = fPos.length / 3;
+    const euler = new THREE.Euler(pitch, yaw, roll, 'YXZ');
+    const q = new THREE.Quaternion().setFromEuler(euler);
+    const v = new THREE.Vector3();
+
+    // 3 columns x 3 rows folded V-cupped botanical sprig card (volumetric from all camera angles!)
+    for (let r = 0; r <= 2; r++) {
+      const rv = r / 2; // 0 = twig base, 1 = sunlit sprig tip
+      const archZ = -rv * rv * cardH * 0.18;
+      const shade = aoInner + (aoOuter - aoInner) * rv;
+      for (let c = 0; c <= 2; c++) {
+        const cu = c / 2; // 0..1
+        const lx = (cu - 0.5) * cardW;
+        const cupZ = Math.abs(cu - 0.5) * cardW * 0.28; // V-fold across width so card never looks razor-flat
+        const ly = rv * cardH - cardH * 0.14;
+        const lz = archZ + cupZ;
+
+        v.set(lx, ly, lz).applyQuaternion(q).add(origin);
+        fPos.push(v.x, v.y, v.z);
+        fUv.push(cu, rv);
+        fCol.push(shade, shade, shade);
+      }
+    }
+
+    for (let r = 0; r < 2; r++) {
+      for (let c = 0; c < 2; c++) {
+        const a = baseVert + r * 3 + c;
+        const b = a + 1;
+        const d = a + 3;
+        const e = d + 1;
+        fIdx.push(a, b, d, b, e, d);
+      }
+    }
+  };
+
+  // Mount crossed pairs of airy sprig cards on each woody branch anchor (~38 cards per shrub)
+  for (const anc of anchors) {
+    const baseYaw = Math.atan2(anc.pos.x, anc.pos.z);
+    const cardsHere = anc.ao > 0.85 ? 2 : 1;
+    for (let k = 0; k < cardsHere; k++) {
+      const yaw = baseYaw + k * 1.45 + rng.range(-0.55, 0.55);
+      const pitch = isSage ? rng.range(0.18, 0.78) : rng.range(0.32, 1.05);
+      const roll = rng.range(-0.45, 0.45);
+      const cardW = isSage ? rng.range(0.42, 0.64) : rng.range(0.56, 0.86);
+      const cardH = isSage ? rng.range(0.40, 0.62) : rng.range(0.62, 0.96);
+      const jitterPos = anc.pos
+        .clone()
+        .add(new THREE.Vector3(rng.range(-0.08, 0.08), rng.range(-0.06, 0.06), rng.range(-0.08, 0.08)));
+      appendCurvedSprigCard(jitterPos, yaw, pitch, roll, cardW, cardH, anc.ao * 0.58, anc.ao);
+    }
+  }
+
+  const woodGeo = new THREE.BufferGeometry();
+  woodGeo.setAttribute('position', new THREE.Float32BufferAttribute(wPos, 3));
+  woodGeo.setAttribute('color', new THREE.Float32BufferAttribute(wCol, 3));
+  woodGeo.setIndex(wIdx);
+  woodGeo.computeVertexNormals();
+
+  const foliageGeo = new THREE.BufferGeometry();
+  foliageGeo.setAttribute('position', new THREE.Float32BufferAttribute(fPos, 3));
+  foliageGeo.setAttribute('uv', new THREE.Float32BufferAttribute(fUv, 2));
+  foliageGeo.setAttribute('color', new THREE.Float32BufferAttribute(fCol, 3));
+  foliageGeo.setIndex(fIdx);
+  foliageGeo.computeVertexNormals();
+
+  return { woodGeo, foliageGeo };
+}
+
 interface PropChunk {
   sStart: number;
   sEnd: number;
   group: THREE.Group;
 }
 
+interface PlantInstanceEntry {
+  matrix: THREE.Matrix4;
+  shadowDeficit: number;
+  skyDeficit: number;
+}
+
+interface RockInstanceEntry {
+  matrix: THREE.Matrix4;
+  shadowDeficit: number;
+  skyDeficit: number;
+  waterY: number;
+  groundY: number;
+}
+
 export function buildCanyonProps(
   path: CanyonPath,
   uniforms: CanyonShaderUniforms,
-  isSoftware = false
+  isSoftware = false,
+  worldGeo?: CanyonWorldGeometry,
+  theme?: CanyonTheme
 ): PropInstancerRig {
+  const effTheme = theme ?? path.theme;
+  const flora = effTheme.flora;
+  const grassStepScale = 1.0 / Math.max(0.35, flora.grassDensity);
+  const agaveStepScale = 1.0 / Math.max(0.30, flora.agaveDensity);
+  const cactusStepScale = 1.0 / Math.max(0.28, flora.cactusDensity);
+  const sageStepScale = 1.0 / Math.max(0.35, flora.sageDensity);
+  const boulderStepScale = 1.0 / Math.max(0.55, flora.boulderDensity);
+  const willowChance = Math.max(0.18, Math.min(0.92, 0.72 * flora.willowDensity));
+  const riverRockChance = Math.max(0.28, Math.min(0.88, 0.58 * flora.boulderDensity));
+  const shoreRockChance = Math.max(0.22, Math.min(0.82, 0.48 * flora.boulderDensity));
+
   const rootGroup = new THREE.Group();
   const dummy = new THREE.Object3D();
   // Dedicated RNG so prop adjustments never perturb encounter/bridge layout
   const propRng = new SeededRandom(`${path.seed}-props-v2`);
 
-  const rockMat = createCanyonRockMaterial(uniforms, { hasTrailInfo: false, keySuffix: 'prop-rock' });
+  const rockMat = createCanyonRockMaterial(uniforms, {
+    hasTrailInfo: false,
+    isPropRock: true,
+    keySuffix: 'prop-rock-v3',
+  });
+  const heroDetail = isSoftware ? 2 : 3;
+  const cobbleDetail = isSoftware ? 1 : 2;
   const rockVariants = [
-    createSandstoneBlockGeometry(1, 1),
-    createSandstoneBlockGeometry(2, 1),
-    createSandstoneBlockGeometry(3, 1),
-    createSandstoneBlockGeometry(4, 0),
+    createSculptedRockGeometry(1, 'canyon_block', heroDetail),
+    createSculptedRockGeometry(2, 'canyon_block', heroDetail),
+    createSculptedRockGeometry(3, 'canyon_block', heroDetail),
+    createSculptedRockGeometry(11, 'river_boulder', heroDetail),
+    createSculptedRockGeometry(12, 'river_boulder', heroDetail),
+    createSculptedRockGeometry(21, 'trail_cobble', cobbleDetail),
+    createSculptedRockGeometry(22, 'trail_flagstone', cobbleDetail),
   ];
+  const disposableInstGeos: THREE.BufferGeometry[] = [];
+
+  const sampleRockLit = (wx: number, wy: number, wz: number) =>
+    worldGeo ? worldGeo.sampleMacroLighting(wx, wy, wz) : { shadowDeficit: 0.15, skyDeficit: 0.18 };
 
   const grassGeo = createBunchgrassGeometry();
   const grassMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: 0.84,
+    roughness: 0.88,
     metalness: 0.0,
     side: THREE.DoubleSide,
   });
   applyCanyonFoliageShader(
     grassMat,
     uniforms,
-    0.065,
-    new THREE.Color(0.95, 0.78, 0.36),
-    'prop-bunchgrass-wind'
+    0.055,
+    new THREE.Color(0.86, 0.74, 0.40),
+    'prop-bunchgrass-wind',
+    { normalUpBlend: 0.55, useInstLit: true, tintVariance: 0.18 }
   );
 
   const agaveGeo = createAgaveGeometry();
   const agaveMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: 0.66,
+    roughness: 0.74,
     metalness: 0.02,
     side: THREE.DoubleSide,
   });
   applyCanyonFoliageShader(
     agaveMat,
     uniforms,
-    0.018,
-    new THREE.Color(0.46, 0.64, 0.32),
-    'prop-agave-wind'
+    0.014,
+    new THREE.Color(0.42, 0.56, 0.34),
+    'prop-agave-wind',
+    { normalUpBlend: 0.18, useInstLit: true, tintVariance: 0.14 }
   );
 
-  const juniperGeo = createDesertJuniperGeometry();
-  const juniperMat = new THREE.MeshStandardMaterial({
+  const cactusGeo = createPricklyPearGeometry();
+  const cactusMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: 0.88,
+    roughness: 0.68,
+    metalness: 0.02,
+  });
+  applyCanyonFoliageShader(
+    cactusMat,
+    uniforms,
+    0.004,
+    new THREE.Color(0.38, 0.52, 0.28),
+    'prop-cactus-wind',
+    { normalUpBlend: 0.12, useInstLit: true, tintVariance: 0.14 }
+  );
+
+  const sageSprigTex = createFoliageSprigTextures('sage_juniper');
+  const willowSprigTex = createFoliageSprigTextures('river_willow');
+  const sageRig = createBranchingShrubGeometries('sage_juniper');
+  const willowRig = createBranchingShrubGeometries('river_willow');
+
+  const shrubWoodMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.94,
     metalness: 0.0,
   });
   applyCanyonFoliageShader(
-    juniperMat,
+    shrubWoodMat,
     uniforms,
-    0.024,
-    new THREE.Color(0.50, 0.56, 0.26),
-    'prop-juniper-wind'
+    0.010,
+    new THREE.Color(0.18, 0.14, 0.10),
+    'prop-shrub-wood',
+    { normalUpBlend: 0.08, useInstLit: true, tintVariance: 0.12 }
+  );
+
+  const sageFoliageMat = new THREE.MeshStandardMaterial({
+    map: sageSprigTex.map,
+    normalMap: sageSprigTex.normalMap,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    vertexColors: true,
+    alphaTest: 0.40,
+    roughness: 0.86,
+    metalness: 0.0,
+    side: THREE.DoubleSide,
+  });
+  applyCanyonFoliageShader(
+    sageFoliageMat,
+    uniforms,
+    0.028,
+    new THREE.Color(0.48, 0.54, 0.30),
+    'prop-sage-foliage',
+    { normalUpBlend: 0.58, useInstLit: true, tintVariance: 0.18 }
+  );
+
+  const willowFoliageMat = new THREE.MeshStandardMaterial({
+    map: willowSprigTex.map,
+    normalMap: willowSprigTex.normalMap,
+    normalScale: new THREE.Vector2(0.80, 0.80),
+    vertexColors: true,
+    alphaTest: 0.38,
+    roughness: 0.82,
+    metalness: 0.0,
+    side: THREE.DoubleSide,
+  });
+  applyCanyonFoliageShader(
+    willowFoliageMat,
+    uniforms,
+    0.042,
+    new THREE.Color(0.44, 0.62, 0.28),
+    'prop-willow-foliage',
+    { normalUpBlend: 0.58, useInstLit: true, tintVariance: 0.16 }
   );
 
   const chunkCount = 8;
   const chunkSpan = path.totalLength / chunkCount;
   const propChunks: PropChunk[] = [];
+  const boulderChunks: BoulderChunkColliderData[] = [];
+  const solidSigns: SolidStructureColliderData[] = [];
 
   for (let ci = 0; ci < chunkCount; ci++) {
     const sStart = ci * chunkSpan;
@@ -365,10 +1226,37 @@ export function buildCanyonProps(
     rootGroup.add(chunkGroup);
     propChunks.push({ sStart, sEnd, group: chunkGroup });
 
-    const variantMatrices: THREE.Matrix4[][] = [[], [], [], []];
-    const grassTransforms: THREE.Matrix4[] = [];
-    const agaveTransforms: THREE.Matrix4[] = [];
-    const juniperTransforms: THREE.Matrix4[] = [];
+    const variantEntries: RockInstanceEntry[][] = [[], [], [], [], [], [], []];
+    const grassEntries: PlantInstanceEntry[] = [];
+    const agaveEntries: PlantInstanceEntry[] = [];
+    const cactusEntries: PlantInstanceEntry[] = [];
+    const sageEntries: PlantInstanceEntry[] = [];
+    const willowEntries: PlantInstanceEntry[] = [];
+
+    const pushPlant = (list: PlantInstanceEntry[], wx: number, wy: number, wz: number) => {
+      const lit = sampleRockLit(wx, wy + 0.35, wz);
+      list.push({
+        matrix: dummy.matrix.clone(),
+        shadowDeficit: lit.shadowDeficit,
+        skyDeficit: lit.skyDeficit,
+      });
+    };
+
+    const pushRock = (
+      variantIdx: number,
+      shadowDeficit: number,
+      skyDeficit: number,
+      waterY: number,
+      groundY: number
+    ) => {
+      variantEntries[variantIdx].push({
+        matrix: dummy.matrix.clone(),
+        shadowDeficit,
+        skyDeficit,
+        waterY,
+        groundY,
+      });
+    };
 
     const populateTrailSegment = (branch: PathBranch, segMinS: number, segMaxS: number) => {
       const lo = Math.max(segMinS, sStart);
@@ -388,7 +1276,7 @@ export function buildCanyonProps(
       };
 
       // 1. Hero trailside outcrops & intermittent outer-gorge sandstone parapets (strictly outside riding corridor!)
-      for (let s = lo; s < hi; s += propRng.range(4.8, 8.6)) {
+      for (let s = lo; s < hi; s += propRng.range(4.8, 8.6) * boulderStepScale) {
         if (isBlockedBridgeOrFork(s)) continue;
         const ps = path.samplePath(s, branch);
         // wallSign = +1 when cliff wall is on left (-d) & gorge is on right (+d); -1 when on Right Canyon Wall!
@@ -404,20 +1292,19 @@ export function buildCanyonProps(
         const inSZ = propRng.range(1.4, 3.0);
         const inRad = Math.max(inSX, inSZ) * 1.28;
         const innerD = -wallSign * (ps.halfWidth + 0.65 + inRad * 0.92 + propRng.range(0.0, 1.2));
-        dummy.position.set(
-          ps.trailPos.x + ps.right2D.x * innerD,
-          ps.ledgeY + propRng.range(0.0, 0.7),
-          ps.trailPos.z + ps.right2D.z * innerD
-        );
+        const inX = ps.trailPos.x + ps.right2D.x * innerD;
+        const inZ = ps.trailPos.z + ps.right2D.z * innerD;
+        const inY = Math.min(ps.ledgeY + propRng.range(0.0, 0.7), ps.ledgeY + inSY * 0.18);
+        dummy.position.set(inX, inY, inZ);
         dummy.rotation.set(
           propRng.range(-0.16, 0.16),
           propRng.range(0, Math.PI * 2),
           propRng.range(-0.16, 0.16)
         );
         dummy.scale.set(inSX, inSY, inSZ);
-        dummy.position.y = Math.min(dummy.position.y, ps.ledgeY + inSY * 0.25);
         dummy.updateMatrix();
-        variantMatrices[propRng.int(0, 2)].push(dummy.matrix.clone());
+        const inLit = sampleRockLit(inX, ps.ledgeY + 0.6, inZ);
+        pushRock(propRng.int(0, 2), inLit.shadowDeficit, inLit.skyDeficit, -999, ps.ledgeY);
 
         // Protruding 3D sandstone cliff-face ledges high up (8..18m) & deeply embedded so they NEVER block path or camera
         if (propRng.chance(0.50)) {
@@ -428,11 +1315,10 @@ export function buildCanyonProps(
           const crSZ = propRng.range(3.0, 5.2);
           const crRad = Math.max(crSX, crSZ) * 1.28;
           const cragD = -wallSign * (ps.halfWidth + 2.4 + retreatEst + crRad * 0.95);
-          dummy.position.set(
-            ps.trailPos.x + ps.right2D.x * cragD,
-            ps.ledgeY + cliffH,
-            ps.trailPos.z + ps.right2D.z * cragD
-          );
+          const crX = ps.trailPos.x + ps.right2D.x * cragD;
+          const crZ = ps.trailPos.z + ps.right2D.z * cragD;
+          const crY = ps.ledgeY + cliffH;
+          dummy.position.set(crX, crY, crZ);
           dummy.rotation.set(
             propRng.range(-0.08, 0.08),
             propRng.range(0, Math.PI * 2),
@@ -440,7 +1326,8 @@ export function buildCanyonProps(
           );
           dummy.scale.set(crSX, crSY, crSZ);
           dummy.updateMatrix();
-          variantMatrices[propRng.int(0, 2)].push(dummy.matrix.clone());
+          const crLit = sampleRockLit(crX, crY, crZ);
+          pushRock(propRng.int(0, 2), crLit.shadowDeficit, crLit.skyDeficit, -999, -999);
         }
 
         // Intermittent outer-gorge framing sandstone parapets (strictly outside outer trail lip!)
@@ -452,11 +1339,10 @@ export function buildCanyonProps(
           const outSZ = propRng.range(1.2, 2.4);
           const outRad = Math.max(outSX, outSZ) * 1.28;
           const outerD = wallSign * (ps.halfWidth + 0.85 + outRad * 0.95);
-          dummy.position.set(
-            ps.trailPos.x + ps.right2D.x * outerD,
-            ps.ledgeY - outSY * propRng.range(0.28, 0.45),
-            ps.trailPos.z + ps.right2D.z * outerD
-          );
+          const outX = ps.trailPos.x + ps.right2D.x * outerD;
+          const outZ = ps.trailPos.z + ps.right2D.z * outerD;
+          const outY = ps.ledgeY - outSY * propRng.range(0.32, 0.48);
+          dummy.position.set(outX, outY, outZ);
           dummy.rotation.set(
             propRng.range(-0.14, 0.14),
             propRng.range(0, Math.PI * 2),
@@ -464,35 +1350,78 @@ export function buildCanyonProps(
           );
           dummy.scale.set(outSX, outSY, outSZ);
           dummy.updateMatrix();
-          variantMatrices[propRng.int(0, 2)].push(dummy.matrix.clone());
+          const outLit = sampleRockLit(outX, ps.ledgeY + 0.4, outZ);
+          const nearRiverWaterY = ps.ledgeY - ps.riverY < 8.0 ? ps.riverY : -999;
+          pushRock(propRng.int(0, 2), outLit.shadowDeficit, outLit.skyDeficit, nearRiverWaterY, ps.ledgeY);
         }
       }
 
-      // 2. Trail-margin cobbles & sandstone shards (small & tucked strictly to outer shoulders)
-      for (let s = lo; s < hi; s += propRng.range(2.2, 3.8)) {
+      // 2. Trail-shoulder scree clusters & flush-embedded low-profile trail cobbles/flagstones
+      // (adds crisp 3D shadow-casting rocky depth across the trail without ever obstructing the bike!)
+      for (let s = lo; s < hi; s += propRng.range(1.15, 2.05)) {
         if (isBlockedBridgeOrFork(s)) continue;
+        const nearDropOrKicker =
+          path.drops.some((dr) => dr.branch === branch && s > dr.sLipStart - 5 && s < dr.sLipEnd + 6) ||
+          path.kickers.some((k) => k.branch === branch && s > k.sStart - 2 && s < k.sEnd + 2);
+        if (nearDropOrKicker) continue;
+
         const ps = path.samplePath(s, branch);
         const wallSign = ps.wallSide === 1 ? -1 : 1;
-        const side = propRng.chance(0.58) ? -wallSign : wallSign;
-        const d = side * ps.halfWidth * propRng.range(0.88, 1.06);
-        dummy.position.set(
-          ps.trailPos.x + ps.right2D.x * d,
-          ps.ledgeY + 0.01,
-          ps.trailPos.z + ps.right2D.z * d
-        );
-        dummy.rotation.set(
-          propRng.range(-0.22, 0.22),
-          propRng.range(0, Math.PI * 2),
-          propRng.range(-0.22, 0.22)
-        );
-        const sc = propRng.range(0.14, 0.28);
-        dummy.scale.set(sc * propRng.range(1.0, 1.4), sc * 0.48, sc * propRng.range(0.9, 1.3));
-        dummy.updateMatrix();
-        variantMatrices[3].push(dummy.matrix.clone());
+        const trailLit = sampleRockLit(ps.trailPos.x, ps.ledgeY + 0.3, ps.trailPos.z);
+
+        // 2a. Clustered angular scree cobbles along both cliff-wall & gorge-rim trail shoulders
+        const clusterCount = propRng.int(2, 4);
+        const mainSide = propRng.chance(0.60) ? -wallSign : wallSign;
+        const baseD = mainSide * ps.halfWidth * propRng.range(0.66, 1.04);
+        for (let c = 0; c < clusterCount; c++) {
+          const sOff = propRng.range(-0.9, 0.9);
+          const psC = Math.abs(sOff) > 0.15 ? path.samplePath(Math.min(path.totalLength - 2, Math.max(2, s + sOff)), branch) : ps;
+          const d = Math.max(-psC.halfWidth * 1.06, Math.min(psC.halfWidth * 1.06, baseD + propRng.range(-0.65, 0.65)));
+          const sc = propRng.range(0.09, 0.27) * (c === 0 ? 1.15 : 0.78);
+          const sy = sc * propRng.range(0.32, 0.56);
+          dummy.position.set(
+            psC.trailPos.x + psC.right2D.x * d,
+            psC.ledgeY - sy * 0.22,
+            psC.trailPos.z + psC.right2D.z * d
+          );
+          dummy.rotation.set(
+            propRng.range(-0.20, 0.20),
+            propRng.range(0, Math.PI * 2),
+            propRng.range(-0.20, 0.20)
+          );
+          dummy.scale.set(sc * propRng.range(0.95, 1.48), sy, sc * propRng.range(0.85, 1.35));
+          dummy.updateMatrix();
+          pushRock(propRng.chance(0.55) ? 5 : 6, trailLit.shadowDeficit, trailLit.skyDeficit, -999, psC.ledgeY);
+        }
+
+        // 2b. Flush-embedded low-profile sandstone flagstones & pebbles across the path crown & outer ruts
+        // (strictly 3..6.5cm tall & seated into the dirt so wheels roll naturally over them with real micro-shadows!)
+        if (propRng.chance(0.68)) {
+          const onCrown = propRng.chance(0.45);
+          const midD = onCrown
+            ? ps.halfWidth * propRng.range(-0.15, 0.15)
+            : (propRng.chance(0.5) ? -1 : 1) * ps.halfWidth * propRng.range(0.36, 0.66);
+          const wX = propRng.range(0.14, 0.34);
+          const wZ = propRng.range(0.12, 0.30);
+          const hY = propRng.range(0.045, 0.095);
+          dummy.position.set(
+            ps.trailPos.x + ps.right2D.x * midD,
+            ps.ledgeY - hY * 0.36,
+            ps.trailPos.z + ps.right2D.z * midD
+          );
+          dummy.rotation.set(
+            propRng.range(-0.10, 0.10),
+            propRng.range(0, Math.PI * 2),
+            propRng.range(-0.10, 0.10)
+          );
+          dummy.scale.set(wX, hY, wZ);
+          dummy.updateMatrix();
+          pushRock(propRng.chance(0.55) ? 6 : 5, trailLit.shadowDeficit, trailLit.skyDeficit, -999, ps.ledgeY);
+        }
       }
 
-      // 3. Sunlit Golden-Olive Bunchgrass Tufts
-      for (let s = lo; s < hi; s += propRng.range(2.3, 3.7)) {
+      // 3. Sun-Cured Desert Bunchgrass & Indian Ricegrass Tufts
+      for (let s = lo; s < hi; s += propRng.range(2.2, 3.6) * grassStepScale) {
         if (isBlockedBridgeOrFork(s)) continue;
         const nearDrop = path.drops.some(
           (dr) => dr.branch === branch && s > dr.sLipStart - 3 && s < dr.sLipEnd + 5
@@ -505,65 +1434,85 @@ export function buildCanyonProps(
         for (let c = 0; c < clumpCount; c++) {
           const onWallSide = propRng.chance(0.62);
           const side = onWallSide ? -wallSign : wallSign;
-          const d = side * ps.halfWidth * propRng.range(0.84, 1.06);
-          dummy.position.set(
-            ps.trailPos.x + ps.right2D.x * d,
-            ps.ledgeY + (onWallSide ? 0.06 : -0.01),
-            ps.trailPos.z + ps.right2D.z * d
-          );
+          const d = side * ps.halfWidth * propRng.range(0.84, 1.07);
+          const gx = ps.trailPos.x + ps.right2D.x * d;
+          const gy = ps.ledgeY + (onWallSide ? 0.04 : -0.02);
+          const gz = ps.trailPos.z + ps.right2D.z * d;
+          dummy.position.set(gx, gy, gz);
           dummy.rotation.set(
             propRng.range(-0.08, 0.08),
             propRng.range(0, Math.PI * 2),
             propRng.range(-0.08, 0.08)
           );
-          const sc = propRng.range(0.8, 1.42);
-          dummy.scale.set(sc, sc * propRng.range(0.85, 1.25), sc);
+          const sc = propRng.range(0.75, 1.38);
+          dummy.scale.set(sc, sc * propRng.range(0.82, 1.22), sc);
           dummy.updateMatrix();
-          grassTransforms.push(dummy.matrix.clone());
+          pushPlant(grassEntries, gx, gy, gz);
         }
       }
 
-      // 4. Spiky Desert Agave Rosettes
-      for (let s = lo; s < hi; s += propRng.range(10, 17)) {
+      // 4. Sculpted Fibonacci-Spiral Desert Agave / Banana Yucca Rosettes
+      for (let s = lo; s < hi; s += propRng.range(10, 17) * agaveStepScale) {
         if (isBlockedBridgeOrFork(s)) continue;
         const ps = path.samplePath(s, branch);
         const wallSign = ps.wallSide === 1 ? -1 : 1;
-        const side = propRng.chance(0.55) ? -wallSign : wallSign;
-        const d = side * ps.halfWidth * propRng.range(0.88, 1.05);
-        dummy.position.set(
-          ps.trailPos.x + ps.right2D.x * d,
-          ps.ledgeY + 0.01,
-          ps.trailPos.z + ps.right2D.z * d
-        );
-        dummy.rotation.set(0, propRng.range(0, Math.PI * 2), 0);
-        dummy.scale.setScalar(propRng.range(0.85, 1.45));
+        const side = propRng.chance(0.58) ? -wallSign : wallSign;
+        const d = side * ps.halfWidth * propRng.range(0.90, 1.08);
+        const ax = ps.trailPos.x + ps.right2D.x * d;
+        const ay = ps.ledgeY - 0.01;
+        const az = ps.trailPos.z + ps.right2D.z * d;
+        dummy.position.set(ax, ay, az);
+        dummy.rotation.set(propRng.range(-0.08, 0.08), propRng.range(0, Math.PI * 2), propRng.range(-0.08, 0.08));
+        dummy.scale.setScalar(propRng.range(0.85, 1.40));
         dummy.updateMatrix();
-        agaveTransforms.push(dummy.matrix.clone());
+        pushPlant(agaveEntries, ax, ay, az);
       }
 
-      // 5. Gnarled Desert Blackbrush / Dwarf Pinyon-Juniper Shrubs tucked along cliff toes & outer ledges
-      for (let s = lo; s < hi; s += propRng.range(7.5, 13.5)) {
+      // 4b. Clumping Desert Prickly Pear Cacti tucked strictly on solid cliff-toe apron or rim shoulder (never floating off drop lip!)
+      for (let s = lo; s < hi; s += propRng.range(18, 32) * cactusStepScale) {
         if (isBlockedBridgeOrFork(s)) continue;
         const ps = path.samplePath(s, branch);
         const wallSign = ps.wallSide === 1 ? -1 : 1;
-        const onWallSide = propRng.chance(0.68);
+        const onWallSide = propRng.chance(0.80);
         const d = onWallSide
-          ? -wallSign * (ps.halfWidth + propRng.range(0.75, 1.85))
-          : wallSign * (ps.halfWidth + propRng.range(0.75, 1.55));
-        dummy.position.set(
-          ps.trailPos.x + ps.right2D.x * d,
-          ps.ledgeY + (onWallSide ? propRng.range(0.05, 0.45) : -0.18),
-          ps.trailPos.z + ps.right2D.z * d
-        );
-        dummy.rotation.set(
-          propRng.range(-0.1, 0.1),
-          propRng.range(0, Math.PI * 2),
-          propRng.range(-0.1, 0.1)
-        );
-        const sc = propRng.range(0.85, 1.65);
-        dummy.scale.set(sc * propRng.range(0.9, 1.25), sc * propRng.range(0.8, 1.15), sc);
+          ? -wallSign * (ps.halfWidth + propRng.range(0.15, 0.92))
+          : wallSign * (ps.halfWidth - propRng.range(0.05, 0.25));
+        const cx = ps.trailPos.x + ps.right2D.x * d;
+        const cz = ps.trailPos.z + ps.right2D.z * d;
+        const sampledY = worldGeo ? worldGeo.sampleTerrainY(s, cx, ps.ledgeY + 1.2, cz) : null;
+        if (sampledY !== null && sampledY < ps.ledgeY - 0.65) continue;
+        const cy = (sampledY !== null ? sampledY : ps.ledgeY) - 0.03;
+        dummy.position.set(cx, cy, cz);
+        dummy.rotation.set(propRng.range(-0.08, 0.08), propRng.range(0, Math.PI * 2), propRng.range(-0.08, 0.08));
+        dummy.scale.setScalar(propRng.range(0.75, 1.18));
         dummy.updateMatrix();
-        juniperTransforms.push(dummy.matrix.clone());
+        pushPlant(cactusEntries, cx, cy, cz);
+      }
+
+      // 5. Gnarled Branching Desert Sagebrush & Utah Juniper Shrubs strictly grounded on cliff toes & rim shoulders
+      for (let s = lo; s < hi; s += propRng.range(7.5, 13.5) * sageStepScale) {
+        if (isBlockedBridgeOrFork(s)) continue;
+        const ps = path.samplePath(s, branch);
+        const wallSign = ps.wallSide === 1 ? -1 : 1;
+        const onWallSide = propRng.chance(0.76);
+        const d = onWallSide
+          ? -wallSign * (ps.halfWidth + propRng.range(0.40, 1.15))
+          : wallSign * (ps.halfWidth - propRng.range(0.02, 0.28));
+        const jx = ps.trailPos.x + ps.right2D.x * d;
+        const jz = ps.trailPos.z + ps.right2D.z * d;
+        const sampledY = worldGeo ? worldGeo.sampleTerrainY(s, jx, ps.ledgeY + 1.5, jz) : null;
+        if (sampledY !== null && sampledY < ps.ledgeY - 0.85) continue;
+        const jy = (sampledY !== null ? sampledY : ps.ledgeY) - 0.04;
+        dummy.position.set(jx, jy, jz);
+        dummy.rotation.set(
+          propRng.range(-0.10, 0.10),
+          propRng.range(0, Math.PI * 2),
+          propRng.range(-0.10, 0.10)
+        );
+        const sc = propRng.range(0.92, 1.65);
+        dummy.scale.set(sc * propRng.range(0.92, 1.25), sc * propRng.range(0.84, 1.16), sc);
+        dummy.updateMatrix();
+        pushPlant(sageEntries, jx, jy, jz);
       }
     };
 
@@ -571,90 +1520,196 @@ export function buildCanyonProps(
     populateTrailSegment('main', 12, path.totalLength - 22);
     populateTrailSegment('alt', path.bridges[0].sEnd + 4, path.forkZone.sMergeEnd - 6);
 
-    // 6. Riverbank Boulders, Fallen Inner-Gorge Megaboulders & Multi-Lobe Riparian Tamarisk/Willow Scrub far below
-    for (let s = Math.max(18, sStart); s < Math.min(path.totalLength, sEnd); s += propRng.range(9, 15)) {
+    // 6. Grounded Riverbank Boulder Clusters, Half-Submerged Waterline Schist Rocks & Riparian Scrub
+    const placeRiverRock = (
+      sPos: number,
+      signedDist: number,
+      scX: number,
+      scY: number,
+      scZ: number,
+      variantIdx: number,
+      buryFrac: number
+    ) => {
+      const sClamped = Math.max(6, Math.min(path.totalLength - 6, sPos));
+      const psR = path.samplePath(sClamped, 'main');
+      const bx = psR.riverCenter.x + psR.riverRight2D.x * signedDist;
+      const bz = psR.riverCenter.z + psR.riverRight2D.z * signedDist;
+      const bRad = Math.max(scX, scZ) * 1.24;
+      const distToTrail = Math.hypot(bx - psR.trailPos.x, bz - psR.trailPos.z);
+      // Strictly keep clear of the low finish-line bike trail!
+      if (distToTrail < psR.halfWidth + bRad + 3.2 && Math.abs(psR.ledgeY - psR.riverY) < 18.0) return;
+
+      let bedY = psR.riverY + 0.15;
+      let shadowDeficit = 0.32;
+      let skyDeficit = 0.34;
+      if (worldGeo) {
+        const env = worldGeo.sampleRiverEnvironment(sClamped, signedDist, bx, psR.riverY, bz);
+        bedY = psR.riverY - env.waterDepth;
+        shadowDeficit = env.shadowDeficit;
+        skyDeficit = env.skyDeficit;
+      }
+
+      // Seat the boulder deeply into the actual riverbank / riverbed height so it NEVER hovers or perches awkwardly!
+      const centerY = bedY + scY * (0.48 - buryFrac);
+      dummy.position.set(bx, centerY, bz);
+      dummy.rotation.set(
+        propRng.range(-0.26, 0.26),
+        propRng.range(0, Math.PI * 2),
+        propRng.range(-0.26, 0.26)
+      );
+      dummy.scale.set(scX, scY, scZ);
+      dummy.updateMatrix();
+      pushRock(variantIdx, shadowDeficit, skyDeficit, psR.riverY, bedY);
+    };
+
+    for (let s = Math.max(18, sStart); s < Math.min(path.totalLength, sEnd); s += propRng.range(10, 19)) {
       const ps = path.samplePath(s, 'main');
       for (const side of [-1, 1]) {
-        if (propRng.chance(0.76)) {
-          const bankDist = ps.riverHalfWidth + propRng.range(2.2, 11.0);
-          dummy.position.set(
-            ps.riverCenter.x + ps.riverRight2D.x * side * bankDist,
-            ps.riverY + 0.18,
-            ps.riverCenter.z + ps.riverRight2D.z * side * bankDist
-          );
-          const sc = propRng.range(1.8, 3.8);
-          dummy.scale.set(sc * 1.25, sc * 0.95, sc * 1.2);
-          dummy.rotation.set(0, propRng.range(0, Math.PI * 2), 0);
+        if (propRng.chance(willowChance)) {
+          const bankDist = ps.riverHalfWidth + propRng.range(2.6, 10.5);
+          const bx = ps.riverCenter.x + ps.riverRight2D.x * side * bankDist;
+          const bz = ps.riverCenter.z + ps.riverRight2D.z * side * bankDist;
+          let bushY = ps.riverY + 0.18;
+          let shadowD = 0.35;
+          let skyD = 0.35;
+          if (worldGeo) {
+            const env = worldGeo.sampleRiverEnvironment(s, side * bankDist, bx, ps.riverY, bz);
+            bushY = Math.max(ps.riverY + 0.08, ps.riverY - env.waterDepth - 0.06);
+            shadowD = env.shadowDeficit;
+            skyD = env.skyDeficit;
+          }
+          dummy.position.set(bx, bushY, bz);
+          const sc = propRng.range(1.4, 2.8);
+          dummy.scale.set(sc * propRng.range(0.95, 1.28), sc * propRng.range(0.85, 1.15), sc);
+          dummy.rotation.set(propRng.range(-0.08, 0.08), propRng.range(0, Math.PI * 2), propRng.range(-0.08, 0.08));
           dummy.updateMatrix();
-          juniperTransforms.push(dummy.matrix.clone());
+          willowEntries.push({
+            matrix: dummy.matrix.clone(),
+            shadowDeficit: shadowD,
+            skyDeficit: skyD,
+          });
         }
 
-        // Large fallen sandstone talus megaboulders anchoring the base of the inner gorge cliffs
-        // (strictly kept clear of the finish-line river sandbar trail!)
-        if (propRng.chance(0.62)) {
-          const talusDist = ps.riverHalfWidth + propRng.range(4.5, 16.5);
-          const scX = propRng.range(2.6, 6.2);
-          const scY = propRng.range(1.6, 4.2);
-          const scZ = propRng.range(2.6, 6.0);
-          const bx = ps.riverCenter.x + ps.riverRight2D.x * side * talusDist;
-          const bz = ps.riverCenter.z + ps.riverRight2D.z * side * talusDist;
-          const bRad = Math.max(scX, scZ) * 1.28;
-          const distToTrail = Math.hypot(bx - ps.trailPos.x, bz - ps.trailPos.z);
-          if (distToTrail < ps.halfWidth + bRad + 3.0 && Math.abs(ps.ledgeY - ps.riverY) < 18.0) continue;
-          dummy.position.set(
-            bx,
-            ps.riverY + propRng.range(0.0, 2.2) + scY * 0.15,
-            bz
-          );
-          dummy.rotation.set(
-            propRng.range(-0.18, 0.18),
-            propRng.range(0, Math.PI * 2),
-            propRng.range(-0.18, 0.18)
-          );
-          dummy.scale.set(scX, scY, scZ);
-          dummy.updateMatrix();
-          variantMatrices[propRng.int(0, 2)].push(dummy.matrix.clone());
+        // 6a. Organic Riverbank Rockfall & Talus Megaboulder Clusters (1 hero + 2..4 flanking satellite boulders)
+        if (propRng.chance(riverRockChance)) {
+          const heroDist = side * (ps.riverHalfWidth + propRng.range(2.2, 12.5));
+          const hSX = propRng.range(2.4, 5.2);
+          const hSY = propRng.range(1.8, 3.8);
+          const hSZ = propRng.range(2.2, 4.8);
+          const heroVariant = propRng.chance(0.55) ? propRng.int(3, 4) : propRng.int(0, 2);
+          placeRiverRock(s, heroDist, hSX, hSY, hSZ, heroVariant, propRng.range(0.36, 0.50));
+
+          const satCount = propRng.int(2, 4);
+          for (let k = 0; k < satCount; k++) {
+            const satS = s + propRng.range(-4.5, 4.5);
+            const satDist = heroDist + propRng.range(-3.6, 3.6);
+            const sSX = propRng.range(0.85, 2.3);
+            const sSY = propRng.range(0.65, 1.8);
+            const sSZ = propRng.range(0.80, 2.2);
+            const satVariant = propRng.chance(0.70) ? propRng.int(3, 4) : 5;
+            placeRiverRock(satS, satDist, sSX, sSY, sSZ, satVariant, propRng.range(0.32, 0.48));
+          }
+        }
+
+        // 6b. Half-Submerged Water's-Edge River Boulders (wet dark glossy lower halves emerging from shallow water!)
+        if (propRng.chance(shoreRockChance)) {
+          const shoreS = s + propRng.range(-3.5, 3.5);
+          const shoreDist = side * (ps.riverHalfWidth + propRng.range(-2.2, 1.8));
+          const wSX = propRng.range(1.4, 3.2);
+          const wSY = propRng.range(1.0, 2.2);
+          const wSZ = propRng.range(1.3, 3.0);
+          placeRiverRock(shoreS, shoreDist, wSX, wSY, wSZ, propRng.int(3, 4), propRng.range(0.34, 0.48));
+
+          // Small companion river cobble beside the waterline boulder
+          if (propRng.chance(0.7)) {
+            placeRiverRock(
+              shoreS + propRng.range(-2.2, 2.2),
+              shoreDist + propRng.range(-1.6, 1.6),
+              propRng.range(0.55, 1.25),
+              propRng.range(0.45, 0.95),
+              propRng.range(0.55, 1.20),
+              propRng.chance(0.6) ? 3 : 5,
+              0.38
+            );
+          }
         }
       }
     }
 
+    const chunkBoulders: { variantIdx: number; matrix: THREE.Matrix4 }[] = [];
     for (let v = 0; v < rockVariants.length; v++) {
-      const mats = variantMatrices[v];
-      if (mats.length === 0) continue;
-      const inst = new THREE.InstancedMesh(rockVariants[v], rockMat, mats.length);
-      inst.castShadow = v < 3;
+      const entries = variantEntries[v];
+      if (entries.length === 0) continue;
+      if (v < 5) {
+        // Collect solid boulders & outcrops (variants 0..4); tiny flush trail cobbles/flagstones (5..6) don't block shots
+        for (let i = 0; i < entries.length; i++) {
+          chunkBoulders.push({ variantIdx: v, matrix: entries[i].matrix });
+        }
+      }
+      const baseGeo = rockVariants[v];
+      const instGeo = new THREE.BufferGeometry();
+      instGeo.setAttribute('position', baseGeo.attributes.position);
+      instGeo.setAttribute('normal', baseGeo.attributes.normal);
+      instGeo.setAttribute('aVertexAO', baseGeo.attributes.aVertexAO);
+      if (baseGeo.index) instGeo.setIndex(baseGeo.index);
+
+      const metaArr = new Float32Array(entries.length * 4);
+      for (let i = 0; i < entries.length; i++) {
+        const e = entries[i];
+        metaArr[i * 4] = e.shadowDeficit;
+        metaArr[i * 4 + 1] = e.skyDeficit;
+        metaArr[i * 4 + 2] = e.waterY;
+        metaArr[i * 4 + 3] = e.groundY;
+      }
+      instGeo.setAttribute('aInstGeoMeta', new THREE.InstancedBufferAttribute(metaArr, 4));
+      disposableInstGeos.push(instGeo);
+
+      const inst = new THREE.InstancedMesh(instGeo, rockMat, entries.length);
+      inst.castShadow = v < 5 || !isSoftware;
       inst.receiveShadow = true;
-      for (let i = 0; i < mats.length; i++) inst.setMatrixAt(i, mats[i]);
+      for (let i = 0; i < entries.length; i++) inst.setMatrixAt(i, entries[i].matrix);
       inst.instanceMatrix.needsUpdate = true;
       chunkGroup.add(inst);
     }
+    boulderChunks.push({ sStart, sEnd, entries: chunkBoulders });
 
-    if (grassTransforms.length > 0) {
-      const grassInst = new THREE.InstancedMesh(grassGeo, grassMat, grassTransforms.length);
-      grassInst.castShadow = !isSoftware;
-      grassInst.receiveShadow = true;
-      for (let i = 0; i < grassTransforms.length; i++) grassInst.setMatrixAt(i, grassTransforms[i]);
-      grassInst.instanceMatrix.needsUpdate = true;
-      chunkGroup.add(grassInst);
-    }
+    const addPlantInstances = (
+      baseGeo: THREE.BufferGeometry,
+      mat: THREE.Material,
+      entries: PlantInstanceEntry[],
+      castShadow: boolean
+    ) => {
+      if (entries.length === 0) return;
+      const instGeo = new THREE.BufferGeometry();
+      instGeo.setAttribute('position', baseGeo.attributes.position);
+      instGeo.setAttribute('normal', baseGeo.attributes.normal);
+      if (baseGeo.attributes.color) instGeo.setAttribute('color', baseGeo.attributes.color);
+      if (baseGeo.attributes.uv) instGeo.setAttribute('uv', baseGeo.attributes.uv);
+      if (baseGeo.index) instGeo.setIndex(baseGeo.index);
 
-    if (agaveTransforms.length > 0) {
-      const agaveInst = new THREE.InstancedMesh(agaveGeo, agaveMat, agaveTransforms.length);
-      agaveInst.castShadow = !isSoftware;
-      agaveInst.receiveShadow = true;
-      for (let i = 0; i < agaveTransforms.length; i++) agaveInst.setMatrixAt(i, agaveTransforms[i]);
-      agaveInst.instanceMatrix.needsUpdate = true;
-      chunkGroup.add(agaveInst);
-    }
+      const litArr = new Float32Array(entries.length * 2);
+      for (let i = 0; i < entries.length; i++) {
+        litArr[i * 2] = entries[i].shadowDeficit;
+        litArr[i * 2 + 1] = entries[i].skyDeficit;
+      }
+      instGeo.setAttribute('aInstLit', new THREE.InstancedBufferAttribute(litArr, 2));
+      disposableInstGeos.push(instGeo);
 
-    if (juniperTransforms.length > 0) {
-      const junInst = new THREE.InstancedMesh(juniperGeo, juniperMat, juniperTransforms.length);
-      junInst.castShadow = !isSoftware;
-      junInst.receiveShadow = true;
-      for (let i = 0; i < juniperTransforms.length; i++) junInst.setMatrixAt(i, juniperTransforms[i]);
-      junInst.instanceMatrix.needsUpdate = true;
-      chunkGroup.add(junInst);
-    }
+      const inst = new THREE.InstancedMesh(instGeo, mat, entries.length);
+      inst.castShadow = castShadow;
+      inst.receiveShadow = true;
+      for (let i = 0; i < entries.length; i++) inst.setMatrixAt(i, entries[i].matrix);
+      inst.instanceMatrix.needsUpdate = true;
+      chunkGroup.add(inst);
+    };
+
+    addPlantInstances(grassGeo, grassMat, grassEntries, !isSoftware);
+    addPlantInstances(agaveGeo, agaveMat, agaveEntries, !isSoftware);
+    addPlantInstances(cactusGeo, cactusMat, cactusEntries, !isSoftware);
+    addPlantInstances(sageRig.woodGeo, shrubWoodMat, sageEntries, !isSoftware);
+    addPlantInstances(sageRig.foliageGeo, sageFoliageMat, sageEntries, !isSoftware);
+    addPlantInstances(willowRig.woodGeo, shrubWoodMat, willowEntries, !isSoftware);
+    addPlantInstances(willowRig.foliageGeo, willowFoliageMat, willowEntries, !isSoftware);
   }
 
   // 7. Rustic Weathered Timber Warning Posts before Strata Drops AND Mandatory Gorge Bridge Crossings
@@ -663,8 +1718,8 @@ export function buildCanyonProps(
   const signMat = new THREE.MeshStandardMaterial({ color: 0xd99b38, roughness: 0.7 });
   applyCanyonAerialHaze(signMat, uniforms, 'prop-sign');
 
-  const postGeo = new THREE.CylinderGeometry(0.08, 0.1, 1.7, 6);
-  const signGeo = new THREE.BoxGeometry(0.95, 0.56, 0.1);
+  const postGeo = new THREE.CylinderGeometry(0.08, 0.1, 2.15, 6);
+  const signGeo = new THREE.BoxGeometry(0.78, 0.52, 0.1);
 
   for (const dr of path.drops) {
     for (const lead of [28, 13]) {
@@ -672,23 +1727,35 @@ export function buildCanyonProps(
       const ps = path.samplePath(sSign, dr.branch);
       if (ps.onBridge) continue;
       const yaw = Math.atan2(-ps.tangent2D.x, -ps.tangent2D.z);
-      const sideSign = lead === 28 ? -1 : 1;
-      const d = sideSign * (ps.halfWidth - 0.55);
+      const wallSign = ps.wallSide === 1 ? -1 : 1; // +1 => wall on left (-d), gorge lip on right (+d)
+      const sideSign = lead === 28 ? -wallSign : wallSign;
+      const onWallSide = sideSign === -wallSign;
+      // Place strictly outside the rideable lane on the cliff-toe apron or anchored into the outer shoulder lip
+      const dPost = sideSign * (ps.halfWidth + (onWallSide ? 0.58 : 0.16));
+      const dBoard = dPost + sideSign * (onWallSide ? 0.0 : 0.14);
 
       const post = new THREE.Mesh(postGeo, postMat);
       post.position.set(
-        ps.trailPos.x + ps.right2D.x * d,
-        ps.ledgeY + 0.82,
-        ps.trailPos.z + ps.right2D.z * d
+        ps.trailPos.x + ps.right2D.x * dPost,
+        ps.ledgeY + 0.60,
+        ps.trailPos.z + ps.right2D.z * dPost
       );
       post.castShadow = true;
 
       const board = new THREE.Mesh(signGeo, signMat);
-      board.position.set(post.position.x, ps.ledgeY + 1.5, post.position.z);
+      board.position.set(
+        ps.trailPos.x + ps.right2D.x * dBoard,
+        ps.ledgeY + 1.5,
+        ps.trailPos.z + ps.right2D.z * dBoard
+      );
       board.rotation.y = yaw;
       board.castShadow = true;
 
       rootGroup.add(post, board);
+      solidSigns.push(
+        { sStart: sSign - 4, sEnd: sSign + 4, object: post },
+        { sStart: sSign - 4, sEnd: sSign + 4, object: board }
+      );
     }
   }
 
@@ -698,25 +1765,39 @@ export function buildCanyonProps(
     const sWarn = br.sStart - 16;
     const ps = path.samplePath(sWarn, br.branch);
     const yaw = Math.atan2(-ps.tangent2D.x, -ps.tangent2D.z);
+    const wallSign = ps.wallSide === 1 ? -1 : 1;
     for (const side of [-1, 1]) {
-      const d = side * (ps.halfWidth - 0.55);
+      const onWallSide = side === -wallSign;
+      const dPost = side * (ps.halfWidth + (onWallSide ? 0.58 : 0.16));
+      const dBoard = dPost + side * (onWallSide ? 0.0 : 0.14);
       const post = new THREE.Mesh(postGeo, postMat);
       post.position.set(
-        ps.trailPos.x + ps.right2D.x * d,
-        ps.ledgeY + 0.82,
-        ps.trailPos.z + ps.right2D.z * d
+        ps.trailPos.x + ps.right2D.x * dPost,
+        ps.ledgeY + 0.60,
+        ps.trailPos.z + ps.right2D.z * dPost
       );
       post.castShadow = true;
       const board = new THREE.Mesh(signGeo, signMat);
-      board.position.set(post.position.x, ps.ledgeY + 1.5, post.position.z);
+      board.position.set(
+        ps.trailPos.x + ps.right2D.x * dBoard,
+        ps.ledgeY + 1.5,
+        ps.trailPos.z + ps.right2D.z * dBoard
+      );
       board.rotation.y = yaw;
       board.castShadow = true;
       rootGroup.add(post, board);
+      solidSigns.push(
+        { sStart: sWarn - 4, sEnd: sWarn + 4, object: post },
+        { sStart: sWarn - 4, sEnd: sWarn + 4, object: board }
+      );
     }
   }
 
   return {
     group: rootGroup,
+    rockVariantGeos: rockVariants.slice(0, 5),
+    boulderChunks,
+    solidSigns,
     updateVisibility(playerS: number) {
       for (const pc of propChunks) {
         pc.group.visible = pc.sEnd >= playerS - 160 && pc.sStart <= playerS + 720;
@@ -724,13 +1805,25 @@ export function buildCanyonProps(
     },
     dispose() {
       rockMat.dispose();
+      for (const g of disposableInstGeos) g.dispose();
       for (const g of rockVariants) g.dispose();
       grassGeo.dispose();
       grassMat.dispose();
       agaveGeo.dispose();
       agaveMat.dispose();
-      juniperGeo.dispose();
-      juniperMat.dispose();
+      cactusGeo.dispose();
+      cactusMat.dispose();
+      sageRig.woodGeo.dispose();
+      sageRig.foliageGeo.dispose();
+      willowRig.woodGeo.dispose();
+      willowRig.foliageGeo.dispose();
+      sageSprigTex.map.dispose();
+      sageSprigTex.normalMap.dispose();
+      willowSprigTex.map.dispose();
+      willowSprigTex.normalMap.dispose();
+      shrubWoodMat.dispose();
+      sageFoliageMat.dispose();
+      willowFoliageMat.dispose();
       postGeo.dispose();
       signGeo.dispose();
       postMat.dispose();

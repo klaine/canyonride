@@ -1,5 +1,6 @@
 import { CalloutItem } from '../entities/TrickSystem';
 import { CameraMode } from '../camera/CameraRig';
+import type { CanyonBiomeId, CanyonCustomOptions, TimeOfDayId, WeatherId } from '../world/CanyonTheme';
 
 export type GamePhase = 'title' | 'playing' | 'paused' | 'finished' | 'gameover';
 
@@ -8,6 +9,7 @@ export interface HudSnapshot {
   progress: number;
   runTime: number;
   seed: string;
+  biomeLabel: string;
   score: number;
   multiplier: number;
   comboRatio: number;
@@ -53,6 +55,7 @@ export class HUDController {
   private readonly descentFill = document.getElementById('descent-fill')!;
   private readonly descentMarker = document.getElementById('descent-marker')!;
   private readonly hudSeedBadge = document.getElementById('hud-seed-badge')!;
+  private readonly seedBiomeTag = document.getElementById('seed-biome-tag');
   private readonly hudProgressPct = document.getElementById('hud-progress-pct')!;
 
   private readonly hudScore = document.getElementById('hud-score')!;
@@ -89,6 +92,23 @@ export class HUDController {
   private readonly statAcc = document.getElementById('stat-acc')!;
 
   readonly seedInput = document.getElementById('seed-input') as HTMLInputElement;
+  readonly themeSelect = document.getElementById('theme-select') as HTMLSelectElement;
+  readonly timeSelect = document.getElementById('time-select') as HTMLSelectElement;
+  readonly weatherSelect = document.getElementById('weather-select') as HTMLSelectElement;
+  readonly camPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.cam-pill'));
+  readonly enemyPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.enemy-pill'));
+  readonly motionBlurInputs = Array.from(
+    document.querySelectorAll<HTMLInputElement>('input[data-blur-input="motion"]')
+  );
+  readonly depthBlurInputs = Array.from(
+    document.querySelectorAll<HTMLInputElement>('input[data-blur-input="depth"]')
+  );
+  private readonly motionBlurVals = Array.from(
+    document.querySelectorAll<HTMLElement>('[data-blur-val="motion"]')
+  );
+  private readonly depthBlurVals = Array.from(
+    document.querySelectorAll<HTMLElement>('[data-blur-val="depth"]')
+  );
   readonly startBtn = document.getElementById('start-run-btn') as HTMLButtonElement;
   readonly randomSeedBtn = document.getElementById('random-seed-btn') as HTMLButtonElement;
   readonly cameraToggleBtn = document.getElementById('camera-toggle-btn') as HTMLButtonElement;
@@ -113,6 +133,70 @@ export class HUDController {
       pip.className = 'ammo-pip';
       this.ammoPips.appendChild(pip);
       this.pipElements.push(pip);
+    }
+  }
+
+  getCustomOptions(): CanyonCustomOptions {
+    return {
+      biome: (this.themeSelect?.value || 'auto') as CanyonBiomeId | 'auto',
+      timeOfDay: (this.timeSelect?.value || 'auto') as TimeOfDayId | 'auto',
+      weather: (this.weatherSelect?.value || 'auto') as WeatherId | 'auto',
+    };
+  }
+
+  setCustomOptions(opts: CanyonCustomOptions): void {
+    const sync = (el: HTMLSelectElement | null, val: string) => {
+      if (!el) return;
+      el.value = val;
+      el.classList.toggle('is-custom', val !== 'auto');
+    };
+    sync(this.themeSelect, opts.biome ?? 'auto');
+    sync(this.timeSelect, opts.timeOfDay ?? 'auto');
+    sync(this.weatherSelect, opts.weather ?? 'auto');
+  }
+
+  setCameraModeUI(mode: CameraMode): void {
+    for (const btn of this.camPills) {
+      btn.classList.toggle('active', btn.dataset.cam === mode);
+    }
+    this.hudCamLabel.textContent =
+      mode === 'third' ? '3RD PERSON' : mode === 'side' ? 'SIDE SCROLLER' : 'HELMET CAM';
+  }
+
+  setEnemiesUI(enabled: boolean): void {
+    const val = enabled ? 'on' : 'off';
+    for (const btn of this.enemyPills) {
+      btn.classList.toggle('active', btn.dataset.enemies === val);
+    }
+  }
+
+  setBlurSettingsUI(motionBlurPct: number, depthBlurPct: number): void {
+    const syncSlider = (
+      inputs: HTMLInputElement[],
+      labels: HTMLElement[],
+      rawPct: number
+    ) => {
+      const clamped = Math.max(0, Math.min(200, Math.round(rawPct)));
+      const fillPct = `${clamped * 0.5}%`;
+      const text = clamped === 0 ? 'OFF' : `${clamped}%`;
+      for (const inp of inputs) {
+        inp.value = `${clamped}`;
+        inp.style.setProperty('--slider-pct', fillPct);
+      }
+      for (const lbl of labels) {
+        lbl.textContent = text;
+        lbl.classList.toggle('is-off', clamped === 0);
+      }
+    };
+    syncSlider(this.motionBlurInputs, this.motionBlurVals, motionBlurPct);
+    syncSlider(this.depthBlurInputs, this.depthBlurVals, depthBlurPct);
+  }
+
+  setBiomePreview(displayName: string, timeLabel: string, weatherLabel?: string): void {
+    if (this.seedBiomeTag) {
+      this.seedBiomeTag.textContent = weatherLabel
+        ? `${displayName} · ${timeLabel} · ${weatherLabel}`
+        : `${displayName} · ${timeLabel}`;
     }
   }
 
@@ -164,7 +248,7 @@ export class HUDController {
     const pct = Math.max(0, Math.min(100, snap.progress * 100));
     this.descentFill.style.width = `${pct.toFixed(1)}%`;
     this.descentMarker.style.left = `${pct.toFixed(1)}%`;
-    this.hudSeedBadge.textContent = `SEED: ${snap.seed}`;
+    this.hudSeedBadge.textContent = `${snap.seed} · ${snap.biomeLabel}`;
     this.hudProgressPct.textContent = `${Math.round(pct)}% TO RIVER`;
 
     this.hudScore.textContent = Math.round(snap.score).toLocaleString();
@@ -190,7 +274,12 @@ export class HUDController {
       this.pipElements[i].classList.toggle('spent', i >= snap.ammo);
     }
 
-    this.hudCamLabel.textContent = snap.cameraMode === 'third' ? '3RD PERSON' : 'HELMET CAM';
+    this.hudCamLabel.textContent =
+      snap.cameraMode === 'third'
+        ? '3RD PERSON'
+        : snap.cameraMode === 'side'
+          ? 'SIDE SCROLLER'
+          : 'HELMET CAM';
     this.hudMuteLabel.textContent = snap.muted ? 'MUTED' : 'AUDIO ON';
 
     this.dropAlert.classList.toggle('hidden', !snap.dropAhead || snap.isRespawning);
@@ -210,7 +299,7 @@ export class HUDController {
 
   showSummary(summary: FinishSummary): void {
     this.setPhase(summary.won ? 'finished' : 'gameover');
-    this.finishEyebrow.textContent = summary.won ? 'COLORADO RIVER REACHED' : 'OUT OF GRIT ON THE LEDGE';
+    this.finishEyebrow.textContent = summary.won ? 'CANYON RIVER REACHED' : 'OUT OF GRIT ON THE LEDGE';
     this.finishTitle.textContent = summary.won ? 'DESCENT COMPLETE' : 'WIPED OUT';
 
     let rank = 'C';

@@ -1,10 +1,10 @@
 # Canyon Ride
 
-A procedural 3D Grand Canyon dirt-bike descent, aerial stunt, and pistol-shooting game built with Three.js and TypeScript.
+A procedural 3D desert canyon dirt-bike descent, aerial stunt, and pistol-shooting game built with Three.js and TypeScript.
 
 ## Gameplay & Features
 
-- **Procedural Grand Canyon Descent (~1.5 min runs)**: Seeded stepped stratigraphy, vertical sandstone fractures, desert varnish, golden-hour storm-break lighting, mauve-gold aerial perspective, and the winding Colorado River below.
+- **Procedural Canyon Descent (~1.5 min runs)**: Seeded stepped stratigraphy, vertical sandstone fractures, desert varnish, golden-hour storm-break lighting, mauve-gold aerial perspective, and the winding canyon river below.
 - **Spline-Assisted Ledge Riding**: Smooth trail-curve steering assist lets you carve across cliff ledges, launch off kickers, plunge down strata step drops, and stay nimble while aiming.
 - **Airborne Tricks**: Perform backflips, frontflips, 360/720 spins, motocross whips, one-handed Nac-Nacs, and Superman seat-grabs—while firing your pistol mid-air.
 - **Pistol Combat & Hazards**: Shoot bullseye targets, aerial hanging steel plates, explosive fuel barrels, and armed canyon bandits with telegraphed shots.

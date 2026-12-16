@@ -1,10 +1,13 @@
 import * as THREE from 'three';
+import type { CanyonTheme } from './CanyonTheme';
 
 export interface SkyEnvironmentRig {
   skyMesh: THREE.Mesh;
   sunLight: THREE.DirectionalLight;
   hemiLight: THREE.HemisphereLight;
   sunDirection: THREE.Vector3;
+  baseSunIntensity: number;
+  applyTheme: (theme: CanyonTheme, renderer: THREE.WebGLRenderer, scene: THREE.Scene) => void;
   update: (playerPos: THREE.Vector3, forwardDir: THREE.Vector3, time: number) => void;
   dispose: () => void;
 }
@@ -18,12 +21,20 @@ void main() {
 }
 `;
 
-// Crisp clear desert daylight sky matching both reference photos:
-// deep azure zenith -> cerulean mid-sky -> dusty pale blue-cream desert horizon,
-// plus warm ochre ground bounce below horizon for realistic PMREM IBL reflections.
+// Dynamic desert daylight / sunset / dawn / alpine sky parameterized by CanyonTheme:
+// zenith -> mid-sky -> cool/warm sunlit horizon haze + dynamic cumulus/cirrus + ground bounce for PMREM IBL.
 const SKY_FRAG = /* glsl */ `
 uniform vec3 uSunDir;
 uniform float uTime;
+uniform vec3 uSkyZenith;
+uniform vec3 uSkyMid;
+uniform vec3 uSkyHorizCool;
+uniform vec3 uSkyHorizWarm;
+uniform vec3 uSunGlowColor;
+uniform vec3 uGroundBounce;
+uniform float uCloudCoverage;
+uniform vec3 uCloudTint;
+uniform float uSunDiscScale;
 varying vec3 vWorldDir;
 
 float hash21(vec2 p) {
@@ -61,43 +72,41 @@ void main() {
   float elev = clamp(dir.y, -0.35, 1.0);
   float sunDot = max(dot(dir, sunDir), 0.0);
 
-  // Golden-hour desert sky gradient: deep cobalt zenith -> warm sunlit horizon haze
-  vec3 zenithCol = vec3(0.14, 0.32, 0.58);
-  vec3 midSkyCol = vec3(0.39, 0.59, 0.80);
-  vec3 horizonCool = vec3(0.76, 0.82, 0.88);
-  vec3 horizonWarm = vec3(0.95, 0.81, 0.65);
-  vec3 horizonPale = mix(horizonCool, horizonWarm, pow(sunDot, 2.2) * 0.78 + 0.14);
-
-  vec3 skyCol = mix(midSkyCol, zenithCol, smoothstep(0.06, 0.62, elev));
-  float horizonBand = exp(-max(elev, 0.0) * 4.6);
+  // Biome-driven sky gradient with directional sunlit horizon glow
+  vec3 horizonPale = mix(uSkyHorizCool, uSkyHorizWarm, pow(sunDot, 2.1) * 0.80 + 0.14);
+  vec3 skyCol = mix(uSkyMid, uSkyZenith, smoothstep(0.06, 0.62, elev));
+  float horizonBand = exp(-max(elev, 0.0) * 4.5);
   skyCol = mix(skyCol, horizonPale, horizonBand * 0.92);
 
-  // Subtle wispy high-altitude desert cirrus streaks
-  if (dir.y > 0.04) {
+  // High-altitude desert cirrus wisps & fair-weather / storm cumulus modulated by biome & weather
+  if (dir.y > 0.03 && uCloudCoverage > 0.05) {
     vec2 uv = dir.xz / (dir.y + 0.22);
     uv += vec2(uTime * 0.0015, uTime * 0.0008);
     float cirrus = fbmCirrus(uv * vec2(0.65, 1.8));
-    float wisp = smoothstep(0.60, 0.84, cirrus) * smoothstep(0.04, 0.22, dir.y);
-    skyCol = mix(skyCol, vec3(0.95, 0.96, 0.98), wisp * 0.28);
+    float wisp = smoothstep(0.64 - uCloudCoverage * 0.14, 0.86 - uCloudCoverage * 0.08, cirrus) * smoothstep(0.03, 0.20, dir.y);
+    vec3 wispCol = mix(vec3(0.95, 0.96, 0.98), uSkyHorizWarm, 0.28) * uCloudTint;
+    skyCol = mix(skyCol, wispCol, wisp * (0.14 + uCloudCoverage * 0.28));
 
-    // Scattered fair-weather cumulus (the source of the drifting cloud shadows on the canyon walls)
     vec2 cuv = dir.xz / (dir.y + 0.10) * 1.6 + vec2(uTime * 0.0040, uTime * 0.0018);
     float cum = fbmCirrus(cuv + vec2(3.7, 1.3));
-    float cumMask = smoothstep(0.56, 0.72, cum) * smoothstep(0.03, 0.16, dir.y);
+    float cumThresh = mix(0.70, 0.26, clamp(uCloudCoverage, 0.0, 1.0));
+    float cumMask = smoothstep(cumThresh, cumThresh + 0.20, cum) * smoothstep(0.02, 0.14, dir.y);
     float cumTop = fbmCirrus(cuv * 1.8 + vec2(0.9, 4.2));
     float sunSide = 0.5 + 0.5 * dot(normalize(vec3(dir.x, 0.0, dir.z) + 1e-4), normalize(vec3(sunDir.x, 0.0, sunDir.z)));
-    vec3 cumCol = mix(vec3(0.66, 0.70, 0.78), vec3(1.0, 0.98, 0.95), clamp(cumTop * 0.9 + sunSide * 0.35, 0.0, 1.0));
-    skyCol = mix(skyCol, cumCol, cumMask * 0.92);
+    vec3 cloudShadowCol = mix(uSkyMid * 0.85, vec3(0.58, 0.62, 0.70), 0.55) * uCloudTint;
+    vec3 cloudLitCol = mix(vec3(1.0, 0.98, 0.95), uSunGlowColor, 0.35) * uCloudTint;
+    vec3 cumCol = mix(cloudShadowCol, cloudLitCol, clamp(cumTop * 0.85 + sunSide * 0.32, 0.0, 1.0));
+    skyCol = mix(skyCol, cumCol, cumMask * (0.55 + uCloudCoverage * 0.42));
   }
 
-  // Natural bright golden-hour desert sun disc + controlled warm Mie atmospheric glare
-  float mieGlow = pow(sunDot, 9.0) * 0.24 + pow(sunDot, 64.0) * 0.74;
-  float sunDisc = smoothstep(0.9982, 0.9994, sunDot) * 4.4;
-  skyCol += vec3(1.0, 0.89, 0.72) * (mieGlow + sunDisc);
+  // Sun disc + Mie atmospheric glare tinted & modulated by weather visibility
+  float mieGlow = (pow(sunDot, 9.0) * 0.26 + pow(sunDot, 64.0) * 0.76) * (0.20 + 0.80 * uSunDiscScale);
+  float sunDisc = smoothstep(0.9982, 0.9994, sunDot) * 4.4 * uSunDiscScale;
+  skyCol += uSunGlowColor * (mieGlow + sunDisc);
 
-  // Warm canyon sandstone ground bounce below horizon (used by PMREM environment map)
+  // Biome-matched canyon ground bounce below horizon (baked into PMREM IBL reflections)
   if (dir.y < 0.0) {
-    skyCol = mix(horizonPale * 0.82, vec3(0.55, 0.35, 0.21), smoothstep(0.0, -0.28, dir.y));
+    skyCol = mix(horizonPale * 0.82, uGroundBounce, smoothstep(0.0, -0.28, dir.y));
   }
 
   gl_FragColor = vec4(skyCol, 1.0);
@@ -113,6 +122,15 @@ export function createSkyEnvironment(
   const skyUniforms = {
     uSunDir: { value: sunDirection.clone().normalize() },
     uTime: { value: 0 },
+    uSkyZenith: { value: new THREE.Color(0.14, 0.32, 0.58) },
+    uSkyMid: { value: new THREE.Color(0.39, 0.59, 0.80) },
+    uSkyHorizCool: { value: new THREE.Color(0.76, 0.82, 0.88) },
+    uSkyHorizWarm: { value: new THREE.Color(0.95, 0.81, 0.65) },
+    uSunGlowColor: { value: new THREE.Color(1.0, 0.89, 0.72) },
+    uGroundBounce: { value: new THREE.Color(0.55, 0.35, 0.21) },
+    uCloudCoverage: { value: 0.56 },
+    uCloudTint: { value: new THREE.Color(1.0, 0.98, 0.95) },
+    uSunDiscScale: { value: 1.0 },
   };
 
   const skyGeo = new THREE.SphereGeometry(9500, 48, 32);
@@ -130,18 +148,22 @@ export function createSkyEnvironment(
   skyMesh.renderOrder = -10;
   scene.add(skyMesh);
 
-  // Bake desert sky + warm lower sandstone bounce into PMREM IBL
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  pmrem.compileEquirectangularShader();
-  const skyBakeScene = new THREE.Scene();
-  const bakeSky = new THREE.Mesh(new THREE.SphereGeometry(100, 32, 20), skyMat);
-  skyBakeScene.add(bakeSky);
-  const envRT = pmrem.fromScene(skyBakeScene, 0.025);
-  scene.environment = envRT.texture;
-  bakeSky.geometry.dispose();
-  pmrem.dispose();
+  let envRT: THREE.WebGLRenderTarget | null = null;
+  const bakePMREM = (targetRenderer: THREE.WebGLRenderer, targetScene: THREE.Scene) => {
+    const pmrem = new THREE.PMREMGenerator(targetRenderer);
+    pmrem.compileEquirectangularShader();
+    const skyBakeScene = new THREE.Scene();
+    const bakeSky = new THREE.Mesh(new THREE.SphereGeometry(100, 32, 20), skyMat);
+    skyBakeScene.add(bakeSky);
+    const nextRT = pmrem.fromScene(skyBakeScene, 0.025);
+    if (envRT) envRT.dispose();
+    envRT = nextRT;
+    targetScene.environment = envRT.texture;
+    bakeSky.geometry.dispose();
+    pmrem.dispose();
+  };
+  bakePMREM(renderer, scene);
 
-  // Crisp raking golden-hour desert sunlight + cool blue sky / warm sandstone hemisphere bounce
   const sunLight = new THREE.DirectionalLight(0xffe7c6, 4.1);
   sunLight.castShadow = true;
   const shadowSize = isSoftwareRenderer ? 512 : 2048;
@@ -158,24 +180,57 @@ export function createSkyEnvironment(
   scene.add(sunLight);
   scene.add(sunLight.target);
 
-  // Sky IBL (scene.environment) already supplies the sky/ground ambient; keep the hemisphere light as a
-  // cool-sky / warm-sandstone fill so shadowed rock retains sculpted form and cool-vs-warm contrast.
   const hemiLight = new THREE.HemisphereLight(0x7caae6, 0xb0663b, 0.36);
   scene.add(hemiLight);
 
-  const sunOffset = sunDirection.clone().normalize().multiplyScalar(175);
+  const sunOffset = new THREE.Vector3();
   const shadowFocus = new THREE.Vector3();
+  const lightZ = new THREE.Vector3();
+  const lightX = new THREE.Vector3();
+  const lightY = new THREE.Vector3();
+  const upRef = new THREE.Vector3(0, 1, 0);
 
-  // Light-space basis for snapping the shadow frustum to whole shadow-map texels (stops shadow edge crawl)
-  const lightZ = sunDirection.clone().normalize();
-  const lightX = new THREE.Vector3(0, 1, 0).cross(lightZ).normalize();
-  const lightY = lightZ.clone().cross(lightX).normalize();
+  const updateLightBasis = (dir: THREE.Vector3) => {
+    lightZ.copy(dir).normalize();
+    sunOffset.copy(lightZ).multiplyScalar(175);
+    if (Math.abs(lightZ.y) > 0.98) {
+      lightX.set(1, 0, 0);
+    } else {
+      lightX.crossVectors(upRef, lightZ).normalize();
+    }
+    lightY.crossVectors(lightZ, lightX).normalize();
+  };
+  updateLightBasis(sunDirection);
 
-  return {
+  const rig: SkyEnvironmentRig = {
     skyMesh,
     sunLight,
     hemiLight,
-    sunDirection,
+    sunDirection: sunDirection.clone().normalize(),
+    baseSunIntensity: 4.1,
+    applyTheme(theme: CanyonTheme, targetRenderer: THREE.WebGLRenderer, targetScene: THREE.Scene) {
+      rig.sunDirection.copy(theme.sunDir).normalize();
+      rig.baseSunIntensity = theme.sunLightIntensity;
+      skyUniforms.uSunDir.value.copy(rig.sunDirection);
+      skyUniforms.uSkyZenith.value.copy(theme.skyZenith);
+      skyUniforms.uSkyMid.value.copy(theme.skyMid);
+      skyUniforms.uSkyHorizCool.value.copy(theme.skyHorizCool);
+      skyUniforms.uSkyHorizWarm.value.copy(theme.skyHorizWarm);
+      skyUniforms.uSunGlowColor.value.copy(theme.sunGlowColor);
+      skyUniforms.uGroundBounce.value.copy(theme.groundBounceColor);
+      skyUniforms.uCloudCoverage.value = theme.cloudCoverage;
+      skyUniforms.uCloudTint.value.copy(theme.cloudTint);
+      skyUniforms.uSunDiscScale.value = theme.sunDiscScale;
+
+      sunLight.color.copy(theme.sunLightColor);
+      sunLight.intensity = theme.sunLightIntensity;
+      hemiLight.color.copy(theme.hemiSkyColor);
+      hemiLight.groundColor.copy(theme.hemiGroundColor);
+      hemiLight.intensity = theme.hemiIntensity;
+
+      updateLightBasis(rig.sunDirection);
+      bakePMREM(targetRenderer, targetScene);
+    },
     update(playerPos: THREE.Vector3, forwardDir: THREE.Vector3, time: number) {
       skyUniforms.uTime.value = time;
       skyMesh.position.copy(playerPos);
@@ -195,7 +250,9 @@ export function createSkyEnvironment(
     dispose() {
       skyGeo.dispose();
       skyMat.dispose();
-      envRT.dispose();
+      if (envRT) envRT.dispose();
     },
   };
+
+  return rig;
 }

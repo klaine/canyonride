@@ -80,12 +80,12 @@ export class InputManager {
 
   private isTypingInInput(target: EventTarget | null): boolean {
     if (!(target instanceof HTMLElement)) return false;
-    return target.tagName === 'INPUT' || target.tagName === 'TEXTAREA';
+    return target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT';
   }
 
   private isUiElement(target: EventTarget | null): boolean {
     if (!(target instanceof HTMLElement)) return false;
-    return Boolean(target.closest('button, input, .overlay-card, .hud-action-btn'));
+    return Boolean(target.closest('button, input, select, .overlay-card, .hud-action-btn'));
   }
 
   isDown(code: string): boolean {

@@ -1,10 +1,11 @@
 import * as THREE from 'three';
+import { SeededRandom } from '../core/SeededRandom';
 import { CanyonPath, DualWallRowSample } from './CanyonPath';
+import type { CanyonTheme } from './CanyonTheme';
 import {
-  canyonCliffAndTalusProfile,
+  StrataColumn,
   computeStrataCoord,
-  sampleFormationRetreat,
-  strataWallProfile,
+  createStrataColumn,
 } from './StrataProfile';
 import {
   CanyonShaderUniforms,
@@ -12,11 +13,21 @@ import {
   createCanyonRockMaterial,
 } from '../shaders/CanyonRockMaterial';
 import { buildCanyonBridges, CanyonBridgesRig } from './BridgeBuilder';
+import type {
+  SolidStructureColliderData,
+  TerrainChunkColliderData,
+} from './WorldObstacles';
 
 interface CanyonChunk {
   sStart: number;
   sEnd: number;
   mesh: THREE.Mesh;
+}
+
+export interface RiverEnvSample {
+  waterDepth: number;
+  shadowDeficit: number;
+  skyDeficit: number;
 }
 
 export interface CanyonWorldGeometry {
@@ -25,6 +36,17 @@ export interface CanyonWorldGeometry {
   bridges: CanyonBridgesRig;
   rockMaterial: THREE.MeshStandardMaterial;
   mesaMaterial: THREE.MeshStandardMaterial;
+  terrainColliders: TerrainChunkColliderData[];
+  solidStructures: SolidStructureColliderData[];
+  sampleTerrainY: (s: number, wx: number, wy: number, wz: number) => number | null;
+  sampleRiverEnvironment: (
+    s: number,
+    signedDistFromCenter: number,
+    wx: number,
+    riverY: number,
+    wz: number
+  ) => RiverEnvSample;
+  sampleMacroLighting: (wx: number, wy: number, wz: number) => { shadowDeficit: number; skyDeficit: number };
   updateVisibility: (playerS: number) => void;
   dispose: () => void;
 }
@@ -90,8 +112,12 @@ function heroCliffSlabDisplacement(
 
 export function buildCanyonWorld(
   path: CanyonPath,
-  uniforms: CanyonShaderUniforms
+  uniforms: CanyonShaderUniforms,
+  theme?: CanyonTheme,
+  strataColumn?: StrataColumn
 ): CanyonWorldGeometry {
+  const effTheme = theme ?? path.theme;
+  const strataCol = strataColumn ?? createStrataColumn(effTheme.formations, path.seed);
   const group = new THREE.Group();
   const rockMaterial = createCanyonRockMaterial(uniforms, {
     hasTrailInfo: true,
@@ -164,6 +190,10 @@ export function buildCanyonWorld(
     indices: number[];
   }
   const pendingChunks: PendingChunkData[] = [];
+  const riverProfiles: { s: number; pts: { d: number; y: number }[] }[] = [];
+  const riverProfileColStart =
+    leftPlateauCols + leftUpperCols + leftHeroCols + leftTrailCols + leftDropCols - 5;
+  const riverProfileColCount = 5 + riverCols + 5; // 13 cross-section vertices spanning both banks + riverbed
 
   for (let ci = 0; ci < chunkCount; ci++) {
     const sStart = totalGenStart + ci * chunkSpan;
@@ -183,21 +213,8 @@ export function buildCanyonWorld(
       const dw = sampleDualClamped(s);
       const rRight = dw.riverRight2D;
 
-      const leftRimY = 588 + path.noise.noise2D(s * 0.0035, 1.7) * 22;
-      const rightRimY = 584 + path.noise.noise2D(s * 0.0032, 44.2) * 26;
-
-      // River channel & flanking sandy point bars
-      const riverLeftX = dw.riverCenter.x - rRight.x * dw.riverHalfWidth;
-      const riverLeftZ = dw.riverCenter.z - rRight.z * dw.riverHalfWidth;
-      const riverRightX = dw.riverCenter.x + rRight.x * dw.riverHalfWidth;
-      const riverRightZ = dw.riverCenter.z + rRight.z * dw.riverHalfWidth;
-
-      const leftBarWidth = 9.5 + Math.max(0, path.noise.noise2D(s * 0.012, 8.2)) * 11.0;
-      const rightBarWidth = 10.0 + Math.max(0, path.noise.noise2D(s * 0.011, 29.5)) * 12.0;
-      const leftBarEdgeX = riverLeftX - rRight.x * leftBarWidth;
-      const leftBarEdgeZ = riverLeftZ - rRight.z * leftBarWidth;
-      const rightBarEdgeX = riverRightX + rRight.x * rightBarWidth;
-      const rightBarEdgeZ = riverRightZ + rRight.z * rightBarWidth;
+      const leftRimY = Math.max(562, 588 + effTheme.rimHeightOffset + path.noise.noise2D(s * 0.0035, 1.7) * 24);
+      const rightRimY = Math.max(560, 584 + effTheme.rimHeightOffset + path.noise.noise2D(s * 0.0032, 44.2) * 28);
 
       // Compute exact trail-perpendicular right vectors on Left & Right walls so active trail shelves
       // align 1:1 with BikePhysics.toWorld(s, d, y) on sharp curves, headlands, and Strata Drops!
@@ -230,11 +247,11 @@ export function buildCanyonWorld(
       const rAxisX = rAxisRawX / rAxisLen;
       const rAxisZ = rAxisRawZ / rAxisLen;
 
-      // Active shelf geometry on Left Wall (exact match to trailPos + right2D * d!)
+      // Active shelf geometry on Left Wall (exact match to trailPos + right2D * d; tight 0.18m outer lip matches physics!)
       const effLeftHW = dw.leftHalfWidth * wL;
       const effLeftFlare = dw.leftExtraOuterWidth * wL;
       const leftPadIn = 1.15 * wL;
-      const leftPadOut = 0.75 * wL;
+      const leftPadOut = 0.18 * wL;
       const leftInnerX = dw.leftPos.x - lRightX * (effLeftHW + leftPadIn);
       const leftInnerZ = dw.leftPos.z - lRightZ * (effLeftHW + leftPadIn);
       const leftOuterX = dw.leftPos.x + lRightX * (effLeftHW + effLeftFlare + leftPadOut);
@@ -243,12 +260,37 @@ export function buildCanyonWorld(
       // Active shelf geometry on Right Wall (river/gorge edge is -rAxis, cliff wall toe is +rAxis!)
       const effRightHW = dw.rightHalfWidth * wR;
       const effRightFlare = dw.rightExtraInnerWidth * wR;
-      const rightPadIn = 0.75 * wR;
+      const rightPadIn = 0.18 * wR;
       const rightPadOut = 1.15 * wR;
       const rightInnerX = dw.rightPos.x - rAxisX * (effRightHW + effRightFlare + rightPadIn);
       const rightInnerZ = dw.rightPos.z - rAxisZ * (effRightHW + effRightFlare + rightPadIn);
       const rightOuterX = dw.rightPos.x + rAxisX * (effRightHW + rightPadOut);
       const rightOuterZ = dw.rightPos.z + rAxisZ * (effRightHW + rightPadOut);
+
+      // River channel & flanking sandy point bars (clamped monotonically inside trail-to-river gap so bars never fold under the low finish trail!)
+      const riverLeftX = dw.riverCenter.x - rRight.x * dw.riverHalfWidth;
+      const riverLeftZ = dw.riverCenter.z - rRight.z * dw.riverHalfWidth;
+      const riverRightX = dw.riverCenter.x + rRight.x * dw.riverHalfWidth;
+      const riverRightZ = dw.riverCenter.z + rRight.z * dw.riverHalfWidth;
+
+      const leftOuterDistFromRiver =
+        -(leftOuterX - dw.riverCenter.x) * rRight.x - (leftOuterZ - dw.riverCenter.z) * rRight.z;
+      const rightInnerDistFromRiver =
+        (rightInnerX - dw.riverCenter.x) * rRight.x + (rightInnerZ - dw.riverCenter.z) * rRight.z;
+      const rawLeftBarW = 9.5 + Math.max(0, path.noise.noise2D(s * 0.012, 8.2)) * 11.0;
+      const rawRightBarW = 10.0 + Math.max(0, path.noise.noise2D(s * 0.011, 29.5)) * 12.0;
+      const leftBarWidth = Math.min(
+        rawLeftBarW,
+        Math.max(1.4, (leftOuterDistFromRiver - dw.riverHalfWidth) * 0.62)
+      );
+      const rightBarWidth = Math.min(
+        rawRightBarW,
+        Math.max(1.4, (rightInnerDistFromRiver - dw.riverHalfWidth) * 0.62)
+      );
+      const leftBarEdgeX = riverLeftX - rRight.x * leftBarWidth;
+      const leftBarEdgeZ = riverLeftZ - rRight.z * leftBarWidth;
+      const rightBarEdgeX = riverRightX + rRight.x * rightBarWidth;
+      const rightBarEdgeZ = riverRightZ + rRight.z * rightBarWidth;
 
       // Active bridges intersecting this row's s-range (used in writeVert to guarantee unobstructed bridge portals & decks)
       const rowBridgeGuards: {
@@ -283,23 +325,24 @@ export function buildCanyonWorld(
         }
       }
 
-      // Tributary side-canyon alcoves & talus cone tops on BOTH walls (stronger where wall is vista-only)
+      // Tributary side-canyon alcoves & talus cone tops on BOTH walls (scaled by biome architecture!)
       const leftSideDrain = Math.max(0, path.noise.fbm2D(s * 0.0036, 61.7, 3) + 0.06);
-      const leftSideCut = Math.pow(leftSideDrain, 1.45) * (95.0 + (1.0 - wL) * 125.0);
+      const leftSideCut = Math.pow(leftSideDrain, 1.45) * (95.0 + (1.0 - wL) * 125.0) * effTheme.sideCanyonScale;
       const leftTalusTop = Math.max(0.28, Math.min(0.58, 0.38 + leftSideDrain * 0.22));
 
       const rightSideDrain = Math.max(0, path.noise.fbm2D(s * 0.0034, 17.3, 3) + 0.08);
-      const rightSideCut = Math.pow(rightSideDrain, 1.45) * (105.0 + (1.0 - wR) * 135.0);
+      const rightSideCut = Math.pow(rightSideDrain, 1.45) * (105.0 + (1.0 - wR) * 135.0) * effTheme.sideCanyonScale;
       const rightTalusTop = Math.max(0.28, Math.min(0.60, 0.40 + rightSideDrain * 0.24));
 
+      const upperSpanScale = 0.72 + 0.28 * effTheme.canyonWidthScale;
       const totalLeftWallH = Math.max(38, leftRimY - dw.leftY);
       const leftHeroTopH = Math.min(totalLeftWallH * 0.78, 38.0);
-      const heroBaseRetreat = 12.5;
-      const leftUpperSpan = Math.max(42, (totalLeftWallH - leftHeroTopH) * 0.38) + leftSideCut;
+      const heroBaseRetreat = 12.5 * (0.82 + 0.18 * effTheme.canyonWidthScale);
+      const leftUpperSpan = Math.max(38, (totalLeftWallH - leftHeroTopH) * 0.38 * upperSpanScale) + leftSideCut;
 
       const totalRightWallH = Math.max(38, rightRimY - dw.rightY);
       const rightHeroTopH = Math.min(totalRightWallH * 0.78, 38.0);
-      const rightUpperSpan = Math.max(44, (totalRightWallH - rightHeroTopH) * 0.40) + rightSideCut;
+      const rightUpperSpan = Math.max(40, (totalRightWallH - rightHeroTopH) * 0.40 * upperSpanScale) + rightSideCut;
 
       // Sharpened angular headland buttress helper (quantizes smooth noise into flat-faced sandstone prows & V-notches)
       const angularButtress = (nVal: number) => {
@@ -389,12 +432,12 @@ export function buildCanyonWorld(
         const st = computeStrataCoord(approxX, wy, approxZ);
         const stBot = computeStrataCoord(approxX, dw.riverY + 0.5, approxZ);
         const stTop = computeStrataCoord(approxX, dw.riverY + 0.5 + dropH, approxZ);
-        const rBot = sampleFormationRetreat(stBot);
-        const rTop = sampleFormationRetreat(stTop);
-        const rCur = sampleFormationRetreat(st);
+        const rBot = strataCol.sampleFormationRetreat(stBot);
+        const rTop = strataCol.sampleFormationRetreat(stTop);
+        const rCur = strataCol.sampleFormationRetreat(st);
         const lithoFrac = Math.max(0, Math.min(1, (rCur - rBot) / Math.max(0.06, rTop - rBot)));
 
-        const baseProf = canyonCliffAndTalusProfile(
+        const baseProf = strataCol.canyonCliffAndTalusProfile(
           hNorm,
           path.noise.noise2D(s * 0.017 + seedOff, hNorm * 3.0),
           talusTop,
@@ -462,7 +505,7 @@ export function buildCanyonWorld(
         const st = computeStrataCoord(approxX, wy, approxZ);
         // Upper wall above the hero cliff sits on bedrock benches (no mid-wall talus cone smeared on top of a cliff!)
         const upperTalusTop = inactiveL * leftTalusTop * 0.55;
-        const stepped = canyonCliffAndTalusProfile(
+        const stepped = strataCol.canyonCliffAndTalusProfile(
           u,
           path.noise.noise2D(s * 0.015, u * 3.2),
           upperTalusTop,
@@ -538,11 +581,10 @@ export function buildCanyonWorld(
       const leftDropSpan = Math.hypot(leftBarEdgeX - leftDropStartX, leftBarEdgeZ - leftDropStartZ);
       for (let i = 0; i < leftDropCols; i++) {
         if (i >= leftDropCols - 2) {
-          const barU = i === leftDropCols - 2 ? 0.5 : 1.0;
+          const barU = i === leftDropCols - 2 ? 0.48 : 1.0;
           const wx = leftBarEdgeX + (riverLeftX - leftBarEdgeX) * barU;
           const wz = leftBarEdgeZ + (riverLeftZ - leftBarEdgeZ) * barU;
-          const hAboveRiver = (1.0 - barU) * 0.55 + (barU === 1.0 ? 0.04 : 0.12);
-          const wy = dw.riverY + (barU === 1.0 ? -0.25 : hAboveRiver);
+          const wy = dw.riverY + (barU === 1.0 ? -0.32 : 0.20);
           writeVert(wx, wy, wz, 2.0 + Math.max(0, wy - dw.riverY), 0.92, 0.35);
         } else {
           const wallFrac = (i + 1) / (leftDropCols - 2);
@@ -566,17 +608,30 @@ export function buildCanyonWorld(
           const wx = leftDropStartX + (leftBarEdgeX - leftDropStartX) * horizProg - rRight.x * lg.reliefTowardWall;
           const wz = leftDropStartZ + (leftBarEdgeZ - leftDropStartZ) * horizProg - rRight.z * lg.reliefTowardWall;
           const toeSand = hNorm < 0.10 ? (1.0 - hNorm / 0.10) * 0.55 : 0.0;
-          writeVert(wx, wy, wz, toeSand > 0.05 ? 2.0 + Math.max(0, wy - dw.riverY) : 1.2, toeSand, lg.benchTalus);
+          const nearWater = wy - dw.riverY < 2.8;
+          writeVert(
+            wx,
+            wy,
+            wz,
+            toeSand > 0.05 || nearWater ? 2.0 + Math.max(0, wy - dw.riverY) : 1.2,
+            toeSand,
+            lg.benchTalus
+          );
         }
       }
 
-      // --- 6. RIVER CHANNEL BED ---
+      // --- 6. RIVER CHANNEL BED (gradual sloping cobble/sand bed visible through shallow transparent water!) ---
+      const bedInset = Math.min(3.4, dw.riverHalfWidth * 0.24);
+      const bedLeftX = riverLeftX + rRight.x * bedInset;
+      const bedLeftZ = riverLeftZ + rRight.z * bedInset;
+      const bedRightX = riverRightX - rRight.x * bedInset;
+      const bedRightZ = riverRightZ - rRight.z * bedInset;
       for (let i = 0; i < riverCols; i++) {
         const frac = i / (riverCols - 1);
-        const wx = riverLeftX + (riverRightX - riverLeftX) * frac;
-        const wz = riverLeftZ + (riverRightZ - riverLeftZ) * frac;
-        const wy = dw.riverY - 2.2 - Math.sin(frac * Math.PI) * 1.6;
-        writeVert(wx, wy, wz, 2.0, 0.0, 0.0);
+        const wx = bedLeftX + (bedRightX - bedLeftX) * frac;
+        const wz = bedLeftZ + (bedRightZ - bedLeftZ) * frac;
+        const wy = dw.riverY - 1.80 - Math.sin(frac * Math.PI) * 1.85;
+        writeVert(wx, wy, wz, 2.0, 0.88, 0.45);
       }
 
       // --- 7. RIGHT RIVER POINT BAR + SCULPTED INNER GORGE BUTTRESSES & RAVINES + OUTER CLIFF DROP ---
@@ -587,11 +642,11 @@ export function buildCanyonWorld(
       const rightDropSpan = Math.hypot(rightDropEndX - rightBarEdgeX, rightDropEndZ - rightBarEdgeZ);
       for (let i = 0; i < rightDropCols; i++) {
         if (i < 2) {
-          // Right river point bar (i=0 at water's edge -> i=1 mid-bar)
-          const barU = i === 0 ? 0.0 : 0.55;
+          // Right river point bar (i=0 shallow submerged shelf -> i=1 wet shore bar)
+          const barU = i === 0 ? 0.0 : 0.52;
           const wx = riverRightX + (rightBarEdgeX - riverRightX) * barU;
           const wz = riverRightZ + (rightBarEdgeZ - riverRightZ) * barU;
-          const wy = dw.riverY + (i === 0 ? -0.25 : 0.42);
+          const wy = dw.riverY + (i === 0 ? -0.32 : 0.22);
           writeVert(wx, wy, wz, 2.0 + Math.max(0, wy - dw.riverY), 0.92, 0.35);
         } else {
           // Ascend from rightBarEdge up to rightDropEnd (gorge lip of Right Wall shelf)
@@ -615,7 +670,15 @@ export function buildCanyonWorld(
           const wx = rightBarEdgeX + (rightDropEndX - rightBarEdgeX) * lg.horizFrac + rRight.x * lg.reliefTowardWall;
           const wz = rightBarEdgeZ + (rightDropEndZ - rightBarEdgeZ) * lg.horizFrac + rRight.z * lg.reliefTowardWall;
           const toeSand = hNorm < 0.10 ? (1.0 - hNorm / 0.10) * 0.55 : 0.0;
-          writeVert(wx, wy, wz, toeSand > 0.05 ? 2.0 + Math.max(0, wy - dw.riverY) : -1.2, toeSand, lg.benchTalus);
+          const nearWater = wy - dw.riverY < 2.8;
+          writeVert(
+            wx,
+            wy,
+            wz,
+            toeSand > 0.05 || nearWater ? 2.0 + Math.max(0, wy - dw.riverY) : -1.2,
+            toeSand,
+            lg.benchTalus
+          );
         }
       }
 
@@ -670,7 +733,7 @@ export function buildCanyonWorld(
         const approxZ = rightOuterZ + rRight.z * (bandHalfXR + effHeroRetreatR + u * rightUpperSpan);
         const st = computeStrataCoord(approxX, wy, approxZ);
         const upperTalusTop = inactiveR * rightTalusTop * 0.55;
-        const stepped = canyonCliffAndTalusProfile(
+        const stepped = strataCol.canyonCliffAndTalusProfile(
           u,
           path.noise.noise2D(s * 0.011, u * 3.2 + 21.0),
           upperTalusTop,
@@ -705,6 +768,25 @@ export function buildCanyonWorld(
         const wy = rightRimY + relief * ((i + 1) / rightPlateauCols);
         writeVert(wx, wy, wz, 1.2, 0.0, 0.0);
       }
+
+      // Record exact 13-point riverbed & shoreline elevation cross-section for accurate water depth feathering
+      if (r >= 1 && r <= numRows) {
+        const prevS = riverProfiles.length > 0 ? riverProfiles[riverProfiles.length - 1].s : -1e9;
+        if (s > prevS + 0.25) {
+          const pts: { d: number; y: number }[] = [];
+          const rowBase = r * totalCols;
+          for (let k = 0; k < riverProfileColCount; k++) {
+            const vIdx = (rowBase + riverProfileColStart + k) * 3;
+            const vx = positions[vIdx];
+            const vy = positions[vIdx + 1];
+            const vz = positions[vIdx + 2];
+            const signedD = (vx - dw.riverCenter.x) * rRight.x + (vz - dw.riverCenter.z) * rRight.z;
+            pts.push({ d: signedD, y: vy });
+          }
+          pts.sort((a, b) => a.d - b.d);
+          riverProfiles.push({ s, pts });
+        }
+      }
     }
 
     for (let r = 0; r < numRowsExt - 1; r++) {
@@ -721,7 +803,9 @@ export function buildCanyonWorld(
   }
 
   // Bake kilometer-scale directional sun shadows & multi-azimuth sky-view ambient occlusion
-  bakeMacroCanyonShadows(pendingChunks, uniforms.uSunDir.value);
+  const sampleMacroLighting = bakeMacroCanyonShadows(pendingChunks, uniforms.uSunDir.value);
+
+  const terrainColliders: TerrainChunkColliderData[] = [];
 
   for (const pc of pendingChunks) {
     const extGeo = new THREE.BufferGeometry();
@@ -745,13 +829,15 @@ export function buildCanyonWorld(
       }
     }
 
+    const trimmedPos = trim(pc.positions, 3);
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(trim(pc.positions, 3), 3));
+    geo.setAttribute('position', new THREE.BufferAttribute(trimmedPos, 3));
     geo.setAttribute('normal', new THREE.BufferAttribute(trim(extNormals, 3), 3));
     geo.setAttribute('uv', new THREE.BufferAttribute(trim(pc.uvs, 2), 2));
     geo.setAttribute('aTrailInfo', new THREE.BufferAttribute(trim(pc.trailInfos, 2), 2));
     geo.setAttribute('aGeoMeta', new THREE.BufferAttribute(trim(pc.geoMetas, 3), 3));
     geo.setIndex(indices);
+    geo.computeBoundingBox();
     geo.computeBoundingSphere();
 
     const mesh = new THREE.Mesh(geo, rockMaterial);
@@ -759,15 +845,42 @@ export function buildCanyonWorld(
     mesh.castShadow = true;
     group.add(mesh);
     chunks.push({ sStart: pc.sStart, sEnd: pc.sEnd, mesh });
+    terrainColliders.push({
+      sStart: pc.sStart,
+      sEnd: pc.sEnd,
+      numRows: pc.numRows,
+      totalCols,
+      positions: trimmedPos,
+    });
   }
 
   const bridges = buildCanyonBridges(path, rockMaterial, uniforms);
   group.add(bridges.group);
 
-  buildKickerMeshes(path, rockMaterial, uniforms, group);
-  buildDropLipMeshes(path, rockMaterial, uniforms, group);
-  buildStartAndFinishLandmarks(path, uniforms, group);
-  buildHorizonMesas(path, mesaMaterial, group);
+  const solidStructures: SolidStructureColliderData[] = [...bridges.solidObjects];
+  buildKickerMeshes(path, rockMaterial, uniforms, group, solidStructures);
+  buildDropLipMeshes(path, rockMaterial, uniforms, group, solidStructures);
+  buildStartAndFinishLandmarks(path, uniforms, group, solidStructures);
+  buildHorizonMesas(path, mesaMaterial, group, effTheme, strataCol);
+
+  const probeRaycaster = new THREE.Raycaster();
+  const probeOrigin = new THREE.Vector3();
+  const probeDown = new THREE.Vector3(0, -1, 0);
+  const probeTargets: THREE.Mesh[] = [];
+
+  const sampleBedYFromProfile = (pts: { d: number; y: number }[], signedD: number): number => {
+    if (signedD <= pts[0].d) return pts[0].y;
+    const last = pts.length - 1;
+    if (signedD >= pts[last].d) return pts[last].y;
+    for (let i = 0; i < last; i++) {
+      if (signedD <= pts[i + 1].d) {
+        const span = Math.max(1e-4, pts[i + 1].d - pts[i].d);
+        const t = (signedD - pts[i].d) / span;
+        return pts[i].y + (pts[i + 1].y - pts[i].y) * t;
+      }
+    }
+    return pts[last].y;
+  };
 
   return {
     group,
@@ -775,6 +888,63 @@ export function buildCanyonWorld(
     bridges,
     rockMaterial,
     mesaMaterial,
+    terrainColliders,
+    solidStructures,
+    sampleRiverEnvironment(
+      s: number,
+      signedDistFromCenter: number,
+      wx: number,
+      riverY: number,
+      wz: number
+    ): RiverEnvSample {
+      let bedY = riverY - 2.6;
+      if (riverProfiles.length > 0) {
+        if (s <= riverProfiles[0].s) {
+          bedY = sampleBedYFromProfile(riverProfiles[0].pts, signedDistFromCenter);
+        } else if (s >= riverProfiles[riverProfiles.length - 1].s) {
+          const lastProf = riverProfiles[riverProfiles.length - 1];
+          const relY = sampleBedYFromProfile(lastProf.pts, signedDistFromCenter) - path.samplePath(path.totalLength).riverY;
+          bedY = riverY + relY;
+        } else {
+          let lo = 0;
+          let hi = riverProfiles.length - 1;
+          while (lo + 1 < hi) {
+            const mid = (lo + hi) >> 1;
+            if (riverProfiles[mid].s <= s) lo = mid;
+            else hi = mid;
+          }
+          const p0 = riverProfiles[lo];
+          const p1 = riverProfiles[hi];
+          const t = (s - p0.s) / Math.max(1e-4, p1.s - p0.s);
+          const y0 = sampleBedYFromProfile(p0.pts, signedDistFromCenter);
+          const y1 = sampleBedYFromProfile(p1.pts, signedDistFromCenter);
+          bedY = y0 + (y1 - y0) * t;
+        }
+      }
+      const lit = sampleMacroLighting(wx, riverY + 0.25, wz);
+      return {
+        waterDepth: riverY - bedY,
+        shadowDeficit: lit.shadowDeficit,
+        skyDeficit: lit.skyDeficit,
+      };
+    },
+    sampleMacroLighting,
+    sampleTerrainY(s: number, wx: number, wy: number, wz: number): number | null {
+      probeTargets.length = 0;
+      for (let i = 0; i < chunks.length; i++) {
+        const ch = chunks[i];
+        if (ch.sEnd >= s - 22 && ch.sStart <= s + 22) {
+          probeTargets.push(ch.mesh);
+        }
+      }
+      if (probeTargets.length === 0) return null;
+      probeOrigin.set(wx, wy + 3.5, wz);
+      probeRaycaster.set(probeOrigin, probeDown);
+      probeRaycaster.near = 0.01;
+      probeRaycaster.far = 16.0;
+      const hits = probeRaycaster.intersectObjects(probeTargets, false);
+      return hits.length > 0 ? hits[0].point.y : null;
+    },
     updateVisibility(playerS: number) {
       for (const chunk of chunks) {
         const visible = chunk.sEnd >= playerS - 180 && chunk.sStart <= playerS + 1280;
@@ -795,7 +965,8 @@ function buildKickerMeshes(
   path: CanyonPath,
   rockMaterial: THREE.MeshStandardMaterial,
   uniforms: CanyonShaderUniforms,
-  group: THREE.Group
+  group: THREE.Group,
+  solidStructures: SolidStructureColliderData[]
 ): void {
   const timberMat = new THREE.MeshStandardMaterial({
     map: uniforms.planks.map,
@@ -859,6 +1030,7 @@ function buildKickerMeshes(
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     group.add(mesh);
+    solidStructures.push({ sStart: k.sStart - 4, sEnd: k.sEnd + 4, object: mesh });
 
     const psEnd = path.samplePath(k.sEnd, k.branch);
     const lipY = psEnd.ledgeY + k.height;
@@ -872,13 +1044,14 @@ function buildKickerMeshes(
     lipBeam.castShadow = true;
     lipBeam.receiveShadow = true;
     group.add(lipBeam);
+    solidStructures.push({ sStart: k.sEnd - 3, sEnd: k.sEnd + 3, object: lipBeam });
   }
 }
 
 function bakeMacroCanyonShadows(
   chunks: { positions: Float32Array; geoMetas: Float32Array }[],
   sunDir: THREE.Vector3
-): void {
+): (wx: number, wy: number, wz: number) => { shadowDeficit: number; skyDeficit: number } {
   let minX = Infinity,
     maxX = -Infinity,
     minZ = Infinity,
@@ -975,58 +1148,61 @@ function bakeMacroCanyonShadows(
   ];
   const aoRadii = [34, 82, 160];
 
+  const evalLighting = (wx: number, wy: number, wz: number) => {
+    let shadowDeficit = 0.0;
+    for (let m = 0; m < marchDists.length; m++) {
+      const t = marchDists[m];
+      const demY = sampleDem(wx + sx * t, wz + sz * t);
+      if (demY > -900) {
+        const rayY = wy + sy * t;
+        const occ = (demY - rayY - 1.4) / (3.4 + t * 0.036);
+        if (occ > shadowDeficit) {
+          shadowDeficit = occ > 0.88 ? 0.88 : occ;
+        }
+      }
+    }
+
+    // Horizon-angle sky-view occlusion: deep inner gorge & box alcoves see much less sky than rims
+    let sinHorizonSum = 0;
+    for (let a = 0; a < 8; a++) {
+      const dx = azDirs[a][0];
+      const dz = azDirs[a][1];
+      let maxSinH = 0;
+      for (let rIdx = 0; rIdx < 3; rIdx++) {
+        const rad = aoRadii[rIdx];
+        const h = sampleDem(wx + dx * rad, wz + dz * rad);
+        if (h > wy + 1.0) {
+          const dh = h - wy;
+          const sinH = dh / Math.hypot(dh, rad);
+          if (sinH > maxSinH) maxSinH = sinH;
+        }
+      }
+      sinHorizonSum += maxSinH;
+    }
+    const skyDeficit = Math.min(0.60, (sinHorizonSum / 8.0) * 0.76);
+    return { shadowDeficit, skyDeficit };
+  };
+
   for (const ch of chunks) {
     const pos = ch.positions;
     const meta = ch.geoMetas;
     const vertCount = pos.length / 3;
     for (let v = 0; v < vertCount; v++) {
-      const wx = pos[v * 3];
-      const wy = pos[v * 3 + 1];
-      const wz = pos[v * 3 + 2];
-
-      let shadowDeficit = 0.0;
-      for (let m = 0; m < marchDists.length; m++) {
-        const t = marchDists[m];
-        const demY = sampleDem(wx + sx * t, wz + sz * t);
-        if (demY > -900) {
-          const rayY = wy + sy * t;
-          const occ = (demY - rayY - 1.4) / (3.4 + t * 0.036);
-          if (occ > shadowDeficit) {
-            shadowDeficit = occ > 0.88 ? 0.88 : occ;
-          }
-        }
-      }
-
-      // Horizon-angle sky-view occlusion: deep inner gorge & box alcoves see much less sky than rims
-      let sinHorizonSum = 0;
-      for (let a = 0; a < 8; a++) {
-        const dx = azDirs[a][0];
-        const dz = azDirs[a][1];
-        let maxSinH = 0;
-        for (let rIdx = 0; rIdx < 3; rIdx++) {
-          const rad = aoRadii[rIdx];
-          const h = sampleDem(wx + dx * rad, wz + dz * rad);
-          if (h > wy + 1.0) {
-            const dh = h - wy;
-            const sinH = dh / Math.hypot(dh, rad);
-            if (sinH > maxSinH) maxSinH = sinH;
-          }
-        }
-        sinHorizonSum += maxSinH;
-      }
-      const skyDeficit = Math.min(0.60, (sinHorizonSum / 8.0) * 0.76);
-
-      meta[v * 3 + 1] = shadowDeficit;
-      meta[v * 3 + 2] = skyDeficit;
+      const lit = evalLighting(pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]);
+      meta[v * 3 + 1] = lit.shadowDeficit;
+      meta[v * 3 + 2] = lit.skyDeficit;
     }
   }
+
+  return evalLighting;
 }
 
 function buildDropLipMeshes(
   path: CanyonPath,
   rockMaterial: THREE.MeshStandardMaterial,
   uniforms: CanyonShaderUniforms,
-  group: THREE.Group
+  group: THREE.Group,
+  solidStructures: SolidStructureColliderData[]
 ): void {
   const timberMat = new THREE.MeshStandardMaterial({
     map: uniforms.planks.map,
@@ -1061,19 +1237,22 @@ function buildDropLipMeshes(
     deck.castShadow = true;
     deck.receiveShadow = true;
     group.add(deck);
+    solidStructures.push({ sStart: dr.sLipStart - 4, sEnd: dr.sLipEnd + 4, object: deck });
 
     const lipTimber = new THREE.Mesh(new THREE.BoxGeometry(deckWidth * 0.98, 0.16, 0.34), timberMat);
     lipTimber.position.set(psEnd.trailPos.x, dr.yUpper - 0.36, psEnd.trailPos.z);
     lipTimber.rotation.y = yaw;
     lipTimber.castShadow = true;
     group.add(lipTimber);
+    solidStructures.push({ sStart: dr.sLipEnd - 3, sEnd: dr.sLipEnd + 3, object: lipTimber });
   }
 }
 
 function buildStartAndFinishLandmarks(
   path: CanyonPath,
   uniforms: CanyonShaderUniforms,
-  group: THREE.Group
+  group: THREE.Group,
+  solidStructures: SolidStructureColliderData[]
 ): void {
   const timberMat = new THREE.MeshStandardMaterial({ color: 0x4f301b, roughness: 0.88 });
   applyCanyonAerialHaze(timberMat, uniforms, 'arch-timber');
@@ -1091,17 +1270,18 @@ function buildStartAndFinishLandmarks(
   const placeArch = (s: number, isFinish: boolean) => {
     const ps = path.samplePath(s, 'main');
     const yaw = Math.atan2(-ps.tangent2D.x, -ps.tangent2D.z);
-    const span = isFinish ? 14.0 : 9.4;
+    // Keep both timber posts cleanly outside the full rideable trail width (with deeper footing into the ledge rim)
+    const span = Math.max(isFinish ? 14.0 : 11.4, ps.halfWidth * 2.0 + 0.85);
     const archGroup = new THREE.Group();
     archGroup.position.set(ps.trailPos.x, ps.ledgeY, ps.trailPos.z);
     archGroup.rotation.y = yaw;
 
-    const postGeo = new THREE.CylinderGeometry(0.24, 0.32, 6.2, 8);
+    const postGeo = new THREE.CylinderGeometry(0.24, 0.32, 7.6, 8);
     const postL = new THREE.Mesh(postGeo, timberMat);
-    postL.position.set(-span * 0.5, 3.0, 0);
+    postL.position.set(-span * 0.5, 2.3, 0);
     postL.castShadow = true;
     const postR = new THREE.Mesh(postGeo, timberMat);
-    postR.position.set(span * 0.5, 3.0, 0);
+    postR.position.set(span * 0.5, 2.3, 0);
     postR.castShadow = true;
 
     const crossBeam = new THREE.Mesh(new THREE.BoxGeometry(span + 1.4, 0.45, 0.45), timberMat);
@@ -1116,6 +1296,7 @@ function buildStartAndFinishLandmarks(
 
     archGroup.add(postL, postR, crossBeam, banner);
     group.add(archGroup);
+    solidStructures.push({ sStart: s - 6, sEnd: s + 6, object: archGroup });
   };
 
   placeArch(24, false);
@@ -1123,18 +1304,22 @@ function buildStartAndFinishLandmarks(
 }
 
 /**
- * Builds geology-coupled, flat-topped stepped Colorado Plateau sandstone buttes, temples & mesas
+ * Builds geology-coupled, flat-topped stepped desert plateau sandstone buttes, temples & mesas
  * (eliminating smooth cone silhouettes in favor of crisp caprock table-tops and stepped benches).
  */
 function buildHorizonMesas(
   path: CanyonPath,
   mesaMaterial: THREE.MeshStandardMaterial,
-  group: THREE.Group
+  group: THREE.Group,
+  theme: CanyonTheme,
+  strataCol: StrataColumn
 ): void {
   const endSample = path.samplePath(path.totalLength);
   const startSample = path.samplePath(0);
   const anchorX = (startSample.riverCenter.x + endSample.riverCenter.x) * 0.5;
   const anchorZ = endSample.riverCenter.z;
+  const isCanonical = path.seed.trim().toUpperCase() === 'KAIBAB-402';
+  const mesaRng = new SeededRandom(`${path.seed}-mesas-v2`);
 
   const createSteppedButte = (
     worldX: number,
@@ -1173,7 +1358,7 @@ function buildHorizonMesas(
         const horizAngle = Math.atan2(vz, vx);
         const warp = path.noise.noise2D(Math.cos(horizAngle) * 2.4 + seedOffset, hNorm * 3.4);
         const st = computeStrataCoord(worldX + vx, Math.min(590, worldY), worldZ + vz);
-        const retreat = strataWallProfile(hNorm, warp, st);
+        const retreat = strataCol.strataWallProfile(hNorm, warp, st);
 
         // Hold flat caprock mesa summit (no pointy traffic-cone taper!)
         const targetRad = rBot - retreat * (rBot - rTop);
@@ -1219,22 +1404,133 @@ function buildHorizonMesas(
     return m;
   };
 
-  // Stepped Grand Canyon temples & flat-topped sandstone buttes framing canyon bends
-  const spireAnchorX = startSample.riverCenter.x;
-  const spireAnchorZ = startSample.riverCenter.z;
-  const butteSpecs = [
-    { dx: -210, dz: -820, baseR: 185, topRatio: 0.44, h: 645, elong: 1.35, yaw: 0.4 },
-    { dx: 440, dz: -1380, baseR: 245, topRatio: 0.48, h: 675, elong: 1.45, yaw: -0.5 },
-    { dx: -310, dz: -1980, baseR: 265, topRatio: 0.42, h: 690, elong: 1.30, yaw: 0.8 },
-    { dx: 540, dz: -2760, baseR: 360, topRatio: 0.52, h: 660, elong: 1.55, yaw: -0.3 },
-    { dx: -560, dz: -3080, baseR: 390, topRatio: 0.50, h: 650, elong: 1.50, yaw: 0.6 },
-    { dx: 120, dz: -3860, baseR: 500, topRatio: 0.54, h: 680, elong: 1.65, yaw: 0.15 },
-  ];
+  // Stepped canyon buttes, hoodoo spires & table mesas:
+  // Every cluster is explicitly pushed strictly outside the playable canyon corridor (+360m buffer) across all seeds!
+  const rawButteSpecs: { wx: number; wz: number; baseR: number; topRatio: number; h: number; elong: number; yaw: number }[] = [];
 
-  for (let m = 0; m < butteSpecs.length; m++) {
-    const spec = butteSpecs[m];
-    const wx = spireAnchorX + spec.dx;
-    const wz = spireAnchorZ + spec.dz;
+  if (isCanonical) {
+    rawButteSpecs.push(
+      {
+        wx: path.samplePath(900, 'main').riverCenter.x - 1040,
+        wz: path.samplePath(900, 'main').riverCenter.z,
+        baseR: 210,
+        topRatio: 0.45,
+        h: 745,
+        elong: 1.35,
+        yaw: 0.4,
+      },
+      {
+        wx: path.samplePath(1460, 'main').riverCenter.x + 1120,
+        wz: path.samplePath(1460, 'main').riverCenter.z,
+        baseR: 255,
+        topRatio: 0.48,
+        h: 775,
+        elong: 1.45,
+        yaw: -0.5,
+      },
+      {
+        wx: path.samplePath(2020, 'main').riverCenter.x - 1080,
+        wz: path.samplePath(2020, 'main').riverCenter.z,
+        baseR: 265,
+        topRatio: 0.44,
+        h: 790,
+        elong: 1.30,
+        yaw: 0.8,
+      },
+      { wx: anchorX + 620, wz: anchorZ - 820, baseR: 350, topRatio: 0.52, h: 710, elong: 1.55, yaw: -0.3 },
+      { wx: anchorX - 640, wz: anchorZ - 1180, baseR: 390, topRatio: 0.50, h: 700, elong: 1.50, yaw: 0.6 },
+      { wx: anchorX + 120, wz: anchorZ - 1960, baseR: 500, topRatio: 0.54, h: 720, elong: 1.65, yaw: 0.15 }
+    );
+  } else {
+    const pickStyleDims = (isFar: boolean) => {
+      if (theme.mesaStyle === 'spire') {
+        return {
+          baseR: isFar ? mesaRng.range(240, 390) : mesaRng.range(165, 255),
+          topRatio: mesaRng.range(0.24, 0.38),
+          h: isFar ? mesaRng.range(720, 860) : mesaRng.range(760, 895),
+          elong: mesaRng.range(1.12, 1.42),
+        };
+      }
+      if (theme.mesaStyle === 'mesa') {
+        return {
+          baseR: isFar ? mesaRng.range(360, 540) : mesaRng.range(245, 340),
+          topRatio: mesaRng.range(0.55, 0.70),
+          h: isFar ? mesaRng.range(640, 740) : mesaRng.range(680, 780),
+          elong: mesaRng.range(1.42, 1.88),
+        };
+      }
+      return {
+        baseR: isFar ? mesaRng.range(310, 490) : mesaRng.range(200, 290),
+        topRatio: mesaRng.range(0.42, 0.55),
+        h: isFar ? mesaRng.range(700, 810) : mesaRng.range(740, 860),
+        elong: mesaRng.range(1.25, 1.65),
+      };
+    };
+
+    const flankCount = mesaRng.int(3, 4);
+    const startSide = mesaRng.chance(0.5) ? -1 : 1;
+    for (let i = 0; i < flankCount; i++) {
+      const sPos = 540 + (i + 0.5) * (1580 / flankCount) + mesaRng.range(-130, 130);
+      const side = (i % 2 === 0 ? startSide : -startSide);
+      const rc = path.samplePath(Math.max(200, Math.min(path.totalLength - 80, sPos)), 'main').riverCenter;
+      const dims = pickStyleDims(false);
+      rawButteSpecs.push({
+        wx: rc.x + side * mesaRng.range(980, 1260),
+        wz: rc.z + mesaRng.range(-120, 120),
+        ...dims,
+        yaw: mesaRng.range(-Math.PI, Math.PI),
+      });
+    }
+
+    const farCount = mesaRng.int(2, 3);
+    for (let i = 0; i < farCount; i++) {
+      const dims = pickStyleDims(true);
+      const xSpread = farCount === 2 ? (i === 0 ? -560 : 580) : (i - 1) * 640;
+      rawButteSpecs.push({
+        wx: anchorX + xSpread + mesaRng.range(-240, 240),
+        wz: anchorZ - (760 + i * 520 + mesaRng.range(0, 260)),
+        ...dims,
+        yaw: mesaRng.range(-Math.PI, Math.PI),
+      });
+    }
+  }
+
+  // Hard geometric clearance guard: verify every butte cluster (including its flanking sub-buttes) stays >= 360m
+  // clear of every playable point on both main & alt branches for ANY canyon seed!
+  const enforceCorridorClearance = (wx: number, wz: number, clusterMaxR: number): [number, number] => {
+    const minClear = clusterMaxR + 360;
+    let cx = wx;
+    let cz = wz;
+    for (let iter = 0; iter < 4; iter++) {
+      let worstDist = Infinity;
+      let nearX = 0;
+      let nearZ = 0;
+      for (let s = 0; s <= path.totalLength; s += 25) {
+        const dw = path.sampleDualWall(s);
+        for (const pt of [dw.leftPos, dw.rightPos, dw.riverCenter]) {
+          const d = Math.hypot(cx - pt.x, cz - pt.z);
+          if (d < worstDist) {
+            worstDist = d;
+            nearX = pt.x;
+            nearZ = pt.z;
+          }
+        }
+      }
+      if (worstDist >= minClear) break;
+      const dx = cx - nearX;
+      const dz = cz - nearZ;
+      const len = Math.hypot(dx, dz) || 1;
+      const push = minClear - worstDist + 20;
+      cx += (dx / len) * push;
+      cz += (dz / len) * push;
+    }
+    return [cx, cz];
+  };
+
+  for (let m = 0; m < rawButteSpecs.length; m++) {
+    const spec = rawButteSpecs[m];
+    const clusterMaxR = spec.baseR * Math.max(spec.elong, 1.35) * 1.35 + spec.baseR * 0.65;
+    const [wx, wz] = enforceCorridorClearance(spec.wx, spec.wz, clusterMaxR);
     const cluster = new THREE.Group();
     cluster.position.set(wx, -10, wz);
 
@@ -1286,14 +1582,15 @@ function buildHorizonMesas(
     const baseZ = anchorZ - 4700 + Math.sin(frac * Math.PI * 3.0) * 340;
     const crestH =
       595 +
+      theme.rimHeightOffset * 0.85 +
       path.noise.ridgeNoise2D(frac * 8.5, 1.4) * 85 +
       path.noise.fbm2D(frac * 16.0, 4.2, 3) * 45;
 
     for (let r = 0; r < rimRows; r++) {
       const u = r / (rimRows - 1);
-      const wy = 18 + u * (crestH - 18);
-      const st = computeStrataCoord(rx, Math.min(590, wy), baseZ);
-      const retreat = strataWallProfile(u, 0, st);
+      const wy = -28 + u * (crestH + 28);
+      const st = computeStrataCoord(rx, Math.min(590, Math.max(0, wy)), baseZ);
+      const retreat = strataCol.strataWallProfile(u, 0, st);
       const rz = baseZ + (1.0 - retreat) * 420;
       const vIdx = (c * rimRows + r) * 3;
       rimPos[vIdx] = rx;

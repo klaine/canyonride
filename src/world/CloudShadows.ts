@@ -36,17 +36,23 @@ export function cloudCoverageAt(pos: THREE.Vector3, sunDir: THREE.Vector3, time:
 }
 
 /** Multiplier applied to the real sun light intensity at the rider position. */
-export function sunScaleAt(pos: THREE.Vector3, sunDir: THREE.Vector3, time: number): number {
-  return 1.0 - cloudCoverageAt(pos, sunDir, time) * CLOUD_SHADOW_STRENGTH;
+export function sunScaleAt(
+  pos: THREE.Vector3,
+  sunDir: THREE.Vector3,
+  time: number,
+  shadowStrength = CLOUD_SHADOW_STRENGTH
+): number {
+  return 1.0 - cloudCoverageAt(pos, sunDir, time) * shadowStrength;
 }
 
 /**
- * GLSL: requires uniforms `uSunDir`, `uTime`, `uCloudSunScale` and a world position.
+ * GLSL: requires uniforms `uSunDir`, `uTime`, `uCloudSunScale`, `uCloudShadowStrength` and a world position.
  * `canyonCloudSunFactor(wp)` returns the factor to multiply direct light with, already
  * compensated for the CPU-side sun intensity scaling.
  */
 export const CLOUD_SHADOW_GLSL = /* glsl */ `
 uniform float uCloudSunScale;
+uniform float uCloudShadowStrength;
 float canyonCloudFieldRaw(vec2 p) {
   return sin(p.x * 1.0 + 1.3 * sin(p.y * 0.71 + 0.4))
        + sin(p.y * 1.13 + 1.1 * sin(p.x * 0.83 + 2.1))
@@ -58,6 +64,6 @@ float canyonCloudSunFactor(vec3 wp) {
   float k = (${CLOUD_LAYER_HEIGHT.toFixed(1)} - wp.y) / max(0.05, sd.y);
   vec2 p = (wp.xz + sd.xz * k + vec2(${CLOUD_WIND.x.toFixed(3)}, ${CLOUD_WIND.y.toFixed(3)}) * uTime) * ${CLOUD_SCALE.toFixed(8)};
   float cover = smoothstep(0.75, 2.05, canyonCloudFieldRaw(p));
-  return (1.0 - cover * ${CLOUD_SHADOW_STRENGTH.toFixed(3)}) / max(uCloudSunScale, 0.05);
+  return (1.0 - cover * uCloudShadowStrength) / max(uCloudSunScale, 0.05);
 }
 `;

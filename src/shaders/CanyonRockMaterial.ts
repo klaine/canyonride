@@ -17,6 +17,8 @@ export interface CanyonShaderUniforms {
   uGravelDiff: { value: THREE.Texture };
   uGravelNor: { value: THREE.Texture };
   uSandRippleNor: { value: THREE.DataTexture };
+  uTrailGravelNor: { value: THREE.DataTexture };
+  uTrailGravelData: { value: THREE.DataTexture };
   planks: PlankTextureSet;
   uSunDir: { value: THREE.Vector3 };
   uHazeCoolColor: { value: THREE.Color };
@@ -25,6 +27,8 @@ export interface CanyonShaderUniforms {
   uTime: { value: number };
   /** CPU-side sun intensity multiplier from the cloud shadow at the rider (see CloudShadows.ts). */
   uCloudSunScale: { value: number };
+  /** Weather-driven strength of drifting cumulus shadows (0 = clear skies, 0.62 = partly cloudy). */
+  uCloudShadowStrength?: { value: number };
 }
 
 export function createCanyonShaderUniforms(
@@ -45,6 +49,8 @@ export function createCanyonShaderUniforms(
     uGravelDiff: textures.gravelDiff,
     uGravelNor: textures.gravelNor,
     uSandRippleNor: { value: textures.sandRippleNormalRough },
+    uTrailGravelNor: { value: textures.trailGravelNor },
+    uTrailGravelData: { value: textures.trailGravelData },
     planks: textures.planks,
     // Oblique ~21-deg golden-hour raking sunlight from upper-right-ahead for rich cliff & plank relief
     uSunDir: { value: new THREE.Vector3(0.56, 0.36, -0.74).normalize() },
@@ -53,6 +59,7 @@ export function createCanyonShaderUniforms(
     uHazeDensity: { value: 0.00072 },
     uTime: { value: 0 },
     uCloudSunScale: { value: 1 },
+    uCloudShadowStrength: { value: 0.62 },
   };
 }
 
@@ -124,6 +131,7 @@ export function applyCanyonAerialHaze(
     shader.uniforms.uHazeDensity = uniforms.uHazeDensity;
     shader.uniforms.uTime = uniforms.uTime;
     shader.uniforms.uCloudSunScale = uniforms.uCloudSunScale;
+    shader.uniforms.uCloudShadowStrength = uniforms.uCloudShadowStrength ?? { value: 0.62 };
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -167,17 +175,22 @@ export function applyCanyonAerialHaze(
 }
 
 /**
- * Injects desert wind sway, upward-bent soft foliage normals, backlit golden sun translucency,
- * cloud shadows, and spectral aerial perspective into vegetation materials.
+ * Injects desert wind sway, optional canopy normal softening, per-instance DEM canyon shadow continuity,
+ * botanical color/dryness variation, root contact AO, backlit sun translucency, cloud shadows, and aerial haze.
  */
 export function applyCanyonFoliageShader(
   material: THREE.MeshStandardMaterial,
   uniforms: CanyonShaderUniforms,
   swayAmp: number,
   translucencyTint: THREE.Color,
-  cacheKeySuffix: string
+  cacheKeySuffix: string,
+  options: { normalUpBlend?: number; useInstLit?: boolean; tintVariance?: number } = {}
 ): void {
-  material.customProgramCacheKey = () => cacheKeySuffix;
+  const normalUpBlend = options.normalUpBlend ?? 0.42;
+  const useInstLit = options.useInstLit ?? false;
+  const tintVariance = options.tintVariance ?? 0.16;
+
+  material.customProgramCacheKey = () => `${cacheKeySuffix}-v2`;
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uSunDir = uniforms.uSunDir;
     shader.uniforms.uHazeCoolColor = uniforms.uHazeCoolColor;
@@ -185,33 +198,44 @@ export function applyCanyonFoliageShader(
     shader.uniforms.uHazeDensity = uniforms.uHazeDensity;
     shader.uniforms.uTime = uniforms.uTime;
     shader.uniforms.uCloudSunScale = uniforms.uCloudSunScale;
+    shader.uniforms.uCloudShadowStrength = uniforms.uCloudShadowStrength ?? { value: 0.62 };
     shader.uniforms.uFoliageTransCol = { value: translucencyTint };
+
+    const litAttrDecl = useInstLit ? 'attribute vec2 aInstLit;' : '';
+    const litAssign = useInstLit ? 'vInstLit = aInstLit;' : 'vInstLit = vec2(0.0, 0.0);';
 
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
         `#include <common>
         uniform float uTime;
+        ${litAttrDecl}
         varying vec3 vCanyonWorldPos;
-        varying float vTipMask;`
+        varying float vTipMask;
+        varying float vRootAO;
+        varying vec2 vInstLit;
+        varying float vPlantSeed;`
       )
       .replace(
         '#include <beginnormal_vertex>',
         `#include <beginnormal_vertex>
-        objectNormal = normalize(mix(objectNormal, vec3(0.0, 1.0, 0.0), 0.52));`
+        objectNormal = normalize(mix(objectNormal, vec3(0.0, 1.0, 0.0), ${normalUpBlend.toFixed(3)}));`
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-        vTipMask = clamp(position.y * 1.25, 0.0, 1.0);
+        vTipMask = clamp(position.y * 1.15, 0.0, 1.0);
+        vRootAO = mix(0.46, 1.0, smoothstep(-0.02, 0.24, position.y));
+        ${litAssign}
         {
           vec4 instOrigin = vec4(0.0, 0.0, 0.0, 1.0);
           #ifdef USE_INSTANCING
             instOrigin = instanceMatrix * instOrigin;
           #endif
           instOrigin = modelMatrix * instOrigin;
-          float gust = sin(uTime * 2.25 + instOrigin.x * 0.37 + instOrigin.z * 0.29)
-                     + 0.45 * sin(uTime * 3.9 - instOrigin.z * 0.51);
+          vPlantSeed = fract(sin(dot(instOrigin.xz, vec2(12.9898, 78.233))) * 43758.5453);
+          float gust = sin(uTime * 2.15 + instOrigin.x * 0.37 + instOrigin.z * 0.29 + position.x * 1.6)
+                     + 0.45 * sin(uTime * 3.85 - instOrigin.z * 0.51 + position.z * 1.9);
           float bend = vTipMask * vTipMask * ${swayAmp.toFixed(4)};
           transformed.x += gust * bend;
           transformed.z += gust * bend * 0.55;
@@ -234,19 +258,40 @@ export function applyCanyonFoliageShader(
         `#include <common>
         uniform vec3 uFoliageTransCol;
         varying float vTipMask;
+        varying float vRootAO;
+        varying vec2 vInstLit;
+        varying float vPlantSeed;
         ${CANYON_AERIAL_HAZE_PARS}
         ${CANYON_CLOUD_PARS}`
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          // Subtle natural per-plant dryness & sun-bleach botanical tint variation (kills clone uniformity)
+          vec3 dryTint = vec3(1.0 + ${(tintVariance * 0.75).toFixed(3)}, 1.0 + ${(tintVariance * 0.15).toFixed(3)}, 1.0 - ${(tintVariance * 0.65).toFixed(3)});
+          vec3 coolSageTint = vec3(1.0 - ${(tintVariance * 0.55).toFixed(3)}, 1.0 + ${(tintVariance * 0.30).toFixed(3)}, 1.0 + ${(tintVariance * 0.25).toFixed(3)});
+          diffuseColor.rgb *= mix(coolSageTint, dryTint, vPlantSeed);
+          diffuseColor.rgb *= mix(0.84, 1.12, fract(vPlantSeed * 7.31));
+        }`
       )
       .replace(
         '#include <aomap_fragment>',
         `#include <aomap_fragment>
         {
           float cloudSun = canyonCloudSunFactor(vCanyonWorldPos);
-          reflectedLight.directDiffuse *= cloudSun;
-          reflectedLight.directSpecular *= cloudSun;
+          float macroSunVis = 1.0 - clamp(vInstLit.x, 0.0, 0.86);
+          float macroSkyVis = 1.0 - clamp(vInstLit.y, 0.0, 0.58);
+          float sunFactor = cloudSun * macroSunVis;
+
+          reflectedLight.directDiffuse *= sunFactor * mix(0.65, 1.0, vRootAO);
+          reflectedLight.directSpecular *= sunFactor * vRootAO;
+          reflectedLight.indirectDiffuse *= vRootAO * macroSkyVis;
+          reflectedLight.indirectSpecular *= vRootAO * macroSkyVis;
+
           vec3 viewRay = normalize(vCanyonWorldPos - cameraPosition);
           float backLit = pow(max(dot(viewRay, normalize(uSunDir)), 0.0), 3.6);
-          reflectedLight.directDiffuse += diffuseColor.rgb * uFoliageTransCol * backLit * vTipMask * 0.85 * cloudSun;
+          reflectedLight.directDiffuse += diffuseColor.rgb * uFoliageTransCol * backLit * vTipMask * 0.78 * sunFactor;
         }`
       )
       .replace(
@@ -303,6 +348,133 @@ const mat2 CANYON_TOP_ROT = mat2(0.7986, 0.6018, -0.6018, 0.7986);
 // Coprime secondary UV rotation for anti-tiling blend
 const mat2 CANYON_ANTI_ROT = mat2(0.9397, -0.3420, 0.3420, 0.9397);
 
+// --- SEAMLESS HEX-TRIANGLE STOCHASTIC ANTI-TILING (Heitz & Deliot) ---
+// Breaks all repeating wallpaper grids across 100m+ canyon walls while keeping horizontal strata level
+// and rock cracks razor-sharp via gradient-preserving textureGrad() + power-sharpened barycentric weights.
+void hexTileCoords(vec2 uv, out vec2 v1, out vec2 v2, out vec2 v3, out vec3 w) {
+  vec2 skewed = mat2(1.0, 0.0, -0.57735027, 1.15470054) * (uv * 1.12);
+  vec2 baseId = floor(skewed);
+  vec2 f = fract(skewed);
+  if (f.x > f.y) {
+    v1 = baseId;
+    v2 = baseId + vec2(1.0, 0.0);
+    v3 = baseId + vec2(1.0, 1.0);
+    w = vec3(1.0 - f.x, f.x - f.y, f.y);
+  } else {
+    v1 = baseId;
+    v2 = baseId + vec2(0.0, 1.0);
+    v3 = baseId + vec2(1.0, 1.0);
+    w = vec3(1.0 - f.y, f.y - f.x, f.x);
+  }
+  w = pow(max(w, vec3(0.0)), vec3(3.2));
+  w /= max(w.x + w.y + w.z, 1e-5);
+}
+
+vec4 sampleHexRGBA(sampler2D tex, vec2 uv, vec2 duvdx, vec2 duvdy) {
+  vec2 v1, v2, v3;
+  vec3 w;
+  hexTileCoords(uv, v1, v2, v3, w);
+
+  vec2 h1 = canyonHash22(v1);
+  vec2 h2 = canyonHash22(v2);
+  vec2 h3 = canyonHash22(v3);
+
+  float f1 = step(0.5, fract(h1.x * 13.7)) * 2.0 - 1.0;
+  float f2 = step(0.5, fract(h2.x * 13.7)) * 2.0 - 1.0;
+  float f3 = step(0.5, fract(h3.x * 13.7)) * 2.0 - 1.0;
+
+  float s1 = 0.88 + fract(h1.y * 19.3) * 0.24;
+  float s2 = 0.88 + fract(h2.y * 19.3) * 0.24;
+  float s3 = 0.88 + fract(h3.y * 19.3) * 0.24;
+
+  vec4 c1 = textureGrad(tex, vec2(uv.x * f1, uv.y) * s1 + h1, vec2(duvdx.x * f1, duvdx.y) * s1, vec2(duvdy.x * f1, duvdy.y) * s1);
+  vec4 c2 = textureGrad(tex, vec2(uv.x * f2, uv.y) * s2 + h2, vec2(duvdx.x * f2, duvdx.y) * s2, vec2(duvdy.x * f2, duvdy.y) * s2);
+  vec4 c3 = textureGrad(tex, vec2(uv.x * f3, uv.y) * s3 + h3, vec2(duvdx.x * f3, duvdx.y) * s3, vec2(duvdy.x * f3, duvdy.y) * s3);
+
+  return c1 * w.x + c2 * w.y + c3 * w.z;
+}
+
+vec2 sampleHexNormalXY(sampler2D tex, vec2 uv, vec2 duvdx, vec2 duvdy) {
+  vec2 v1, v2, v3;
+  vec3 w;
+  hexTileCoords(uv, v1, v2, v3, w);
+
+  vec2 h1 = canyonHash22(v1);
+  vec2 h2 = canyonHash22(v2);
+  vec2 h3 = canyonHash22(v3);
+
+  float f1 = step(0.5, fract(h1.x * 13.7)) * 2.0 - 1.0;
+  float f2 = step(0.5, fract(h2.x * 13.7)) * 2.0 - 1.0;
+  float f3 = step(0.5, fract(h3.x * 13.7)) * 2.0 - 1.0;
+
+  float s1 = 0.88 + fract(h1.y * 19.3) * 0.24;
+  float s2 = 0.88 + fract(h2.y * 19.3) * 0.24;
+  float s3 = 0.88 + fract(h3.y * 19.3) * 0.24;
+
+  vec2 n1 = textureGrad(tex, vec2(uv.x * f1, uv.y) * s1 + h1, vec2(duvdx.x * f1, duvdx.y) * s1, vec2(duvdy.x * f1, duvdy.y) * s1).xy * 2.0 - 1.0;
+  vec2 n2 = textureGrad(tex, vec2(uv.x * f2, uv.y) * s2 + h2, vec2(duvdx.x * f2, duvdx.y) * s2, vec2(duvdy.x * f2, duvdy.y) * s2).xy * 2.0 - 1.0;
+  vec2 n3 = textureGrad(tex, vec2(uv.x * f3, uv.y) * s3 + h3, vec2(duvdx.x * f3, duvdx.y) * s3, vec2(duvdy.x * f3, duvdy.y) * s3).xy * 2.0 - 1.0;
+  n1.x *= f1;
+  n2.x *= f2;
+  n3.x *= f3;
+
+  return n1 * w.x + n2 * w.y + n3 * w.z;
+}
+
+vec3 sampleTriplanarHexAlbedo(sampler2D texSide, sampler2D texTop, vec3 wPos, vec3 triW, float scale) {
+  vec2 uvX = wPos.zy * scale;
+  vec2 uvY = (CANYON_TOP_ROT * wPos.xz) * (scale * 0.88) + vec2(0.31, 0.17);
+  vec2 uvZ = wPos.xy * scale;
+  vec2 dxX = dFdx(uvX), dyX = dFdy(uvX);
+  vec2 dxY = dFdx(uvY), dyY = dFdy(uvY);
+  vec2 dxZ = dFdx(uvZ), dyZ = dFdy(uvZ);
+
+  vec3 res = vec3(0.0);
+  if (triW.x > 0.03) res += sampleHexRGBA(texSide, uvX, dxX, dyX).rgb * triW.x;
+  if (triW.y > 0.03) res += sampleHexRGBA(texTop, uvY, dxY, dyY).rgb * triW.y;
+  if (triW.z > 0.03) res += sampleHexRGBA(texSide, uvZ, dxZ, dyZ).rgb * triW.z;
+  return res;
+}
+
+vec2 sampleTriplanarHexAoRough(sampler2D armSide, sampler2D armTop, vec3 wPos, vec3 triW, float scale) {
+  vec2 uvX = wPos.zy * scale;
+  vec2 uvY = (CANYON_TOP_ROT * wPos.xz) * (scale * 0.88) + vec2(0.31, 0.17);
+  vec2 uvZ = wPos.xy * scale;
+  vec2 dxX = dFdx(uvX), dyX = dFdy(uvX);
+  vec2 dxY = dFdx(uvY), dyY = dFdy(uvY);
+  vec2 dxZ = dFdx(uvZ), dyZ = dFdy(uvZ);
+
+  vec2 res = vec2(0.0);
+  if (triW.x > 0.03) res += sampleHexRGBA(armSide, uvX, dxX, dyX).rg * triW.x;
+  if (triW.y > 0.03) res += sampleHexRGBA(armTop, uvY, dxY, dyY).rg * triW.y;
+  if (triW.z > 0.03) res += sampleHexRGBA(armSide, uvZ, dxZ, dyZ).rg * triW.z;
+  return res;
+}
+
+vec3 sampleTriplanarHexWorldNormalOffset(sampler2D norSide, sampler2D norTop, vec3 wPos, vec3 triW, float scale) {
+  vec2 uvX = wPos.zy * scale;
+  vec2 uvY = (CANYON_TOP_ROT * wPos.xz) * (scale * 0.88) + vec2(0.31, 0.17);
+  vec2 uvZ = wPos.xy * scale;
+  vec2 dxX = dFdx(uvX), dyX = dFdy(uvX);
+  vec2 dxY = dFdx(uvY), dyY = dFdy(uvY);
+  vec2 dxZ = dFdx(uvZ), dyZ = dFdy(uvZ);
+
+  vec3 res = vec3(0.0);
+  if (triW.x > 0.03) {
+    vec2 nx = sampleHexNormalXY(norSide, uvX, dxX, dyX);
+    res += vec3(0.0, nx.y, nx.x) * triW.x;
+  }
+  if (triW.y > 0.03) {
+    vec2 ny = sampleHexNormalXY(norTop, uvY, dxY, dyY) * CANYON_TOP_ROT;
+    res += vec3(ny.x, 0.0, ny.y) * triW.y;
+  }
+  if (triW.z > 0.03) {
+    vec2 nz = sampleHexNormalXY(norSide, uvZ, dxZ, dyZ);
+    res += vec3(nz.x, nz.y, 0.0) * triW.z;
+  }
+  return res;
+}
+
 vec3 sampleTriplanarAlbedo(sampler2D texSide, sampler2D texTop, vec3 wPos, vec3 triW, float scale) {
   vec3 sx = texture2D(texSide, wPos.zy * scale).rgb;
   vec3 sy = texture2D(texTop, (CANYON_TOP_ROT * wPos.xz) * (scale * 0.88) + vec2(0.31, 0.17)).rgb;
@@ -331,11 +503,12 @@ vec3 sampleTriplanarWorldNormalOffset(sampler2D norSide, sampler2D norTop, vec3 
 
 export interface CanyonRockMaterialOptions {
   hasTrailInfo?: boolean;
+  isPropRock?: boolean;
   keySuffix?: string;
 }
 
 /**
- * Next-Gen Photoscanned & Geology-Coupled Grand Canyon Terrain Shader:
+ * Next-Gen Photoscanned & Geology-Coupled Canyon Terrain Shader:
  * - 1:1 CPU/GPU coupled stratigraphic column (`uStrataLUT` RGB = formation palette, A = lithological hardness)
  * - Photoscanned Namaqualand sandstone cliff (`cliff_side`), weathered caprock/slickrock (`rock_boulder_dry`),
  *   packed desert hardpan (`dense_sand`), and angular scree colluvium (`sandy_gravel_02`) with coprime anti-tiling
@@ -349,7 +522,8 @@ export function createCanyonRockMaterial(
   options: CanyonRockMaterialOptions = {}
 ): THREE.MeshStandardMaterial {
   const hasTrailInfo = options.hasTrailInfo ?? true;
-  const suffix = options.keySuffix ?? (hasTrailInfo ? 'trail' : 'rock');
+  const isPropRock = options.isPropRock ?? false;
+  const suffix = options.keySuffix ?? (isPropRock ? 'prop-rock' : hasTrailInfo ? 'trail' : 'rock');
 
   const mat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -370,30 +544,57 @@ export function createCanyonRockMaterial(
     shader.uniforms.uCaprockNor = uniforms.uCaprockNor;
     shader.uniforms.uCaprockArm = uniforms.uCaprockArm;
     shader.uniforms.uSandDiff = uniforms.uSandDiff;
-    shader.uniforms.uSandNor = uniforms.uSandNor;
     shader.uniforms.uGravelDiff = uniforms.uGravelDiff;
     shader.uniforms.uGravelNor = uniforms.uGravelNor;
-    shader.uniforms.uSandRippleNor = uniforms.uSandRippleNor;
+    shader.uniforms.uTrailGravelNor = uniforms.uTrailGravelNor;
+    shader.uniforms.uTrailGravelData = uniforms.uTrailGravelData;
     shader.uniforms.uSunDir = uniforms.uSunDir;
     shader.uniforms.uHazeCoolColor = uniforms.uHazeCoolColor;
     shader.uniforms.uHazeWarmColor = uniforms.uHazeWarmColor;
     shader.uniforms.uHazeDensity = uniforms.uHazeDensity;
     shader.uniforms.uTime = uniforms.uTime;
     shader.uniforms.uCloudSunScale = uniforms.uCloudSunScale;
+    shader.uniforms.uCloudShadowStrength = uniforms.uCloudShadowStrength ?? { value: 0.62 };
 
-    const trailAttrVert = hasTrailInfo
-      ? `attribute vec2 aTrailInfo;
-         attribute vec3 aGeoMeta;
+    const trailAttrVert = isPropRock
+      ? `attribute float aVertexAO;
+         attribute vec4 aInstGeoMeta;
          varying vec2 vTrailInfo;
-         varying vec3 vGeoMeta;`
-      : `varying vec2 vTrailInfo;
-         varying vec3 vGeoMeta;`;
+         varying vec3 vGeoMeta;
+         varying vec4 vRockExtra;
+         varying float vInstSeed;`
+      : hasTrailInfo
+        ? `attribute vec2 aTrailInfo;
+           attribute vec3 aGeoMeta;
+           varying vec2 vTrailInfo;
+           varying vec3 vGeoMeta;
+           varying vec4 vRockExtra;
+           varying float vInstSeed;`
+        : `varying vec2 vTrailInfo;
+           varying vec3 vGeoMeta;
+           varying vec4 vRockExtra;
+           varying float vInstSeed;`;
 
-    const trailAssignVert = hasTrailInfo
-      ? `vTrailInfo = aTrailInfo;
-         vGeoMeta = aGeoMeta;`
-      : `vTrailInfo = vec2(0.0, 0.0);
-         vGeoMeta = vec3(0.0, 0.0, 0.0);`;
+    const trailAssignVert = isPropRock
+      ? `vTrailInfo = vec2(0.0, 0.0);
+         vGeoMeta = vec3(0.0, aInstGeoMeta.x, aInstGeoMeta.y);
+         vRockExtra = vec4(aVertexAO, aInstGeoMeta.z, aInstGeoMeta.w, position.y);
+         vec3 instOrigin = vec3(0.0);
+         #ifdef USE_INSTANCING
+           instOrigin = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+         #else
+           instOrigin = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+         #endif
+         vInstSeed = fract(sin(dot(instOrigin.xz, vec2(12.9898, 78.233))) * 43758.5453);`
+      : hasTrailInfo
+        ? `vTrailInfo = aTrailInfo;
+           vGeoMeta = aGeoMeta;
+           vRockExtra = vec4(1.0, -999.0, -999.0, 0.0);
+           vInstSeed = 0.5;`
+        : `vTrailInfo = vec2(0.0, 0.0);
+           vGeoMeta = vec3(0.0, 0.0, 0.0);
+           vRockExtra = vec4(1.0, -999.0, -999.0, 0.0);
+           vInstSeed = 0.5;`;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -415,7 +616,14 @@ export function createCanyonRockMaterial(
 
         vec3 canyonWn = objectNormal;
         #ifdef USE_INSTANCING
-          canyonWn = mat3( instanceMatrix ) * canyonWn;
+          // Exact cofactor/adjugate normal matrix so non-uniformly scaled cobbles & boulders never get skewed lighting!
+          mat3 instM = mat3( instanceMatrix );
+          mat3 instCof = mat3(
+            cross( instM[1], instM[2] ),
+            cross( instM[2], instM[0] ),
+            cross( instM[0], instM[1] )
+          );
+          canyonWn = instCof * canyonWn;
         #endif
         vCanyonWorldNormal = normalize( mat3( modelMatrix ) * canyonWn );
         ${trailAssignVert}`
@@ -425,6 +633,7 @@ export function createCanyonRockMaterial(
       .replace(
         '#include <common>',
         `#include <common>
+        ${isPropRock ? '#define CANYON_PROP_ROCK 1' : ''}
         uniform sampler2D uStrataLUT;
         uniform sampler2D uCliffDiff;
         uniform sampler2D uCliffNor;
@@ -434,13 +643,15 @@ export function createCanyonRockMaterial(
         uniform sampler2D uCaprockNor;
         uniform sampler2D uCaprockArm;
         uniform sampler2D uSandDiff;
-        uniform sampler2D uSandNor;
         uniform sampler2D uGravelDiff;
         uniform sampler2D uGravelNor;
-        uniform sampler2D uSandRippleNor;
+        uniform sampler2D uTrailGravelNor;
+        uniform sampler2D uTrailGravelData;
         varying vec3 vCanyonWorldNormal;
         varying vec2 vTrailInfo;
         varying vec3 vGeoMeta;
+        varying vec4 vRockExtra;
+        varying float vInstSeed;
         ${CANYON_AERIAL_HAZE_PARS}
         ${CANYON_CLOUD_PARS}
         ${GLSL_TRIPLANAR_LIB}`
@@ -465,8 +676,9 @@ export function createCanyonRockMaterial(
         float crestWarp = triW.y * (canyonFbm2(wPos.xz * 0.032 + vec2(3.1, 7.4)) - 0.5) * 0.058;
         float strataCoord = clamp(canyonStrataCoord(wPos) + crestWarp, 0.0, 1.0);
         vec4 strataSample = texture2D(uStrataLUT, vec2(strataCoord, 0.5));
-        vec3 capWeathered = mix(strataSample.rgb, vec3(0.41, 0.27, 0.16), 0.34);
-        strataSample.rgb = mix(strataSample.rgb, capWeathered, smoothstep(0.30, 0.82, triW.y) * 0.56);
+        float stLum = dot(strataSample.rgb, vec3(0.30, 0.59, 0.11));
+        vec3 capWeathered = mix(strataSample.rgb * vec3(1.05, 1.00, 0.93), vec3(stLum) * vec3(1.14, 1.00, 0.84), 0.30);
+        strataSample.rgb = mix(strataSample.rgb, capWeathered, smoothstep(0.30, 0.82, triW.y) * 0.52);
         float formationHardness = strataSample.a;
 
         float talusMask = clamp(vGeoMeta.x, 0.0, 1.0);
@@ -491,18 +703,24 @@ export function createCanyonRockMaterial(
         float trailPresence = smoothstep(0.08, 0.58, rawOnTrail);
         float sandZoneCoverage = clamp(max(trailPresence * flatSlope, max(sandSkirt, riverBarWash)), 0.0, 1.0);
 
-        // Exposed slickrock slabs poking through the sandy trail (stronger on steeper trail pitches & bends)
-        float slickNoise = canyonFbm2(wPos.xz * 0.046 + vec2(4.7, 9.1));
+        // Exposed fractured sandstone bedrock / slickrock accent slabs (~20% of trail, keeping rocky gravel dominant!)
+        float slickNoise =
+          canyonFbm2(wPos.xz * 0.056 + vec2(4.7, 9.1)) * 0.72 +
+          canyonNoise2(wPos.xz * 0.145 + vec2(1.9, 6.3)) * 0.28;
         float trailCenterLat = abs(vTrailInfo.x);
         float slickrockMask = 0.0;
         if (trailPresence > 0.05) {
-          float slickBias = (1.0 - smoothstep(0.96, 0.996, slopeUp)) * 0.16;
-          slickrockMask = trailPresence * smoothstep(0.57 - slickBias, 0.73 - slickBias, slickNoise);
+          float slickBias =
+            (1.0 - smoothstep(0.93, 0.992, slopeUp)) * 0.07 +
+            smoothstep(0.55, 0.92, trailCenterLat) * 0.04;
+          // Break slickrock borders with fine gravel noise so dirt & cobbles feather organically onto the rock edge
+          float edgeBreak = (canyonNoise2(wPos.xz * 0.55) - 0.5) * 0.065;
+          slickrockMask = trailPresence * smoothstep(0.575 - slickBias, 0.695 - slickBias, slickNoise + edgeBreak);
         }
 
         // Soften distant opposite-wall trail outer shoulders toward canyon rock so far trails read as rugged dirt tracks
         float farTrailSoften = smoothstep(70.0, 185.0, camDist) * smoothstep(0.52, 0.96, abs(vTrailInfo.x));
-        float sandCoverage = sandZoneCoverage * (1.0 - slickrockMask * 0.88) * (1.0 - farTrailSoften * 0.72);
+        float sandCoverage = sandZoneCoverage * (1.0 - slickrockMask * 0.80) * (1.0 - farTrailSoften * 0.72);
         float rockMask = 1.0 - sandCoverage;
 
         // --- PHOTOSCAN ROCK & CLIFF SAMPLING + ANALYTIC MID-DISTANCE CLIFF CHISELING ---
@@ -532,137 +750,107 @@ export function createCanyonRockMaterial(
             rockSamplePos = wPos - tangView * ((0.5 - mix(h0, h1, 0.6)) * 0.48 * pomFade);
           }
 
-          // Keep both anti-tiling layers at realistic cliff block scales (~11m and ~19.5m — never a blurry 58m stretch!)
-          float scA = 0.088;
-          float scB = 0.051;
-          vec3 colA = sampleTriplanarAlbedo(uCliffDiff, uCaprockDiff, rockSamplePos, triW, scA);
-          vec2 armA = sampleTriplanarAoRough(uCliffArm, uCaprockArm, rockSamplePos, triW, scA);
-          vec3 offA = sampleTriplanarWorldNormalOffset(uCliffNor, uCaprockNor, rockSamplePos, triW, scA);
+          // Stochastic hex-tile anti-tiled cliff & caprock sampling (~13.5m base scale — ZERO wallpaper grid repeat!)
+          float scA = 0.074;
+          rockPhotoCol = sampleTriplanarHexAlbedo(uCliffDiff, uCaprockDiff, rockSamplePos, triW, scA);
+          rockArm = sampleTriplanarHexAoRough(uCliffArm, uCaprockArm, rockSamplePos, triW, scA);
+          macroOffW = sampleTriplanarHexWorldNormalOffset(uCliffNor, uCaprockNor, rockSamplePos, triW, scA);
 
-          vec3 wPosShift = rockSamplePos + vec3(37.4, 11.9, -23.6);
-          vec3 colB = sampleTriplanarAlbedo(uCliffDiff, uCaprockDiff, wPosShift, triW, scB);
-          vec2 armB = sampleTriplanarAoRough(uCliffArm, uCaprockArm, wPosShift, triW, scB);
-          vec3 offB = sampleTriplanarWorldNormalOffset(uCliffNor, uCaprockNor, wPosShift, triW, scB);
-
-          float antiTileMix = clamp(0.25 + macroNoise * 0.50, 0.12, 0.78);
-          rockPhotoCol = mix(colA, colB, antiTileMix);
-          rockArm = mix(armA, armB, antiTileMix * 0.65);
-          macroOffW = mix(offA, offB * 0.95, antiTileMix * 0.55);
-
-          // Extend crisp ~3.6m fracture & block detail all the way out to 285m so close & mid cliffs stay sharp!
+          // Extend crisp stochastic ~4.2m fracture & block detail out to 285m (anti-tiled too!)
           if (camDist < 285.0) {
             float microFade = 1.0 - smoothstep(120.0, 285.0, camDist);
-            float scMicro = 0.275;
-            vec3 mCol = sampleTriplanarAlbedo(uCliffDiff, uCaprockDiff, rockSamplePos, triW, scMicro);
-            vec2 mArm = sampleTriplanarAoRough(uCliffArm, uCaprockArm, rockSamplePos, triW, scMicro);
-            vec3 mOff = sampleTriplanarWorldNormalOffset(uCliffNor, uCaprockNor, rockSamplePos, triW, scMicro);
+            float scMicro = 0.235;
+            vec3 mCol = sampleTriplanarHexAlbedo(uCliffDiff, uCaprockDiff, rockSamplePos + vec3(19.3, 7.1, -13.7), triW, scMicro);
+            vec2 mArm = sampleTriplanarHexAoRough(uCliffArm, uCaprockArm, rockSamplePos + vec3(19.3, 7.1, -13.7), triW, scMicro);
+            vec3 mOff = sampleTriplanarHexWorldNormalOffset(uCliffNor, uCaprockNor, rockSamplePos + vec3(19.3, 7.1, -13.7), triW, scMicro);
 
-            rockPhotoCol = mix(rockPhotoCol, rockPhotoCol * 0.52 + mCol * 0.48, microFade * 0.78);
-            rockArm.x *= mix(1.0, clamp(mArm.x * 1.10, 0.30, 1.0), microFade * 0.80);
-            rockArm.y = mix(rockArm.y, mArm.y, microFade * 0.60);
+            rockPhotoCol = mix(rockPhotoCol, rockPhotoCol * 0.54 + mCol * 0.46, microFade * 0.72);
+            rockArm.x *= mix(1.0, clamp(mArm.x * 1.10, 0.30, 1.0), microFade * 0.78);
+            rockArm.y = mix(rockArm.y, mArm.y, microFade * 0.55);
             microOffW = mOff * microFade;
           }
 
-          // Multi-scale analytic 3D cliff chiseling (active from 0m -> 600m!):
-          // Fine sedimentary ledges & vertical fractures sculpt close cliffs (<95m), handing off smoothly
-          // into larger bedding overhangs & blocks at mid/far distance so near walls never look soft or blobby.
-          float nearChiselW = 1.0 - smoothstep(48.0, 105.0, camDist);
+          #ifdef CANYON_PROP_ROCK
+            // High-resolution close-up rock grain & pitted sandstone pores for boulders, outcrops & embedded trail cobbles
+            if (camDist < 48.0) {
+              float propDetFade = 1.0 - smoothstep(18.0, 48.0, camDist);
+              vec3 pCol = sampleTriplanarAlbedo(uCaprockDiff, uCaprockDiff, wPos + vec3(vInstSeed * 9.7, 0.0, vInstSeed * 5.3), triW, 0.88);
+              vec2 pArm = sampleTriplanarAoRough(uCaprockArm, uCaprockArm, wPos + vec3(vInstSeed * 9.7, 0.0, vInstSeed * 5.3), triW, 0.88);
+              vec3 pOff = sampleTriplanarWorldNormalOffset(uCaprockNor, uCaprockNor, wPos + vec3(vInstSeed * 9.7, 0.0, vInstSeed * 5.3), triW, 0.88);
+              rockPhotoCol = mix(rockPhotoCol, rockPhotoCol * 0.42 + pCol * 0.58, propDetFade * 0.85);
+              rockArm.x *= mix(1.0, clamp(pArm.x * 1.12, 0.32, 1.0), propDetFade * 0.82);
+              microOffW += pOff * (0.95 * propDetFade);
+              if (camDist < 18.0) {
+                float finePoreFade = 1.0 - smoothstep(6.0, 18.0, camDist);
+                vec3 fOff = sampleTriplanarWorldNormalOffset(uCaprockNor, uCaprockNor, wPos * 2.25 + vec3(3.1, 7.4, 1.9), triW, 1.0);
+                microOffW += fOff * (0.55 * finePoreFade);
+              }
+            }
+          #endif
+
+          // --- APERIODIC COORDINATE-INVARIANT 3D CLIFF BEDDING & VERTICAL DIHEDRAL FRACTURES ---
+          // (Pure world-space coordinates: NEVER dot(wPos, wNorm-dependent vector), eliminating contour rings & brick grids!)
+          float nearChiselW = 1.0 - smoothstep(48.0, 115.0, camDist);
           float farChiselW = smoothstep(32.0, 115.0, camDist);
           float cliffHardMask = cliffVertical * smoothstep(0.24, 0.70, formationHardness) * (1.0 - rubbleMask * 0.62);
           if (cliffHardMask > 0.02) {
-            float hStrat = rockSamplePos.y + canyonStrataDipOffset(wPos.xz) + (midNoise - 0.5) * 2.0;
             vec2 wallTan = normalize(vec2(-wNorm.z, wNorm.x) + vec2(1e-4));
-            float alongWall = dot(rockSamplePos.xz, wallTan);
+            float hWarp = canyonFbm2(wPos.xz * 0.018 + vec2(wPos.y * 0.004, 2.3)) * 5.2 + (midNoise - 0.5) * 1.8;
+            float hStrat = rockSamplePos.y + canyonStrataDipOffset(wPos.xz) + hWarp;
 
-            float ledgeTiltY = 0.0;
-            float lateralTilt = 0.0;
-            float seamOcc = 0.0;
+            // Macro monolith vs finely-bedded variation so beds organically pinch out across massive walls
+            float wallMonolith = smoothstep(0.26, 0.76, canyonFbm2(wPos.xz * 0.012 + vec2(wPos.y * 0.0045, 1.9)));
+            float bedScaleMix = mix(1.0, 0.32, wallMonolith);
 
-            // Macro monolith vs finely-bedded variation breaks repetitive horizontal striping on big lower cliffs!
-            float wallMonolith = smoothstep(0.28, 0.74, canyonFbm2(wPos.xz * 0.011 + vec2(wPos.y * 0.0035, 1.9)));
-            float bedScaleMix = mix(1.0, 0.42, wallMonolith);
-            float vertJointBoost = mix(0.85, 1.65, wallMonolith);
+            // Aperiodic multi-harmonic sedimentary bedding ledges (irregular thickness 1.2m..14m, zero cinder-block periodicity!)
+            float bA = canyonNoise2(vec2(hStrat * 0.145, 1.7 + macroNoise * 0.45));
+            float bB = canyonNoise2(vec2(hStrat * 0.365, 6.1 + midNoise * 0.35));
+            float bC = canyonNoise2(vec2(hStrat * 0.740, 11.3));
+            float bedField = bA * 0.52 + bB * 0.32 + bC * 0.16 * nearChiselW;
 
-            // Fine close-range sedimentary beds (1.55m) + tight vertical fractures (0..105m)
-            if (nearChiselW > 0.01) {
-              float bedNear = fract(hStrat / 1.55 + (midNoise - 0.5) * 0.38);
-              float underN = 1.0 - smoothstep(0.02, 0.19, bedNear);
-              float shelfN = smoothstep(0.81, 0.97, bedNear);
-              float tierIdxN = floor(hStrat / 1.55);
-              float blkCoordN = alongWall * 0.24 + (midNoise - 0.5) * 1.4 + tierIdxN * 2.83;
-              float blkIdN = floor(blkCoordN);
-              float blkFracN = fract(blkCoordN);
-              float rndN = canyonHash21(vec2(blkIdN, tierIdxN + 7.0));
-              float hasCrackN = step(0.46, canyonHash21(vec2(blkIdN + 11.0, tierIdxN + 7.0)));
-              float jointNotchN = ((1.0 - smoothstep(0.0, 0.12, blkFracN)) - (1.0 - smoothstep(0.0, 0.12, 1.0 - blkFracN))) * hasCrackN;
-              float jointCreaseN = max(1.0 - smoothstep(0.0, 0.10, blkFracN), 1.0 - smoothstep(0.0, 0.10, 1.0 - blkFracN)) * hasCrackN;
+            // Finite-difference vertical slope of aperiodic bedding + sharp occasional undercut seams
+            float bA2 = canyonNoise2(vec2((hStrat + 0.55) * 0.145, 1.7 + macroNoise * 0.45));
+            float bB2 = canyonNoise2(vec2((hStrat + 0.55) * 0.365, 6.1 + midNoise * 0.35));
+            float bC2 = canyonNoise2(vec2((hStrat + 0.55) * 0.740, 11.3));
+            float bedFieldUp = bA2 * 0.52 + bB2 * 0.32 + bC2 * 0.16 * nearChiselW;
+            float bedSlopeY = clamp((bedFieldUp - bedField) * 4.4, -0.85, 0.85);
+            float bedUndercut = smoothstep(0.32, 0.14, bedField) * bedScaleMix;
+            float ledgeTiltY = (bedSlopeY * 0.78 - bedUndercut * 0.55) * bedScaleMix;
 
-              ledgeTiltY += (shelfN * 0.44 - underN * 0.58) * nearChiselW * bedScaleMix;
-              lateralTilt += ((rndN - 0.5) * 0.42 + jointNotchN * 0.48) * nearChiselW * vertJointBoost;
-              seamOcc += (underN * 0.28 * bedScaleMix + jointCreaseN * 0.32) * nearChiselW;
-            }
+            // Coordinate-invariant vertical rock joints, dihedral cliff columns & broad flutings (pure wPos.xz + slow wPos.y!)
+            vec2 fPosA = wPos.xz * 0.036 + vec2(wPos.y * 0.0022, -wPos.y * 0.0018);
+            vec2 fPosB = (CANYON_ANTI_ROT * wPos.xz) * 0.092 + vec2(-wPos.y * 0.006, wPos.y * 0.005);
+            float fluteA = canyonFbm2(fPosA) - 0.5;
+            float fluteB = canyonNoise2(fPosB + vec2(macroNoise * 1.6, floor(bA * 5.0) * 1.37)) - 0.5;
+            float crackA = 1.0 - smoothstep(0.015, 0.16, abs(fluteA) * 2.0);
+            float crackB = (1.0 - smoothstep(0.015, 0.14, abs(fluteB) * 2.0)) * (0.45 + 0.55 * nearChiselW);
+            // Gate vertical joints organically so cracks appear in natural clusters instead of uniform stripes
+            float crackGate = smoothstep(0.32, 0.70, canyonNoise2(wPos.xz * 0.025 + vec2(wPos.y * 0.011, 4.4)));
+            float vertJointOcc = clamp((crackA * 0.42 + crackB * 0.34) * crackGate, 0.0, 0.55);
 
-            // Medium 3.8m beds (modulated by monolith mask so massive Redwall/Muav faces vary naturally)
-            {
-              float bedA = fract(hStrat / 3.8 + (macroNoise - 0.5) * 0.45);
-              float underA = 1.0 - smoothstep(0.02, 0.18, bedA);
-              float shelfA = smoothstep(0.82, 0.97, bedA);
-              float tierIdxA = floor(hStrat / 3.8);
-              float warpAlongA = (midNoise - 0.5) * 1.65 + (macroNoise - 0.5) * 2.8;
-              float blkCoordA = alongWall * 0.095 + warpAlongA + tierIdxA * 3.71;
-              float blkIdA = floor(blkCoordA);
-              float blkFracA = fract(blkCoordA);
-              float rndA = canyonHash21(vec2(blkIdA, tierIdxA));
-              float hasCrackA = step(0.40, canyonHash21(vec2(blkIdA + 17.0, tierIdxA)));
-              float jointNotchA = ((1.0 - smoothstep(0.0, 0.11, blkFracA)) - (1.0 - smoothstep(0.0, 0.11, 1.0 - blkFracA))) * hasCrackA;
-              float jointCreaseA = max(1.0 - smoothstep(0.0, 0.09, blkFracA), 1.0 - smoothstep(0.0, 0.09, 1.0 - blkFracA)) * hasCrackA;
+            float lateralTilt =
+              (sign(fluteA) * (1.0 - abs(fluteA) * 2.0) * (0.45 + 0.35 * farChiselW) +
+               sign(fluteB) * (1.0 - abs(fluteB) * 2.0) * 0.38 * crackGate) *
+              mix(0.85, 1.45, wallMonolith);
 
-              float medW = 0.65 + 0.35 * farChiselW;
-              ledgeTiltY += (shelfA * 0.40 - underA * 0.54) * medW * bedScaleMix;
-              lateralTilt += ((rndA - 0.5) * 0.58 + jointNotchA * 0.58) * medW * vertJointBoost;
-              seamOcc += (underA * 0.26 * bedScaleMix + jointCreaseA * 0.32) * medW;
-            }
-
-            // Macro 11.8m formation overhangs + broad vertical fluted cliff columns (kills horizontal wallpaper look!)
-            if (farChiselW > 0.01) {
-              float bedB = fract((hStrat + macroNoise * 3.1) / 11.8);
-              float underB = 1.0 - smoothstep(0.02, 0.16, bedB);
-              float shelfB = smoothstep(0.84, 0.98, bedB);
-              float tierIdxB = floor(hStrat / 11.8);
-              float blkCoordB = alongWall * 0.039 + (macroNoise - 0.5) * 2.1 + tierIdxB * 5.13;
-              float blkIdB = floor(blkCoordB);
-              float blkFracB = fract(blkCoordB);
-              float rndB = canyonHash21(vec2(blkIdB, tierIdxB + 41.0));
-              float hasCrackB = step(0.32, canyonHash21(vec2(blkIdB + 29.0, tierIdxB + 41.0)));
-              float jointNotchB = ((1.0 - smoothstep(0.0, 0.09, blkFracB)) - (1.0 - smoothstep(0.0, 0.09, 1.0 - blkFracB))) * hasCrackB;
-              float jointCreaseB = max(1.0 - smoothstep(0.0, 0.07, blkFracB), 1.0 - smoothstep(0.0, 0.07, 1.0 - blkFracB)) * hasCrackB;
-
-              // Tall continuous vertical cliff flutings & dihedral rock pillars spanning multiple formations
-              float fluteCoord = alongWall * 0.052 + (macroNoise - 0.5) * 2.4;
-              float fluteRaw = canyonNoise2(vec2(fluteCoord, wPos.y * 0.0055)) - 0.5;
-              float fluteCrease = 1.0 - smoothstep(0.02, 0.24, abs(fluteRaw) * 2.0);
-              float fluteTilt = sign(fluteRaw) * (1.0 - abs(fluteRaw) * 2.0) * 0.72;
-
-              ledgeTiltY += (shelfB * 0.54 - underB * 0.72) * farChiselW * mix(1.0, 0.60, wallMonolith);
-              lateralTilt += ((rndB - 0.5) * 0.58 + jointNotchB * 0.55 + fluteTilt) * farChiselW;
-              seamOcc += (underB * 0.34 + jointCreaseB * 0.34 + fluteCrease * 0.34) * farChiselW;
-            }
+            float seamOcc = clamp(bedUndercut * 0.42 + vertJointOcc, 0.0, 0.68);
 
             chiselFacetOffW = vec3(
               wallTan.x * lateralTilt,
               ledgeTiltY,
               wallTan.y * lateralTilt
-            ) * (cliffHardMask * 1.15);
+            ) * (cliffHardMask * 1.08);
 
-            chiselJointAO = 1.0 - clamp(seamOcc, 0.0, 0.72) * cliffHardMask;
+            chiselJointAO = 1.0 - seamOcc * cliffHardMask;
           }
 
-          // Horizon-mapped self-shadowing inside cliff joints & bedding seams (smooth LOD transition, no popping!)
+          // Horizon-mapped self-shadowing inside cliff joints & bedding seams (domain-warped to prevent grid repeats!)
           if (cliffVertical > 0.15 && camDist < 280.0) {
             vec3 sd = normalize(uSunDir);
             bool xMajor = abs(wNorm.x) > abs(wNorm.z);
-            float uvScale = mix(0.24, scA, smoothstep(55.0, 105.0, camDist));
-            vec2 wallUv = (xMajor ? rockSamplePos.zy : rockSamplePos.xy) * uvScale;
+            float uvScale = mix(0.20, scA, smoothstep(55.0, 105.0, camDist));
+            vec2 rawWallUv = (xMajor ? rockSamplePos.zy : rockSamplePos.xy) * uvScale;
+            vec2 wallUv = rawWallUv + vec2((macroNoise - 0.5) * 0.42, (midNoise - 0.5) * 0.24);
             vec2 sun2D = xMajor ? vec2(sd.z, sd.y) : vec2(sd.x, sd.y);
             float wallOut = xMajor ? sd.x * sign(wNorm.x) : sd.z * sign(wNorm.z);
             float sunLen2D = length(sun2D);
@@ -675,7 +863,7 @@ export function createCanyonRockMaterial(
               float rise = max(0.0, wallOut) * 0.13;
               float occ = max(h1 - h0 - rise, (h2 - h0 - rise * 2.1) * 0.88) * graze;
               float fadeMs = (1.0 - smoothstep(160.0, 280.0, camDist)) * cliffVertical;
-              microSunShadow = 1.0 - clamp(occ * 3.3, 0.0, 0.66) * fadeMs;
+              microSunShadow = 1.0 - clamp(occ * 3.1, 0.0, 0.62) * fadeMs;
             }
           }
         }
@@ -685,6 +873,10 @@ export function createCanyonRockMaterial(
         vec3 chromaDetail = clamp(rockPhotoCol / meanCliff, vec3(0.38), vec3(1.55));
         float lumDetail = clamp(dot(rockPhotoCol, vec3(0.299, 0.587, 0.114)) / dot(meanCliff, vec3(0.299, 0.587, 0.114)), 0.38, 1.55);
         vec3 rockDetailMult = mix(vec3(lumDetail), chromaDetail, 0.16);
+
+        // Broad 40..110m natural geological weathering patches (mineral iron-rich pockets vs sun-bleached dusty zones)
+        float macroWeather = canyonFbm2(wPos.xz * 0.010 + vec2(wPos.y * 0.008, 3.4));
+        rockDetailMult *= mix(vec3(0.86, 0.82, 0.80), vec3(1.14, 1.06, 0.96), macroWeather);
 
         // Coconino Sandstone (~0.78..0.88) fossil sand-dune diagonal cross-bedding
         float coconinoMask = smoothstep(0.775, 0.795, strataCoord) * (1.0 - smoothstep(0.865, 0.885, strataCoord)) * cliffVertical;
@@ -698,51 +890,50 @@ export function createCanyonRockMaterial(
         float rockCavityAO = clamp(mix(0.24, 1.0, rockArm.x) * chiselJointAO, 0.18, 1.0);
         vec3 bedrockAlbedo = strataSample.rgb * rockDetailMult * mix(0.76, 1.0, chiselJointAO);
 
-        // --- TALUS BOULDER FIELDS, INTERBEDDED SHALE RIBS & EROSIONAL GULLIES ---
-        // (Avoids mipmap-flattened fine pebble blur at distance by combining coarse rockfall boulder
-        //  relief, thin emerging siltstone/sandstone ribs poking through shale slopes, and crisp V-gullies!)
+        // --- TALUS BOULDER FIELDS, APERIODIC SHALE RIBS & COORDINATE-INVARIANT EROSIONAL GULLIES ---
         vec3 rubbleOffW = vec3(0.0);
         float rillAO = 1.0;
         if (rubbleMask > 0.02) {
-          // Close-up fine pebble gravel (<65m) hands off to coarse multi-meter fallen talus boulders at mid/far range
+          // Stochastic anti-tiled fallen talus boulders handing off smoothly into fine scree up close (<65m)
           float closePebbleW = 1.0 - smoothstep(25.0, 75.0, camDist);
           vec3 fineGrav = sampleTriplanarAlbedo(uGravelDiff, uGravelDiff, wPos, triW, 0.24);
-          vec3 boulderCol = sampleTriplanarAlbedo(uCaprockDiff, uCaprockDiff, wPos + vec3(11.4, 3.7, -8.9), triW, 0.095);
+          vec3 boulderCol = sampleTriplanarHexAlbedo(uCaprockDiff, uCaprockDiff, wPos + vec3(11.4, 3.7, -8.9), triW, 0.092);
           vec3 gravCol = mix(boulderCol, fineGrav, closePebbleW);
 
-          vec3 boulderOff = sampleTriplanarWorldNormalOffset(uCaprockNor, uCaprockNor, wPos + vec3(11.4, 3.7, -8.9), triW, 0.095);
-          vec3 slabTalusOff = sampleTriplanarWorldNormalOffset(uCliffNor, uCaprockNor, wPos, triW, 0.14);
-          rubbleOffW = (boulderOff * 0.95 + slabTalusOff * 0.65);
+          vec3 boulderOff = sampleTriplanarHexWorldNormalOffset(uCaprockNor, uCaprockNor, wPos + vec3(11.4, 3.7, -8.9), triW, 0.092);
+          vec3 slabTalusOff = sampleTriplanarHexWorldNormalOffset(uCliffNor, uCaprockNor, wPos, triW, 0.13);
+          rubbleOffW = (boulderOff * 0.92 + slabTalusOff * 0.62);
           if (closePebbleW > 0.02) {
             vec3 fineOff = sampleTriplanarWorldNormalOffset(uGravelNor, uGravelNor, wPos, triW, 0.24);
-            rubbleOffW = mix(rubbleOffW, fineOff * 0.95, closePebbleW * 0.65);
+            rubbleOffW = mix(rubbleOffW, fineOff * 0.92, closePebbleW * 0.65);
           }
 
-          // Thin resistant interbedded siltstone/sandstone ledges poking horizontally out through shale benches!
-          float hBench = wPos.y + canyonStrataDipOffset(wPos.xz) + (midNoise - 0.5) * 1.4;
-          float ribPhase = fract(hBench / 5.4);
-          float emergingRib = smoothstep(0.74, 0.88, ribPhase) * (1.0 - smoothstep(0.93, 1.0, ribPhase));
-          // Where a hard rock rib pokes through the slope, expose solid stratified bedrock & sharp shelf normal!
-          rubbleMask *= (1.0 - emergingRib * 0.82);
-          rubbleOffW.y += (emergingRib - (1.0 - smoothstep(0.62, 0.74, ribPhase)) * 0.35) * 0.75;
+          // Aperiodic resistant interbedded siltstone/sandstone ledges poking sporadically through shale slopes!
+          float hBench = wPos.y + canyonStrataDipOffset(wPos.xz) + (macroNoise - 0.5) * 3.2;
+          float ribWave = canyonNoise2(vec2(hBench * 0.15, 2.9)) * canyonNoise2(vec2(hBench * 0.38, 8.1));
+          float ribPatch = smoothstep(0.32, 0.72, canyonFbm2(wPos.xz * 0.022 + vec2(4.1, 1.3)));
+          float emergingRib = smoothstep(0.42, 0.64, ribWave) * ribPatch;
+          rubbleMask *= (1.0 - emergingRib * 0.78);
+          rubbleOffW.y += (emergingRib - smoothstep(0.28, 0.42, ribWave) * ribPatch * 0.35) * 0.65;
 
-          // Deep V-cut downslope erosional gullies / rockfall chutes with crisp sunlit side-normals
+          // Pure world-space downslope erosional gullies & rockfall chutes (ZERO normal-dot corduroy striping!)
           vec2 downSlope = normalize(wNorm.xz + vec2(1e-4));
           vec2 acrossSlope = vec2(-downSlope.y, downSlope.x);
-          float acrossCoord = dot(wPos.xz, acrossSlope);
-          float rillRaw1 = canyonNoise2(vec2(acrossCoord * 0.068 + macroNoise * 1.9, wPos.y * 0.015)) - 0.5;
-          float rillRaw2 = canyonNoise2(vec2(acrossCoord * 0.19 + midNoise * 1.5, wPos.y * 0.040)) - 0.5;
+          vec2 gCoord1 = wPos.xz * 0.036 + vec2(macroNoise * 1.4, midNoise * 0.8) + downSlope * (wPos.y * 0.004);
+          vec2 gCoord2 = (CANYON_ANTI_ROT * wPos.xz) * 0.088 + vec2(midNoise * 1.1, macroNoise * 0.9);
+          float rillRaw1 = canyonFbm2(gCoord1) - 0.5;
+          float rillRaw2 = canyonNoise2(gCoord2 + vec2(0.0, wPos.y * 0.010)) - 0.5;
           float rill1 = abs(rillRaw1) * 2.0;
           float rill2 = abs(rillRaw2) * 2.0;
-          float gullyCrease = 1.0 - smoothstep(0.03, 0.38, rill1 * 0.66 + rill2 * 0.34);
-          float rillSideTilt = (sign(rillRaw1) * (1.0 - rill1) * 0.68 + sign(rillRaw2) * (1.0 - rill2) * 0.38);
-          rubbleOffW += vec3(acrossSlope.x * rillSideTilt, -gullyCrease * 0.22, acrossSlope.y * rillSideTilt);
-          rillAO = 1.0 - gullyCrease * 0.44;
+          float gullyCrease = 1.0 - smoothstep(0.02, 0.34, rill1 * 0.68 + rill2 * 0.32);
+          float rillSideTilt = (sign(rillRaw1) * (1.0 - rill1) * 0.58 + sign(rillRaw2) * (1.0 - rill2) * 0.32);
+          rubbleOffW += vec3(acrossSlope.x * rillSideTilt, -gullyCrease * 0.20, acrossSlope.y * rillSideTilt);
+          rillAO = 1.0 - gullyCrease * 0.40;
 
           float gravLum = clamp(dot(gravCol, vec3(0.3, 0.59, 0.11)) / mix(0.26, 0.22, closePebbleW), 0.42, 1.58);
-          // Keep talus/bench rubble tightly anchored to the local geological formation color (no beige fog band!)
-          vec3 screeBase = mix(strataSample.rgb * 0.92, vec3(0.33, 0.22, 0.14), 0.22);
-          vec3 screeAlbedo = screeBase * gravLum * mix(0.68, 1.06, 1.0 - gullyCrease);
+          // Keep talus/bench rubble tightly anchored to the local geological formation color (works across all 6 biomes!)
+          vec3 screeBase = mix(strataSample.rgb * 0.92, strataSample.rgb * vec3(1.04, 0.98, 0.90) + vec3(0.02, 0.015, 0.01), 0.26);
+          vec3 screeAlbedo = screeBase * gravLum * mix(0.70, 1.06, 1.0 - gullyCrease);
 
           bedrockAlbedo = mix(bedrockAlbedo, screeAlbedo, rubbleMask * 0.72);
           rockCavityAO = mix(rockCavityAO, clamp(0.46 + 0.54 * gravLum, 0.30, 1.0) * rillAO, rubbleMask * 0.68);
@@ -750,22 +941,24 @@ export function createCanyonRockMaterial(
 
         vec3 rockAlbedo = bedrockAlbedo;
 
-        // Warm buff dust settling on flat ledges & caprock benches (excluding active trail)
+        // Biome-matched mineral dust settling on flat ledges & caprock benches (excluding active trail)
         float ledgeDust = flatSlope * (1.0 - trailPresence) * (0.40 + 0.60 * midNoise);
-        rockAlbedo = mix(rockAlbedo, mix(strataSample.rgb, vec3(0.46, 0.32, 0.19), 0.55), ledgeDust * 0.32);
+        rockAlbedo = mix(rockAlbedo, strataSample.rgb * vec3(1.12, 1.06, 0.96) + vec3(0.03, 0.022, 0.014), ledgeDust * 0.30);
 
-        // --- INNER-GORGE VISHNU SCHIST VERTICAL FOLIATION & PALE PINK ZOROASTER GRANITE VEINS (<14% height) ---
+        // --- INNER-GORGE METAMORPHIC FOLIATION & GRANITE/QUARTZ DIKES (<14% height) ---
+        // (Coupled to local biome basement strata — charcoal Vishnu Schist in Kaibab/Black Gorge, marble/coral veins elsewhere!)
         float vishnuMask = (1.0 - smoothstep(0.08, 0.135, strataCoord)) * cliffVertical;
         if (vishnuMask > 0.01) {
           vec2 vTan = normalize(vec2(-wNorm.z, wNorm.x) + vec2(1e-4));
-          float vAlong = dot(wPos.xz, vTan);
-          float fol = canyonFbm2(vec2(vAlong * 0.16, wPos.y * 0.025) + vec2(macroNoise * 2.0, 0.0));
-          float dikeCoord = abs(sin((vAlong * 0.035 + wPos.y * 0.022 + fol * 3.2) * 3.14159));
-          float graniteVein = (1.0 - smoothstep(0.02, 0.12, dikeCoord)) * smoothstep(0.42, 0.72, fol);
-          vec3 darkSchist = vec3(0.085, 0.088, 0.102) * (0.72 + 0.55 * fol);
-          vec3 roseGranite = vec3(0.56, 0.39, 0.33);
-          rockAlbedo = mix(rockAlbedo, mix(darkSchist, roseGranite, graniteVein * 0.82), vishnuMask * 0.75);
-          chiselFacetOffW += vec3(vTan.x, 0.12, vTan.y) * ((fol - 0.5) * 0.95 * vishnuMask);
+          vec2 schCoord = (CANYON_ANTI_ROT * wPos.xz) * 0.095 + vec2(wPos.y * 0.014, -wPos.y * 0.022);
+          float fol = canyonFbm2(schCoord + vec2(macroNoise * 1.8, midNoise * 0.9));
+          float dikeNoise = canyonFbm2(wPos.xz * 0.032 + vec2(wPos.y * 0.026, -wPos.y * 0.018) + vec2(fol * 1.4));
+          float graniteVein = (1.0 - smoothstep(0.015, 0.075, abs(dikeNoise - 0.52))) * smoothstep(0.42, 0.74, fol);
+          vec3 darkBasement = clamp(strataSample.rgb * 0.85, vec3(0.04), vec3(0.42)) * (0.72 + 0.55 * fol);
+          vec3 quartzTint = mix(vec3(0.45, 0.46, 0.48), vec3(0.56, 0.39, 0.33), smoothstep(0.01, 0.14, strataSample.r - strataSample.b));
+          vec3 mineralVein = mix(strataSample.rgb * 1.45 + vec3(0.12, 0.11, 0.10), quartzTint, 0.48);
+          rockAlbedo = mix(rockAlbedo, mix(darkBasement, mineralVein, graniteVein * 0.80), vishnuMask * 0.72);
+          chiselFacetOffW += vec3(vTan.x, 0.12, vTan.y) * ((fol - 0.5) * 0.85 * vishnuMask);
         }
 
         // --- BROAD VERTICAL DESERT VARNISH TAPESTRIES & FRESH ROCKFALL FRACTURE SCARS ---
@@ -791,7 +984,7 @@ export function createCanyonRockMaterial(
           (1.0 - rubbleMask * 0.65) *
           smoothstep(0.64, 0.84, scarNoise) *
           smoothstep(0.16, 0.34, strataCoord);
-        vec3 freshRockCol = mix(strataSample.rgb * 1.38, vec3(0.64, 0.44, 0.30), 0.38);
+        vec3 freshRockCol = strataSample.rgb * 1.32 + vec3(0.055, 0.038, 0.024);
         rockAlbedo = mix(rockAlbedo, freshRockCol, scarMask * 0.52);
 
         // --- FAR-WALL & BENCH PINYON-JUNIPER / BLACKBRUSH DESERT SHRUB SPECKLE ---
@@ -835,94 +1028,239 @@ export function createCanyonRockMaterial(
           }
         }
 
-        // --- 5-ZONE PHOTOREALISTIC TRAIL & RIVERBAR SURFACE ---
+        // --- 5-ZONE ROCKY GRAVEL ENDURO TRAIL & RIVERBAR SURFACE (WITH 3-STEP POM + SUN MICRO-SHADOWS) ---
         vec3 sandWorldOff = vec3(0.0);
         float sandFinalRough = 0.88;
         float sandCavityAO = 1.0;
-        vec3 sandAlbedo = vec3(0.45, 0.26, 0.13);
+        float trailMicroShadow = 1.0;
+        vec3 sandAlbedo = vec3(0.44, 0.25, 0.13);
 
         if (sandCoverage > 0.02) {
-          // 1. Base photoscanned desert sand (coprime dual-scale to prevent repeats)
-          vec2 sUv1 = wPos.xz * 0.34;
-          vec2 sUv2 = (CANYON_ANTI_ROT * wPos.xz) * 0.078 + vec2(0.17, 0.63);
-          vec3 sPhoto = mix(texture2D(uSandDiff, sUv1).rgb, texture2D(uSandDiff, sUv2).rgb, 0.42);
-          vec2 sNor = texture2D(uSandNor, sUv1).xy * 2.0 - 1.0;
+          // 1. Trail zone mapping: organic meandering singletrack line, rocky wash bands & chunky scree shoulders (zero straight seams!)
+          float trackCenter = (canyonFbm2(wPos.xz * 0.018 + vec2(3.1, 1.7)) - 0.5) * 0.40;
+          float trackFade = 0.35 + 0.65 * smoothstep(0.18, 0.82, canyonFbm2(wPos.xz * 0.032 + vec2(8.4, 2.1)));
+          float dTrack = (vTrailInfo.x - trackCenter) * 3.8;
+          float trackMask = exp(-dTrack * dTrack) * rawOnTrail * trackFade;
 
-          // 2. Transverse wind-blown sand ripples (stronger in drift pockets & riverbars, pressed flat on racing line)
-          float lat = trailCenterLat;
-          float racingLine = rawOnTrail * (1.0 - smoothstep(0.18, 0.48, lat));
-          float shoulderGravel = rawOnTrail * smoothstep(0.50, 0.88, lat + (midNoise - 0.5) * 0.26);
-          // Also scatter gravel around slickrock margins!
-          shoulderGravel = clamp(max(shoulderGravel, slickrockMask * (1.0 - slickrockMask) * 2.4), 0.0, 1.0);
-          float rippleWeight = clamp(1.0 - racingLine * 0.78 - shoulderGravel * 0.70, 0.12, 1.0);
+          float lat = abs(vTrailInfo.x);
+          float shoulderZone = rawOnTrail * smoothstep(0.36, 0.86, lat + (midNoise - 0.5) * 0.28);
+          float washBand = smoothstep(0.32, 0.70, canyonFbm2(wPos.xz * 0.068 + vec2(11.3, 4.9)));
+          float slickMargin = slickrockMask * (1.0 - slickrockMask) * 3.0;
 
-          vec4 ripA = texture2D(uSandRippleNor, wPos.xz * 0.38);
-          vec3 ripN = ripA.xyz * 2.0 - 1.0;
-          if (camDist < 60.0) {
-            vec3 ripB = texture2D(uSandRippleNor, wPos.xz * 1.12 + vec2(0.37, 0.71)).xyz * 2.0 - 1.0;
-            ripN = blendWhiteout(ripN, ripB);
+          // Rocky gravel runs organically across the entire trail (slightly more packed along the meandering singletrack, chunkier on shoulders & washes)
+          float gravelDensity = clamp(
+            0.48 + shoulderZone * 0.48 + washBand * 0.38 + slickMargin * 0.46 - trackMask * 0.20,
+            0.28,
+            1.0
+          );
+          // Riverbanks keep slightly sandier fine gravel mixed with river cobbles
+          gravelDensity = mix(gravelDensity, 0.52 + midNoise * 0.32, isRiverBank);
+
+          // 2. 3-Step Parallax Occlusion Mapping (POM) on our 512x512 angular faceted cobble/gravel heightmap (<42m)
+          vec2 gUvCoarse = wPos.xz * 0.50;
+          float pomFade = (1.0 - smoothstep(18.0, 42.0, camDist)) * (1.0 - isRiverBank * 0.45);
+          vec2 pomUv = gUvCoarse;
+          if (pomFade > 0.01) {
+            vec3 viewToCam = normalize(cameraPosition - wPos);
+            vec2 pomStep = (viewToCam.xz / max(viewToCam.y, 0.30)) * (0.044 * (0.42 + 0.58 * gravelDensity) * pomFade);
+            float h0 = texture2D(uTrailGravelNor, pomUv).a;
+            pomUv += pomStep * (h0 - 0.42) * 0.55;
+            float h1 = texture2D(uTrailGravelNor, pomUv).a;
+            pomUv += pomStep * (h1 - 0.42) * 0.38;
+            float h2 = texture2D(uTrailGravelNor, pomUv).a;
+            pomUv += pomStep * (h2 - 0.42) * 0.22;
           }
 
-          // Warm Colorado Canyon ochre-tan sand calibrated from photoscan luminance
-          float sLum = clamp(dot(sPhoto, vec3(0.3, 0.59, 0.11)) / 0.26, 0.62, 1.38);
-          float rippleCrest = clamp(0.5 + ripN.x * 0.45 + ripN.y * 0.30, 0.0, 1.0);
-          vec3 driftSand = mix(vec3(0.39, 0.21, 0.098), vec3(0.54, 0.31, 0.150), rippleCrest) * sLum;
-          // Sun-baked compacted hardpan in the center riding line
-          vec3 hardpan = vec3(0.50, 0.29, 0.145) * mix(0.88, 1.10, sLum);
-          sandAlbedo = mix(driftSand, hardpan, racingLine * 0.75);
-          sandFinalRough = mix(mix(0.85, 0.95, ripA.a), 0.76, racingLine * 0.75);
+          vec4 coarseNorH = texture2D(uTrailGravelNor, pomUv);
+          vec4 coarseData = texture2D(uTrailGravelData, pomUv);
+          vec2 coarseNor = coarseNorH.xy * 2.0 - 1.0;
+          float hCoarse = coarseNorH.a;
 
-          // Subtle tire track scuffs inside the hardpan line
+          // Raking golden-hour sun horizon self-shadowing across raised cobbles & gravel mounds (<48m)
+          float sunShadowFade = (1.0 - smoothstep(26.0, 48.0, camDist));
+          if (sunShadowFade > 0.01) {
+            vec2 sun2D = normalize(uSunDir.xz + vec2(1e-4));
+            float sH1 = texture2D(uTrailGravelNor, pomUv + sun2D * 0.011).a;
+            float sH2 = texture2D(uTrailGravelNor, pomUv + sun2D * 0.024).a;
+            float occ = max(sH1 - hCoarse - 0.045, (sH2 - hCoarse - 0.095) * 0.86);
+            trailMicroShadow = 1.0 - clamp(occ * 2.75, 0.0, 0.58) * (0.40 + 0.60 * gravelDensity) * sunShadowFade;
+          }
+
+          // Second rotated high-frequency crushed pebble & sharp grit octave (<28m) prevents close-up softness
+          float closeGritFade = 1.0 - smoothstep(12.0, 28.0, camDist);
+          vec2 fineUv = (CANYON_ANTI_ROT * wPos.xz) * 1.46 + vec2(0.31, 0.77);
+          vec2 fineNor = vec2(0.0);
+          float fineCav = 1.0;
+          float fineStone = 0.0;
+          float fineTint = 0.5;
+          if (closeGritFade > 0.01) {
+            vec4 fNorH = texture2D(uTrailGravelNor, fineUv);
+            vec4 fDat = texture2D(uTrailGravelData, fineUv);
+            fineNor = (fNorH.xy * 2.0 - 1.0) * closeGritFade;
+            fineCav = mix(1.0, fDat.r, closeGritFade * 0.58);
+            fineStone = fDat.g * closeGritFade;
+            fineTint = fDat.b;
+          }
+
+          // 3. Dusty Canyon Dirt Matrix (photoscanned sandy_gravel_02 + dense_sand, dual-scale anti-tiled)
+          vec2 sUv1 = wPos.xz * 0.42;
+          vec2 sUv2 = (CANYON_ANTI_ROT * wPos.xz) * 0.11 + vec2(0.17, 0.63);
+          vec3 gPhotoCol = texture2D(uGravelDiff, sUv1 * 1.35).rgb;
+          vec2 gPhotoNor = texture2D(uGravelNor, sUv1 * 1.35).xy * 2.0 - 1.0;
+          vec3 sPhotoCol = mix(texture2D(uSandDiff, sUv1).rgb, texture2D(uSandDiff, sUv2).rgb, 0.42);
+          float sLum = clamp(dot(sPhotoCol, vec3(0.3, 0.59, 0.11)) / 0.26, 0.64, 1.36);
+          float gLum = clamp(dot(gPhotoCol, vec3(0.3, 0.59, 0.11)) / 0.22, 0.52, 1.48);
+
+          vec3 localGeologyDirt = clamp(strataSample.rgb * 0.98 + vec3(0.03, 0.02, 0.012), vec3(0.06), vec3(0.62));
+          vec3 dirtBase = mix(
+            mix(vec3(0.41, 0.23, 0.112), localGeologyDirt, 0.54) * sLum,
+            mix(gPhotoCol * 1.10, mix(vec3(0.39, 0.22, 0.108), localGeologyDirt, 0.58) * gLum, 0.52),
+            0.55 + gravelDensity * 0.35
+          );
+          // Subtle color variation along the trail (iron-oxide patches vs paler dusty limestone pockets)
+          float patchTone = canyonFbm2(wPos.xz * 0.038 + vec2(5.2, 8.8));
+          dirtBase *= mix(vec3(0.92, 0.86, 0.82), vec3(1.08, 1.02, 0.94), patchTone);
+
+          // 4. Multi-Mineral Angular Canyon Gravel & Embedded Cobble Tinting (inherits biome rock clasts!)
+          float stoneCov = clamp(max(coarseData.g * gravelDensity, fineStone * (0.42 + 0.40 * gravelDensity)), 0.0, 1.0);
+          float tintKey = mix(fineTint, coarseData.b, step(0.25, coarseData.g));
+          vec3 stoneDark = mix(vec3(0.18, 0.115, 0.085), localGeologyDirt * 0.55, 0.55);
+          vec3 stoneRed = mix(vec3(0.35, 0.165, 0.090), localGeologyDirt * 0.92, 0.55);
+          vec3 stoneOchre = mix(vec3(0.46, 0.285, 0.158), localGeologyDirt * 1.18, 0.55);
+          vec3 stoneBuff = mix(vec3(0.55, 0.425, 0.295), localGeologyDirt * 1.38 + vec3(0.06), 0.52);
+          vec3 stoneCol = mix(stoneDark, stoneRed, smoothstep(0.05, 0.35, tintKey));
+          stoneCol = mix(stoneCol, stoneOchre, smoothstep(0.35, 0.68, tintKey));
+          stoneCol = mix(stoneCol, stoneBuff, smoothstep(0.68, 0.96, tintKey));
+          // Slightly dust-coat lower stone flanks while exposed stone tops stay crisp & weathered
+          stoneCol = mix(dirtBase * 0.88, stoneCol * mix(0.84, 1.14, gLum), smoothstep(0.22, 0.72, hCoarse));
+
+          sandAlbedo = mix(dirtBase, stoneCol, stoneCov * 0.84);
+
+          // Soft, continuous shallow singletrack depression (true smooth Gaussian derivative — zero hard seams!)
+          float rutSlopeX = 0.0;
           if (rawOnTrail > 0.05) {
-            float rutA = exp(-pow((lat - 0.16) * 9.0, 2.0));
-            float rutB = exp(-pow((lat - 0.33) * 10.0, 2.0));
-            float trackMask = clamp((rutA * 0.65 + rutB * 0.35) * rawOnTrail, 0.0, 1.0);
-            sandAlbedo *= 1.0 - trackMask * 0.16;
-            ripN.x += (lat < 0.16 ? -1.0 : 1.0) * rutA * 0.22;
+            sandAlbedo *= 1.0 - trackMask * 0.12;
+            rutSlopeX = dTrack * exp(-dTrack * dTrack) * 0.11 * rawOnTrail * trackFade;
           }
 
-          vec2 combSandXY = sNor * 0.42 + ripN.xy * (0.52 * rippleWeight);
+          // Deep contact crevice AO tucked between stones & gravel pockets (gives crisp 3D depth even inside canyon shadow!)
+          float coarseCav = mix(1.0, coarseData.r, 0.45 + 0.50 * gravelDensity);
+          sandCavityAO = clamp(coarseCav * fineCav * mix(1.0, clamp(0.68 + 0.32 * gLum, 0.50, 1.0), 0.50), 0.30, 1.0);
+
+          // Tactile multi-scale rocky gravel normals (strong faceted cobble slopes + fine crushed grit + photo micro-grain)
+          float coarseStr = (0.72 + 0.82 * gravelDensity) * (1.0 - smoothstep(32.0, 95.0, camDist) * 0.55);
+          vec2 combSandXY =
+            coarseNor * coarseStr +
+            fineNor * (0.52 + 0.26 * gravelDensity) +
+            gPhotoNor * 0.50 +
+            vec2(rutSlopeX, 0.0);
+
+          // Keep gentle wind-blown ripples strictly on sandy riverbars (NOT smoothing over the rocky bike trail)
+          if (isRiverBank > 0.5) {
+            float ripPhase = (wPos.x * 2.1 + wPos.z * 3.4 + midNoise * 3.5);
+            combSandXY += vec2(cos(ripPhase) * 0.18, sin(ripPhase) * 0.12);
+          }
+
           sandWorldOff = vec3(combSandXY.x, 0.0, combSandXY.y);
+          sandFinalRough = mix(0.93, clamp(coarseData.a, 0.74, 0.94), stoneCov * 0.85);
+          sandFinalRough = mix(sandFinalRough, 0.80, trackMask * 0.45);
 
-          // 3. Coarse scree / pebble gravel shoulders (sandy_gravel_02 photoscan)
-          if (shoulderGravel > 0.02) {
-            vec2 gUv = wPos.xz * 0.46;
-            vec3 gCol = texture2D(uGravelDiff, gUv).rgb;
-            vec2 gNor = texture2D(uGravelNor, gUv).xy * 2.0 - 1.0;
-            float gLum = clamp(dot(gCol, vec3(0.3, 0.59, 0.11)) / 0.22, 0.42, 1.52);
-            vec3 gravelTinted = mix(gCol * 1.15, vec3(0.42, 0.24, 0.12) * gLum, 0.45);
-            sandAlbedo = mix(sandAlbedo, gravelTinted, shoulderGravel * 0.85);
-            sandWorldOff = mix(sandWorldOff, vec3(gNor.x, 0.0, gNor.y) * 0.78, shoulderGravel * 0.85);
-            sandCavityAO = mix(1.0, clamp(0.65 + 0.35 * gLum, 0.48, 1.0), shoulderGravel * 0.7);
-            sandFinalRough = mix(sandFinalRough, 0.91, shoulderGravel * 0.8);
-          }
-
-          // 4. Wet capillary-darkened sand & specular silt sheen right along the river waterline
-          float wetMask = isRiverBank * (1.0 - smoothstep(0.08, 0.68 + midNoise * 0.30, hAboveRiver));
-          if (wetMask > 0.01) {
-            sandAlbedo *= mix(1.0, 0.52, wetMask);
-            sandFinalRough = mix(sandFinalRough, 0.26, wetMask * 0.88);
-            sandWorldOff *= (1.0 - wetMask * 0.65);
+          // 5. Wet capillary-darkened sand, river cobbles & damp silt sheen right along the river waterline
+          float wetSandMask = isRiverBank * (1.0 - smoothstep(0.05, 0.85 + midNoise * 0.36, hAboveRiver));
+          if (wetSandMask > 0.01) {
+            float subBed = isRiverBank * (1.0 - smoothstep(0.02, 0.28, hAboveRiver));
+            if (subBed > 0.02) {
+              vec3 riverPebbleCol = vec3(0.24, 0.19, 0.12) * gLum;
+              sandAlbedo = mix(sandAlbedo, riverPebbleCol, subBed * 0.65);
+            }
+            sandAlbedo *= mix(1.0, 0.46, wetSandMask);
+            sandFinalRough = mix(sandFinalRough, 0.44, wetSandMask * 0.88);
+            sandWorldOff *= (1.0 - wetSandMask * 0.40);
           }
         }
 
-        // Crisp micro-ledge bevel where trail sand meets exposed slickrock slabs
-        float slickEdgeGrad = slickrockMask * (1.0 - slickrockMask) * 1.2;
+        // Wet capillary darkening + damp waterline band on river-washed cliffs & schist boulders too
+        float riverWetMask = isRiverBank * (1.0 - smoothstep(0.05, 1.05 + midNoise * 0.42, hAboveRiver));
+        if (riverWetMask > 0.01) {
+          rockAlbedo *= mix(1.0, 0.44, riverWetMask);
+        }
+
+        #ifdef CANYON_PROP_ROCK
+          {
+            // 1. Sculpted vertex crevice AO + per-boulder natural geological mineral variation
+            rockCavityAO *= clamp(vRockExtra.x, 0.28, 1.0);
+            float isRiverRock = step(-500.0, vRockExtra.y);
+
+            // Vary each boulder naturally between iron-red sandstone, weathered ochre, buff limestone & dark river schist
+            vec3 tintRed = vec3(1.08, 0.86, 0.74);
+            vec3 tintOchre = vec3(1.04, 0.96, 0.84);
+            vec3 tintSchist = vec3(0.68, 0.64, 0.62);
+            vec3 boulderTint = mix(tintSchist, tintRed, smoothstep(0.15, 0.52, vInstSeed));
+            boulderTint = mix(boulderTint, tintOchre, smoothstep(0.52, 0.88, vInstSeed));
+            // River-gorge boulders carry heavier dark Vishnu Schist & mineral-stained granite tones
+            boulderTint = mix(boulderTint, mix(vec3(0.56, 0.52, 0.48), vec3(0.84, 0.66, 0.52), vInstSeed), isRiverRock * 0.65);
+            rockAlbedo *= boulderTint;
+
+            // 2. River waterline dark glossy wetness + subtle river-mineral/moss collar on riverbank boulders
+            float propWet = 0.0;
+            if (isRiverRock > 0.5) {
+              float hOverWater = wPos.y - vRockExtra.y;
+              float splashNoise = (midNoise - 0.5) * 0.45 + (canyonNoise2(wPos.xz * 0.45) - 0.5) * 0.22;
+              propWet = 1.0 - smoothstep(-0.08, 1.05 + splashNoise, hOverWater);
+              float mossBand = smoothstep(-0.20, 0.12, hOverWater) * (1.0 - smoothstep(0.18, 0.58 + splashNoise * 0.4, hOverWater));
+              rockAlbedo = mix(rockAlbedo, rockAlbedo * vec3(0.52, 0.58, 0.36), mossBand * 0.52);
+              rockAlbedo *= mix(1.0, 0.36, propWet);
+              riverWetMask = max(riverWetMask, propWet);
+            }
+
+            // 3. Dusty desert ground-contact collar & sunlit dust cap so boulders sit physically buried in the dirt/sand
+            if (vRockExtra.z > -500.0) {
+              float hAboveGnd = wPos.y - vRockExtra.z;
+              float dryBaseMask = (1.0 - smoothstep(-0.04, 0.38 + midNoise * 0.22, hAboveGnd)) * (1.0 - propWet);
+              vec3 canyonDust = mix(vec3(0.38, 0.22, 0.115), vec3(0.46, 0.28, 0.15), midNoise);
+              rockAlbedo = mix(rockAlbedo, canyonDust, dryBaseMask * 0.62);
+              rockCavityAO *= mix(0.68, 1.0, smoothstep(-0.08, 0.34, hAboveGnd));
+            }
+
+            // Subtle warm wind-blown sand dust settling on dry upward-facing rock ledges
+            float topDust = smoothstep(0.62, 0.92, slopeUp) * (1.0 - propWet) * (0.14 + 0.18 * midNoise);
+            rockAlbedo = mix(rockAlbedo, vec3(0.44, 0.26, 0.138), topDust);
+          }
+        #endif
+
+        // Crisp rocky step bevel & crevice darkening where trail dirt laps against exposed slickrock slabs
+        float slickEdgeGrad = slickrockMask * (1.0 - slickrockMask) * 2.4;
+        sandCavityAO *= (1.0 - slickEdgeGrad * 0.34);
 
         vec3 finalAlbedo = mix(sandAlbedo, rockAlbedo, rockMask);
+
+        // Subtle animated refracted sunlight caustics dancing on submerged shallow riverbed & cobbles
+        float submergedMask = isRiverBank * (1.0 - smoothstep(0.0, 0.10, hAboveRiver));
+        if (submergedMask > 0.02 && camDist < 110.0) {
+          vec2 cUv1 = wPos.xz * 0.52 + vec2(uTime * 0.32, uTime * 0.55);
+          vec2 cUv2 = (CANYON_ANTI_ROT * wPos.xz) * 0.74 - vec2(uTime * 0.24, -uTime * 0.41);
+          float c1 = 1.0 - abs(canyonNoise2(cUv1) * 2.0 - 1.0);
+          float c2 = 1.0 - abs(canyonNoise2(cUv2) * 2.0 - 1.0);
+          float caustic = pow(clamp(c1 * c2, 0.0, 1.0), 2.8);
+          float causticSun = max(0.0, 1.0 - vGeoMeta.y * 1.15) * (1.0 - smoothstep(45.0, 110.0, camDist));
+          finalAlbedo += vec3(0.28, 0.24, 0.14) * caustic * submergedMask * causticSun;
+        }
+
         finalAlbedo = mix(vec3(dot(finalAlbedo, vec3(0.2126, 0.7152, 0.0722))), finalAlbedo, 0.94);
         float finalAO = mix(sandCavityAO, rockCavityAO, rockMask);
+        microSunShadow = mix(trailMicroShadow, microSunShadow, rockMask);
         diffuseColor.rgb *= finalAlbedo;
         `
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-        // Dry desert sandstone stays matte (0.78..0.97) with zero waxy plastic sheen; only trail slickrock & wet sandbars catch low-roughness glint
+        // Dry desert sandstone stays matte (0.78..0.97) with zero waxy plastic sheen; only trail slickrock & wet shorelines catch low-roughness glint
         float baseRockRough = mix(0.96, 0.82, formationHardness);
         float rockRough = clamp(mix(baseRockRough, max(rockArm.y, 0.74), 0.45), 0.78, 0.97);
         rockRough = mix(rockRough, 0.95, rubbleMask * 0.75);
         rockRough = mix(rockRough, 0.72, slickrockMask * 0.75);
+        rockRough = mix(rockRough, 0.38, riverWetMask * 0.85);
         roughnessFactor = mix(sandFinalRough, rockRough, rockMask);
         `
       )
@@ -931,9 +1269,13 @@ export function createCanyonRockMaterial(
         `#include <normal_fragment_maps>
         vec3 finalWorldNormal = wNorm;
         {
-          // Chisel steep close-up rocks (<38m) slightly toward triangle facet normal for crisp 3D overhangs
+          // Chisel steep close-up cliffs (<38m) slightly toward triangle facet normal; keep sculpted prop boulders smooth!
           vec3 rockBaseW = wNorm;
-          float chiselMask = 0.32 * rockMask * (1.0 - slickrockMask) * (1.0 - smoothstep(14.0, 38.0, camDist));
+          #ifdef CANYON_PROP_ROCK
+            float chiselMask = 0.0;
+          #else
+            float chiselMask = 0.32 * rockMask * (1.0 - slickrockMask) * (1.0 - smoothstep(14.0, 38.0, camDist));
+          #endif
           if (chiselMask > 0.005) {
             vec3 dPosWpX = dFdx(vCanyonWorldPos);
             vec3 dPosWpY = dFdy(vCanyonWorldPos);
@@ -955,6 +1297,7 @@ export function createCanyonRockMaterial(
             chiselFacetOffW +
             rubbleOffW * rubbleMask +
             shrubNormOff +
+            sandWorldOff * (slickrockMask * 0.34) +
             vec3(slickEdgeGrad * 0.25, 0.0, slickEdgeGrad * 0.25)
           );
 

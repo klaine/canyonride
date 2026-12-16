@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { InputManager } from '../core/InputManager';
 import { DirtBike } from './DirtBike';
+import type { WorldObstacleIndex } from '../world/WorldObstacles';
 
 export interface ShootableTarget {
   id: number;
@@ -39,34 +40,61 @@ export class PistolCombat {
   private muzzleFlashTimer = 0;
 
   private readonly raycaster = new THREE.Raycaster();
+  private readonly sidePlane = new THREE.Plane();
+  private readonly sidePlaneHit = new THREE.Vector3();
   private readonly tracers: TracerBeam[] = [];
-  private readonly tracerGeo = new THREE.CylinderGeometry(0.022, 0.022, 1, 6);
+  private readonly tracerGeo = new THREE.CylinderGeometry(0.015, 0.032, 1, 6);
   private readonly tracerMat = new THREE.MeshBasicMaterial({
-    color: 0xffd278,
+    color: 0xffdf88,
     transparent: true,
-    opacity: 0.95,
+    opacity: 0.96,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
   });
 
-  private readonly flashMesh: THREE.Mesh;
+  private readonly flashGroup = new THREE.Group();
   private readonly flashLight: THREE.PointLight;
+  private readonly flashGeos: THREE.BufferGeometry[] = [];
+  private readonly flashMats: THREE.Material[] = [];
   private readonly scene: THREE.Scene;
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
     this.tracerGeo.rotateX(Math.PI * 0.5);
 
-    const flashMat = new THREE.MeshBasicMaterial({
-      color: 0xffe49e,
+    // Multi-layered star-burst revolver muzzle flash (bright hot core + crossed flame plumes)
+    const coreGeo = new THREE.OctahedronGeometry(0.11, 1);
+    const coreMat = new THREE.MeshBasicMaterial({
+      color: 0xfff8dc,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.96,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    this.flashMesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.16, 0), flashMat);
-    this.flashMesh.visible = false;
-    scene.add(this.flashMesh);
+    const petalGeo = new THREE.ConeGeometry(0.085, 0.34, 5);
+    const petalMat = new THREE.MeshBasicMaterial({
+      color: 0xffa638,
+      transparent: true,
+      opacity: 0.86,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.flashGeos.push(coreGeo, petalGeo);
+    this.flashMats.push(coreMat, petalMat);
 
-    this.flashLight = new THREE.PointLight(0xffb44c, 0, 14);
+    const coreMesh = new THREE.Mesh(coreGeo, coreMat);
+    this.flashGroup.add(coreMesh);
+    for (let i = 0; i < 4; i++) {
+      const p = new THREE.Mesh(petalGeo, petalMat);
+      p.rotation.z = (i * Math.PI) / 2 + Math.PI * 0.25;
+      p.rotation.x = Math.PI * 0.42;
+      p.position.z = -0.10;
+      this.flashGroup.add(p);
+    }
+    this.flashGroup.visible = false;
+    scene.add(this.flashGroup);
+
+    this.flashLight = new THREE.PointLight(0xffb84d, 0, 16);
     scene.add(this.flashLight);
   }
 
@@ -80,7 +108,7 @@ export class PistolCombat {
     this.fireCooldown = 0;
     this.hitMarkerTimer = 0;
     this.muzzleFlashTimer = 0;
-    this.flashMesh.visible = false;
+    this.flashGroup.visible = false;
     this.flashLight.intensity = 0;
     for (const tr of this.tracers) {
       this.scene.remove(tr.mesh);
@@ -106,7 +134,11 @@ export class PistolCombat {
     targets: ShootableTarget[],
     onFired: () => void,
     onReloaded: (trickReload: boolean) => void,
-    onHit: (result: ShotHitResult) => void
+    onHit: (result: ShotHitResult) => void,
+    sideAimPlane?: { point: THREE.Vector3; normal: THREE.Vector3 },
+    obstacles?: WorldObstacleIndex,
+    playerS = 0,
+    onObstacleHit?: (point: THREE.Vector3, normal: THREE.Vector3) => void
   ): void {
     if (this.fireCooldown > 0) this.fireCooldown -= dt;
     if (this.hitMarkerTimer > 0) this.hitMarkerTimer = Math.max(0, this.hitMarkerTimer - dt);
@@ -115,10 +147,12 @@ export class PistolCombat {
     if (this.muzzleFlashTimer > 0) {
       this.muzzleFlashTimer -= dt;
       if (this.muzzleFlashTimer <= 0) {
-        this.flashMesh.visible = false;
+        this.flashGroup.visible = false;
         this.flashLight.intensity = 0;
       } else {
-        this.flashLight.intensity = (this.muzzleFlashTimer / 0.055) * 6.5;
+        const frac = this.muzzleFlashTimer / 0.06;
+        this.flashLight.intensity = frac * 7.2;
+        this.flashGroup.scale.setScalar(0.75 + frac * 0.65);
       }
     }
 
@@ -138,7 +172,23 @@ export class PistolCombat {
     // Compute world aim ray from camera through mouse reticle
     this.raycaster.setFromCamera(input.mouseNDC, camera);
     const ray = this.raycaster.ray;
-    this.aimWorldPoint.copy(ray.origin).addScaledVector(ray.direction, 90);
+    let missEndPoint: THREE.Vector3 | null = null;
+    if (sideAimPlane) {
+      // In Side-Scroller mode, project cursor onto the vertical canyon trail plane so the rider's pistol arm
+      // and tracers aim cleanly in 360 deg along the canyon profile instead of shooting straight into the cliff wall!
+      this.sidePlane.setFromNormalAndCoplanarPoint(sideAimPlane.normal, sideAimPlane.point);
+      if (
+        ray.intersectPlane(this.sidePlane, this.sidePlaneHit) &&
+        this.sidePlaneHit.distanceTo(sideAimPlane.point) < 150
+      ) {
+        this.aimWorldPoint.copy(this.sidePlaneHit);
+        missEndPoint = this.sidePlaneHit.clone();
+      } else {
+        this.aimWorldPoint.copy(ray.origin).addScaledVector(ray.direction, 90);
+      }
+    } else {
+      this.aimWorldPoint.copy(ray.origin).addScaledVector(ray.direction, 90);
+    }
 
     // Handle Reload
     if (input.wasPressed('KeyR')) {
@@ -169,14 +219,53 @@ export class PistolCombat {
       onFired();
 
       const muzzlePos = bike.getMuzzleWorldPos(new THREE.Vector3());
-      this.spawnMuzzleFlash(muzzlePos);
 
-      // Evaluate hit with subtle 2.9 degree bullet magnetism cone for fluid high-speed gunplay
-      const hit = this.findBestConeHit(ray, targets);
-      const endPoint = hit
-        ? hit.hitPoint
-        : ray.origin.clone().addScaledVector(ray.direction, 130);
+      // 1. Check solid world obstacles along the camera crosshair ray first
+      const camObsHit = obstacles
+        ? obstacles.castRay(ray.origin, ray.direction, 155, playerS, 0.45)
+        : null;
+      const camWallDist = camObsHit ? camObsHit.distance : Infinity;
 
+      // 2. Evaluate hit with bullet magnetism while strictly preventing shots through cliffs, boulders, bridges, or closer targets
+      const hit = this.findBestConeHit(
+        ray,
+        muzzlePos,
+        targets,
+        sideAimPlane ? 3.9 : 3.1,
+        obstacles,
+        playerS,
+        camWallDist
+      );
+
+      let endPoint: THREE.Vector3;
+      if (hit) {
+        endPoint = hit.hitPoint;
+      } else {
+        const rawTarget = sideAimPlane
+          ? missEndPoint ?? ray.origin.clone().addScaledVector(ray.direction, 130)
+          : camObsHit
+            ? camObsHit.point.clone()
+            : ray.origin.clone().addScaledVector(ray.direction, 130);
+        const muzzleDir = rawTarget.clone().sub(muzzlePos);
+        const rawDist = muzzleDir.length();
+        let obsHit = sideAimPlane ? null : camObsHit;
+        if (obstacles && rawDist > 0.25) {
+          muzzleDir.multiplyScalar(1 / rawDist);
+          const castMax = sideAimPlane ? Math.max(rawDist, 130) : rawDist + 0.35;
+          const muzzleObs = obstacles.castRay(muzzlePos, muzzleDir, castMax, playerS, 0.18);
+          if (muzzleObs) {
+            obsHit = muzzleObs;
+          }
+        }
+        if (obsHit) {
+          endPoint = obsHit.point;
+          onObstacleHit?.(obsHit.point, obsHit.normal);
+        } else {
+          endPoint = rawTarget;
+        }
+      }
+
+      this.spawnMuzzleFlash(muzzlePos, endPoint);
       this.spawnTracer(muzzlePos, endPoint);
 
       if (hit) {
@@ -192,19 +281,38 @@ export class PistolCombat {
     }
   }
 
-  private findBestConeHit(ray: THREE.Ray, targets: ShootableTarget[]): ShotHitResult | null {
-    const maxRange = 145;
-    const coneSin = Math.sin(THREE.MathUtils.degToRad(3.1));
-
-    let bestTarget: ShootableTarget | null = null;
-    let bestScore = Infinity;
+  private findBestConeHit(
+    ray: THREE.Ray,
+    muzzlePos: THREE.Vector3,
+    targets: ShootableTarget[],
+    coneDeg = 3.1,
+    obstacles?: WorldObstacleIndex,
+    playerS = 0,
+    camWallDist = Infinity
+  ): ShotHitResult | null {
+    const maxRange = 155;
+    const coneSin = Math.sin(THREE.MathUtils.degToRad(coneDeg));
     const toTarget = new THREE.Vector3();
+
+    interface Candidate {
+      target: ShootableTarget;
+      along: number;
+      perp: number;
+      directHit: boolean;
+      score: number;
+    }
+
+    const candidates: Candidate[] = [];
 
     for (const t of targets) {
       if (!t.active) continue;
       toTarget.subVectors(t.worldPos, ray.origin);
       const along = toTarget.dot(ray.direction);
       if (along < 1.5 || along > maxRange) continue;
+
+      // Reject targets sitting behind a solid obstacle that the crosshair is directly aimed at
+      const targetGrace = Math.min(0.65, t.radius * 0.75);
+      if (along > camWallDist + targetGrace) continue;
 
       // Closest distance from target sphere center to camera aim ray
       const perpSq = toTarget.lengthSq() - along * along;
@@ -213,33 +321,77 @@ export class PistolCombat {
       // Combine physical radius + angular magnetism allowance
       const effectiveRadius = t.radius + along * coneSin;
       if (perp <= effectiveRadius) {
-        // Prioritize headshots over body hits at similar alignment, and closer alignment overall
         const normDist = perp / effectiveRadius;
+        const directHit = perp <= t.radius * 1.05;
         const headBonus = t.kind === 'bandit_head' ? -0.18 : 0;
-        const score = normDist + along * 0.002 + headBonus;
-        if (score < bestScore) {
-          bestScore = score;
-          bestTarget = t;
+        const score = normDist + along * 0.004 + headBonus;
+        candidates.push({ target: t, along, perp, directHit, score });
+      }
+    }
+
+    if (candidates.length === 0) return null;
+
+    // Sort so closer direct physical hits beat targets hidden behind them, while preserving headshot priority on the same bandit
+    candidates.sort((a, b) => {
+      if (a.target.id !== b.target.id && Math.abs(a.along - b.along) > 1.5) {
+        if (a.directHit && a.along < b.along) return -1;
+        if (b.directHit && b.along < a.along) return 1;
+      }
+      return a.score - b.score;
+    });
+
+    // Pick the first candidate with unobstructed line-of-sight from BOTH camera and gun muzzle
+    let bestTarget: ShootableTarget | null = null;
+    for (const cand of candidates) {
+      const t = cand.target;
+      if (obstacles) {
+        const marginEnd = Math.min(0.65, t.radius * 0.75);
+        if (!obstacles.hasLineOfSight(ray.origin, t.worldPos, playerS, 0.45, marginEnd)) continue;
+        if (!obstacles.hasLineOfSight(muzzlePos, t.worldPos, playerS, 0.18, marginEnd)) continue;
+      }
+      bestTarget = t;
+      break;
+    }
+
+    if (!bestTarget) return null;
+
+    // Prevent shooting through a closer solid target (e.g. steel fuel drum or closer bandit) directly along the muzzle line
+    const segVec = new THREE.Vector3().subVectors(bestTarget.worldPos, muzzlePos);
+    const segLen = segVec.length();
+    if (segLen > 2.0) {
+      const segDir = segVec.clone().multiplyScalar(1 / segLen);
+      let closestBlockerDist = segLen - 1.2;
+      const toOther = new THREE.Vector3();
+      for (const other of targets) {
+        if (!other.active || other.id === bestTarget.id) continue;
+        toOther.subVectors(other.worldPos, muzzlePos);
+        const proj = toOther.dot(segDir);
+        if (proj < 0.8 || proj >= closestBlockerDist) continue;
+        const perpSq = toOther.lengthSq() - proj * proj;
+        const blockRad = other.radius * 0.88;
+        if (perpSq <= blockRad * blockRad) {
+          closestBlockerDist = proj;
+          bestTarget = other;
         }
       }
     }
 
-    if (!bestTarget) return null;
     return {
       hitTarget: bestTarget,
       hitPoint: bestTarget.worldPos.clone(),
     };
   }
 
-  private spawnMuzzleFlash(pos: THREE.Vector3): void {
-    this.flashMesh.position.copy(pos);
-    this.flashMesh.rotation.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
-    this.flashMesh.scale.setScalar(0.85 + Math.random() * 0.45);
-    this.flashMesh.visible = true;
+  private spawnMuzzleFlash(pos: THREE.Vector3, lookPoint: THREE.Vector3): void {
+    this.flashGroup.position.copy(pos);
+    this.flashGroup.lookAt(lookPoint);
+    this.flashGroup.rotateZ(Math.random() * Math.PI * 2);
+    this.flashGroup.scale.setScalar(0.95 + Math.random() * 0.40);
+    this.flashGroup.visible = true;
 
     this.flashLight.position.copy(pos);
-    this.flashLight.intensity = 6.5;
-    this.muzzleFlashTimer = 0.055;
+    this.flashLight.intensity = 7.2;
+    this.muzzleFlashTimer = 0.06;
   }
 
   private spawnTracer(start: THREE.Vector3, end: THREE.Vector3): void {
@@ -257,7 +409,7 @@ export class PistolCombat {
   dispose(): void {
     this.tracerGeo.dispose();
     this.tracerMat.dispose();
-    this.flashMesh.geometry.dispose();
-    (this.flashMesh.material as THREE.Material).dispose();
+    for (const g of this.flashGeos) g.dispose();
+    for (const m of this.flashMats) m.dispose();
   }
 }

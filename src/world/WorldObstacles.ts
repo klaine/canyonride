@@ -1,0 +1,584 @@
+import * as THREE from 'three';
+
+export interface ObstacleHit {
+  distance: number;
+  point: THREE.Vector3;
+  normal: THREE.Vector3;
+}
+
+export interface TerrainChunkColliderData {
+  sStart: number;
+  sEnd: number;
+  numRows: number;
+  totalCols: number;
+  positions: Float32Array;
+}
+
+export interface BoulderChunkColliderData {
+  sStart: number;
+  sEnd: number;
+  entries: { variantIdx: number; matrix: THREE.Matrix4 }[];
+}
+
+export interface SolidStructureColliderData {
+  sStart: number;
+  sEnd: number;
+  object: THREE.Object3D;
+}
+
+interface TerrainTile {
+  box: THREE.Box3;
+  r0: number;
+  r1: number;
+  c0: number;
+  c1: number;
+}
+
+interface IndexedTerrainChunk {
+  sStart: number;
+  sEnd: number;
+  numRows: number;
+  totalCols: number;
+  positions: Float32Array;
+  box: THREE.Box3;
+  tiles: TerrainTile[];
+}
+
+interface IndexedBoulder {
+  variantIdx: number;
+  cx: number;
+  cy: number;
+  cz: number;
+  radius: number;
+  matrix: THREE.Matrix4;
+  invMatrix: THREE.Matrix4;
+}
+
+interface IndexedBoulderChunk {
+  sStart: number;
+  sEnd: number;
+  box: THREE.Box3;
+  boulders: IndexedBoulder[];
+}
+
+interface IndexedRockVariant {
+  posAttr: THREE.BufferAttribute;
+  index: THREE.BufferAttribute | null;
+  localRadius: number;
+  localCenter: THREE.Vector3;
+}
+
+interface IndexedStructureMesh {
+  sStart: number;
+  sEnd: number;
+  box: THREE.Box3;
+  mesh: THREE.Mesh;
+  invMatrix: THREE.Matrix4;
+  isInstanced: boolean;
+}
+
+const TILE_ROWS = 8;
+const TILE_COLS = 16;
+
+/**
+ * High-speed spatial raycaster across all solid canyon obstacles:
+ * - Tiled AABB terrain chunks (cliffs, drop ledges, canyon corners, trail bed, riverbanks)
+ * - Exact sculpted boulder meshes (canyon outcrops, parapets, river megaboulders) via world-sphere broadphase
+ * - Solid world structures (bridges, stone arches, kicker ramps, drop lips, timber gates & warning posts)
+ *
+ * Soft vegetation (grass, sagebrush, agave, willows) and bridge cloth pennants are intentionally excluded
+ * so bullets stop strictly on hard rock, terrain, and timber/steel obstacles.
+ */
+export class WorldObstacleIndex {
+  private readonly terrainChunks: IndexedTerrainChunk[] = [];
+  private readonly rockVariants: IndexedRockVariant[] = [];
+  private readonly boulderChunks: IndexedBoulderChunk[] = [];
+  private readonly structures: IndexedStructureMesh[] = [];
+
+  // Scratch objects (zero per-ray heap allocation on hot paths)
+  private readonly tmpRay = new THREE.Ray();
+  private readonly tmpLocalRay = new THREE.Ray();
+  private readonly tmpBoxHit = new THREE.Vector3();
+  private readonly tmpTriHit = new THREE.Vector3();
+  private readonly tmpWorldHit = new THREE.Vector3();
+  private readonly tmpA = new THREE.Vector3();
+  private readonly tmpB = new THREE.Vector3();
+  private readonly tmpC = new THREE.Vector3();
+  private readonly tmpAB = new THREE.Vector3();
+  private readonly tmpAC = new THREE.Vector3();
+  private readonly tmpNorm = new THREE.Vector3();
+  private readonly tmpLocalOrigin = new THREE.Vector3();
+  private readonly tmpLocalEnd = new THREE.Vector3();
+  private readonly tmpLosDir = new THREE.Vector3();
+  private readonly meshRaycaster = new THREE.Raycaster();
+
+  constructor(
+    terrainData: TerrainChunkColliderData[],
+    rockVariantGeos: THREE.BufferGeometry[],
+    boulderChunksData: BoulderChunkColliderData[],
+    structureObjects: SolidStructureColliderData[]
+  ) {
+    this.buildTerrainIndex(terrainData);
+    this.buildBoulderIndex(rockVariantGeos, boulderChunksData);
+    this.buildStructureIndex(structureObjects);
+  }
+
+  private buildTerrainIndex(terrainData: TerrainChunkColliderData[]): void {
+    for (const ch of terrainData) {
+      const { numRows, totalCols, positions } = ch;
+      const chunkBox = new THREE.Box3();
+      const tiles: TerrainTile[] = [];
+
+      for (let r0 = 0; r0 < numRows - 1; r0 += TILE_ROWS) {
+        const r1 = Math.min(numRows - 1, r0 + TILE_ROWS);
+        for (let c0 = 0; c0 < totalCols - 1; c0 += TILE_COLS) {
+          const c1 = Math.min(totalCols - 1, c0 + TILE_COLS);
+          let minX = Infinity;
+          let minY = Infinity;
+          let minZ = Infinity;
+          let maxX = -Infinity;
+          let maxY = -Infinity;
+          let maxZ = -Infinity;
+
+          for (let r = r0; r <= r1; r++) {
+            const rowBase = r * totalCols;
+            for (let c = c0; c <= c1; c++) {
+              const i3 = (rowBase + c) * 3;
+              const x = positions[i3];
+              const y = positions[i3 + 1];
+              const z = positions[i3 + 2];
+              if (x < minX) minX = x;
+              if (y < minY) minY = y;
+              if (z < minZ) minZ = z;
+              if (x > maxX) maxX = x;
+              if (y > maxY) maxY = y;
+              if (z > maxZ) maxZ = z;
+            }
+          }
+
+          const tileBox = new THREE.Box3(
+            new THREE.Vector3(minX - 0.05, minY - 0.05, minZ - 0.05),
+            new THREE.Vector3(maxX + 0.05, maxY + 0.05, maxZ + 0.05)
+          );
+          chunkBox.union(tileBox);
+          tiles.push({ box: tileBox, r0, r1, c0, c1 });
+        }
+      }
+
+      this.terrainChunks.push({
+        sStart: ch.sStart,
+        sEnd: ch.sEnd,
+        numRows,
+        totalCols,
+        positions,
+        box: chunkBox,
+        tiles,
+      });
+    }
+  }
+
+  private buildBoulderIndex(
+    rockVariantGeos: THREE.BufferGeometry[],
+    boulderChunksData: BoulderChunkColliderData[]
+  ): void {
+    for (const geo of rockVariantGeos) {
+      if (!geo.boundingSphere) geo.computeBoundingSphere();
+      const bs = geo.boundingSphere!;
+      this.rockVariants.push({
+        posAttr: geo.attributes.position as THREE.BufferAttribute,
+        index: geo.index,
+        localRadius: bs.radius,
+        localCenter: bs.center.clone(),
+      });
+    }
+
+    const tmpCenter = new THREE.Vector3();
+    const tmpScale = new THREE.Vector3();
+    const tmpPos = new THREE.Vector3();
+    const tmpQuat = new THREE.Quaternion();
+    const sphereVec = new THREE.Vector3();
+
+    for (const ch of boulderChunksData) {
+      if (ch.entries.length === 0) continue;
+      const chunkBox = new THREE.Box3();
+      const boulders: IndexedBoulder[] = [];
+
+      for (const entry of ch.entries) {
+        const variant = this.rockVariants[entry.variantIdx];
+        if (!variant) continue;
+        entry.matrix.decompose(tmpPos, tmpQuat, tmpScale);
+        const maxScale = Math.max(Math.abs(tmpScale.x), Math.abs(tmpScale.y), Math.abs(tmpScale.z));
+        tmpCenter.copy(variant.localCenter).applyMatrix4(entry.matrix);
+        const radius = variant.localRadius * maxScale + 0.05;
+
+        sphereVec.set(radius, radius, radius);
+        chunkBox.expandByPoint(tmpCenter.clone().sub(sphereVec));
+        chunkBox.expandByPoint(tmpCenter.clone().add(sphereVec));
+
+        boulders.push({
+          variantIdx: entry.variantIdx,
+          cx: tmpCenter.x,
+          cy: tmpCenter.y,
+          cz: tmpCenter.z,
+          radius,
+          matrix: entry.matrix.clone(),
+          invMatrix: entry.matrix.clone().invert(),
+        });
+      }
+
+      if (boulders.length > 0) {
+        this.boulderChunks.push({
+          sStart: ch.sStart,
+          sEnd: ch.sEnd,
+          box: chunkBox,
+          boulders,
+        });
+      }
+    }
+  }
+
+  private buildStructureIndex(structureObjects: SolidStructureColliderData[]): void {
+    for (const item of structureObjects) {
+      item.object.updateMatrixWorld(true);
+      item.object.traverse((child) => {
+        if (child.userData?.nonBlocking) return;
+        if (!(child instanceof THREE.Mesh)) return;
+        if (!child.geometry) return;
+        if (!child.geometry.boundingBox) child.geometry.computeBoundingBox();
+        if (!child.geometry.boundingSphere) child.geometry.computeBoundingSphere();
+        if (child instanceof THREE.InstancedMesh) {
+          child.computeBoundingBox();
+          child.computeBoundingSphere();
+        }
+        const box = new THREE.Box3().setFromObject(child);
+        if (box.isEmpty()) return;
+        box.expandByScalar(0.04);
+        this.structures.push({
+          sStart: item.sStart,
+          sEnd: item.sEnd,
+          box,
+          mesh: child,
+          invMatrix: child.matrixWorld.clone().invert(),
+          isInstanced: child instanceof THREE.InstancedMesh,
+        });
+      });
+    }
+  }
+
+  private rayHitsBoxWithin(box: THREE.Box3, origin: THREE.Vector3, maxDistSq: number): boolean {
+    if (box.containsPoint(origin)) return true;
+    const hit = this.tmpRay.intersectBox(box, this.tmpBoxHit);
+    return hit !== null && hit.distanceToSquared(origin) < maxDistSq;
+  }
+
+  /**
+   * Casts a ray from `origin` along unit vector `dir` up to `maxDist`, returning the closest
+   * solid canyon obstacle hit in `[minDist, maxDist]`, or `null` if unobstructed.
+   */
+  castRay(
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number,
+    refS: number,
+    minDist = 0.05,
+    anyHitOnly = false
+  ): ObstacleHit | null {
+    if (maxDist <= minDist) return null;
+
+    this.tmpRay.origin.copy(origin);
+    this.tmpRay.direction.copy(dir);
+
+    let bestDist = maxDist;
+    let found = false;
+    let hitX = 0;
+    let hitY = 0;
+    let hitZ = 0;
+    let normX = 0;
+    let normY = 1;
+    let normZ = 0;
+
+    const sMin = refS - maxDist - 45;
+    const sMax = refS + maxDist + 45;
+
+    // 1. Tiled Canyon Terrain & Cliff Chunks (backfaceCulling=false so overhangs/corners always block)
+    for (let ci = 0; ci < this.terrainChunks.length; ci++) {
+      const ch = this.terrainChunks[ci];
+      if (ch.sEnd < sMin || ch.sStart > sMax) continue;
+      if (!this.rayHitsBoxWithin(ch.box, origin, bestDist * bestDist)) continue;
+
+      const pos = ch.positions;
+      const cols = ch.totalCols;
+      const tiles = ch.tiles;
+
+      for (let ti = 0; ti < tiles.length; ti++) {
+        const tile = tiles[ti];
+        if (!this.rayHitsBoxWithin(tile.box, origin, bestDist * bestDist)) continue;
+
+        for (let r = tile.r0; r < tile.r1; r++) {
+          const r0 = r * cols;
+          const r1 = (r + 1) * cols;
+          for (let c = tile.c0; c < tile.c1; c++) {
+            const a3 = (r0 + c) * 3;
+            const b3 = (r0 + c + 1) * 3;
+            const d3 = (r1 + c) * 3;
+            const e3 = (r1 + c + 1) * 3;
+
+            this.tmpA.set(pos[a3], pos[a3 + 1], pos[a3 + 2]);
+            this.tmpB.set(pos[b3], pos[b3 + 1], pos[b3 + 2]);
+            this.tmpC.set(pos[d3], pos[d3 + 1], pos[d3 + 2]);
+
+            if (this.tmpRay.intersectTriangle(this.tmpA, this.tmpB, this.tmpC, false, this.tmpTriHit)) {
+              const d = this.tmpTriHit.distanceTo(origin);
+              if (d >= minDist && d < bestDist) {
+                bestDist = d;
+                found = true;
+                hitX = this.tmpTriHit.x;
+                hitY = this.tmpTriHit.y;
+                hitZ = this.tmpTriHit.z;
+                this.tmpAB.subVectors(this.tmpB, this.tmpA);
+                this.tmpAC.subVectors(this.tmpC, this.tmpA);
+                this.tmpNorm.crossVectors(this.tmpAB, this.tmpAC).normalize();
+                if (this.tmpNorm.dot(dir) > 0) this.tmpNorm.negate();
+                normX = this.tmpNorm.x;
+                normY = this.tmpNorm.y;
+                normZ = this.tmpNorm.z;
+                if (anyHitOnly) {
+                  return {
+                    distance: bestDist,
+                    point: new THREE.Vector3(hitX, hitY, hitZ),
+                    normal: new THREE.Vector3(normX, normY, normZ),
+                  };
+                }
+              }
+            }
+
+            // Second triangle of quad: (b, e, d)
+            this.tmpA.set(pos[e3], pos[e3 + 1], pos[e3 + 2]);
+            if (this.tmpRay.intersectTriangle(this.tmpB, this.tmpA, this.tmpC, false, this.tmpTriHit)) {
+              const d = this.tmpTriHit.distanceTo(origin);
+              if (d >= minDist && d < bestDist) {
+                bestDist = d;
+                found = true;
+                hitX = this.tmpTriHit.x;
+                hitY = this.tmpTriHit.y;
+                hitZ = this.tmpTriHit.z;
+                this.tmpAB.subVectors(this.tmpA, this.tmpB);
+                this.tmpAC.subVectors(this.tmpC, this.tmpB);
+                this.tmpNorm.crossVectors(this.tmpAB, this.tmpAC).normalize();
+                if (this.tmpNorm.dot(dir) > 0) this.tmpNorm.negate();
+                normX = this.tmpNorm.x;
+                normY = this.tmpNorm.y;
+                normZ = this.tmpNorm.z;
+                if (anyHitOnly) {
+                  return {
+                    distance: bestDist,
+                    point: new THREE.Vector3(hitX, hitY, hitZ),
+                    normal: new THREE.Vector3(normX, normY, normZ),
+                  };
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Sculpted Canyon & River Boulders (world-sphere broadphase -> exact local-space triangle intersection)
+    const ox = origin.x;
+    const oy = origin.y;
+    const oz = origin.z;
+    const dx = dir.x;
+    const dy = dir.y;
+    const dz = dir.z;
+
+    for (let bi = 0; bi < this.boulderChunks.length; bi++) {
+      const bch = this.boulderChunks[bi];
+      if (bch.sEnd < sMin || bch.sStart > sMax) continue;
+      if (!this.rayHitsBoxWithin(bch.box, origin, bestDist * bestDist)) continue;
+
+      const list = bch.boulders;
+      for (let i = 0; i < list.length; i++) {
+        const b = list[i];
+        const rx = b.cx - ox;
+        const ry = b.cy - oy;
+        const rz = b.cz - oz;
+        const proj = rx * dx + ry * dy + rz * dz;
+        if (proj + b.radius < minDist || proj - b.radius > bestDist) continue;
+        const perpSq = rx * rx + ry * ry + rz * rz - proj * proj;
+        if (perpSq > b.radius * b.radius) continue;
+
+        // Transform ray into boulder local space for exact sculpted fracture silhouette test
+        this.tmpLocalOrigin.copy(origin).applyMatrix4(b.invMatrix);
+        this.tmpLocalEnd.copy(origin).addScaledVector(dir, bestDist).applyMatrix4(b.invMatrix);
+        this.tmpLocalRay.origin.copy(this.tmpLocalOrigin);
+        this.tmpLocalRay.direction.subVectors(this.tmpLocalEnd, this.tmpLocalOrigin).normalize();
+
+        const rv = this.rockVariants[b.variantIdx];
+        const posAttr = rv.posAttr;
+        const idxAttr = rv.index;
+        const triCount = idxAttr ? idxAttr.count / 3 : posAttr.count / 3;
+
+        for (let t = 0; t < triCount; t++) {
+          const i0 = idxAttr ? idxAttr.getX(t * 3) : t * 3;
+          const i1 = idxAttr ? idxAttr.getX(t * 3 + 1) : t * 3 + 1;
+          const i2 = idxAttr ? idxAttr.getX(t * 3 + 2) : t * 3 + 2;
+
+          this.tmpA.fromBufferAttribute(posAttr, i0);
+          this.tmpB.fromBufferAttribute(posAttr, i1);
+          this.tmpC.fromBufferAttribute(posAttr, i2);
+
+          if (this.tmpLocalRay.intersectTriangle(this.tmpA, this.tmpB, this.tmpC, false, this.tmpTriHit)) {
+            this.tmpWorldHit.copy(this.tmpTriHit).applyMatrix4(b.matrix);
+            const along =
+              (this.tmpWorldHit.x - ox) * dx +
+              (this.tmpWorldHit.y - oy) * dy +
+              (this.tmpWorldHit.z - oz) * dz;
+            if (along >= minDist && along < bestDist) {
+              bestDist = along;
+              found = true;
+              hitX = this.tmpWorldHit.x;
+              hitY = this.tmpWorldHit.y;
+              hitZ = this.tmpWorldHit.z;
+              // Compute outward normal from boulder center to hit point (clean for impact particles)
+              this.tmpNorm.set(hitX - b.cx, hitY - b.cy, hitZ - b.cz).normalize();
+              if (this.tmpNorm.dot(dir) > 0) this.tmpNorm.negate();
+              normX = this.tmpNorm.x;
+              normY = this.tmpNorm.y;
+              normZ = this.tmpNorm.z;
+              if (anyHitOnly) {
+                return {
+                  distance: bestDist,
+                  point: new THREE.Vector3(hitX, hitY, hitZ),
+                  normal: new THREE.Vector3(normX, normY, normZ),
+                };
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 3. Solid Canyon Structures (bridges, stone arches, kicker ramps, drop lips, timber gates & warning posts)
+    // Tested with backfaceCulling=false so every solid wall, ramp, deck & arch blocks from every direction.
+    if (this.structures.length > 0) {
+      this.meshRaycaster.set(origin, dir);
+      this.meshRaycaster.near = minDist;
+
+      for (let i = 0; i < this.structures.length; i++) {
+        const st = this.structures[i];
+        if (st.sEnd < sMin || st.sStart > sMax) continue;
+        if (!this.rayHitsBoxWithin(st.box, origin, bestDist * bestDist)) continue;
+
+        if (st.isInstanced) {
+          this.meshRaycaster.far = bestDist;
+          const hits = this.meshRaycaster.intersectObject(st.mesh, false);
+          if (hits.length > 0) {
+            const h0 = hits[0];
+            if (h0.distance >= minDist && h0.distance < bestDist) {
+              bestDist = h0.distance;
+              found = true;
+              hitX = h0.point.x;
+              hitY = h0.point.y;
+              hitZ = h0.point.z;
+              if (h0.face) {
+                this.tmpNorm.copy(h0.face.normal).transformDirection(st.mesh.matrixWorld);
+                if (this.tmpNorm.dot(dir) > 0) this.tmpNorm.negate();
+                normX = this.tmpNorm.x;
+                normY = this.tmpNorm.y;
+                normZ = this.tmpNorm.z;
+              } else {
+                normX = -dx;
+                normY = -dy;
+                normZ = -dz;
+              }
+              if (anyHitOnly) {
+                return {
+                  distance: bestDist,
+                  point: new THREE.Vector3(hitX, hitY, hitZ),
+                  normal: new THREE.Vector3(normX, normY, normZ),
+                };
+              }
+            }
+          }
+          continue;
+        }
+
+        const geo = st.mesh.geometry;
+        const posAttr = geo.attributes.position as THREE.BufferAttribute | undefined;
+        if (!posAttr) continue;
+        const idxAttr = geo.index;
+        const triCount = idxAttr ? idxAttr.count / 3 : posAttr.count / 3;
+
+        this.tmpLocalOrigin.copy(origin).applyMatrix4(st.invMatrix);
+        this.tmpLocalEnd.copy(origin).addScaledVector(dir, bestDist).applyMatrix4(st.invMatrix);
+        this.tmpLocalRay.origin.copy(this.tmpLocalOrigin);
+        this.tmpLocalRay.direction.subVectors(this.tmpLocalEnd, this.tmpLocalOrigin).normalize();
+
+        for (let t = 0; t < triCount; t++) {
+          const i0 = idxAttr ? idxAttr.getX(t * 3) : t * 3;
+          const i1 = idxAttr ? idxAttr.getX(t * 3 + 1) : t * 3 + 1;
+          const i2 = idxAttr ? idxAttr.getX(t * 3 + 2) : t * 3 + 2;
+
+          this.tmpA.fromBufferAttribute(posAttr, i0);
+          this.tmpB.fromBufferAttribute(posAttr, i1);
+          this.tmpC.fromBufferAttribute(posAttr, i2);
+
+          if (this.tmpLocalRay.intersectTriangle(this.tmpA, this.tmpB, this.tmpC, false, this.tmpTriHit)) {
+            this.tmpWorldHit.copy(this.tmpTriHit).applyMatrix4(st.mesh.matrixWorld);
+            const along =
+              (this.tmpWorldHit.x - ox) * dx +
+              (this.tmpWorldHit.y - oy) * dy +
+              (this.tmpWorldHit.z - oz) * dz;
+            if (along >= minDist && along < bestDist) {
+              bestDist = along;
+              found = true;
+              hitX = this.tmpWorldHit.x;
+              hitY = this.tmpWorldHit.y;
+              hitZ = this.tmpWorldHit.z;
+              this.tmpAB.subVectors(this.tmpB, this.tmpA);
+              this.tmpAC.subVectors(this.tmpC, this.tmpA);
+              this.tmpNorm.crossVectors(this.tmpAB, this.tmpAC).transformDirection(st.mesh.matrixWorld);
+              if (this.tmpNorm.dot(dir) > 0) this.tmpNorm.negate();
+              normX = this.tmpNorm.x;
+              normY = this.tmpNorm.y;
+              normZ = this.tmpNorm.z;
+              if (anyHitOnly) {
+                return {
+                  distance: bestDist,
+                  point: new THREE.Vector3(hitX, hitY, hitZ),
+                  normal: new THREE.Vector3(normX, normY, normZ),
+                };
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (!found) return null;
+    return {
+      distance: bestDist,
+      point: new THREE.Vector3(hitX, hitY, hitZ),
+      normal: new THREE.Vector3(normX, normY, normZ),
+    };
+  }
+
+  /**
+   * Fast early-out boolean line-of-sight test between `from` and `to`.
+   * Ignores obstacles within `marginStart` of `from` and `marginEnd` of `to`.
+   */
+  hasLineOfSight(
+    from: THREE.Vector3,
+    to: THREE.Vector3,
+    refS: number,
+    marginStart = 0.2,
+    marginEnd = 0.45
+  ): boolean {
+    this.tmpLosDir.subVectors(to, from);
+    const totalDist = this.tmpLosDir.length();
+    const maxDist = totalDist - marginEnd;
+    if (maxDist <= marginStart) return true;
+    this.tmpLosDir.multiplyScalar(1 / totalDist);
+    return this.castRay(from, this.tmpLosDir, maxDist, refS, marginStart, true) === null;
+  }
+}
