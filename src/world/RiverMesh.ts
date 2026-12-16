@@ -69,6 +69,11 @@ uniform vec3 uSkyMid;
 uniform vec3 uSkyHorizCool;
 uniform vec3 uSkyHorizWarm;
 uniform vec3 uSunGlowColor;
+uniform sampler2D tSceneDepth;
+uniform float uHasSceneDepth;
+uniform mat4 uPrevViewProj;
+uniform float uCamNear;
+uniform float uCamFar;
 ${CANYON_AERIAL_HAZE_PARS}
 ${CANYON_CLOUD_PARS}
 
@@ -174,6 +179,36 @@ void main() {
   float effDepth = rawDepth + (shoreWarp - 0.5) * 0.34 + (shoreFine - 0.5) * 0.10 + lapPulse;
 
   if (effDepth < -0.02) discard;
+
+  // True 3D opaque scene-depth coupling (detects submerged 3D instanced river boulders & rocky banks!)
+  float boulderContactMask = 0.0;
+  float opticalBedClarity = 0.0;
+  if (uHasSceneDepth > 0.5 && camDist < 420.0) {
+    vec4 prevClip = uPrevViewProj * vec4(vCanyonWorldPos, 1.0);
+    if (prevClip.w > 0.2) {
+      vec3 prevNdc = prevClip.xyz / prevClip.w;
+      vec2 prevUv = prevNdc.xy * 0.5 + 0.5;
+      if (prevUv.x > 0.002 && prevUv.x < 0.998 && prevUv.y > 0.002 && prevUv.y < 0.998) {
+        float rawSceneZ = texture2D(tSceneDepth, prevUv).r;
+        if (rawSceneZ < 0.9998) {
+          float sceneViewDist = (uCamNear * uCamFar) / ((uCamNear - uCamFar) * rawSceneZ + uCamFar);
+          float rayThickness = sceneViewDist - prevClip.w;
+          if (rayThickness >= -0.15 && rayThickness < 8.0) {
+            float vertOpticalDepth = max(0.0, rayThickness * max(0.26, abs(viewDir.y)));
+            // If a submerged 3D boulder rises shallower than the macro riverbed, tighten local water depth!
+            if (vertOpticalDepth < effDepth + 0.35) {
+              float prevEff = effDepth;
+              effDepth = min(effDepth, vertOpticalDepth + lapPulse * 0.45);
+              // Detect 3D rock obstacle emerging mid-stream (shallow optical depth where riverbed was deep!)
+              float obstacleRise = smoothstep(0.15, 0.85, prevEff - vertOpticalDepth);
+              boulderContactMask = obstacleRise * (1.0 - smoothstep(0.06, 0.58, vertOpticalDepth));
+              opticalBedClarity = 1.0 - smoothstep(0.04, 0.72, vertOpticalDepth);
+            }
+          }
+        }
+      }
+    }
+  }
 
   float shoreAlpha = smoothstep(0.0, 0.24, effDepth);
   float flowSpeed = mix(0.50, 1.0, smoothstep(0.0, 1.8, effDepth));
@@ -289,9 +324,10 @@ void main() {
   float fMicro = gNoise(vFlowCoord * 2.9 - vec2(0.0, uTime * 2.6));
   float foamLace = smoothstep(0.38, 0.78, fBase * 0.55 + fCell * 0.45) * (0.65 + 0.35 * fMicro);
 
-  // Delicate, naturally broken shore-lapping foam lace along shallow water edge (never a solid bright ribbon)
-  float shoreRimBand = smoothstep(0.03, 0.16, effDepth) * (1.0 - smoothstep(0.16, 0.44, effDepth));
-  float shoreFoam = shoreRimBand * smoothstep(0.46, 0.82, foamLace + lapPulse * 1.6) * (0.30 + rapid * 0.35);
+  // Delicate, naturally broken shore-lapping foam lace along shallow water edge + 3D boulder bow-wake foam rings!
+  float shoreRimBand = smoothstep(0.03, 0.16, effDepth) * (1.0 - smoothstep(0.16, 0.46, effDepth));
+  float shoreFoam = shoreRimBand * smoothstep(0.44, 0.80, foamLace + lapPulse * 1.6) * (0.34 + rapid * 0.38);
+  float boulderWakeFoam = boulderContactMask * smoothstep(0.28, 0.74, foamLace + fMicro * 0.35) * 0.92;
 
   // Rapid riffle & standing-wave whitewater froth + trailing aerated bubble streaks
   float rapidNoise = gNoise(vFlowCoord * vec2(0.24, 0.09) - vec2(0.0, uTime * 0.42));
@@ -302,13 +338,13 @@ void main() {
   float aerated = clamp((rapid * 0.58 + rapidFroth * 0.88) * smoothstep(0.15, 0.80, effDepth), 0.0, 0.85);
   waterBody = mix(waterBody, uWaterAerated * (0.35 + 0.65 * (sunVis * 0.7 + skyOpen * 0.3)), aerated * 0.60);
 
-  float foam = clamp(rapidFroth * 0.90 + streakFoam + shoreFoam * 0.45, 0.0, 0.86);
+  float foam = clamp(rapidFroth * 0.90 + streakFoam + shoreFoam * 0.52 + boulderWakeFoam, 0.0, 0.90);
   // Physically shaded foam (cool soft slate-cream in deep gorge shadow, warm sunlit ivory in direct sun)
   vec3 foamLit = mix(vec3(0.14, 0.17, 0.20) * (0.55 + 0.45 * skyOpen), vec3(0.76, 0.73, 0.68), sunVis);
   foamLit *= (0.85 + 0.15 * fMicro);
 
-  // --- 5. ENERGY-CONSERVING BEER-LAMBERT DEPTH TRANSPARENCY & COMPOSITING ---
-  float waterOpacity = clamp(1.0 - exp(-max(effDepth, 0.0) * 1.32), 0.0, 0.97);
+  // --- 5. ENERGY-CONSERVING BEER-LAMBERT DEPTH TRANSPARENCY & SUBMERGED REFRACTION CLARITY ---
+  float waterOpacity = clamp(1.0 - exp(-max(effDepth, 0.0) * (1.32 - opticalBedClarity * 0.38)), 0.0, 0.97);
   float cov = clamp(1.0 - (1.0 - waterOpacity) * (1.0 - fresnel) * (1.0 - foam), 0.0, 1.0);
   float outAlpha = clamp(cov * shoreAlpha, 0.0, 1.0);
 
@@ -480,6 +516,11 @@ export function createRiverMesh(
       uSkyHorizCool: { value: (theme?.skyHorizCool ?? new THREE.Color(0.76, 0.82, 0.88)).clone() },
       uSkyHorizWarm: { value: (theme?.skyHorizWarm ?? new THREE.Color(0.95, 0.81, 0.65)).clone() },
       uSunGlowColor: { value: (theme?.sunGlowColor ?? new THREE.Color(1.0, 0.89, 0.72)).clone() },
+      tSceneDepth: { value: null as THREE.Texture | null },
+      uHasSceneDepth: { value: 0 },
+      uPrevViewProj: { value: new THREE.Matrix4() },
+      uCamNear: { value: 0.25 },
+      uCamFar: { value: 11000 },
     },
     transparent: true,
     depthWrite: false,
@@ -491,4 +532,31 @@ export function createRiverMesh(
   mesh.renderOrder = 1;
   mesh.userData.skipGtao = true;
   return mesh;
+}
+
+/**
+ * Feeds the opaque GTAO depth texture + matching projection state into the river material
+ * so submerged 3D instanced boulders & shorelines generate accurate optical depth & bow-wake foam.
+ */
+export function syncRiverSceneDepth(
+  riverMesh: THREE.Mesh,
+  depthState: {
+    depthTexture: THREE.Texture | null;
+    prevViewProj: THREE.Matrix4;
+    near: number;
+    far: number;
+  } | null
+): void {
+  const mat = riverMesh.material as THREE.ShaderMaterial;
+  if (!mat?.uniforms?.uHasSceneDepth) return;
+  if (!depthState || !depthState.depthTexture) {
+    mat.uniforms.uHasSceneDepth.value = 0;
+    mat.uniforms.tSceneDepth.value = null;
+    return;
+  }
+  mat.uniforms.tSceneDepth.value = depthState.depthTexture;
+  mat.uniforms.uHasSceneDepth.value = 1;
+  mat.uniforms.uPrevViewProj.value.copy(depthState.prevViewProj);
+  mat.uniforms.uCamNear.value = depthState.near;
+  mat.uniforms.uCamFar.value = depthState.far;
 }

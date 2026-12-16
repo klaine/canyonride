@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
+import type { TextureWorkerRequest, TextureWorkerResponse } from './TextureCompressionWorker';
 
 export interface PlankTextureSet {
   map: THREE.Texture;
@@ -155,10 +157,27 @@ function makeSolidDataTexture(
  * Builds instant procedural fallback textures + asynchronously streams 1K CC0 photoscanned PBR
  * rock, slickrock, sand, scree gravel, and weathered timber maps from `./textures/`.
  */
-export function createProceduralRockTextures(maxAnisotropy = 8): ProceduralRockTextureSet {
+export function createProceduralRockTextures(
+  maxAnisotropy = 8,
+  renderer?: THREE.WebGLRenderer
+): ProceduralRockTextureSet {
   const aniso = Math.min(16, Math.max(1, maxAnisotropy));
   const allManaged: THREE.Texture[] = [];
   let fastMode = false;
+
+  const hasS3tc = renderer ? renderer.extensions.has('WEBGL_compressed_texture_s3tc') : false;
+  const hasS3tcSrgb = renderer ? renderer.extensions.has('WEBGL_compressed_texture_s3tc_srgb') : false;
+
+  let ktx2Loader: KTX2Loader | null = null;
+  const getKtx2Loader = (): KTX2Loader | null => {
+    if (!renderer) return null;
+    if (!ktx2Loader) {
+      ktx2Loader = new KTX2Loader();
+      ktx2Loader.setTranscoderPath('./basis/');
+      ktx2Loader.detectSupport(renderer);
+    }
+    return ktx2Loader;
+  };
 
   const configureTex = (tex: THREE.Texture, isSrgb: boolean) => {
     tex.wrapS = THREE.RepeatWrapping;
@@ -421,11 +440,11 @@ export function createProceduralRockTextures(maxAnisotropy = 8): ProceduralRockT
       fbCliffDiffData[p4 + 1] = Math.round(lum * 124);
       fbCliffDiffData[p4 + 2] = Math.round(lum * 88);
       fbCliffDiffData[p4 + 3] = 255;
+      const dByte = Math.round(clamp01(h) * 255);
       fbCliffArmData[p4] = Math.round(ao * 255);
       fbCliffArmData[p4 + 1] = Math.round((0.88 - bed * 0.12) * 255);
-      fbCliffArmData[p4 + 2] = 0;
+      fbCliffArmData[p4 + 2] = dByte; // Pack displacement height into unused B channel of ARM!
       fbCliffArmData[p4 + 3] = 255;
-      const dByte = Math.round(clamp01(h) * 255);
       fbCliffDispData[p4] = dByte;
       fbCliffDispData[p4 + 1] = dByte;
       fbCliffDispData[p4 + 2] = dByte;
@@ -462,26 +481,154 @@ export function createProceduralRockTextures(maxAnisotropy = 8): ProceduralRockT
   const gravelNor = { value: fbCliffNor as THREE.Texture };
   const photoscanMix = { value: 0.0 };
 
-  // --- 3. Stream Real 1K CC0 Photoscans from ./textures/ ---
+  // --- 3. Stream Real 1K CC0 Photoscans via Off-Thread Worker + Hardware BC1/KTX2 Compression ---
   const loader = new THREE.TextureLoader();
+  let texWorker: Worker | null = null;
+  let nextTexJobId = 1;
+  let pendingWorkerJobs = 0;
+  const workerCallbacks = new Map<
+    number,
+    {
+      onBc1: (res: Extract<TextureWorkerResponse, { kind: 'bc1' }>) => void;
+      onBitmap: (bitmap: ImageBitmap) => void;
+      onError: () => void;
+    }
+  >();
+
+  if (typeof Worker !== 'undefined' && typeof createImageBitmap !== 'undefined') {
+    try {
+      texWorker = new Worker(new URL('./TextureCompressionWorker.ts', import.meta.url), {
+        type: 'module',
+      });
+      texWorker.onmessage = (ev: MessageEvent<TextureWorkerResponse>) => {
+        const res = ev.data;
+        const cb = workerCallbacks.get(res.id);
+        workerCallbacks.delete(res.id);
+        pendingWorkerJobs = Math.max(0, pendingWorkerJobs - 1);
+        if (cb) {
+          if (res.kind === 'bc1') cb.onBc1(res);
+          else if (res.kind === 'bitmap') cb.onBitmap(res.bitmap);
+          else cb.onError();
+        }
+        // Auto-terminate compression worker once all 14 photoscans are uploaded (zero idle RAM!)
+        if (pendingWorkerJobs === 0 && workerCallbacks.size === 0 && texWorker) {
+          texWorker.terminate();
+          texWorker = null;
+        }
+      };
+      texWorker.onerror = () => {
+        for (const cb of workerCallbacks.values()) cb.onError();
+        workerCallbacks.clear();
+        pendingWorkerJobs = 0;
+        texWorker?.terminate();
+        texWorker = null;
+      };
+    } catch {
+      texWorker = null;
+    }
+  }
+
+  const resolveTexUrl = (file: string): string => {
+    try {
+      return new URL(`./textures/${file}`, document.baseURI).href;
+    } catch {
+      return `./textures/${file}`;
+    }
+  };
+
+  const configureCompressedTex = (cTex: THREE.CompressedTexture, isSrgb: boolean) => {
+    cTex.wrapS = THREE.RepeatWrapping;
+    cTex.wrapT = THREE.RepeatWrapping;
+    cTex.minFilter = fastMode ? THREE.LinearMipmapNearestFilter : THREE.LinearMipmapLinearFilter;
+    cTex.magFilter = THREE.LinearFilter;
+    cTex.generateMipmaps = false;
+    cTex.flipY = false;
+    cTex.anisotropy = fastMode ? 1 : aniso;
+    cTex.colorSpace = isSrgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    cTex.needsUpdate = true;
+    allManaged.push(cTex);
+    return cTex;
+  };
+
   const streamInto = (
     holder: { value: THREE.Texture },
     file: string,
     isSrgb: boolean,
-    onReady?: () => void
+    onReady?: () => void,
+    allowBlockCompress = true,
+    packBlueFile?: string
   ) => {
-    loader.load(
-      `./textures/${file}`,
-      (tex) => {
-        configureTex(tex, isSrgb);
-        holder.value = tex;
-        if (onReady) onReady();
-      },
-      undefined,
-      () => {
-        // Keep procedural fallback silently if offline
+    if (file.endsWith('.ktx2')) {
+      const kLoader = getKtx2Loader();
+      if (kLoader) {
+        kLoader.load(
+          `./textures/${file}`,
+          (kTex) => {
+            kTex.wrapS = THREE.RepeatWrapping;
+            kTex.wrapT = THREE.RepeatWrapping;
+            kTex.anisotropy = fastMode ? 1 : aniso;
+            kTex.colorSpace = isSrgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+            kTex.needsUpdate = true;
+            allManaged.push(kTex);
+            holder.value = kTex;
+            if (onReady) onReady();
+          },
+          undefined,
+          () => {}
+        );
+        return;
       }
-    );
+    }
+
+    const fallbackLoad = () => {
+      loader.load(
+        `./textures/${file}`,
+        (tex) => {
+          configureTex(tex, isSrgb);
+          holder.value = tex;
+          if (onReady) onReady();
+        },
+        undefined,
+        () => {}
+      );
+    };
+
+    const canBc1 = allowBlockCompress && (isSrgb ? hasS3tc && hasS3tcSrgb : hasS3tc);
+    if (texWorker) {
+      const id = nextTexJobId++;
+      pendingWorkerJobs++;
+      workerCallbacks.set(id, {
+        onBc1(res) {
+          const cTex = new THREE.CompressedTexture(
+            res.mipmaps as unknown as ImageData[],
+            res.width,
+            res.height,
+            THREE.RGB_S3TC_DXT1_Format
+          );
+          configureCompressedTex(cTex, isSrgb);
+          holder.value = cTex;
+          if (onReady) onReady();
+        },
+        onBitmap(bitmap) {
+          const bTex = new THREE.Texture(bitmap);
+          bTex.flipY = false;
+          configureTex(bTex, isSrgb);
+          holder.value = bTex;
+          if (onReady) onReady();
+        },
+        onError: fallbackLoad,
+      });
+      const req: TextureWorkerRequest = {
+        id,
+        url: resolveTexUrl(file),
+        packBlueChannelUrl: packBlueFile ? resolveTexUrl(packBlueFile) : undefined,
+        compressBc1: canBc1,
+      };
+      texWorker.postMessage(req);
+      return;
+    }
+
+    fallbackLoad();
   };
 
   let cliffLoadedCount = 0;
@@ -490,32 +637,79 @@ export function createProceduralRockTextures(maxAnisotropy = 8): ProceduralRockT
     if (cliffLoadedCount >= 3) photoscanMix.value = 1.0;
   };
 
-  streamInto(cliffDiff, 'cliff_side_diff_1k.jpg', true, markCliffLoaded);
-  streamInto(cliffNor, 'cliff_side_nor_gl_1k.jpg', false, markCliffLoaded);
-  streamInto(cliffArm, 'cliff_side_arm_1k.jpg', false, markCliffLoaded);
-  streamInto(cliffDisp, 'cliff_side_disp_1k.jpg', false);
+  // Diffuse & ARM maps use hardware S3TC BC1 (~8x lower VRAM); cliff_side_disp_1k is packed into cliffArm.b
+  // to stay strictly within WebGL2's 16 fragment sampler limit; normal maps stay 8-bit lossless!
+  streamInto(cliffDiff, 'cliff_side_diff_1k.jpg', true, markCliffLoaded, true);
+  streamInto(cliffNor, 'cliff_side_nor_gl_1k.jpg', false, markCliffLoaded, false);
+  streamInto(cliffArm, 'cliff_side_arm_1k.jpg', false, markCliffLoaded, true, 'cliff_side_disp_1k.jpg');
 
-  streamInto(caprockDiff, 'rock_boulder_dry_diff_1k.jpg', true);
-  streamInto(caprockNor, 'rock_boulder_dry_nor_gl_1k.jpg', false);
-  streamInto(caprockArm, 'rock_boulder_dry_arm_1k.jpg', false);
+  streamInto(caprockDiff, 'rock_boulder_dry_diff_1k.jpg', true, undefined, true);
+  streamInto(caprockNor, 'rock_boulder_dry_nor_gl_1k.jpg', false, undefined, false);
+  streamInto(caprockArm, 'rock_boulder_dry_arm_1k.jpg', false, undefined, true);
 
-  streamInto(sandDiff, 'dense_sand_diff_1k.jpg', true);
-  streamInto(sandNor, 'dense_sand_nor_gl_1k.jpg', false);
+  streamInto(sandDiff, 'dense_sand_diff_1k.jpg', true, undefined, true);
+  streamInto(sandNor, 'dense_sand_nor_gl_1k.jpg', false, undefined, false);
 
-  streamInto(gravelDiff, 'sandy_gravel_02_diff_1k.jpg', true);
-  streamInto(gravelNor, 'sandy_gravel_02_nor_gl_1k.jpg', false);
+  streamInto(gravelDiff, 'sandy_gravel_02_diff_1k.jpg', true, undefined, true);
+  streamInto(gravelNor, 'sandy_gravel_02_nor_gl_1k.jpg', false, undefined, false);
 
-  // Weathered timber planks for suspension bridges & kicker lips (standard MeshStandardMaterial slots)
-  const loadStandardTex = (file: string, isSrgb: boolean, repeatX: number, repeatY: number) => {
+  // Weathered timber planks for suspension bridges & kicker lips (decoded off-main-thread in-place)
+  const loadStandardTex = (
+    file: string,
+    isSrgb: boolean,
+    repeatX: number,
+    repeatY: number,
+    fallbackRgba: [number, number, number, number]
+  ) => {
+    if (texWorker) {
+      const placeholderCanvas = document.createElement('canvas');
+      placeholderCanvas.width = 1;
+      placeholderCanvas.height = 1;
+      const pCtx = placeholderCanvas.getContext('2d');
+      if (pCtx) {
+        pCtx.fillStyle = `rgba(${fallbackRgba[0]},${fallbackRgba[1]},${fallbackRgba[2]},${fallbackRgba[3] / 255})`;
+        pCtx.fillRect(0, 0, 1, 1);
+      }
+
+      const tex: THREE.Texture = new THREE.Texture(placeholderCanvas);
+      configureTex(tex, isSrgb);
+      tex.repeat.set(repeatX, repeatY);
+
+      const id = nextTexJobId++;
+      pendingWorkerJobs++;
+      workerCallbacks.set(id, {
+        onBc1() {},
+        onBitmap(bitmap) {
+          tex.image = bitmap;
+          tex.flipY = false;
+          tex.needsUpdate = true;
+        },
+        onError() {
+          loader.load(`./textures/${file}`, (loaded) => {
+            tex.image = loaded.image;
+            tex.flipY = true;
+            tex.needsUpdate = true;
+          });
+        },
+      });
+      const req: TextureWorkerRequest = {
+        id,
+        url: resolveTexUrl(file),
+        compressBc1: false,
+      };
+      texWorker.postMessage(req);
+      return tex;
+    }
+
     const tex = loader.load(`./textures/${file}`);
     configureTex(tex, isSrgb);
     tex.repeat.set(repeatX, repeatY);
     return tex;
   };
   const planks: PlankTextureSet = {
-    map: loadStandardTex('weathered_planks_diff_1k.jpg', true, 1, 1),
-    normalMap: loadStandardTex('weathered_planks_nor_gl_1k.jpg', false, 1, 1),
-    armMap: loadStandardTex('weathered_planks_arm_1k.jpg', false, 1, 1),
+    map: loadStandardTex('weathered_planks_diff_1k.jpg', true, 1, 1, [142, 112, 84, 255]),
+    normalMap: loadStandardTex('weathered_planks_nor_gl_1k.jpg', false, 1, 1, [128, 128, 255, 255]),
+    armMap: loadStandardTex('weathered_planks_arm_1k.jpg', false, 1, 1, [220, 225, 0, 255]),
   };
 
   return {
@@ -544,7 +738,20 @@ export function createProceduralRockTextures(maxAnisotropy = 8): ProceduralRockT
       }
     },
     dispose() {
-      for (const tex of allManaged) tex.dispose();
+      if (texWorker) {
+        texWorker.terminate();
+        texWorker = null;
+      }
+      if (ktx2Loader) {
+        ktx2Loader.dispose();
+        ktx2Loader = null;
+      }
+      for (const tex of allManaged) {
+        if (typeof ImageBitmap !== 'undefined' && tex.image instanceof ImageBitmap) {
+          tex.image.close();
+        }
+        tex.dispose();
+      }
     },
   };
 }

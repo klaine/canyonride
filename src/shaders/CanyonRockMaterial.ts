@@ -31,6 +31,38 @@ export interface CanyonShaderUniforms {
   uCloudShadowStrength?: { value: number };
   /** Monsoon rain surface wetness (0 = bone-dry desert, ~0.8 = rain-slicked wet sandstone & trail). */
   uWetness?: { value: number };
+  /** 2D RGBA16F DEM macro shadow-ceiling & horizon-AO probe texture for bridges & dynamic entities. */
+  uMacroLightTex?: { value: THREE.DataTexture };
+  /** World XZ -> UV transform for uMacroLightTex: (minX, minZ, 1/spanX, 1/spanZ). */
+  uMacroLightBounds?: { value: THREE.Vector4 };
+  /** 2nd-cascade mid/far (+-225m) real-time directional shadow depth map (bridges, arches, cliffs 42..220m). */
+  uFarShadowMap?: { value: THREE.Texture };
+  /** World -> [0..1] UV+depth projection matrix for uFarShadowMap. */
+  uFarShadowMatrix?: { value: THREE.Matrix4 };
+  /** 1.0 when uFarShadowMap is active, 0.0 in software fallback or before first cascade render. */
+  uHasFarShadow?: { value: number };
+}
+
+function createDefaultWhiteDepthStub(): THREE.DataTexture {
+  const tex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createDefaultMacroLightTexture(): THREE.DataTexture {
+  const tex = new THREE.DataTexture(
+    new Uint16Array(4),
+    1,
+    1,
+    THREE.RGBAFormat,
+    THREE.HalfFloatType
+  );
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 export function createCanyonShaderUniforms(
@@ -63,6 +95,11 @@ export function createCanyonShaderUniforms(
     uCloudSunScale: { value: 1 },
     uCloudShadowStrength: { value: 0.62 },
     uWetness: { value: 0 },
+    uMacroLightTex: { value: createDefaultMacroLightTexture() },
+    uMacroLightBounds: { value: new THREE.Vector4(0, 0, 0.001, 0.001) },
+    uFarShadowMap: { value: createDefaultWhiteDepthStub() },
+    uFarShadowMatrix: { value: new THREE.Matrix4() },
+    uHasFarShadow: { value: 0 },
   };
 }
 
@@ -118,15 +155,63 @@ ${CLOUD_SHADOW_GLSL}
 `;
 
 /**
- * Injects world-space position, cloud shadows, and spectral desert aerial perspective
- * into MeshStandardMaterial (timber, props, targets, cables).
+ * 3D altitude-aware Macro Canyon Shadow & Sky-Dome AO probe sampled from the baked DEM ceiling grid.
+ * Marches only canyon rims >= 70m away so it never double-shadows with the +-48m DirectionalLight shadow box,
+ * while letting high suspension towers, soaring hawks, and big-air riders climb out into direct sun!
+ */
+export const CANYON_MACRO_PROBE_PARS = /* glsl */ `
+uniform sampler2D uMacroLightTex;
+uniform vec4 uMacroLightBounds;
+
+vec2 sampleCanyonMacroLight(vec3 worldPos) {
+  vec2 uv = (worldPos.xz - uMacroLightBounds.xy) * uMacroLightBounds.zw;
+  if (uv.x <= 0.002 || uv.x >= 0.998 || uv.y <= 0.002 || uv.y >= 0.998) {
+    return vec2(1.0, 1.0);
+  }
+  vec4 mp = texture2D(uMacroLightTex, uv);
+  if (mp.a < 0.5) return vec2(1.0, 1.0);
+  float shadowDef = clamp((mp.r - worldPos.y - 1.5) * mp.g, 0.0, 0.85);
+  float skyDef = clamp((mp.b - worldPos.y) * 0.0052, 0.0, 0.48);
+  return vec2(1.0 - shadowDef, 1.0 - skyDef);
+}
+`;
+
+export const CANYON_FAR_SHADOW_PARS = /* glsl */ `
+uniform sampler2D uFarShadowMap;
+uniform mat4 uFarShadowMatrix;
+uniform float uHasFarShadow;
+
+float sampleCanyonFarShadow(vec3 biasedWorldPos, float camDist) {
+  if (uHasFarShadow < 0.5 || camDist < 36.0 || camDist > 230.0) return 1.0;
+  vec4 sc = uFarShadowMatrix * vec4(biasedWorldPos, 1.0);
+  float edgeX = smoothstep(0.015, 0.08, sc.x) * (1.0 - smoothstep(0.92, 0.985, sc.x));
+  float edgeY = smoothstep(0.015, 0.08, sc.y) * (1.0 - smoothstep(0.92, 0.985, sc.y));
+  float distBlend = smoothstep(36.0, 50.0, camDist) * (1.0 - smoothstep(182.0, 226.0, camDist));
+  float mask = edgeX * edgeY * distBlend;
+  if (mask <= 0.005 || sc.z <= 0.002 || sc.z >= 0.998) return 1.0;
+
+  float refZ = sc.z - 0.0018;
+  const float texel = 1.0 / 1024.0;
+  float lit = 0.0;
+  lit += refZ <= texture2D(uFarShadowMap, sc.xy + vec2(-0.65, -0.35) * texel).r ? 1.0 : 0.0;
+  lit += refZ <= texture2D(uFarShadowMap, sc.xy + vec2(0.35, -0.65) * texel).r ? 1.0 : 0.0;
+  lit += refZ <= texture2D(uFarShadowMap, sc.xy + vec2(-0.35, 0.65) * texel).r ? 1.0 : 0.0;
+  lit += refZ <= texture2D(uFarShadowMap, sc.xy + vec2(0.65, 0.35) * texel).r ? 1.0 : 0.0;
+  float vis = mix(0.14, 1.0, lit * 0.25);
+  return mix(1.0, vis, mask);
+}
+`;
+
+/**
+ * Injects world-space position, cloud shadows, macro DEM gorge shadow probes, and spectral desert aerial perspective
+ * into MeshStandardMaterial / MeshPhysicalMaterial (timber bridges, props, targets, bandits, cables).
  */
 export function applyCanyonAerialHaze(
   material: THREE.MeshStandardMaterial,
   uniforms: CanyonShaderUniforms,
   cacheKeySuffix = 'canyon-haze'
 ): void {
-  material.customProgramCacheKey = () => cacheKeySuffix;
+  material.customProgramCacheKey = () => `${cacheKeySuffix}-mp1`;
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uSunDir = uniforms.uSunDir;
     shader.uniforms.uHazeCoolColor = uniforms.uHazeCoolColor;
@@ -136,6 +221,20 @@ export function applyCanyonAerialHaze(
     shader.uniforms.uCloudSunScale = uniforms.uCloudSunScale;
     shader.uniforms.uCloudShadowStrength = uniforms.uCloudShadowStrength ?? { value: 0.62 };
     shader.uniforms.uWetness = uniforms.uWetness ?? { value: 0 };
+    shader.uniforms.uFarShadowMap =
+      uniforms.uFarShadowMap ?? { value: createDefaultWhiteDepthStub() };
+    shader.uniforms.uFarShadowMatrix =
+      uniforms.uFarShadowMatrix ?? { value: new THREE.Matrix4() };
+    shader.uniforms.uHasFarShadow = uniforms.uHasFarShadow ?? { value: 0 };
+    shader.uniforms.uMacroLightTex =
+      uniforms.uMacroLightTex ?? { value: createDefaultMacroLightTexture() };
+    shader.uniforms.uMacroLightBounds =
+      uniforms.uMacroLightBounds ?? { value: new THREE.Vector4(0, 0, 0.001, 0.001) };
+    shader.uniforms.uFarShadowMap =
+      uniforms.uFarShadowMap ?? { value: createDefaultWhiteDepthStub() };
+    shader.uniforms.uFarShadowMatrix =
+      uniforms.uFarShadowMatrix ?? { value: new THREE.Matrix4() };
+    shader.uniforms.uHasFarShadow = uniforms.uHasFarShadow ?? { value: 0 };
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -159,15 +258,25 @@ export function applyCanyonAerialHaze(
         '#include <common>',
         `#include <common>
         ${CANYON_AERIAL_HAZE_PARS}
-        ${CANYON_CLOUD_PARS}`
+        ${CANYON_CLOUD_PARS}
+        ${CANYON_MACRO_PROBE_PARS}
+        ${CANYON_FAR_SHADOW_PARS}`
       )
       .replace(
         '#include <aomap_fragment>',
         `#include <aomap_fragment>
         {
           float cloudSun = canyonCloudSunFactor(vCanyonWorldPos);
-          reflectedLight.directDiffuse *= cloudSun;
-          reflectedLight.directSpecular *= cloudSun;
+          vec2 macroLit = sampleCanyonMacroLight(vCanyonWorldPos);
+          float farVis = sampleCanyonFarShadow(vCanyonWorldPos + vec3(0.0, 0.34, 0.0), length(vCanyonWorldPos - cameraPosition));
+          float sunVis = min(macroLit.x, farVis);
+          float directVis = cloudSun * sunVis;
+          reflectedLight.directDiffuse *= directVis;
+          reflectedLight.directSpecular *= directVis;
+          reflectedLight.indirectDiffuse *= macroLit.y;
+          reflectedLight.indirectSpecular *= macroLit.y;
+          // Warm sunlit terracotta canyon-wall bounce light inside deep gorge shadows
+          reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(1.0, 0.58, 0.34) * ((1.0 - sunVis) * 0.22 * macroLit.y);
         }`
       )
       .replace(
@@ -204,6 +313,11 @@ export function applyCanyonFoliageShader(
     shader.uniforms.uCloudSunScale = uniforms.uCloudSunScale;
     shader.uniforms.uCloudShadowStrength = uniforms.uCloudShadowStrength ?? { value: 0.62 };
     shader.uniforms.uWetness = uniforms.uWetness ?? { value: 0 };
+    shader.uniforms.uFarShadowMap =
+      uniforms.uFarShadowMap ?? { value: createDefaultWhiteDepthStub() };
+    shader.uniforms.uFarShadowMatrix =
+      uniforms.uFarShadowMatrix ?? { value: new THREE.Matrix4() };
+    shader.uniforms.uHasFarShadow = uniforms.uHasFarShadow ?? { value: 0 };
     shader.uniforms.uFoliageTransCol = { value: translucencyTint };
 
     const litAttrDecl = useInstLit ? 'attribute vec2 aInstLit;' : '';
@@ -749,11 +863,9 @@ export function createCanyonRockMaterial(
     shader.uniforms.uCliffDiff = uniforms.uCliffDiff;
     shader.uniforms.uCliffNor = uniforms.uCliffNor;
     shader.uniforms.uCliffArm = uniforms.uCliffArm;
-    shader.uniforms.uCliffDisp = uniforms.uCliffDisp;
     shader.uniforms.uCaprockDiff = uniforms.uCaprockDiff;
     shader.uniforms.uCaprockNor = uniforms.uCaprockNor;
     shader.uniforms.uCaprockArm = uniforms.uCaprockArm;
-    shader.uniforms.uSandDiff = uniforms.uSandDiff;
     shader.uniforms.uGravelDiff = uniforms.uGravelDiff;
     shader.uniforms.uGravelNor = uniforms.uGravelNor;
     shader.uniforms.uTrailGravelNor = uniforms.uTrailGravelNor;
@@ -766,6 +878,11 @@ export function createCanyonRockMaterial(
     shader.uniforms.uCloudSunScale = uniforms.uCloudSunScale;
     shader.uniforms.uCloudShadowStrength = uniforms.uCloudShadowStrength ?? { value: 0.62 };
     shader.uniforms.uWetness = uniforms.uWetness ?? { value: 0 };
+    shader.uniforms.uFarShadowMap =
+      uniforms.uFarShadowMap ?? { value: createDefaultWhiteDepthStub() };
+    shader.uniforms.uFarShadowMatrix =
+      uniforms.uFarShadowMatrix ?? { value: new THREE.Matrix4() };
+    shader.uniforms.uHasFarShadow = uniforms.uHasFarShadow ?? { value: 0 };
 
     const trailAttrVert = isPropRock
       ? `attribute float aVertexAO;
@@ -850,15 +967,13 @@ export function createCanyonRockMaterial(
         uniform sampler2D uStrataLUT;
         uniform sampler2D uCliffDiff;
         uniform sampler2D uCliffNor;
-        uniform sampler2D uCliffArm;
-        uniform sampler2D uCliffDisp;
+        uniform sampler2D uCliffArm; // .rg = AO + Roughness, .b = packed Cliff Displacement Height!
         uniform sampler2D uCaprockDiff;
         uniform sampler2D uCaprockNor;
         uniform sampler2D uCaprockArm;
         uniform sampler2D uGravelDiff;
         uniform sampler2D uGravelNor;
         #ifdef CANYON_HAS_TRAIL
-          uniform sampler2D uSandDiff;
           uniform sampler2D uTrailGravelNor;
           uniform sampler2D uTrailGravelData;
         #endif
@@ -870,6 +985,9 @@ export function createCanyonRockMaterial(
         varying float vInstSeed;
         ${CANYON_AERIAL_HAZE_PARS}
         ${CANYON_CLOUD_PARS}
+        #ifndef CANYON_FAR_MESA
+          ${CANYON_FAR_SHADOW_PARS}
+        #endif
         ${GLSL_TRIPLANAR_LIB}`
       )
       .replace(
@@ -959,18 +1077,18 @@ export function createCanyonRockMaterial(
         if (rockMask > 0.02) {
           vec3 rockSamplePos = wPos;
           #ifndef CANYON_FAR_MESA
-            // 2-step world-space triplanar parallax on close steep cliffs (<65m) using uCliffDisp heightmap
+            // 2-step world-space triplanar parallax on close steep cliffs (<65m) using packed uCliffArm.b heightmap
             if (camDist < 65.0 && cliffVertical > 0.20) {
               float pomFade = (1.0 - smoothstep(30.0, 65.0, camDist)) * cliffVertical;
               vec3 viewToCam = normalize(cameraPosition - wPos);
               vec3 tangView = viewToCam - wNorm * dot(viewToCam, wNorm);
               float sideSum = max(triW.x + triW.z, 1e-4);
-              float hX = texture2D(uCliffDisp, wPos.zy * 0.16).r;
-              float hZ = texture2D(uCliffDisp, wPos.xy * 0.16).r;
+              float hX = texture2D(uCliffArm, wPos.zy * 0.16).b;
+              float hZ = texture2D(uCliffArm, wPos.xy * 0.16).b;
               float h0 = (hX * triW.x + hZ * triW.z) / sideSum;
               vec3 p1 = wPos - tangView * ((0.5 - h0) * 0.42 * pomFade);
-              float hX2 = texture2D(uCliffDisp, p1.zy * 0.16).r;
-              float hZ2 = texture2D(uCliffDisp, p1.xy * 0.16).r;
+              float hX2 = texture2D(uCliffArm, p1.zy * 0.16).b;
+              float hZ2 = texture2D(uCliffArm, p1.xy * 0.16).b;
               float h1 = (hX2 * triW.x + hZ2 * triW.z) / sideSum;
               rockSamplePos = wPos - tangView * ((0.5 - mix(h0, h1, 0.6)) * 0.48 * pomFade);
             }
@@ -1108,9 +1226,9 @@ export function createCanyonRockMaterial(
               if (sunLen2D > 0.05 && wallOut > -0.30) {
                 vec2 stepDir = sun2D / sunLen2D;
                 float graze = clamp(1.0 - max(0.0, wallOut) * 0.85, 0.30, 1.0);
-                float h0 = texture2D(uCliffDisp, wallUv).r;
-                float h1 = texture2D(uCliffDisp, wallUv + stepDir * 0.014).r;
-                float h2 = texture2D(uCliffDisp, wallUv + stepDir * 0.032).r;
+                float h0 = texture2D(uCliffArm, wallUv).b;
+                float h1 = texture2D(uCliffArm, wallUv + stepDir * 0.014).b;
+                float h2 = texture2D(uCliffArm, wallUv + stepDir * 0.032).b;
                 float rise = max(0.0, wallOut) * 0.13;
                 float occ = max(h1 - h0 - rise, (h2 - h0 - rise * 2.1) * 0.88) * graze;
                 float fadeMs = (1.0 - smoothstep(150.0, 260.0, camDist)) * cliffVertical;
@@ -1369,12 +1487,12 @@ export function createCanyonRockMaterial(
             fineTint = fDat.b;
           }
 
-          // 3. Dusty Canyon Dirt Matrix (photoscanned sandy_gravel_02 + dense_sand, dual-scale anti-tiled)
+          // 3. Dusty Canyon Dirt Matrix (dual-scale anti-tiled photoscanned sandy_gravel_02 — saves 1 fragment sampler!)
           vec2 sUv1 = wPos.xz * 0.42;
           vec2 sUv2 = (CANYON_ANTI_ROT * wPos.xz) * 0.11 + vec2(0.17, 0.63);
           vec3 gPhotoCol = texture2D(uGravelDiff, sUv1 * 1.35).rgb;
           vec2 gPhotoNor = texture2D(uGravelNor, sUv1 * 1.35).xy * 2.0 - 1.0;
-          vec3 sPhotoCol = mix(texture2D(uSandDiff, sUv1).rgb, texture2D(uSandDiff, sUv2).rgb, 0.42);
+          vec3 sPhotoCol = mix(gPhotoCol, texture2D(uGravelDiff, sUv2).rgb, 0.56);
           float sLum = clamp(dot(sPhotoCol, vec3(0.3, 0.59, 0.11)) / 0.26, 0.64, 1.36);
           float gLum = clamp(dot(gPhotoCol, vec3(0.3, 0.59, 0.11)) / 0.22, 0.52, 1.48);
 
@@ -1593,7 +1711,13 @@ export function createCanyonRockMaterial(
         `#include <aomap_fragment>
         {
           float macroShadowWeight = smoothstep(28.0, 46.0, camDist);
-          float macroSunVis = 1.0 - clamp(vGeoMeta.y, 0.0, 0.86) * macroShadowWeight;
+          float demSunVis = 1.0 - clamp(vGeoMeta.y, 0.0, 0.86) * macroShadowWeight;
+          #ifdef CANYON_FAR_MESA
+            float macroSunVis = demSunVis;
+          #else
+            float farCascadeVis = sampleCanyonFarShadow(vCanyonWorldPos + finalWorldNormal * 0.36, camDist);
+            float macroSunVis = min(demSunVis, farCascadeVis);
+          #endif
           float macroAlcoveAO = 1.0 - clamp(vGeoMeta.z, 0.0, 0.62);
           float cloudSun = canyonCloudSunFactor(vCanyonWorldPos);
 

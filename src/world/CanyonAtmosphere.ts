@@ -159,6 +159,103 @@ interface HawkOrbit {
   bobAmp: number;
 }
 
+interface TumbleweedTrack {
+  sBase: number;
+  sSpan: number;
+  dStart: number;
+  dEnd: number;
+  radius: number;
+  rollSpeed: number;
+  phase: number;
+}
+
+/**
+ * Tangled 3D desert tumbleweed (Salsola tragus) composed of intertwined organic thorny dry stems.
+ */
+function createTumbleweedGeometry(rng: SeededRandom): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+  const coreCol = new THREE.Color(0x4a3824);
+  const outerCol = new THREE.Color(0x9e845c);
+  const tmpCol = new THREE.Color();
+
+  const loops = 11;
+  const segs = 14;
+  const radial = 3;
+  const tang = new THREE.Vector3();
+  const refUp = new THREE.Vector3();
+  const right = new THREE.Vector3();
+  const perp = new THREE.Vector3();
+
+  for (let l = 0; l < loops; l++) {
+    const euler = new THREE.Euler(
+      rng.range(0, Math.PI * 2),
+      rng.range(0, Math.PI * 2),
+      rng.range(0, Math.PI * 2)
+    );
+    const q = new THREE.Quaternion().setFromEuler(euler);
+    const rx = rng.range(0.72, 1.04);
+    const ry = rng.range(0.68, 0.98);
+    const rz = rng.range(0.72, 1.04);
+    const wobblePhase = rng.range(0, Math.PI * 2);
+
+    const pts: THREE.Vector3[] = [];
+    for (let i = 0; i <= segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      const wob = 0.14 * Math.sin(a * 3.0 + wobblePhase);
+      const p = new THREE.Vector3(
+        Math.cos(a) * rx * (1.0 + wob),
+        Math.sin(a * 2.0 + wobblePhase) * 0.22 * ry,
+        Math.sin(a) * rz * (1.0 - wob * 0.7)
+      ).applyQuaternion(q);
+      pts.push(p);
+    }
+
+    const baseVert = positions.length / 3;
+    for (let r = 0; r < pts.length; r++) {
+      const pCurr = pts[r];
+      const pNext = pts[(r + 1) % segs];
+      tang.subVectors(pNext, pCurr).normalize();
+      refUp.set(Math.abs(tang.y) > 0.9 ? 1 : 0, Math.abs(tang.y) > 0.9 ? 0 : 1, 0);
+      right.crossVectors(tang, refUp).normalize();
+      perp.crossVectors(right, tang).normalize();
+
+      const radDist = Math.min(1, pCurr.length());
+      tmpCol.copy(coreCol).lerp(outerCol, radDist);
+      const tubeR = 0.020 + (1.0 - radDist) * 0.012;
+
+      for (let s = 0; s < radial; s++) {
+        const sa = (s / radial) * Math.PI * 2;
+        const ca = Math.cos(sa);
+        const sn = Math.sin(sa);
+        positions.push(
+          pCurr.x + (right.x * ca + perp.x * sn) * tubeR,
+          pCurr.y + (right.y * ca + perp.y * sn) * tubeR,
+          pCurr.z + (right.z * ca + perp.z * sn) * tubeR
+        );
+        colors.push(tmpCol.r, tmpCol.g, tmpCol.b);
+      }
+    }
+
+    for (let r = 0; r < segs; r++) {
+      const r0 = baseVert + r * radial;
+      const r1 = baseVert + (r + 1) * radial;
+      for (let s = 0; s < radial; s++) {
+        const sNext = (s + 1) % radial;
+        indices.push(r0 + s, r0 + sNext, r1 + s, r0 + sNext, r1 + sNext, r1 + s);
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 /**
  * Adds living canyon depth, scale & weather dynamics:
  * - Sunlit drifting ambient desert dust motes (scales into swirling Sirocco dust storm gusts)
@@ -377,6 +474,84 @@ export function buildCanyonAtmosphere(
   hawkInst.frustumCulled = false;
   group.add(hawkInst);
 
+  // 4. Wind-blown 3D Rolling Canyon Tumbleweeds bouncing across dry ledges (fewer when soaked by monsoon)
+  const tumbleGeo = createTumbleweedGeometry(rng);
+  const tumbleMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.94,
+    metalness: 0.0,
+  });
+  tumbleMat.customProgramCacheKey = () => 'canyon-tumbleweed-v1';
+  tumbleMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uSunDir = uniforms.uSunDir;
+    shader.uniforms.uHazeCoolColor = uniforms.uHazeCoolColor;
+    shader.uniforms.uHazeWarmColor = uniforms.uHazeWarmColor;
+    shader.uniforms.uHazeDensity = uniforms.uHazeDensity;
+    shader.uniforms.uCloudSunScale = uniforms.uCloudSunScale;
+    shader.uniforms.uCloudShadowStrength = uniforms.uCloudShadowStrength ?? { value: 0.62 };
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vCanyonWorldPos;`
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        vec4 canyonWp = vec4( transformed, 1.0 );
+        #ifdef USE_INSTANCING
+          canyonWp = instanceMatrix * canyonWp;
+        #endif
+        canyonWp = modelMatrix * canyonWp;
+        vCanyonWorldPos = canyonWp.xyz;`
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        ${CANYON_AERIAL_HAZE_PARS}
+        ${CANYON_CLOUD_PARS}`
+      )
+      .replace(
+        '#include <aomap_fragment>',
+        `#include <aomap_fragment>
+        {
+          float cloudSun = canyonCloudSunFactor(vCanyonWorldPos);
+          reflectedLight.directDiffuse *= cloudSun;
+          reflectedLight.directSpecular *= cloudSun;
+        }`
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        `${CANYON_AERIAL_HAZE_FRAG}
+        #include <opaque_fragment>`
+      );
+  };
+
+  const tumbleTracks: TumbleweedTrack[] = [];
+  if (rainIntensity < 0.45) {
+    for (let s = 85; s < path.totalLength - 85; s += rng.range(135, 215)) {
+      const ps = path.samplePath(s, 'main');
+      if (ps.onBridge) continue;
+      const nearDrop = path.drops.some((dr) => s > dr.sLipStart - 24 && s < dr.sSlopeEnd + 20);
+      if (nearDrop) continue;
+      const wallSign = ps.wallSide === 1 ? -1 : 1;
+      tumbleTracks.push({
+        sBase: s,
+        sSpan: rng.range(14, 24),
+        dStart: -wallSign * ps.halfWidth * rng.range(0.55, 0.85),
+        dEnd: wallSign * ps.halfWidth * rng.range(0.45, 0.82),
+        radius: rng.range(0.30, 0.48),
+        rollSpeed: rng.range(2.6, 4.8) * Math.max(0.65, windStrength),
+        phase: rng.range(0, 100),
+      });
+    }
+  }
+  const tumbleInst = new THREE.InstancedMesh(tumbleGeo, tumbleMat, Math.max(1, tumbleTracks.length));
+  tumbleInst.count = 0;
+  tumbleInst.frustumCulled = false;
+  if (tumbleTracks.length > 0) group.add(tumbleInst);
+
   const dummy = new THREE.Object3D();
 
   return {
@@ -413,6 +588,41 @@ export function buildCanyonAtmosphere(
       if (activeCount > 0) {
         hawkInst.instanceMatrix.needsUpdate = true;
       }
+
+      if (tumbleTracks.length > 0) {
+        let activeTumbles = 0;
+        const maxTumbleDistSq = 240 * 240;
+        for (let i = 0; i < tumbleTracks.length; i++) {
+          const tr = tumbleTracks[i];
+          const cycle = ((time * tr.rollSpeed * 0.14 + tr.phase) % 1 + 1) % 1;
+          const sCur = tr.sBase + (cycle - 0.5) * tr.sSpan;
+          const ps = path.samplePath(sCur, 'main');
+          const dx0 = ps.trailPos.x - cameraPos.x;
+          const dz0 = ps.trailPos.z - cameraPos.z;
+          if (dx0 * dx0 + dz0 * dz0 > maxTumbleDistSq) continue;
+
+          const dCur = tr.dStart + (tr.dEnd - tr.dStart) * cycle;
+          const travel = cycle * Math.hypot(tr.sSpan, tr.dEnd - tr.dStart);
+          const hop = Math.abs(Math.sin(travel * 1.65 + tr.phase)) * tr.radius * 0.58;
+          const edgeFade = Math.min(1, Math.min(cycle, 1 - cycle) * 7.5);
+          const rad = tr.radius * edgeFade;
+          if (rad < 0.04) continue;
+
+          const wx = ps.trailPos.x + ps.right2D.x * dCur;
+          const wz = ps.trailPos.z + ps.right2D.z * dCur;
+          const wy = ps.ledgeY + rad * 0.88 + hop * edgeFade;
+
+          dummy.position.set(wx, wy, wz);
+          dummy.rotation.set(travel / Math.max(0.15, tr.radius), tr.phase, travel * 0.45);
+          dummy.scale.setScalar(rad);
+          dummy.updateMatrix();
+          tumbleInst.setMatrixAt(activeTumbles++, dummy.matrix);
+        }
+        tumbleInst.count = activeTumbles;
+        if (activeTumbles > 0) {
+          tumbleInst.instanceMatrix.needsUpdate = true;
+        }
+      }
     },
     dispose() {
       moteGeo.dispose();
@@ -421,6 +631,8 @@ export function buildCanyonAtmosphere(
       if (rainMat) rainMat.dispose();
       hawkGeo.dispose();
       hawkMat.dispose();
+      tumbleGeo.dispose();
+      tumbleMat.dispose();
     },
   };
 }

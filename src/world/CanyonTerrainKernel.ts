@@ -1,0 +1,1032 @@
+import * as THREE from 'three';
+import { CanyonPath, DualWallRowSample } from './CanyonPath';
+import { CanyonCustomOptions, CanyonTheme, createCanyonTheme } from './CanyonTheme';
+import { computeStrataCoord, createStrataColumn, StrataColumn } from './StrataProfile';
+
+export interface SerializedChunkPayload {
+  sStart: number;
+  sEnd: number;
+  numRows: number;
+  totalCols: number;
+  positions: Float32Array;
+  normals: Float32Array;
+  trailInfos: Float32Array;
+  geoMetas: Float32Array;
+  uvs: Float32Array;
+  indices: Uint32Array;
+}
+
+export interface DemGridPayload {
+  dem: Float32Array;
+  gw: number;
+  gh: number;
+  minX: number;
+  minZ: number;
+  spanX: number;
+  spanZ: number;
+  maxDemY: number;
+}
+
+export interface MacroProbePayload {
+  halfRgba: Uint16Array;
+  width: number;
+  height: number;
+  minX: number;
+  minZ: number;
+  invSpanX: number;
+  invSpanZ: number;
+}
+
+export interface CanyonTerrainPayload {
+  seed: string;
+  chunks: SerializedChunkPayload[];
+  riverProfiles: { s: number; pts: { d: number; y: number }[] }[];
+  demGrid: DemGridPayload;
+  probeData: MacroProbePayload;
+}
+
+function fract(x: number): number {
+  return x - Math.floor(x);
+}
+
+function smoothstep(e0: number, e1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+  return t * t * (3 - 2 * t);
+}
+
+function hash11(p: number): number {
+  const s = Math.sin(p * 127.1 + 311.7) * 43758.5453;
+  return s - Math.floor(s);
+}
+
+export function heroCliffSlabDisplacement(
+  s: number,
+  heightAboveTrail: number,
+  path: CanyonPath,
+  sideSeed = 0
+): {
+  protrusion: number;
+  yJitter: number;
+} {
+  const toeFade = smoothstep(0.0, 1.35, heightAboveTrail);
+  if (toeFade <= 0.001) return { protrusion: 0, yJitter: 0 };
+
+  const sOff = s + sideSeed * 137.4;
+  const bedWarp = path.noise.fbm2D(sOff * 0.014, heightAboveTrail * 0.024, 2) * 3.4;
+  const hBed = heightAboveTrail + bedWarp;
+  const bedPeriod = 5.8;
+  const bedIndex = Math.floor(hBed / bedPeriod);
+  const bedPhase = fract(hBed / bedPeriod);
+
+  const slabShelf =
+    smoothstep(0.08, 0.24, bedPhase) * (1.0 - smoothstep(0.84, 0.99, bedPhase) * 0.45);
+  const undercut = (1.0 - smoothstep(0.0, 0.20, bedPhase)) * -1.45;
+
+  const blockFreq = 0.072 + (Math.abs(bedIndex) % 3) * 0.024;
+  const bs = sOff * blockFreq + bedIndex * 4.37;
+  const bIdx = Math.floor(bs);
+  const bFrac = fract(bs);
+  const jointNotch = smoothstep(0.0, 0.14, bFrac) * smoothstep(1.0, 0.86, bFrac);
+  const blockTone = hash11(bIdx + bedIndex * 19.1 + sideSeed * 7.3);
+  const blockProtrude = 1.15 + blockTone * 2.15;
+
+  const buttress =
+    Math.pow(path.noise.ridgeNoise2D(sOff * 0.028, bedIndex * 0.55 + sideSeed), 1.45) * 2.6;
+
+  const rawProtrusion =
+    (slabShelf * blockProtrude * jointNotch + undercut + buttress * 0.58) * toeFade;
+  const yJitter = (blockTone - 0.5) * 0.44 * toeFade;
+  return { protrusion: rawProtrusion, yJitter };
+}
+
+const MARCH_DISTS = [
+  10, 18, 28, 40, 54, 70, 88, 108, 130, 155, 182, 212, 245, 280, 318, 360, 405, 455,
+];
+const INV_MARCH_DENOM = MARCH_DISTS.map((t) => 1.0 / (3.4 + t * 0.036));
+const AZ_DIRS: readonly [number, number][] = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1],
+  [0.707, 0.707],
+  [-0.707, 0.707],
+  [0.707, -0.707],
+  [-0.707, -0.707],
+];
+const AO_RADII = [34, 82, 160];
+const INV_AO_RADII = [1 / 34, 1 / 82, 1 / 160];
+
+export function createMacroLightingSamplerFromDem(
+  demGrid: DemGridPayload,
+  sunDir: { x: number; y: number; z: number }
+): (wx: number, wy: number, wz: number) => { shadowDeficit: number; skyDeficit: number } {
+  const { dem, gw, gh, minX, minZ, spanX, spanZ, maxDemY } = demGrid;
+  const invSpanX = (gw - 1) / Math.max(1, spanX);
+  const invSpanZ = (gh - 1) / Math.max(1, spanZ);
+  const sx = sunDir.x;
+  const sy = sunDir.y;
+  const sz = sunDir.z;
+
+  const sampleDem = (wx: number, wz: number): number => {
+    const fx = (wx - minX) * invSpanX;
+    const fz = (wz - minZ) * invSpanZ;
+    if (fx < 0 || fx >= gw - 1 || fz < 0 || fz >= gh - 1) return -9999;
+    const x0 = Math.floor(fx);
+    const z0 = Math.floor(fz);
+    const tx = fx - x0;
+    const tz = fz - z0;
+    const i00 = dem[z0 * gw + x0];
+    const i10 = dem[z0 * gw + x0 + 1];
+    const i01 = dem[(z0 + 1) * gw + x0];
+    const i11 = dem[(z0 + 1) * gw + x0 + 1];
+    const a = i00 + (i10 - i00) * tx;
+    const b = i01 + (i11 - i01) * tx;
+    return a + (b - a) * tz;
+  };
+
+  return (wx: number, wy: number, wz: number) => {
+    let shadowDeficit = 0.0;
+    for (let m = 0; m < 18; m++) {
+      const t = MARCH_DISTS[m];
+      const rayY = wy + sy * t;
+      if (rayY + 1.4 >= maxDemY) break;
+      const demY = sampleDem(wx + sx * t, wz + sz * t);
+      if (demY > rayY + 1.4) {
+        const occ = (demY - rayY - 1.4) * INV_MARCH_DENOM[m];
+        if (occ > shadowDeficit) {
+          if (occ >= 0.88) {
+            shadowDeficit = 0.88;
+            break;
+          }
+          shadowDeficit = occ;
+        }
+      }
+    }
+
+    let sinHorizonSum = 0;
+    const minH = wy + 1.0;
+    if (minH < maxDemY) {
+      for (let a = 0; a < 8; a++) {
+        const dx = AZ_DIRS[a][0];
+        const dz = AZ_DIRS[a][1];
+        let maxSlope = 0;
+        for (let rIdx = 0; rIdx < 3; rIdx++) {
+          const rad = AO_RADII[rIdx];
+          const h = sampleDem(wx + dx * rad, wz + dz * rad);
+          if (h > minH) {
+            const slope = (h - wy) * INV_AO_RADII[rIdx];
+            if (slope > maxSlope) maxSlope = slope;
+          }
+        }
+        if (maxSlope > 0) {
+          sinHorizonSum += maxSlope / Math.sqrt(1.0 + maxSlope * maxSlope);
+        }
+      }
+    }
+    const skyDeficit = Math.min(0.60, sinHorizonSum * 0.125 * 0.76);
+    return { shadowDeficit, skyDeficit };
+  };
+}
+
+/**
+ * Pure worker-safe terrain & DEM shadow baking kernel (zero DOM/WebGL dependencies).
+ * Can execute either inside CanyonTerrainWorker.ts or synchronously on boot.
+ */
+export function computeCanyonTerrainPayload(
+  seed: string,
+  customOptions: CanyonCustomOptions = {},
+  existing?: {
+    path: CanyonPath;
+    theme: CanyonTheme;
+    strataCol: StrataColumn;
+  }
+): CanyonTerrainPayload {
+  const effTheme = existing?.theme ?? createCanyonTheme(seed, customOptions);
+  const strataCol = existing?.strataCol ?? createStrataColumn(effTheme.formations, seed);
+  const path = existing?.path ?? new CanyonPath(seed, effTheme);
+
+  const totalGenStart = -56;
+  const totalGenEnd = path.totalLength + 112;
+  const chunkCount = 16;
+  const chunkSpan = (totalGenEnd - totalGenStart) / chunkCount;
+  const sStep = 2.1;
+
+  const leftPlateauCols = 3;
+  const leftUpperCols = 24;
+  const leftHeroCols = 18;
+  const leftTrailCols = 6;
+  const leftDropCols = 25;
+  const riverCols = 3;
+  const rightDropCols = 25;
+  const rightTrailCols = 6;
+  const rightHeroCols = 18;
+  const rightUpperCols = 24;
+  const rightPlateauCols = 3;
+  const totalCols =
+    leftPlateauCols +
+    leftUpperCols +
+    leftHeroCols +
+    leftTrailCols +
+    leftDropCols +
+    riverCols +
+    rightDropCols +
+    rightTrailCols +
+    rightHeroCols +
+    rightUpperCols +
+    rightPlateauCols;
+
+  const sampleDualClamped = (s: number): DualWallRowSample => {
+    if (s >= 0 && s <= path.totalLength) return path.sampleDualWall(s);
+    const clamped = s < 0 ? 0 : path.totalLength;
+    const base = path.sampleDualWall(clamped);
+    const ps = path.samplePath(clamped, 'main');
+    const ds = s - clamped;
+    return {
+      ...base,
+      s,
+      riverCenter: base.riverCenter.clone().addScaledVector(ps.tangent2D, ds),
+      leftPos: base.leftPos.clone().addScaledVector(ps.tangent2D, ds),
+      rightPos: base.rightPos.clone().addScaledVector(ps.tangent2D, ds),
+      leftY: s < 0 ? base.leftY : Math.max(8.5, base.leftY - ds * 0.02),
+      rightY: s < 0 ? base.rightY : Math.max(8.5, base.rightY - ds * 0.02),
+      riverY: s < 0 ? base.riverY : Math.max(5.5, base.riverY - ds * 0.005),
+    };
+  };
+
+  interface PendingChunkData {
+    sStart: number;
+    sEnd: number;
+    numRows: number;
+    positions: Float32Array;
+    trailInfos: Float32Array;
+    geoMetas: Float32Array;
+    uvs: Float32Array;
+    indices: number[];
+  }
+  const pendingChunks: PendingChunkData[] = [];
+  const riverProfiles: { s: number; pts: { d: number; y: number }[] }[] = [];
+  const riverProfileColStart =
+    leftPlateauCols + leftUpperCols + leftHeroCols + leftTrailCols + leftDropCols - 5;
+  const riverProfileColCount = 5 + riverCols + 5;
+
+  for (let ci = 0; ci < chunkCount; ci++) {
+    const sStart = totalGenStart + ci * chunkSpan;
+    const sEnd = sStart + chunkSpan;
+    const numRows = Math.max(2, Math.ceil((sEnd - sStart) / sStep) + 1);
+    const actualStep = (sEnd - sStart) / (numRows - 1);
+    const numRowsExt = numRows + 2;
+
+    const positions = new Float32Array(numRowsExt * totalCols * 3);
+    const trailInfos = new Float32Array(numRowsExt * totalCols * 2);
+    const geoMetas = new Float32Array(numRowsExt * totalCols * 3);
+    const uvs = new Float32Array(numRowsExt * totalCols * 2);
+    const indices: number[] = [];
+
+    for (let r = 0; r < numRowsExt; r++) {
+      const s = sStart + (r - 1) * actualStep;
+      const dw = sampleDualClamped(s);
+      const rRight = dw.riverRight2D;
+
+      const leftRimY = Math.max(562, 588 + effTheme.rimHeightOffset + path.noise.noise2D(s * 0.0035, 1.7) * 24);
+      const rightRimY = Math.max(560, 584 + effTheme.rimHeightOffset + path.noise.noise2D(s * 0.0032, 44.2) * 28);
+
+      const dwPrev = sampleDualClamped(s - 3);
+      const dwNext = sampleDualClamped(s + 3);
+      const ltx = dwNext.leftPos.x - dwPrev.leftPos.x;
+      const ltz = dwNext.leftPos.z - dwPrev.leftPos.z;
+      const ltLen = Math.hypot(ltx, ltz) || 1;
+      const leftTrailRightX = -ltz / ltLen;
+      const leftTrailRightZ = ltx / ltLen;
+
+      const rtx = dwNext.rightPos.x - dwPrev.rightPos.x;
+      const rtz = dwNext.rightPos.z - dwPrev.rightPos.z;
+      const rtLen = Math.hypot(rtx, rtz) || 1;
+      const rightTrailRightX = -rtz / rtLen;
+      const rightTrailRightZ = rtx / rtLen;
+
+      const wL = dw.leftShelfWeight;
+      const wR = dw.rightShelfWeight;
+      const lAxisRawX = rRight.x * (1.0 - wL) + leftTrailRightX * wL;
+      const lAxisRawZ = rRight.z * (1.0 - wL) + leftTrailRightZ * wL;
+      const lAxisLen = Math.hypot(lAxisRawX, lAxisRawZ) || 1;
+      const lRightX = lAxisRawX / lAxisLen;
+      const lRightZ = lAxisRawZ / lAxisLen;
+
+      const rAxisRawX = rRight.x * (1.0 - wR) + rightTrailRightX * wR;
+      const rAxisRawZ = rRight.z * (1.0 - wR) + rightTrailRightZ * wR;
+      const rAxisLen = Math.hypot(rAxisRawX, rAxisRawZ) || 1;
+      const rAxisX = rAxisRawX / rAxisLen;
+      const rAxisZ = rAxisRawZ / rAxisLen;
+
+      const effLeftHW = dw.leftHalfWidth * wL;
+      const effLeftFlare = dw.leftExtraOuterWidth * wL;
+      const leftPadIn = 1.15 * wL;
+      const leftPadOut = 0.18 * wL;
+      const leftInnerX = dw.leftPos.x - lRightX * (effLeftHW + leftPadIn);
+      const leftInnerZ = dw.leftPos.z - lRightZ * (effLeftHW + leftPadIn);
+      const leftOuterX = dw.leftPos.x + lRightX * (effLeftHW + effLeftFlare + leftPadOut);
+      const leftOuterZ = dw.leftPos.z + lRightZ * (effLeftHW + effLeftFlare + leftPadOut);
+
+      const effRightHW = dw.rightHalfWidth * wR;
+      const effRightFlare = dw.rightExtraInnerWidth * wR;
+      const rightPadIn = 0.18 * wR;
+      const rightPadOut = 1.15 * wR;
+      const rightInnerX = dw.rightPos.x - rAxisX * (effRightHW + effRightFlare + rightPadIn);
+      const rightInnerZ = dw.rightPos.z - rAxisZ * (effRightHW + effRightFlare + rightPadIn);
+      const rightOuterX = dw.rightPos.x + rAxisX * (effRightHW + rightPadOut);
+      const rightOuterZ = dw.rightPos.z + rAxisZ * (effRightHW + rightPadOut);
+
+      const riverLeftX = dw.riverCenter.x - rRight.x * dw.riverHalfWidth;
+      const riverLeftZ = dw.riverCenter.z - rRight.z * dw.riverHalfWidth;
+      const riverRightX = dw.riverCenter.x + rRight.x * dw.riverHalfWidth;
+      const riverRightZ = dw.riverCenter.z + rRight.z * dw.riverHalfWidth;
+
+      const leftOuterDistFromRiver =
+        -(leftOuterX - dw.riverCenter.x) * rRight.x - (leftOuterZ - dw.riverCenter.z) * rRight.z;
+      const rightInnerDistFromRiver =
+        (rightInnerX - dw.riverCenter.x) * rRight.x + (rightInnerZ - dw.riverCenter.z) * rRight.z;
+      const rawLeftBarW = 9.5 + Math.max(0, path.noise.noise2D(s * 0.012, 8.2)) * 11.0;
+      const rawRightBarW = 10.0 + Math.max(0, path.noise.noise2D(s * 0.011, 29.5)) * 12.0;
+      const leftBarWidth = Math.min(
+        rawLeftBarW,
+        Math.max(1.4, (leftOuterDistFromRiver - dw.riverHalfWidth) * 0.62)
+      );
+      const rightBarWidth = Math.min(
+        rawRightBarW,
+        Math.max(1.4, (rightInnerDistFromRiver - dw.riverHalfWidth) * 0.62)
+      );
+      const leftBarEdgeX = riverLeftX - rRight.x * leftBarWidth;
+      const leftBarEdgeZ = riverLeftZ - rRight.z * leftBarWidth;
+      const rightBarEdgeX = riverRightX + rRight.x * rightBarWidth;
+      const rightBarEdgeZ = riverRightZ + rRight.z * rightBarWidth;
+
+      const rowBridgeGuards: {
+        posX: number;
+        posZ: number;
+        rightX: number;
+        rightZ: number;
+        deckY: number;
+        deckHW: number;
+        spanMask: number;
+        protectParallelTrail: boolean;
+      }[] = [];
+      for (const br of path.bridges) {
+        if (s >= br.sStart - 4 && s <= br.sEnd + 4) {
+          const uBr = (s - br.sStart) / Math.max(1, br.sEnd - br.sStart);
+          const spanMask = smoothstep(0.01, 0.08, uBr) * (1.0 - smoothstep(0.92, 0.99, uBr));
+          if (spanMask > 0.005) {
+            const bps = path.samplePath(Math.max(0, Math.min(path.totalLength, s)), br.branch);
+            const protectParallelTrail = (br.id === 0 && uBr < 0.45) || (br.id === 1 && uBr > 0.55);
+            rowBridgeGuards.push({
+              posX: bps.trailPos.x,
+              posZ: bps.trailPos.z,
+              rightX: bps.right2D.x,
+              rightZ: bps.right2D.z,
+              deckY: bps.ledgeY,
+              deckHW: br.deckHalfWidth,
+              spanMask,
+              protectParallelTrail,
+            });
+          }
+        }
+      }
+
+      const leftSideDrain = Math.max(0, path.noise.fbm2D(s * 0.0036, 61.7, 3) + 0.06);
+      const leftSideCut = Math.pow(leftSideDrain, 1.45) * (95.0 + (1.0 - wL) * 125.0) * effTheme.sideCanyonScale;
+      const leftTalusTop = Math.max(0.28, Math.min(0.58, 0.38 + leftSideDrain * 0.22));
+
+      const rightSideDrain = Math.max(0, path.noise.fbm2D(s * 0.0034, 17.3, 3) + 0.08);
+      const rightSideCut = Math.pow(rightSideDrain, 1.45) * (105.0 + (1.0 - wR) * 135.0) * effTheme.sideCanyonScale;
+      const rightTalusTop = Math.max(0.28, Math.min(0.60, 0.40 + rightSideDrain * 0.24));
+
+      const upperSpanScale = 0.72 + 0.28 * effTheme.canyonWidthScale;
+      const totalLeftWallH = Math.max(38, leftRimY - dw.leftY);
+      const leftHeroTopH = Math.min(totalLeftWallH * 0.78, 38.0);
+      const heroBaseRetreat = 12.5 * (0.82 + 0.18 * effTheme.canyonWidthScale);
+      const leftUpperSpan = Math.max(38, (totalLeftWallH - leftHeroTopH) * 0.38 * upperSpanScale) + leftSideCut;
+
+      const totalRightWallH = Math.max(38, rightRimY - dw.rightY);
+      const rightHeroTopH = Math.min(totalRightWallH * 0.78, 38.0);
+      const rightUpperSpan = Math.max(40, (totalRightWallH - rightHeroTopH) * 0.40 * upperSpanScale) + rightSideCut;
+
+      const angularButtress = (nVal: number) => {
+        const q = Math.round(nVal * 3.5) / 3.5;
+        return nVal * 0.42 + q * 0.58;
+      };
+
+      const plateauSteps = [340, 145, 22];
+      let col = 0;
+
+      const writeVert = (
+        wx: number,
+        wy: number,
+        wz: number,
+        tLat: number,
+        tMask: number,
+        talus: number
+      ) => {
+        if (rowBridgeGuards.length > 0) {
+          for (let g = 0; g < rowBridgeGuards.length; g++) {
+            const bg = rowBridgeGuards[g];
+            if (bg.protectParallelTrail && tMask >= 0.25) continue;
+            const dx = wx - bg.posX;
+            const dz = wz - bg.posZ;
+            const lat = dx * bg.rightX + dz * bg.rightZ;
+            const absLat = Math.abs(lat);
+            const clearHW = bg.deckHW + 3.2 * bg.spanMask;
+            if (absLat < clearHW && wy > bg.deckY - 1.8) {
+              if (tMask < 0.25 && wy > bg.deckY + 1.1) {
+                const pushSign = lat >= 0 ? 1 : -1;
+                const pushAmt = (clearHW - absLat) * bg.spanMask;
+                wx += bg.rightX * pushSign * pushAmt;
+                wz += bg.rightZ * pushSign * pushAmt;
+              } else if (absLat < bg.deckHW + 1.4) {
+                const maxUnderY = bg.deckY - 0.35 - bg.spanMask * 2.6;
+                if (wy > maxUnderY) wy = maxUnderY;
+              }
+            }
+          }
+        }
+
+        const idx = r * totalCols + col;
+        positions[idx * 3] = wx;
+        positions[idx * 3 + 1] = wy;
+        positions[idx * 3 + 2] = wz;
+        trailInfos[idx * 2] = tLat;
+        trailInfos[idx * 2 + 1] = tMask;
+        geoMetas[idx * 3] = talus;
+        uvs[idx * 2] = col / (totalCols - 1);
+        uvs[idx * 2 + 1] = s * 0.02;
+        col++;
+      };
+
+      const inactiveL = 1.0 - wL;
+      const inactiveR = 1.0 - wR;
+      const approxDropSpanL = Math.hypot(leftBarEdgeX - leftOuterX, leftBarEdgeZ - leftOuterZ);
+      const approxDropHL = Math.max(40, dw.leftY - dw.riverY);
+      const approxDropSpanR = Math.hypot(rightInnerX - rightBarEdgeX, rightInnerZ - rightBarEdgeZ);
+      const approxDropHR = Math.max(40, dw.rightY - dw.riverY);
+
+      const localDropSlopeL = Math.max(0.06, Math.min(0.28, (approxDropSpanL / approxDropHL) * 0.52));
+      const localDropSlopeR = Math.max(0.06, Math.min(0.28, (approxDropSpanR / approxDropHR) * 0.52));
+      const bandHalfYL = 4.0 * inactiveL;
+      const bandHalfXL = bandHalfYL * localDropSlopeL;
+      const bandHalfYR = 4.0 * inactiveR;
+      const bandHalfXR = bandHalfYR * localDropSlopeR;
+
+      const effHeroRetreatL = heroBaseRetreat * (0.42 + 0.58 * wL) + localDropSlopeL * leftHeroTopH * 0.58 * inactiveL;
+      const effHeroRetreatR = heroBaseRetreat * (0.42 + 0.58 * wR) + localDropSlopeR * rightHeroTopH * 0.58 * inactiveR;
+
+      const evalLowerGorgeDisplacement = (
+        hNorm: number,
+        wy: number,
+        approxX: number,
+        approxZ: number,
+        dropSpan: number,
+        dropH: number,
+        talusTop: number,
+        activeWeight: number,
+        seedOff: number
+      ): { horizFrac: number; reliefTowardWall: number; benchTalus: number } => {
+        const st = computeStrataCoord(approxX, wy, approxZ);
+        const stBot = computeStrataCoord(approxX, dw.riverY + 0.5, approxZ);
+        const stTop = computeStrataCoord(approxX, dw.riverY + 0.5 + dropH, approxZ);
+        const rBot = strataCol.sampleFormationRetreat(stBot);
+        const rTop = strataCol.sampleFormationRetreat(stTop);
+        const rCur = strataCol.sampleFormationRetreat(st);
+        const lithoFrac = Math.max(0, Math.min(1, (rCur - rBot) / Math.max(0.06, rTop - rBot)));
+
+        const baseProf = strataCol.canyonCliffAndTalusProfile(
+          hNorm,
+          path.noise.noise2D(s * 0.017 + seedOff, hNorm * 3.0),
+          talusTop,
+          st
+        );
+        const horizFrac = baseProf * 0.42 + lithoFrac * 0.58;
+
+        const botEnv = smoothstep(0.0, 0.13, hNorm);
+        const topStart = 0.66 + activeWeight * 0.12;
+        const topCut = 1.0 - smoothstep(topStart, 0.975, hNorm);
+        const depthScale = Math.min(1.0, Math.max(0.18, dropH / 220.0));
+        const env = botEnv * topCut * depthScale;
+
+        const tierBand = Math.floor(st * 7.5);
+        const macroAlcoveRaw = path.noise.fbm2D(s * 0.0085 + seedOff * 1.7, hNorm * 1.35 + seedOff, 3);
+        const alcoveCarve = Math.max(0, macroAlcoveRaw + 0.12) * 26.0;
+        const spurRaw = path.noise.fbm2D(s * 0.018 + tierBand * 4.3 + seedOff, hNorm * 2.1 + 2.7, 2);
+        const angularProw = angularButtress(spurRaw);
+
+        const vGully1 = 1.0 - Math.abs(path.noise.noise2D(s * 0.042 + seedOff * 3.1, hNorm * 0.55 + 1.4)) * 2.0;
+        const vGully2 = 1.0 - Math.abs(path.noise.noise2D(s * 0.095 + seedOff * 5.7, hNorm * 0.85 + 6.2)) * 2.0;
+        const chimneyNotch = Math.max(0, vGully1) * 11.5 + Math.max(0, vGully2) * 5.2;
+
+        const cragRib = (path.noise.ridgeNoise2D(s * 0.036 + seedOff, st * 5.5 + 2.1) - 0.48) * 14.0;
+        const tontoShelf =
+          smoothstep(0.16, 0.22, st) * (1.0 - smoothstep(0.28, 0.34, st)) * 9.5;
+
+        const rawTowardWall = alcoveCarve + chimneyNotch - angularProw * 16.5 - cragRib - tontoShelf * 0.45;
+        const maxOutwardJut = Math.min(18.0, dropSpan * horizFrac * 0.62);
+        const reliefTowardWall = Math.max(-maxOutwardJut, Math.min(36.0, rawTowardWall * env));
+
+        const baseTalus = (1.0 - smoothstep(talusTop - 0.08, talusTop + 0.08, hNorm)) * (dropH > 85 ? 0.88 : 0.42);
+        const shaleBench = smoothstep(0.16, 0.21, st) * (1.0 - smoothstep(0.27, 0.32, st)) * 0.72;
+        const benchTalus = Math.max(baseTalus, shaleBench);
+
+        return { horizFrac, reliefTowardWall, benchTalus };
+      };
+
+      for (let i = 0; i < leftPlateauCols; i++) {
+        const distOut = bandHalfXL + effHeroRetreatL + leftUpperSpan + plateauSteps[i];
+        const wx = leftInnerX - rRight.x * distOut;
+        const wz = leftInnerZ - rRight.z * distOut;
+        const relief = path.noise.fbm2D(wx * 0.0055, wz * 0.0055, 3) * 16.0;
+        const wy = leftRimY + relief * (1.0 - i / leftPlateauCols);
+        writeVert(wx, wy, wz, -1.2, 0.0, 0.0);
+      }
+
+      for (let i = 0; i < leftUpperCols; i++) {
+        const rawU = 1.0 - i / leftUpperCols;
+        const u = Math.pow(rawU, 1.22);
+        const wy = dw.leftY + leftHeroTopH + u * (totalLeftWallH - leftHeroTopH);
+        const approxX = leftInnerX - rRight.x * (bandHalfXL + effHeroRetreatL + u * leftUpperSpan);
+        const approxZ = leftInnerZ - rRight.z * (bandHalfXL + effHeroRetreatL + u * leftUpperSpan);
+        const st = computeStrataCoord(approxX, wy, approxZ);
+        const upperTalusTop = inactiveL * leftTalusTop * 0.55;
+        const stepped = strataCol.canyonCliffAndTalusProfile(
+          u,
+          path.noise.noise2D(s * 0.015, u * 3.2),
+          upperTalusTop,
+          st
+        );
+        const tierPhase = Math.floor(st * 6.0);
+        const rawSpur = path.noise.fbm2D(s * 0.014 + tierPhase * 9.7, u * 2.6 + 3.1, 2);
+        const cragRib = (path.noise.ridgeNoise2D(s * 0.042, st * 4.0 + 1.7) - 0.45) * 9.5;
+        const spurs = (angularButtress(rawSpur) * 24.0 + cragRib) * smoothstep(0.04, 0.28, u) * (1.0 - smoothstep(0.88, 1.0, u) * 0.6);
+        const joinFade = 1.0 - smoothstep(0.0, 14.0, u * (totalLeftWallH - leftHeroTopH));
+        const joinSlab = joinFade > 0.01 ? heroCliffSlabDisplacement(s, leftHeroTopH + u * 14.0, path, 0).protrusion * joinFade : 0;
+        const distFromToe =
+          bandHalfXL +
+          Math.max(
+            effHeroRetreatL * 0.75,
+            effHeroRetreatL + stepped * leftUpperSpan + spurs - joinSlab
+          );
+        const wx = leftInnerX - rRight.x * distFromToe;
+        const wz = leftInnerZ - rRight.z * distFromToe;
+        const talus = inactiveL * smoothstep(0.0, 0.08, u) * (1.0 - smoothstep(0.14, 0.28, u)) * 0.42;
+        writeVert(wx, wy, wz, -1.2, 0.0, talus);
+      }
+
+      for (let i = 0; i < leftHeroCols; i++) {
+        const u = 1.0 - i / leftHeroCols;
+        const hAbove = bandHalfYL + u * (leftHeroTopH - bandHalfYL);
+        const baseStep = Math.pow(u, 1.0 + 0.12 * wL) * effHeroRetreatL;
+        const slab = heroCliffSlabDisplacement(s, hAbove, path, 0);
+        const inactiveSmooth = wL + inactiveL * smoothstep(0.06, 0.32, u);
+        const headClear = wL > 0.1 ? smoothstep(2.4, 7.0, hAbove) : 1.0;
+        const safeProtrude = Math.min(
+          baseStep * (0.50 + 0.32 * headClear),
+          Math.max(-2.4, slab.protrusion * (0.58 + 0.42 * wL) * inactiveSmooth * (0.20 + 0.80 * headClear))
+        );
+        const distLeft = bandHalfXL + Math.max(0.65 * wL + 0.08 * inactiveL, baseStep - safeProtrude);
+        const dirBlend = smoothstep(0.15, 1.0, u);
+        const dirX = lRightX * (1.0 - dirBlend) + rRight.x * dirBlend;
+        const dirZ = lRightZ * (1.0 - dirBlend) + rRight.z * dirBlend;
+        const dirL = Math.hypot(dirX, dirZ) || 1;
+        const wx = leftInnerX - (dirX / dirL) * distLeft;
+        const wz = leftInnerZ - (dirZ / dirL) * distLeft;
+        const wy = dw.leftY + hAbove + slab.yJitter * (0.4 + 0.6 * wL) * inactiveSmooth;
+        const skirtSand = wL * (hAbove < 1.3 ? (1.0 - hAbove / 1.3) * 0.45 : 0.0);
+        writeVert(wx, wy, wz, -1.1, skirtSand, 0.0);
+      }
+
+      for (let i = 0; i < leftTrailCols; i++) {
+        const frac = i / (leftTrailCols - 1);
+        const latNorm = frac * 2.0 - 1.0;
+        const slopeOffX = (frac - 0.5) * 2.0 * bandHalfXL;
+        const slopeOffY = (0.5 - frac) * 2.0 * bandHalfYL;
+        const wx = leftInnerX + (leftOuterX - leftInnerX) * frac + lRightX * slopeOffX;
+        const wz = leftInnerZ + (leftOuterZ - leftInnerZ) * frac + lRightZ * slopeOffX;
+        const innerBerm = latNorm < -0.78 ? Math.pow((-latNorm - 0.78) / 0.22, 1.6) * 0.34 * wL : 0.0;
+        const outerLipCrag =
+          i === leftTrailCols - 1
+            ? path.noise.noise2D(s * 0.38, 12.4) * 0.16 * wL
+            : path.noise.noise2D(s * 0.32, frac * 3.0) * 0.03 * wL;
+        const wy = dw.leftY + innerBerm + outerLipCrag + slopeOffY;
+        writeVert(wx, wy, wz, latNorm, wL, 0.0);
+      }
+
+      const leftDropTopY = dw.leftY - bandHalfYL;
+      const leftDropStartX = leftOuterX + lRightX * bandHalfXL;
+      const leftDropStartZ = leftOuterZ + lRightZ * bandHalfXL;
+      const leftDropH = Math.max(0.5, leftDropTopY - (dw.riverY + 0.35));
+      const leftDropSpan = Math.hypot(leftBarEdgeX - leftDropStartX, leftBarEdgeZ - leftDropStartZ);
+      for (let i = 0; i < leftDropCols; i++) {
+        if (i >= leftDropCols - 2) {
+          const barU = i === leftDropCols - 2 ? 0.48 : 1.0;
+          const wx = leftBarEdgeX + (riverLeftX - leftBarEdgeX) * barU;
+          const wz = leftBarEdgeZ + (riverLeftZ - leftBarEdgeZ) * barU;
+          const wy = dw.riverY + (barU === 1.0 ? -0.32 : 0.20);
+          writeVert(wx, wy, wz, 2.0 + Math.max(0, wy - dw.riverY), 0.92, 0.35);
+        } else {
+          const wallFrac = (i + 1) / (leftDropCols - 2);
+          const hNorm = 1.0 - wallFrac;
+          const wy = dw.riverY + 0.45 + hNorm * leftDropH;
+          const approxX = leftDropStartX + (leftBarEdgeX - leftDropStartX) * wallFrac;
+          const approxZ = leftDropStartZ + (leftBarEdgeZ - leftDropStartZ) * wallFrac;
+          const lg = evalLowerGorgeDisplacement(
+            hNorm,
+            wy,
+            approxX,
+            approxZ,
+            leftDropSpan,
+            leftDropH,
+            leftTalusTop,
+            wL,
+            7.3
+          );
+          const horizProg = 1.0 - lg.horizFrac;
+          const wx = leftDropStartX + (leftBarEdgeX - leftDropStartX) * horizProg - rRight.x * lg.reliefTowardWall;
+          const wz = leftDropStartZ + (leftBarEdgeZ - leftDropStartZ) * horizProg - rRight.z * lg.reliefTowardWall;
+          const toeSand = hNorm < 0.10 ? (1.0 - hNorm / 0.10) * 0.55 : 0.0;
+          const nearWater = wy - dw.riverY < 2.8;
+          writeVert(
+            wx,
+            wy,
+            wz,
+            toeSand > 0.05 || nearWater ? 2.0 + Math.max(0, wy - dw.riverY) : 1.2,
+            toeSand,
+            lg.benchTalus
+          );
+        }
+      }
+
+      const bedInset = Math.min(3.4, dw.riverHalfWidth * 0.24);
+      const bedLeftX = riverLeftX + rRight.x * bedInset;
+      const bedLeftZ = riverLeftZ + rRight.z * bedInset;
+      const bedRightX = riverRightX - rRight.x * bedInset;
+      const bedRightZ = riverRightZ - rRight.z * bedInset;
+      for (let i = 0; i < riverCols; i++) {
+        const frac = i / (riverCols - 1);
+        const wx = bedLeftX + (bedRightX - bedLeftX) * frac;
+        const wz = bedLeftZ + (bedRightZ - bedLeftZ) * frac;
+        const wy = dw.riverY - 1.80 - Math.sin(frac * Math.PI) * 1.85;
+        writeVert(wx, wy, wz, 2.0, 0.88, 0.45);
+      }
+
+      const rightDropTopY = dw.rightY - bandHalfYR;
+      const rightDropEndX = rightInnerX - rAxisX * bandHalfXR;
+      const rightDropEndZ = rightInnerZ - rAxisZ * bandHalfXR;
+      const rightDropH = Math.max(0.5, rightDropTopY - (dw.riverY + 0.35));
+      const rightDropSpan = Math.hypot(rightDropEndX - rightBarEdgeX, rightDropEndZ - rightBarEdgeZ);
+      for (let i = 0; i < rightDropCols; i++) {
+        if (i < 2) {
+          const barU = i === 0 ? 0.0 : 0.52;
+          const wx = riverRightX + (rightBarEdgeX - riverRightX) * barU;
+          const wz = riverRightZ + (rightBarEdgeZ - riverRightZ) * barU;
+          const wy = dw.riverY + (i === 0 ? -0.32 : 0.22);
+          writeVert(wx, wy, wz, 2.0 + Math.max(0, wy - dw.riverY), 0.92, 0.35);
+        } else {
+          const slopeSteps = rightDropCols - 2;
+          const hNorm = (i - 1) / (slopeSteps + 0.05);
+          const wy = dw.riverY + 0.45 + hNorm * rightDropH;
+          const approxX = rightBarEdgeX + (rightDropEndX - rightBarEdgeX) * hNorm;
+          const approxZ = rightBarEdgeZ + (rightDropEndZ - rightBarEdgeZ) * hNorm;
+          const lg = evalLowerGorgeDisplacement(
+            hNorm,
+            wy,
+            approxX,
+            approxZ,
+            rightDropSpan,
+            rightDropH,
+            rightTalusTop,
+            wR,
+            23.9
+          );
+          const wx = rightBarEdgeX + (rightDropEndX - rightBarEdgeX) * lg.horizFrac + rRight.x * lg.reliefTowardWall;
+          const wz = rightBarEdgeZ + (rightDropEndZ - rightBarEdgeZ) * lg.horizFrac + rRight.z * lg.reliefTowardWall;
+          const toeSand = hNorm < 0.10 ? (1.0 - hNorm / 0.10) * 0.55 : 0.0;
+          const nearWater = wy - dw.riverY < 2.8;
+          writeVert(
+            wx,
+            wy,
+            wz,
+            toeSand > 0.05 || nearWater ? 2.0 + Math.max(0, wy - dw.riverY) : -1.2,
+            toeSand,
+            lg.benchTalus
+          );
+        }
+      }
+
+      for (let i = 0; i < rightTrailCols; i++) {
+        const frac = i / (rightTrailCols - 1);
+        const latNorm = frac * 2.0 - 1.0;
+        const slopeOffX = (frac - 0.5) * 2.0 * bandHalfXR;
+        const slopeOffY = (frac - 0.5) * 2.0 * bandHalfYR;
+        const wx = rightInnerX + (rightOuterX - rightInnerX) * frac + rAxisX * slopeOffX;
+        const wz = rightInnerZ + (rightOuterZ - rightInnerZ) * frac + rAxisZ * slopeOffX;
+        const wallBerm = latNorm > 0.78 ? Math.pow((latNorm - 0.78) / 0.22, 1.6) * 0.34 * wR : 0.0;
+        const gorgeLipCrag =
+          i === 0
+            ? path.noise.noise2D(s * 0.38, 41.7) * 0.16 * wR
+            : path.noise.noise2D(s * 0.32, frac * 3.0 + 9.0) * 0.03 * wR;
+        const wy = dw.rightY + wallBerm + gorgeLipCrag + slopeOffY;
+        writeVert(wx, wy, wz, latNorm, wR, 0.0);
+      }
+
+      for (let i = 0; i < rightHeroCols; i++) {
+        const u = (i + 1) / rightHeroCols;
+        const hAbove = bandHalfYR + u * (rightHeroTopH - bandHalfYR);
+        const baseStep = Math.pow(u, 1.0 + 0.12 * wR) * effHeroRetreatR;
+        const slab = heroCliffSlabDisplacement(s, hAbove, path, 1);
+        const inactiveSmooth = wR + inactiveR * smoothstep(0.06, 0.32, u);
+        const headClear = wR > 0.1 ? smoothstep(2.4, 7.0, hAbove) : 1.0;
+        const safeProtrude = Math.min(
+          baseStep * (0.50 + 0.32 * headClear),
+          Math.max(-2.4, slab.protrusion * (0.58 + 0.42 * wR) * inactiveSmooth * (0.20 + 0.80 * headClear))
+        );
+        const distRight = bandHalfXR + Math.max(0.65 * wR + 0.08 * inactiveR, baseStep - safeProtrude);
+        const dirBlend = smoothstep(0.15, 1.0, u);
+        const dirX = rAxisX * (1.0 - dirBlend) + rRight.x * dirBlend;
+        const dirZ = rAxisZ * (1.0 - dirBlend) + rRight.z * dirBlend;
+        const dirL = Math.hypot(dirX, dirZ) || 1;
+        const wx = rightOuterX + (dirX / dirL) * distRight;
+        const wz = rightOuterZ + (dirZ / dirL) * distRight;
+        const wy = dw.rightY + hAbove + slab.yJitter * (0.4 + 0.6 * wR) * inactiveSmooth;
+        const skirtSand = wR * (hAbove < 1.3 ? (1.0 - hAbove / 1.3) * 0.45 : 0.0);
+        writeVert(wx, wy, wz, 1.1, skirtSand, 0.0);
+      }
+
+      for (let i = 0; i < rightUpperCols; i++) {
+        const rawU = (i + 1) / rightUpperCols;
+        const u = Math.pow(rawU, 1.22);
+        const wy = dw.rightY + rightHeroTopH + u * (totalRightWallH - rightHeroTopH);
+        const approxX = rightOuterX + rRight.x * (bandHalfXR + effHeroRetreatR + u * rightUpperSpan);
+        const approxZ = rightOuterZ + rRight.z * (bandHalfXR + effHeroRetreatR + u * rightUpperSpan);
+        const st = computeStrataCoord(approxX, wy, approxZ);
+        const upperTalusTop = inactiveR * rightTalusTop * 0.55;
+        const stepped = strataCol.canyonCliffAndTalusProfile(
+          u,
+          path.noise.noise2D(s * 0.011, u * 3.2 + 21.0),
+          upperTalusTop,
+          st
+        );
+        const tierPhase = Math.floor(st * 6.0);
+        const rawSpur = path.noise.fbm2D(s * 0.013 + tierPhase * 11.3, u * 2.6 + 7.1, 2);
+        const cragRib = (path.noise.ridgeNoise2D(s * 0.041 + 5.3, st * 4.0 + 8.2) - 0.45) * 10.5;
+        const tierSpurs =
+          (angularButtress(rawSpur) * 28.0 + cragRib) * smoothstep(0.04, 0.28, u) * (1.0 - smoothstep(0.88, 1.0, u) * 0.6);
+        const joinFade = 1.0 - smoothstep(0.0, 14.0, u * (totalRightWallH - rightHeroTopH));
+        const joinSlab = joinFade > 0.01 ? heroCliffSlabDisplacement(s, rightHeroTopH + u * 14.0, path, 1).protrusion * joinFade : 0;
+        const distOut =
+          bandHalfXR +
+          Math.max(
+            effHeroRetreatR * 0.75,
+            effHeroRetreatR + stepped * rightUpperSpan + tierSpurs - joinSlab
+          );
+        const wx = rightOuterX + rRight.x * distOut;
+        const wz = rightOuterZ + rRight.z * distOut;
+        const talus = inactiveR * smoothstep(0.0, 0.08, u) * (1.0 - smoothstep(0.14, 0.28, u)) * 0.42;
+        writeVert(wx, wy, wz, 1.2, 0.0, talus);
+      }
+
+      for (let i = 0; i < rightPlateauCols; i++) {
+        const pStep = plateauSteps[rightPlateauCols - 1 - i];
+        const distOut = bandHalfXR + effHeroRetreatR + rightUpperSpan + pStep;
+        const wx = rightOuterX + rRight.x * distOut;
+        const wz = rightOuterZ + rRight.z * distOut;
+        const relief = path.noise.fbm2D(wx * 0.005, wz * 0.005, 3) * 16.0;
+        const wy = rightRimY + relief * ((i + 1) / rightPlateauCols);
+        writeVert(wx, wy, wz, 1.2, 0.0, 0.0);
+      }
+
+      if (r >= 1 && r <= numRows) {
+        const prevS = riverProfiles.length > 0 ? riverProfiles[riverProfiles.length - 1].s : -1e9;
+        if (s > prevS + 0.25) {
+          const pts: { d: number; y: number }[] = [];
+          const rowBase = r * totalCols;
+          for (let k = 0; k < riverProfileColCount; k++) {
+            const vIdx = (rowBase + riverProfileColStart + k) * 3;
+            const vx = positions[vIdx];
+            const vy = positions[vIdx + 1];
+            const vz = positions[vIdx + 2];
+            const signedD = (vx - dw.riverCenter.x) * rRight.x + (vz - dw.riverCenter.z) * rRight.z;
+            pts.push({ d: signedD, y: vy });
+          }
+          pts.sort((a, b) => a.d - b.d);
+          riverProfiles.push({ s, pts });
+        }
+      }
+    }
+
+    for (let r = 0; r < numRowsExt - 1; r++) {
+      for (let c = 0; c < totalCols - 1; c++) {
+        const a = r * totalCols + c;
+        const b = a + 1;
+        const d = (r + 1) * totalCols + c;
+        const e = d + 1;
+        indices.push(a, b, d, b, e, d);
+      }
+    }
+
+    pendingChunks.push({ sStart, sEnd, numRows, positions, trailInfos, geoMetas, uvs, indices });
+  }
+
+  // Build 420x720 DEM grid & bake macro canyon shadows + 140x240 RGBA16F GPU probe texture
+  let minX = Infinity,
+    maxX = -Infinity,
+    minZ = Infinity,
+    maxZ = -Infinity;
+  for (const ch of pendingChunks) {
+    const pos = ch.positions;
+    for (let i = 0; i < pos.length; i += 3) {
+      const x = pos[i];
+      const z = pos[i + 2];
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+  }
+
+  const gw = 420;
+  const gh = 720;
+  const spanX = Math.max(1, maxX - minX);
+  const spanZ = Math.max(1, maxZ - minZ);
+  const invSpanX = (gw - 1) / spanX;
+  const invSpanZ = (gh - 1) / spanZ;
+  const dem = new Float32Array(gw * gh);
+  dem.fill(-9999);
+
+  for (const ch of pendingChunks) {
+    const pos = ch.positions;
+    for (let i = 0; i < pos.length; i += 3) {
+      const gx = Math.max(0, Math.min(gw - 1, Math.round((pos[i] - minX) * invSpanX)));
+      const gz = Math.max(0, Math.min(gh - 1, Math.round((pos[i + 2] - minZ) * invSpanZ)));
+      const cell = gz * gw + gx;
+      if (pos[i + 1] > dem[cell]) dem[cell] = pos[i + 1];
+    }
+  }
+
+  const temp = new Float32Array(gw * gh);
+  let maxDemY = -9999;
+  for (let pass = 0; pass < 2; pass++) {
+    for (let z = 0; z < gh; z++) {
+      const z0 = Math.max(0, z - 1);
+      const z1 = Math.min(gh - 1, z + 1);
+      for (let x = 0; x < gw; x++) {
+        const x0 = Math.max(0, x - 1);
+        const x1 = Math.min(gw - 1, x + 1);
+        let m = dem[z * gw + x];
+        for (let nz = z0; nz <= z1; nz++) {
+          const row = nz * gw;
+          for (let nx = x0; nx <= x1; nx++) {
+            const v = dem[row + nx];
+            if (v > m) m = v;
+          }
+        }
+        temp[z * gw + x] = m;
+        if (pass === 1 && m > maxDemY) maxDemY = m;
+      }
+    }
+    dem.set(temp);
+  }
+
+  const demGrid: DemGridPayload = { dem, gw, gh, minX, minZ, spanX, spanZ, maxDemY };
+  const sunDir = effTheme.sunDir;
+  const evalLighting = createMacroLightingSamplerFromDem(demGrid, sunDir);
+
+  for (const ch of pendingChunks) {
+    const pos = ch.positions;
+    const meta = ch.geoMetas;
+    const vertCount = pos.length / 3;
+    for (let v = 0; v < vertCount; v++) {
+      const lit = evalLighting(pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]);
+      meta[v * 3 + 1] = lit.shadowDeficit;
+      meta[v * 3 + 2] = lit.skyDeficit;
+    }
+  }
+
+  // Bake 140x240 RGBA16F GPU Macro Shadow-Ceiling & Horizon-Elevation Probe Grid
+  const sampleDem = (wx: number, wz: number): number => {
+    const fx = (wx - minX) * invSpanX;
+    const fz = (wz - minZ) * invSpanZ;
+    if (fx < 0 || fx >= gw - 1 || fz < 0 || fz >= gh - 1) return -9999;
+    const x0 = Math.floor(fx);
+    const z0 = Math.floor(fz);
+    const tx = fx - x0;
+    const tz = fz - z0;
+    const i00 = dem[z0 * gw + x0];
+    const i10 = dem[z0 * gw + x0 + 1];
+    const i01 = dem[(z0 + 1) * gw + x0];
+    const i11 = dem[(z0 + 1) * gw + x0 + 1];
+    const a = i00 + (i10 - i00) * tx;
+    const b = i01 + (i11 - i01) * tx;
+    return a + (b - a) * tz;
+  };
+
+  const pw = 140;
+  const ph = 240;
+  const probeHalf = new Uint16Array(pw * ph * 4);
+  const toHalf = THREE.DataUtils.toHalfFloat;
+  const halfOne = toHalf(1.0);
+  const sx = sunDir.x;
+  const sy = sunDir.y;
+  const sz = sunDir.z;
+
+  for (let pz = 0; pz < ph; pz++) {
+    const wz = minZ + (pz / (ph - 1)) * spanZ;
+    for (let px = 0; px < pw; px++) {
+      const wx = minX + (px / (pw - 1)) * spanX;
+      let bestTopY = -9999;
+      let bestInvW = INV_MARCH_DENOM[5];
+      for (let m = 5; m < 18; m++) {
+        const t = MARCH_DISTS[m];
+        const demY = sampleDem(wx + sx * t, wz + sz * t);
+        if (demY > -900) {
+          const topY = demY - sy * t;
+          if (topY > bestTopY) {
+            bestTopY = topY;
+            bestInvW = INV_MARCH_DENOM[m];
+          }
+        }
+      }
+
+      let horizonSum = 0;
+      let horizonCnt = 0;
+      for (let a = 0; a < 8; a++) {
+        const h = sampleDem(wx + AZ_DIRS[a][0] * 110, wz + AZ_DIRS[a][1] * 110);
+        if (h > -900) {
+          horizonSum += h;
+          horizonCnt++;
+        }
+      }
+      const meanHorizonY = horizonCnt > 0 ? horizonSum / horizonCnt : -999;
+      const dst = (pz * pw + px) * 4;
+      probeHalf[dst] = toHalf(Math.max(-500, Math.min(2000, bestTopY)));
+      probeHalf[dst + 1] = toHalf(bestInvW);
+      probeHalf[dst + 2] = toHalf(Math.max(-500, Math.min(2000, meanHorizonY)));
+      probeHalf[dst + 3] = halfOne;
+    }
+  }
+
+  // Compute seamless vertex normals & trim overlap skirts for all 16 chunks
+  const chunks: SerializedChunkPayload[] = [];
+  for (const pc of pendingChunks) {
+    const extGeo = new THREE.BufferGeometry();
+    extGeo.setAttribute('position', new THREE.BufferAttribute(pc.positions, 3));
+    extGeo.setIndex(pc.indices);
+    extGeo.computeVertexNormals();
+    const extNormals = extGeo.getAttribute('normal').array as Float32Array;
+    extGeo.dispose();
+
+    const trim = (arr: Float32Array, itemSize: number) =>
+      arr.slice(totalCols * itemSize, (pc.numRows + 1) * totalCols * itemSize);
+
+    const triCount = (pc.numRows - 1) * (totalCols - 1) * 6;
+    const idxArr = new Uint32Array(triCount);
+    let ptr = 0;
+    for (let r = 0; r < pc.numRows - 1; r++) {
+      for (let c = 0; c < totalCols - 1; c++) {
+        const a = r * totalCols + c;
+        const b = a + 1;
+        const d = (r + 1) * totalCols + c;
+        const e = d + 1;
+        idxArr[ptr++] = a;
+        idxArr[ptr++] = b;
+        idxArr[ptr++] = d;
+        idxArr[ptr++] = b;
+        idxArr[ptr++] = e;
+        idxArr[ptr++] = d;
+      }
+    }
+
+    chunks.push({
+      sStart: pc.sStart,
+      sEnd: pc.sEnd,
+      numRows: pc.numRows,
+      totalCols,
+      positions: trim(pc.positions, 3),
+      normals: trim(extNormals, 3),
+      trailInfos: trim(pc.trailInfos, 2),
+      geoMetas: trim(pc.geoMetas, 3),
+      uvs: trim(pc.uvs, 2),
+      indices: idxArr,
+    });
+  }
+
+  return {
+    seed,
+    chunks,
+    riverProfiles,
+    demGrid,
+    probeData: {
+      halfRgba: probeHalf,
+      width: pw,
+      height: ph,
+      minX,
+      minZ,
+      invSpanX: 1.0 / spanX,
+      invSpanZ: 1.0 / spanZ,
+    },
+  };
+}

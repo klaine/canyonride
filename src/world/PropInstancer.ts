@@ -19,11 +19,17 @@ export interface PropInstancerRig {
   rockVariantGeos: THREE.BufferGeometry[];
   boulderChunks: BoulderChunkColliderData[];
   solidSigns: SolidStructureColliderData[];
+  signLanternPositions: THREE.Vector3[];
   updateVisibility: (playerS: number) => void;
   dispose: () => void;
 }
 
-type RockArchetype = 'canyon_block' | 'river_boulder' | 'trail_cobble' | 'trail_flagstone';
+type RockArchetype =
+  | 'canyon_block'
+  | 'cliff_overhang'
+  | 'river_boulder'
+  | 'trail_cobble'
+  | 'trail_flagstone';
 
 function rockHash3(ix: number, iy: number, iz: number, seed: number): number {
   let h =
@@ -189,7 +195,18 @@ function createSculptedRockGeometry(
     const fineChip = (rockNoise3(ux * 6.5, uy * 6.5, uz * 6.5, nSeed + 127) - 0.5) * 0.055;
 
     let creviceDepth = 0;
-    if (archetype === 'canyon_block') {
+    if (archetype === 'cliff_overhang') {
+      // Cantilevered stratified sandstone slab with eroded undercut pocket & flat weathered shelf cap
+      const bedY = uy * 3.8 + cragFbm * 0.9 + variantSeed * 0.5;
+      const bedNotch = Math.pow(0.5 + 0.5 * Math.sin(bedY * Math.PI * 2.0), 4.0);
+      const disp = cragFbm * 0.20 + (ridge - 0.44) * 0.14 - bedNotch * 0.09 + fineChip;
+      v.multiplyScalar(1.0 + disp);
+      const cantilever = uy > -0.15 ? 1.0 + Math.max(0, uy + 0.15) * 0.34 : 0.82 + (uy + 1.0) * 0.21;
+      v.x *= asymX * 1.24 * cantilever;
+      v.z *= asymZ * 1.06;
+      v.y = (v.y > 0.44 ? 0.44 + (v.y - 0.44) * 0.32 : v.y) * 0.68 + (ux * 0.14 + uz * tiltZ);
+      creviceDepth = (uy < 0.05 ? (0.05 - uy) * 0.55 : 0) + bedNotch * 0.45 + Math.max(0, -cragFbm) * 0.45;
+    } else if (archetype === 'canyon_block') {
       // Smooth sedimentary bedding grooves + angular chipped rock ribs
       const bedY = uy * 4.2 + cragFbm * 1.1 + variantSeed * 0.7;
       const bedNotch = Math.pow(0.5 + 0.5 * Math.sin(bedY * Math.PI * 2.0), 4.0);
@@ -1045,12 +1062,175 @@ function createBranchingShrubGeometries(style: 'sage_juniper' | 'river_willow'):
   return { woodGeo, foliageGeo };
 }
 
+/**
+ * Lightweight 6-card volumetric cross-cluster Far-LOD foliage geometry (>135m away),
+ * cutting distant shrub vertex count and alpha-cutout overdraw by ~84%.
+ */
+function createFarLodShrubFoliageGeometry(style: 'sage_juniper' | 'river_willow'): THREE.BufferGeometry {
+  const isSage = style === 'sage_juniper';
+  const rng = new SeededRandom(`far-lod-shrub-${style}`);
+  const fPos: number[] = [];
+  const fUv: number[] = [];
+  const fCol: number[] = [];
+  const fIdx: number[] = [];
+  const v = new THREE.Vector3();
+  const cardCount = 6;
+  const radius = isSage ? 0.34 : 0.48;
+  const centerY = isSage ? 0.46 : 0.68;
+
+  for (let i = 0; i < cardCount; i++) {
+    const yaw = (i / cardCount) * Math.PI * 2 + 0.25;
+    const pitch = isSage ? 0.32 : 0.44;
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, yaw, rng.range(-0.2, 0.2), 'YXZ'));
+    const w = isSage ? 0.78 : 1.08;
+    const h = isSage ? 0.72 : 1.06;
+    const ox = Math.sin(yaw) * radius * 0.55;
+    const oz = Math.cos(yaw) * radius * 0.55;
+    const baseVert = fPos.length / 3;
+
+    const corners: [number, number, number, number, number][] = [
+      [-w * 0.5, -h * 0.18, 0, 0, 0.62],
+      [w * 0.5, -h * 0.18, 1, 0, 0.62],
+      [-w * 0.5, h * 0.82, 0, 1, 0.96],
+      [w * 0.5, h * 0.82, 1, 1, 0.96],
+    ];
+    for (const [lx, ly, cu, cv, shade] of corners) {
+      v.set(lx, ly, 0).applyQuaternion(q);
+      fPos.push(v.x + ox, v.y + centerY * 0.5, v.z + oz);
+      fUv.push(cu, cv);
+      fCol.push(shade, shade, shade);
+    }
+    fIdx.push(baseVert, baseVert + 1, baseVert + 2, baseVert + 1, baseVert + 3, baseVert + 2);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(fPos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(fUv, 2));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(fCol, 3));
+  geo.setIndex(fIdx);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Sun-bleached gnarled twisted desert juniper driftwood / deadwood snag geometry.
+ */
+function createGnarledDriftwoodGeometry(): THREE.BufferGeometry {
+  const rng = new SeededRandom('desert-gnarled-driftwood-v1');
+  const wPos: number[] = [];
+  const wCol: number[] = [];
+  const wIdx: number[] = [];
+  const rootDark = new THREE.Color(0x3a2e23);
+  const bleached = new THREE.Color(0x9a8c79);
+  const tmpCol = new THREE.Color();
+
+  const addTwistedLimb = (pts: THREE.Vector3[], r0: number, r1: number, segs = 6) => {
+    const baseVert = wPos.length / 3;
+    const tang = new THREE.Vector3();
+    const refUp = new THREE.Vector3();
+    const right = new THREE.Vector3();
+    const perp = new THREE.Vector3();
+
+    for (let r = 0; r < pts.length; r++) {
+      const t = r / (pts.length - 1);
+      const rad = r0 + (r1 - r0) * Math.pow(t, 0.82);
+      if (r === 0) tang.subVectors(pts[1], pts[0]).normalize();
+      else if (r === pts.length - 1) tang.subVectors(pts[r], pts[r - 1]).normalize();
+      else tang.subVectors(pts[r + 1], pts[r - 1]).normalize();
+
+      refUp.set(Math.abs(tang.y) > 0.9 ? 1 : 0, Math.abs(tang.y) > 0.9 ? 0 : 1, 0);
+      right.crossVectors(tang, refUp).normalize();
+      perp.crossVectors(right, tang).normalize();
+
+      tmpCol.copy(rootDark).lerp(bleached, Math.min(1, t * 0.9 + 0.15));
+      for (let s = 0; s < segs; s++) {
+        const a = (s / segs) * Math.PI * 2 + t * 2.4;
+        const flute = 1.0 + 0.18 * Math.sin(s * 2.0 + t * 5.0);
+        const ca = Math.cos(a) * rad * flute;
+        const sa = Math.sin(a) * rad * flute;
+        wPos.push(
+          pts[r].x + right.x * ca + perp.x * sa,
+          pts[r].y + right.y * ca + perp.y * sa,
+          pts[r].z + right.z * ca + perp.z * sa
+        );
+        wCol.push(tmpCol.r, tmpCol.g, tmpCol.b);
+      }
+    }
+    for (let r = 0; r < pts.length - 1; r++) {
+      const a0 = baseVert + r * segs;
+      const a1 = baseVert + (r + 1) * segs;
+      for (let s = 0; s < segs; s++) {
+        const sn = (s + 1) % segs;
+        wIdx.push(a0 + s, a0 + sn, a1 + s, a0 + sn, a1 + sn, a1 + s);
+      }
+    }
+  };
+
+  // Reclining gnarled main trunk + 3 twisted sun-bleached splintered dead branches
+  addTwistedLimb(
+    [
+      new THREE.Vector3(-0.62, 0.02, -0.10),
+      new THREE.Vector3(-0.22, 0.14, 0.06),
+      new THREE.Vector3(0.24, 0.26, -0.05),
+      new THREE.Vector3(0.68, 0.44, 0.12),
+      new THREE.Vector3(0.95, 0.62, 0.04),
+    ],
+    0.13,
+    0.022,
+    6
+  );
+  addTwistedLimb(
+    [
+      new THREE.Vector3(-0.08, 0.17, 0.02),
+      new THREE.Vector3(0.08, 0.46, 0.24),
+      new THREE.Vector3(0.22, 0.76, 0.34),
+    ],
+    0.065,
+    0.012,
+    5
+  );
+  addTwistedLimb(
+    [
+      new THREE.Vector3(0.32, 0.29, -0.03),
+      new THREE.Vector3(0.46, 0.52, -0.26),
+      new THREE.Vector3(0.66, 0.70, -0.36),
+    ],
+    0.052,
+    0.010,
+    5
+  );
+  addTwistedLimb(
+    [
+      new THREE.Vector3(-0.46, 0.05, -0.06),
+      new THREE.Vector3(-0.72, 0.18, 0.20),
+    ],
+    0.068,
+    0.014,
+    5
+  );
+
+  // Subtle random bark knot jitter
+  for (let i = 0; i < wPos.length; i += 3) {
+    wPos[i + 1] += rng.range(-0.008, 0.008);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(wPos, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(wCol, 3));
+  geo.setIndex(wIdx);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 interface PropChunk {
   sStart: number;
   sEnd: number;
   group: THREE.Group;
+  nearMeshes: THREE.InstancedMesh[];
+  farMeshes: THREE.InstancedMesh[];
   shadowCasters: THREE.InstancedMesh[];
   inShadow: boolean;
+  isNearLod: boolean;
 }
 
 interface PlantInstanceEntry {
@@ -1096,15 +1276,23 @@ export function buildCanyonProps(
     keySuffix: 'prop-rock-v3',
   });
   const heroDetail = isSoftware ? 2 : 3;
+  const farBoulderDetail = 1;
   const cobbleDetail = isSoftware ? 1 : 2;
   const rockVariants = [
     createSculptedRockGeometry(1, 'canyon_block', heroDetail),
     createSculptedRockGeometry(2, 'canyon_block', heroDetail),
-    createSculptedRockGeometry(3, 'canyon_block', heroDetail),
+    createSculptedRockGeometry(3, 'cliff_overhang', heroDetail),
     createSculptedRockGeometry(11, 'river_boulder', heroDetail),
     createSculptedRockGeometry(12, 'river_boulder', heroDetail),
     createSculptedRockGeometry(21, 'trail_cobble', cobbleDetail),
     createSculptedRockGeometry(22, 'trail_flagstone', cobbleDetail),
+  ];
+  const rockVariantsFar = [
+    createSculptedRockGeometry(1, 'canyon_block', farBoulderDetail),
+    createSculptedRockGeometry(2, 'canyon_block', farBoulderDetail),
+    createSculptedRockGeometry(3, 'cliff_overhang', farBoulderDetail),
+    createSculptedRockGeometry(11, 'river_boulder', farBoulderDetail),
+    createSculptedRockGeometry(12, 'river_boulder', farBoulderDetail),
   ];
   const disposableInstGeos: THREE.BufferGeometry[] = [];
 
@@ -1162,6 +1350,9 @@ export function buildCanyonProps(
   const willowSprigTex = createFoliageSprigTextures('river_willow');
   const sageRig = createBranchingShrubGeometries('sage_juniper');
   const willowRig = createBranchingShrubGeometries('river_willow');
+  const sageFarFoliageGeo = createFarLodShrubFoliageGeometry('sage_juniper');
+  const willowFarFoliageGeo = createFarLodShrubFoliageGeometry('river_willow');
+  const driftwoodGeo = createGnarledDriftwoodGeometry();
 
   const shrubWoodMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
@@ -1215,11 +1406,12 @@ export function buildCanyonProps(
     { normalUpBlend: 0.58, useInstLit: true, tintVariance: 0.16 }
   );
 
-  const chunkCount = 8;
+  const chunkCount = 16;
   const chunkSpan = path.totalLength / chunkCount;
   const propChunks: PropChunk[] = [];
   const boulderChunks: BoulderChunkColliderData[] = [];
   const solidSigns: SolidStructureColliderData[] = [];
+  const signLanternPositions: THREE.Vector3[] = [];
 
   for (let ci = 0; ci < chunkCount; ci++) {
     const sStart = ci * chunkSpan;
@@ -1227,12 +1419,17 @@ export function buildCanyonProps(
     const chunkGroup = new THREE.Group();
     rootGroup.add(chunkGroup);
     const chunkShadowCasters: THREE.InstancedMesh[] = [];
+    const chunkNearMeshes: THREE.InstancedMesh[] = [];
+    const chunkFarMeshes: THREE.InstancedMesh[] = [];
     propChunks.push({
       sStart,
       sEnd,
       group: chunkGroup,
+      nearMeshes: chunkNearMeshes,
+      farMeshes: chunkFarMeshes,
       shadowCasters: chunkShadowCasters,
       inShadow: true,
+      isNearLod: true,
     });
 
     const variantEntries: RockInstanceEntry[][] = [[], [], [], [], [], [], []];
@@ -1241,6 +1438,7 @@ export function buildCanyonProps(
     const cactusEntries: PlantInstanceEntry[] = [];
     const sageEntries: PlantInstanceEntry[] = [];
     const willowEntries: PlantInstanceEntry[] = [];
+    const driftwoodEntries: PlantInstanceEntry[] = [];
 
     const pushPlant = (list: PlantInstanceEntry[], wx: number, wy: number, wz: number) => {
       const lit = sampleRockLit(wx, wy + 0.35, wz);
@@ -1523,6 +1721,24 @@ export function buildCanyonProps(
         dummy.updateMatrix();
         pushPlant(sageEntries, jx, jy, jz);
       }
+
+      // 5b. Gnarled Sun-Bleached Desert Juniper Driftwood & Deadwood Snags along dry cliff toes
+      for (let s = lo; s < hi; s += propRng.range(26, 46)) {
+        if (isBlockedBridgeOrFork(s)) continue;
+        const ps = path.samplePath(s, branch);
+        const wallSign = ps.wallSide === 1 ? -1 : 1;
+        const d = -wallSign * (ps.halfWidth + propRng.range(0.65, 1.45));
+        const dx = ps.trailPos.x + ps.right2D.x * d;
+        const dz = ps.trailPos.z + ps.right2D.z * d;
+        const sampledY = worldGeo ? worldGeo.sampleTerrainY(s, dx, ps.ledgeY + 1.5, dz) : null;
+        if (sampledY !== null && sampledY < ps.ledgeY - 0.75) continue;
+        const dy = (sampledY !== null ? sampledY : ps.ledgeY) - 0.03;
+        dummy.position.set(dx, dy, dz);
+        dummy.rotation.set(propRng.range(-0.12, 0.12), propRng.range(0, Math.PI * 2), propRng.range(-0.12, 0.12));
+        dummy.scale.setScalar(propRng.range(0.85, 1.48));
+        dummy.updateMatrix();
+        pushPlant(driftwoodEntries, dx, dy, dz);
+      }
     };
 
     // Populate entire main route + diverging 'alt' Right-Wall high line!
@@ -1597,6 +1813,19 @@ export function buildCanyonProps(
             shadowDeficit: shadowD,
             skyDeficit: skyD,
           });
+
+          // Occasional washed-up bleached river driftwood log on gravel bars
+          if (propRng.chance(0.28)) {
+            dummy.position.set(bx + propRng.range(-1.8, 1.8), bushY - 0.04, bz + propRng.range(-1.8, 1.8));
+            dummy.rotation.set(propRng.range(-0.1, 0.1), propRng.range(0, Math.PI * 2), propRng.range(-0.1, 0.1));
+            dummy.scale.setScalar(propRng.range(1.15, 2.05));
+            dummy.updateMatrix();
+            driftwoodEntries.push({
+              matrix: dummy.matrix.clone(),
+              shadowDeficit: shadowD,
+              skyDeficit: skyD,
+            });
+          }
         }
 
         // 6a. Organic Riverbank Rockfall & Talus Megaboulder Clusters (1 hero + 2..4 flanking satellite boulders)
@@ -1670,11 +1899,12 @@ export function buildCanyonProps(
         metaArr[i * 4 + 2] = e.waterY;
         metaArr[i * 4 + 3] = e.groundY;
       }
-      instGeo.setAttribute('aInstGeoMeta', new THREE.InstancedBufferAttribute(metaArr, 4));
+      const metaAttr = new THREE.InstancedBufferAttribute(metaArr, 4);
+      instGeo.setAttribute('aInstGeoMeta', metaAttr);
       disposableInstGeos.push(instGeo);
 
       const inst = new THREE.InstancedMesh(instGeo, rockMat, entries.length);
-      // Tiny 3..6cm flush trail cobbles/flagstones (v >= 5) are below shadow normalBias (7.5cm) so skip shadow pass!
+      // Tiny 3..6cm flush trail cobbles/flagstones (v >= 5) are below shadow normalBias (7.5cm) and sub-pixel >135m!
       const castsShadow = v < 5;
       inst.castShadow = castsShadow;
       if (castsShadow) chunkShadowCasters.push(inst);
@@ -1683,6 +1913,28 @@ export function buildCanyonProps(
       inst.instanceMatrix.needsUpdate = true;
       inst.computeBoundingSphere();
       chunkGroup.add(inst);
+      chunkNearMeshes.push(inst);
+
+      // 2nd-tier Far LOD for hero boulders (variants 0..4): ~75% fewer vertices beyond 135m!
+      if (v < 5) {
+        const farBase = rockVariantsFar[v];
+        const farInstGeo = new THREE.BufferGeometry();
+        farInstGeo.setAttribute('position', farBase.attributes.position);
+        farInstGeo.setAttribute('normal', farBase.attributes.normal);
+        farInstGeo.setAttribute('aVertexAO', farBase.attributes.aVertexAO);
+        if (farBase.index) farInstGeo.setIndex(farBase.index);
+        farInstGeo.setAttribute('aInstGeoMeta', metaAttr);
+        disposableInstGeos.push(farInstGeo);
+
+        const farInst = new THREE.InstancedMesh(farInstGeo, rockMat, entries.length);
+        farInst.castShadow = false;
+        farInst.receiveShadow = true;
+        farInst.instanceMatrix = inst.instanceMatrix;
+        farInst.boundingSphere = inst.boundingSphere;
+        farInst.visible = false;
+        chunkGroup.add(farInst);
+        chunkFarMeshes.push(farInst);
+      }
     }
     boulderChunks.push({ sStart, sEnd, entries: chunkBoulders });
 
@@ -1690,7 +1942,8 @@ export function buildCanyonProps(
       baseGeo: THREE.BufferGeometry,
       mat: THREE.Material,
       entries: PlantInstanceEntry[],
-      castShadow: boolean
+      castShadow: boolean,
+      lodTier: 'both' | 'near' | 'far' = 'both'
     ) => {
       if (entries.length === 0) return;
       const instGeo = new THREE.BufferGeometry();
@@ -1709,22 +1962,31 @@ export function buildCanyonProps(
       disposableInstGeos.push(instGeo);
 
       const inst = new THREE.InstancedMesh(instGeo, mat, entries.length);
-      inst.castShadow = castShadow;
-      if (castShadow) chunkShadowCasters.push(inst);
+      inst.castShadow = castShadow && lodTier !== 'far';
+      if (inst.castShadow) chunkShadowCasters.push(inst);
       inst.receiveShadow = true;
       for (let i = 0; i < entries.length; i++) inst.setMatrixAt(i, entries[i].matrix);
       inst.instanceMatrix.needsUpdate = true;
       inst.computeBoundingSphere();
+      if (lodTier === 'near') {
+        chunkNearMeshes.push(inst);
+      } else if (lodTier === 'far') {
+        inst.visible = false;
+        chunkFarMeshes.push(inst);
+      }
       chunkGroup.add(inst);
     };
 
-    addPlantInstances(grassGeo, grassMat, grassEntries, !isSoftware);
-    addPlantInstances(agaveGeo, agaveMat, agaveEntries, !isSoftware);
-    addPlantInstances(cactusGeo, cactusMat, cactusEntries, !isSoftware);
-    addPlantInstances(sageRig.woodGeo, shrubWoodMat, sageEntries, !isSoftware);
-    addPlantInstances(sageRig.foliageGeo, sageFoliageMat, sageEntries, !isSoftware);
-    addPlantInstances(willowRig.woodGeo, shrubWoodMat, willowEntries, !isSoftware);
-    addPlantInstances(willowRig.foliageGeo, willowFoliageMat, willowEntries, !isSoftware);
+    addPlantInstances(grassGeo, grassMat, grassEntries, !isSoftware, 'near');
+    addPlantInstances(agaveGeo, agaveMat, agaveEntries, !isSoftware, 'both');
+    addPlantInstances(cactusGeo, cactusMat, cactusEntries, !isSoftware, 'both');
+    addPlantInstances(driftwoodGeo, shrubWoodMat, driftwoodEntries, !isSoftware, 'both');
+    addPlantInstances(sageRig.woodGeo, shrubWoodMat, sageEntries, !isSoftware, 'near');
+    addPlantInstances(sageRig.foliageGeo, sageFoliageMat, sageEntries, !isSoftware, 'near');
+    addPlantInstances(sageFarFoliageGeo, sageFoliageMat, sageEntries, false, 'far');
+    addPlantInstances(willowRig.woodGeo, shrubWoodMat, willowEntries, !isSoftware, 'near');
+    addPlantInstances(willowRig.foliageGeo, willowFoliageMat, willowEntries, !isSoftware, 'near');
+    addPlantInstances(willowFarFoliageGeo, willowFoliageMat, willowEntries, false, 'far');
   }
 
   // 7. Rustic Weathered Timber Warning Posts before Strata Drops AND Mandatory Gorge Bridge Crossings
@@ -1735,6 +1997,29 @@ export function buildCanyonProps(
 
   const postGeo = new THREE.CylinderGeometry(0.08, 0.1, 2.15, 6);
   const signGeo = new THREE.BoxGeometry(0.78, 0.52, 0.1);
+  const lanternCageGeo = new THREE.ConeGeometry(0.12, 0.08, 7);
+  const lanternGlassGeo = new THREE.CylinderGeometry(0.074, 0.064, 0.18, 8);
+  const lanternIronMat = new THREE.MeshStandardMaterial({ color: 0x26211e, roughness: 0.55, metalness: 0.78 });
+  applyCanyonAerialHaze(lanternIronMat, uniforms, 'prop-lantern-iron');
+  const isWarmLitTheme =
+    effTheme.timeOfDayId === 'dawn' || effTheme.timeOfDayId === 'sunset' || effTheme.rainIntensity > 0.15;
+  const lanternGlowMat = new THREE.MeshStandardMaterial({
+    color: 0xffb65c,
+    emissive: 0xff7b1c,
+    emissiveIntensity: isWarmLitTheme ? 3.4 : 0.75,
+    roughness: 0.22,
+  });
+
+  const attachSignLantern = (wx: number, wy: number, wz: number, sAt: number) => {
+    const glass = new THREE.Mesh(lanternGlassGeo, lanternGlowMat);
+    glass.position.set(wx, wy, wz);
+    const cap = new THREE.Mesh(lanternCageGeo, lanternIronMat);
+    cap.position.y = 0.11;
+    glass.add(cap);
+    rootGroup.add(glass);
+    solidSigns.push({ sStart: sAt - 4, sEnd: sAt + 4, object: glass });
+    signLanternPositions.push(new THREE.Vector3(wx, wy, wz));
+  };
 
   for (const dr of path.drops) {
     for (const lead of [28, 13]) {
@@ -1805,6 +2090,14 @@ export function buildCanyonProps(
         { sStart: sWarn - 4, sEnd: sWarn + 4, object: post },
         { sStart: sWarn - 4, sEnd: sWarn + 4, object: board }
       );
+      if (side === -wallSign) {
+        attachSignLantern(
+          ps.trailPos.x + ps.right2D.x * dPost,
+          ps.ledgeY + 1.88,
+          ps.trailPos.z + ps.right2D.z * dPost,
+          sWarn
+        );
+      }
     }
   }
 
@@ -1813,11 +2106,20 @@ export function buildCanyonProps(
     rockVariantGeos: rockVariants.slice(0, 5),
     boulderChunks,
     solidSigns,
+    signLanternPositions,
     updateVisibility(playerS: number) {
       for (let i = 0; i < propChunks.length; i++) {
         const pc = propChunks[i];
         const visible = pc.sEnd >= playerS - 160 && pc.sStart <= playerS + 680;
         pc.group.visible = visible;
+        if (visible) {
+          const wantNear = pc.sEnd >= playerS - 85 && pc.sStart <= playerS + 145;
+          if (wantNear !== pc.isNearLod) {
+            pc.isNearLod = wantNear;
+            for (let j = 0; j < pc.nearMeshes.length; j++) pc.nearMeshes[j].visible = wantNear;
+            for (let j = 0; j < pc.farMeshes.length; j++) pc.farMeshes[j].visible = !wantNear;
+          }
+        }
         const wantShadow = visible && pc.sEnd >= playerS - 75 && pc.sStart <= playerS + 90;
         if (wantShadow !== pc.inShadow) {
           pc.inShadow = wantShadow;
@@ -1837,16 +2139,20 @@ export function buildCanyonProps(
       rockMat.dispose();
       for (const g of disposableInstGeos) g.dispose();
       for (const g of rockVariants) g.dispose();
+      for (const g of rockVariantsFar) g.dispose();
       grassGeo.dispose();
       grassMat.dispose();
       agaveGeo.dispose();
       agaveMat.dispose();
       cactusGeo.dispose();
       cactusMat.dispose();
+      driftwoodGeo.dispose();
       sageRig.woodGeo.dispose();
       sageRig.foliageGeo.dispose();
+      sageFarFoliageGeo.dispose();
       willowRig.woodGeo.dispose();
       willowRig.foliageGeo.dispose();
+      willowFarFoliageGeo.dispose();
       sageSprigTex.map.dispose();
       sageSprigTex.normalMap.dispose();
       willowSprigTex.map.dispose();
@@ -1856,6 +2162,10 @@ export function buildCanyonProps(
       willowFoliageMat.dispose();
       postGeo.dispose();
       signGeo.dispose();
+      lanternCageGeo.dispose();
+      lanternGlassGeo.dispose();
+      lanternIronMat.dispose();
+      lanternGlowMat.dispose();
       postMat.dispose();
       signMat.dispose();
     },

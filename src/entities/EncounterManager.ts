@@ -3,6 +3,8 @@ import { CanyonPath, PathBranch } from '../world/CanyonPath';
 import type { WorldObstacleIndex } from '../world/WorldObstacles';
 import { applyCanyonAerialHaze, CanyonShaderUniforms } from '../shaders/CanyonRockMaterial';
 import {
+  applyEntityCavityAO,
+  bakeCavityOcclusionAttribute,
   createBrushedSteelPBR,
   createExplosiveBarrelPBR,
   createFabricWeavePBR,
@@ -193,6 +195,7 @@ void main() {
 
 const SOFT_DUST_FRAG = /* glsl */ `
 uniform vec3 uSunDir;
+uniform float uWetness;
 varying float vAlpha;
 varying float vSeed;
 varying vec3 vWorldPos;
@@ -218,22 +221,85 @@ void main() {
   float r = length(uv);
   if (r > 1.0) discard;
 
-  // Billowing organic cloud edge via 2-octave value noise
-  vec2 np = uv * 2.1 + vec2(vSeed * 13.7, vSeed * 7.3);
-  float wisp = dNoise(np) * 0.65 + dNoise(np * 2.3) * 0.35;
-  float radial = pow(max(0.0, 1.0 - r * r), 1.65);
-  float density = radial * smoothstep(0.18, 0.72, wisp + (1.0 - r) * 0.45);
-  float alpha = density * vAlpha;
+  float wetMix = smoothstep(0.15, 0.55, uWetness);
+  // Billowing organic cloud edge in dry weather; sharper beaded rooster-tail water spray droplets in Monsoon Rain!
+  vec2 np = uv * mix(2.1, 4.4, wetMix) + vec2(vSeed * 13.7, vSeed * 7.3);
+  float wisp = dNoise(np) * 0.65 + dNoise(np * 2.4) * 0.35;
+  float radial = pow(max(0.0, 1.0 - r * r), mix(1.65, 1.25, wetMix));
+  float threshLo = mix(0.18, 0.36, wetMix);
+  float threshHi = mix(0.72, 0.68, wetMix);
+  float density = radial * smoothstep(threshLo, threshHi, wisp + (1.0 - r) * mix(0.45, 0.28, wetMix));
+  float alpha = density * vAlpha * mix(1.0, 1.35, wetMix);
   if (alpha <= 0.004) discard;
 
-  // Forward-scattered golden-ochre sunlit rim when looking toward sun
   vec3 viewDir = normalize(vWorldPos - cameraPosition);
   float sunScatter = pow(max(dot(viewDir, normalize(uSunDir)), 0.0), 3.0);
   float puffShade = 0.72 + 0.28 * (-uv.y * 0.5 + 0.5) + (wisp - 0.5) * 0.16;
-  vec3 baseDust = vec3(0.62, 0.41, 0.24) * puffShade;
-  vec3 litDust = baseDust + vec3(0.32, 0.22, 0.12) * sunScatter;
 
-  gl_FragColor = vec4(litDust, alpha);
+  vec3 dryDust = vec3(0.62, 0.41, 0.24) * puffShade + vec3(0.32, 0.22, 0.12) * sunScatter;
+  // Glistening silver-blue translucent water droplets + bright specular rim glints
+  float dropletGlint = smoothstep(0.68, 0.94, wisp) * 0.42;
+  vec3 wetSpray = vec3(0.66, 0.75, 0.84) * (0.68 + 0.32 * puffShade) + vec3(0.55, 0.58, 0.62) * (sunScatter + dropletGlint);
+  vec3 outCol = mix(dryDust, wetSpray, wetMix);
+
+  gl_FragColor = vec4(outCol, clamp(alpha, 0.0, 0.92));
+}
+`;
+
+const MAX_TRACK_NODES = 220;
+
+const TIRE_TRACK_VERT = /* glsl */ `
+attribute vec3 aTrackMeta; // (cumulativeDistMeters, stampTimeSeconds, skidIntensity)
+varying vec2 vTrackUv;
+varying vec3 vTrackMeta;
+varying vec3 vWorldPos;
+
+void main() {
+  vTrackUv = uv;
+  vTrackMeta = aTrackMeta;
+  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vWorldPos = wp.xyz;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}
+`;
+
+const TIRE_TRACK_FRAG = /* glsl */ `
+uniform float uTime;
+uniform float uWetness;
+uniform vec3 uSunDir;
+varying vec2 vTrackUv;
+varying vec3 vTrackMeta;
+varying vec3 vWorldPos;
+
+void main() {
+  float age = uTime - vTrackMeta.y;
+  if (vTrackMeta.y <= 0.0001 || age < 0.0 || age > 11.5) discard;
+
+  float ageFade = 1.0 - smoothstep(4.5, 11.5, age);
+  float lat = abs(vTrackUv.x * 2.0 - 1.0); // 0 = center of tire rut, 1 = outer edge
+  float edgeFeather = 1.0 - smoothstep(0.52, 1.0, lat);
+
+  // Staggered MX knobby tire lug tread impression along distance (vTrackMeta.x in meters)
+  float lugCycle = vTrackMeta.x * 16.5;
+  float centerLug = smoothstep(0.15, 0.55, sin(lugCycle)) * (1.0 - smoothstep(0.0, 0.48, lat));
+  float sidePhase = vTrackUv.x < 0.5 ? 0.0 : 3.14159;
+  float shoulderLug = smoothstep(0.25, 0.68, sin(lugCycle + sidePhase)) * smoothstep(0.32, 0.68, lat) * (1.0 - smoothstep(0.75, 0.98, lat));
+  float rutBase = 0.52 + 0.48 * max(centerLug, shoulderLug);
+
+  float intensity = clamp(vTrackMeta.z, 0.35, 1.35);
+  float wetMix = smoothstep(0.15, 0.58, uWetness);
+  float alpha = edgeFeather * rutBase * ageFade * intensity * mix(0.42, 0.62, wetMix);
+  if (alpha <= 0.005) discard;
+
+  // Churned dark earth/sandstone rut in dry conditions; wet specular puddle-filled mud rut in Monsoon Rain!
+  vec3 dryRut = vec3(0.14, 0.085, 0.052);
+  vec3 wetMud = vec3(0.065, 0.048, 0.038);
+  vec3 V = normalize(cameraPosition - vWorldPos);
+  vec3 H = normalize(V + normalize(uSunDir));
+  float waterSheen = pow(max(H.y, 0.0), 36.0) * 0.55 + pow(1.0 - max(V.y, 0.0), 4.0) * 0.18;
+  vec3 col = mix(dryRut, wetMud + vec3(0.45, 0.50, 0.56) * waterSheen * (1.0 - lat * 0.6), wetMix);
+
+  gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.76));
 }
 `;
 
@@ -268,6 +334,18 @@ export class EncounterManager {
   private readonly dustAlphaArr = new Float32Array(MAX_DUST_PUFFS);
   private readonly dustSeedArr = new Float32Array(MAX_DUST_PUFFS);
   private activeDustCount = 0;
+
+  // Zero-allocation ring-buffered Persistent Knobby Tire Track Ribbon Decal
+  private readonly tireTrackGeo: THREE.BufferGeometry;
+  private readonly tireTrackMat: THREE.ShaderMaterial;
+  private readonly trackPosArr = new Float32Array(MAX_TRACK_NODES * 2 * 3);
+  private readonly trackMetaArr = new Float32Array(MAX_TRACK_NODES * 2 * 3);
+  private readonly trackIdxArr = new Uint16Array(MAX_TRACK_NODES * 6);
+  private trackCursor = -1;
+  private trackCumDist = 0;
+  private trackWasGrounded = false;
+  private readonly lastTrackPos = new THREE.Vector3(0, -9999, 0);
+  private landingSkidBoost = 0;
 
   // Pooled debris chip meshes + scratch vectors for zero-allocation combat & update loops
   private readonly burstMeshPool: THREE.Mesh[] = [];
@@ -393,10 +471,11 @@ export class EncounterManager {
     });
     applyCanyonAerialHaze(this.bullseyeSideMat, uniforms, 'target-side');
 
-    this.bullseyeIronMat = new THREE.MeshStandardMaterial({
+    this.bullseyeIronMat = new THREE.MeshPhysicalMaterial({
       color: 0x352c27,
-      roughness: 0.58,
-      metalness: 0.76,
+      roughness: 0.52,
+      metalness: 0.80,
+      anisotropy: 0.56,
     });
     applyCanyonAerialHaze(this.bullseyeIronMat, uniforms, 'target-iron');
 
@@ -466,7 +545,10 @@ export class EncounterManager {
     this.dustMat = new THREE.ShaderMaterial({
       vertexShader: SOFT_DUST_VERT,
       fragmentShader: SOFT_DUST_FRAG,
-      uniforms: { uSunDir: uniforms.uSunDir },
+      uniforms: {
+        uSunDir: uniforms.uSunDir,
+        uWetness: uniforms.uWetness ?? { value: 0 },
+      },
       transparent: true,
       depthWrite: false,
     });
@@ -474,6 +556,49 @@ export class EncounterManager {
     dustPoints.frustumCulled = false;
     dustPoints.renderOrder = 4;
     this.group.add(dustPoints);
+
+    // Persistent ring-buffered Tire Track Ribbon Mesh
+    const trackUvArr = new Float32Array(MAX_TRACK_NODES * 2 * 2);
+    for (let i = 0; i < MAX_TRACK_NODES; i++) {
+      trackUvArr[i * 4] = 0;
+      trackUvArr[i * 4 + 1] = 0;
+      trackUvArr[i * 4 + 2] = 1;
+      trackUvArr[i * 4 + 3] = 0;
+    }
+    this.tireTrackGeo = new THREE.BufferGeometry();
+    this.tireTrackGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(this.trackPosArr, 3).setUsage(THREE.DynamicDrawUsage)
+    );
+    this.tireTrackGeo.setAttribute('uv', new THREE.BufferAttribute(trackUvArr, 2));
+    this.tireTrackGeo.setAttribute(
+      'aTrackMeta',
+      new THREE.BufferAttribute(this.trackMetaArr, 3).setUsage(THREE.DynamicDrawUsage)
+    );
+    this.tireTrackGeo.setIndex(
+      new THREE.BufferAttribute(this.trackIdxArr, 1).setUsage(THREE.DynamicDrawUsage)
+    );
+    this.tireTrackMat = new THREE.ShaderMaterial({
+      vertexShader: TIRE_TRACK_VERT,
+      fragmentShader: TIRE_TRACK_FRAG,
+      uniforms: {
+        uTime: uniforms.uTime,
+        uWetness: uniforms.uWetness ?? { value: 0 },
+        uSunDir: uniforms.uSunDir,
+      },
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const trackMesh = new THREE.Mesh(this.tireTrackGeo, this.tireTrackMat);
+    trackMesh.frustumCulled = false;
+    trackMesh.renderOrder = 2;
+    trackMesh.userData.skipGtao = true;
+    this.group.add(trackMesh);
+
     this.group.add(this.explosionFX.group);
 
     this.populateWorld(uniforms);
@@ -494,6 +619,43 @@ export class EncounterManager {
         // Classic curved western Stetson roll: sweeps up on left/right sides, dips gently front & back
         pos.setY(i, y + edge * edge * (sideCurl * 0.115 - frontDip * 0.042));
       }
+    }
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  private createCattlemanHatCrownGeometry(): THREE.BufferGeometry {
+    const geo = new THREE.CylinderGeometry(0.156, 0.190, 0.22, 18, 4);
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      let x = pos.getX(i);
+      let y = pos.getY(i);
+      const z = pos.getZ(i);
+      const hFrac = THREE.MathUtils.clamp((y + 0.11) / 0.22, 0, 1);
+      // Classic Western cattleman center top gutter crease + twin front pinch dimples
+      const centerCrease = Math.exp(-(x * x) / 0.0032) * hFrac * hFrac;
+      y -= centerCrease * 0.042;
+      const frontPinch = Math.exp(-((z + 0.085) * (z + 0.085)) / 0.008) * THREE.MathUtils.smoothstep(hFrac, 0.35, 0.95);
+      x *= 1.0 - frontPinch * 0.26;
+      pos.setXYZ(i, x, y, z);
+    }
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  private createSplitDusterSkirtGeometry(): THREE.BufferGeometry {
+    // Flared pleated Western outlaw duster skirt with front opening & subtle rear riding vent
+    const geo = new THREE.CylinderGeometry(0.215, 0.335, 0.58, 18, 4, true, -Math.PI * 0.74, Math.PI * 1.48);
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const y = pos.getY(i);
+      const z = pos.getZ(i);
+      const hemFrac = THREE.MathUtils.clamp((0.29 - y) / 0.58, 0, 1);
+      const ang = Math.atan2(x, z);
+      const pleat = Math.sin(ang * 7.0) * 0.016 * hemFrac;
+      const rearSweep = z > 0 ? hemFrac * hemFrac * 0.045 : 0;
+      pos.setXYZ(i, x * (1.0 + pleat), y, z * (1.0 + pleat) + rearSweep);
     }
     geo.computeVertexNormals();
     return geo;
@@ -523,27 +685,62 @@ export class EncounterManager {
 
     const coatMats = [coatRustPbr, coatSlatePbr, coatTanPbr].map((pbr, idx) => {
       const m = addMat(
-        new THREE.MeshStandardMaterial({
+        new THREE.MeshPhysicalMaterial({
           map: pbr.map,
           normalMap: pbr.normalMap,
           normalScale: new THREE.Vector2(0.60, 0.60),
           roughnessMap: pbr.roughnessMap,
-          roughness: 0.96,
+          roughness: 0.95,
           metalness: 0.02,
+          sheen: 0.62,
+          sheenRoughness: 0.74,
+          sheenColor: new THREE.Color(0xdcb894),
           side: THREE.DoubleSide,
         })
       );
       applyCanyonAerialHaze(m, uniforms, `bandit-coat-${idx}`);
+      applyEntityCavityAO(m, `bandit-coat-cav-${idx}`);
+      // Subtle GPU desert-wind ripple along lower duster coat skirt hem (y < 0.78 in bandit space)
+      const prevCoatCompile = m.onBeforeCompile;
+      const prevCoatKey = m.customProgramCacheKey;
+      m.customProgramCacheKey = () => `${prevCoatKey ? prevCoatKey.call(m) : ''}|duster-wind`;
+      m.onBeforeCompile = (shader, renderer) => {
+        if (prevCoatCompile) prevCoatCompile.call(m, shader, renderer);
+        shader.uniforms.uTime = uniforms.uTime;
+        shader.vertexShader = shader.vertexShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+            uniform float uTime;`
+          )
+          .replace(
+            '#include <begin_vertex>',
+            `#include <begin_vertex>
+            {
+              float skirtHem = clamp((0.86 - position.y) * 2.4, 0.0, 1.0);
+              if (skirtHem > 0.01) {
+                vec3 wpOrig = vec3(modelMatrix[3][0], modelMatrix[3][1], modelMatrix[3][2]);
+                float flutter = sin(uTime * 5.2 + wpOrig.x * 0.7 + position.x * 8.0) * 0.026
+                              + cos(uTime * 3.7 + wpOrig.z * 0.6) * 0.016;
+                transformed.z += flutter * skirtHem * skirtHem;
+                transformed.x += flutter * 0.45 * skirtHem * skirtHem;
+              }
+            }`
+          );
+      };
       return m;
     });
     const scarfHexes = [0xb8281c, 0xc77d24, 0x8f2222];
     const scarfMats = scarfHexes.map((hex, idx) => {
       const m = addMat(
-        new THREE.MeshStandardMaterial({
+        new THREE.MeshPhysicalMaterial({
           normalMap: coatRustPbr.normalMap,
           normalScale: new THREE.Vector2(0.45, 0.45),
           color: hex,
           roughness: 0.84,
+          sheen: 0.66,
+          sheenRoughness: 0.70,
+          sheenColor: new THREE.Color(0xf0b294),
         })
       );
       applyCanyonAerialHaze(m, uniforms, `bandit-scarf-${idx}`);
@@ -572,30 +769,39 @@ export class EncounterManager {
       })
     );
     const pantsMat = addMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshPhysicalMaterial({
         map: denimPbr.map,
         normalMap: denimPbr.normalMap,
         normalScale: new THREE.Vector2(0.55, 0.55),
         roughnessMap: denimPbr.roughnessMap,
-        roughness: 0.96,
+        roughness: 0.95,
         metalness: 0.02,
+        sheen: 0.58,
+        sheenRoughness: 0.76,
+        sheenColor: new THREE.Color(0xbca892),
       })
     );
     const skinMat = addMat(
       new THREE.MeshStandardMaterial({ color: 0xd49670, roughness: 0.74, metalness: 0.02 })
     );
     const gunSteelMat = addMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshPhysicalMaterial({
         map: steelPbr.map,
         normalMap: steelPbr.normalMap,
         normalScale: new THREE.Vector2(0.45, 0.45),
         roughnessMap: steelPbr.roughnessMap,
-        roughness: 0.38,
-        metalness: 0.90,
+        roughness: 0.36,
+        metalness: 0.92,
+        anisotropy: 0.68,
       })
     );
     const gunBrassMat = addMat(
-      new THREE.MeshStandardMaterial({ color: 0xd9a642, roughness: 0.26, metalness: 0.92 })
+      new THREE.MeshPhysicalMaterial({
+        color: 0xd9a642,
+        roughness: 0.25,
+        metalness: 0.93,
+        anisotropy: 0.55,
+      })
     );
     const gunWalnutMat = addMat(
       new THREE.MeshStandardMaterial({
@@ -620,6 +826,9 @@ export class EncounterManager {
     [hatMat, leatherDarkMat, pantsMat, skinMat, gunSteelMat, gunBrassMat, gunWalnutMat].forEach((m, i) =>
       applyCanyonAerialHaze(m, uniforms, `bandit-shared-${i}`)
     );
+    applyEntityCavityAO(leatherDarkMat, 'bandit-leather');
+    applyEntityCavityAO(pantsMat, 'bandit-pants');
+    applyEntityCavityAO(hatMat, 'bandit-hat');
 
     // Pre-merged static Bandit & Lever-Action Winchester Carbine geometries (37 -> 11 draw calls per bandit!)
     const unitGeos = {
@@ -628,27 +837,35 @@ export class EncounterManager {
       boot: new THREE.CapsuleGeometry(0.056, 0.14, 4, 8),
       pelvis: new THREE.CapsuleGeometry(0.135, 0.16, 5, 10),
       torso: new THREE.CapsuleGeometry(0.185, 0.34, 6, 12),
-      coatSkirt: new THREE.CylinderGeometry(0.22, 0.31, 0.56, 12, 1, true, -Math.PI * 0.72, Math.PI * 1.44),
+      coatSkirt: this.createSplitDusterSkirtGeometry(),
+      collarLapel: new THREE.BoxGeometry(0.09, 0.13, 0.035),
       shoulder: new THREE.SphereGeometry(0.095, 8, 8),
       bandolier: new THREE.TorusGeometry(0.24, 0.024, 6, 16),
+      belt: new THREE.TorusGeometry(0.155, 0.024, 6, 16),
+      holster: new THREE.CylinderGeometry(0.038, 0.024, 0.18, 7),
       cartridge: new THREE.CylinderGeometry(0.011, 0.011, 0.052, 6),
+      spur: new THREE.TorusGeometry(0.042, 0.007, 5, 10),
       buckle: new THREE.BoxGeometry(0.09, 0.06, 0.032),
       hatBrim: this.createCurledHatBrimGeometry(),
-      hatCrown: new THREE.CylinderGeometry(0.155, 0.188, 0.21, 12),
+      hatCrown: this.createCattlemanHatCrownGeometry(),
       hatBand: new THREE.TorusGeometry(0.186, 0.016, 6, 16),
       armUpper: new THREE.CapsuleGeometry(0.058, 0.22, 5, 8),
       armFore: new THREE.CapsuleGeometry(0.050, 0.22, 5, 8),
       hand: new THREE.SphereGeometry(0.048, 8, 8),
       stock: new THREE.BoxGeometry(0.056, 0.115, 0.34),
+      buttPlate: new THREE.BoxGeometry(0.058, 0.118, 0.018),
       receiver: new THREE.BoxGeometry(0.052, 0.088, 0.20),
       barrel: new THREE.CylinderGeometry(0.017, 0.019, 0.64, 8),
       magTube: new THREE.CylinderGeometry(0.013, 0.013, 0.56, 7),
+      barrelBand: new THREE.BoxGeometry(0.038, 0.058, 0.024),
       forend: new THREE.CapsuleGeometry(0.028, 0.22, 4, 8),
       leverLoop: new THREE.TorusGeometry(0.034, 0.008, 6, 10),
       sight: new THREE.BoxGeometry(0.010, 0.024, 0.020),
     };
     unitGeos.pelvis.rotateZ(Math.PI * 0.5);
     unitGeos.boot.rotateX(Math.PI * 0.5);
+    unitGeos.belt.rotateX(Math.PI * 0.5);
+    unitGeos.spur.rotateX(Math.PI * 0.5);
     unitGeos.hatBand.rotateX(Math.PI * 0.5);
     unitGeos.barrel.rotateX(Math.PI * 0.5);
     unitGeos.magTube.rotateX(Math.PI * 0.5);
@@ -685,16 +902,24 @@ export class EncounterManager {
       partAt(unitGeos.shin, 0.175, 0.34, 0.07, 0.06, 0, 0),
       partAt(unitGeos.boot, -0.18, 0.08, -0.12),
       partAt(unitGeos.boot, 0.18, 0.08, 0.02),
+      partAt(unitGeos.belt, 0, 0.99, 0, 0, 0, 0, 1.25, 0.92, 1.0),
+      partAt(unitGeos.holster, 0.22, 0.88, -0.02, 0.20, 0, -0.10),
       partAt(unitGeos.bandolier, 0, 1.26, 0, 0.22, 0.08, 0.78, 1.06, 1.05, 0.72),
       partAt(unitGeos.hatBand, 0, 1.86, 0, 0, 0, 0, 0.94, 1.10, 1.0),
     ];
-    const brassGearParts: GeometryPartSpec[] = [partAt(unitGeos.buckle, 0, 0.99, -0.17)];
+    const brassGearParts: GeometryPartSpec[] = [
+      partAt(unitGeos.buckle, 0, 0.99, -0.17),
+      partAt(unitGeos.spur, -0.18, 0.07, -0.02),
+      partAt(unitGeos.spur, 0.18, 0.07, 0.12),
+    ];
     for (let c = -2; c <= 2; c++) {
       brassGearParts.push(partAt(unitGeos.cartridge, c * 0.055, 1.26 + c * 0.052, -0.175, 0, 0, -0.68));
     }
     const coatBodyParts: GeometryPartSpec[] = [
       partAt(unitGeos.torso, 0, 1.24, 0, 0, 0, 0, 1.16, 1.0, 0.80),
       partAt(unitGeos.coatSkirt, 0, 0.82, 0.02),
+      partAt(unitGeos.collarLapel, -0.11, 1.48, -0.11, -0.22, 0.28, -0.25),
+      partAt(unitGeos.collarLapel, 0.11, 1.48, -0.11, -0.22, -0.28, 0.25),
       partAt(unitGeos.shoulder, -0.24, 1.44, 0),
       partAt(unitGeos.shoulder, 0.24, 1.44, 0),
     ];
@@ -723,18 +948,25 @@ export class EncounterManager {
     ];
     const rifleBrassParts: GeometryPartSpec[] = [
       partAt(unitGeos.receiver, 0, 0.015, 0.0),
+      partAt(unitGeos.buttPlate, 0, -0.032, 0.415, 0.08, 0, 0),
+      partAt(unitGeos.barrelBand, 0, 0.022, -0.34),
       partAt(unitGeos.sight, 0, 0.062, -0.68),
     ];
 
     const banditGeos = {
-      lowerPants: addGeo(mergeTransformedGeometries(pantsParts)),
-      leatherGear: addGeo(mergeTransformedGeometries(leatherParts)),
+      lowerPants: addGeo(bakeCavityOcclusionAttribute(mergeTransformedGeometries(pantsParts))),
+      leatherGear: addGeo(bakeCavityOcclusionAttribute(mergeTransformedGeometries(leatherParts))),
       brassGear: addGeo(mergeTransformedGeometries(brassGearParts)),
-      coatBody: addGeo(mergeTransformedGeometries(coatBodyParts)),
-      hat: addGeo(mergeTransformedGeometries(hatParts)),
+      coatBody: addGeo(
+        bakeCavityOcclusionAttribute(mergeTransformedGeometries(coatBodyParts), {
+          creviceStrength: 0.42,
+          undersideStrength: 0.34,
+        })
+      ),
+      hat: addGeo(bakeCavityOcclusionAttribute(mergeTransformedGeometries(hatParts))),
       scarfMask: addGeo(new THREE.CylinderGeometry(0.145, 0.175, 0.14, 10)),
       head: addGeo(new THREE.SphereGeometry(0.162, 12, 10)),
-      armsCoat: addGeo(mergeTransformedGeometries(armsCoatParts)),
+      armsCoat: addGeo(bakeCavityOcclusionAttribute(mergeTransformedGeometries(armsCoatParts))),
       hands: addGeo(mergeTransformedGeometries(handsParts)),
       rifleWood: addGeo(mergeTransformedGeometries(rifleWoodParts)),
       rifleSteel: addGeo(mergeTransformedGeometries(rifleSteelParts)),
@@ -1386,21 +1618,24 @@ export class EncounterManager {
   }
 
   spawnLandingDust(pos: THREE.Vector3, intensity = 1): void {
-    const count = Math.round(10 + intensity * 10);
+    this.landingSkidBoost = Math.max(this.landingSkidBoost, Math.min(1.0, 0.45 + intensity * 0.35));
+    const wetness = (this.dustMat.uniforms.uWetness?.value as number) ?? 0;
+    const isWet = wetness > 0.2;
+    const count = Math.round((10 + intensity * 10) * (isWet ? 1.25 : 1.0));
     for (let i = 0; i < count; i++) {
       const ang = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.4;
-      const spd = (1.6 + Math.random() * 2.8) * (0.7 + intensity * 0.45);
+      const spd = (1.6 + Math.random() * 2.8) * (0.7 + intensity * 0.45) * (isWet ? 1.25 : 1.0);
       this.emitSoftDustPuff(
         pos.x + Math.cos(ang) * 0.35,
         pos.y + 0.18 + Math.random() * 0.22,
         pos.z + Math.sin(ang) * 0.35,
         Math.cos(ang) * spd + 0.6,
-        0.55 + Math.random() * 1.1,
+        (0.55 + Math.random() * 1.1) * (isWet ? 1.35 : 1.0),
         Math.sin(ang) * spd + 0.3,
-        0.75 + Math.random() * 0.45,
-        2.4 + intensity * 1.1 + Math.random() * 0.8,
-        0.75 + Math.random() * 0.45,
-        0.42
+        (0.75 + Math.random() * 0.45) * (isWet ? 0.62 : 1.0),
+        (2.4 + intensity * 1.1 + Math.random() * 0.8) * (isWet ? 0.68 : 1.0),
+        (0.75 + Math.random() * 0.45) * (isWet ? 0.65 : 1.0),
+        isWet ? 0.52 : 0.42
       );
     }
   }
@@ -1454,7 +1689,8 @@ export class EncounterManager {
     playerVel: THREE.Vector3,
     grounded = true,
     onWoodBridge = false,
-    obstacles?: WorldObstacleIndex
+    obstacles?: WorldObstacleIndex,
+    braking = false
   ): EncounterUpdateResult {
     const res: EncounterUpdateResult = {
       playerHitDamage: 0,
@@ -1663,29 +1899,115 @@ export class EncounterManager {
       }
     }
 
-    // Continuous soft desert tire-roost dust plume behind rear wheel (lighter fine plank-dust on wooden bridges!)
+    // Continuous desert tire-roost dust plume OR Monsoon glistening water-spray rooster-tail + Persistent Tire Tracks!
     const speed = playerVel.length();
-    if (grounded && speed > 8.5) {
-      const bridgeScale = onWoodBridge ? 0.46 : 1.0;
-      const rate = THREE.MathUtils.clamp((speed - 8.0) * 1.5, 4, 34) * bridgeScale;
+    const wetness = (this.dustMat.uniforms.uWetness?.value as number) ?? 0;
+    const isWetSpray = wetness > 0.2;
+    this.landingSkidBoost = Math.max(0, this.landingSkidBoost - dt * 2.4);
+
+    if (grounded && !onWoodBridge && speed > 1.8) {
+      const rearX = playerPos.x - (playerVel.x / Math.max(0.1, speed)) * 0.62;
+      const rearZ = playerPos.z - (playerVel.z / Math.max(0.1, speed)) * 0.62;
+      const rearY = playerPos.y + 0.036;
+      const stepDist = this.trackWasGrounded
+        ? Math.hypot(rearX - this.lastTrackPos.x, rearZ - this.lastTrackPos.z)
+        : 999;
+
+      if (!this.trackWasGrounded || stepDist >= 0.42) {
+        const prevCursor = this.trackCursor;
+        this.trackCursor = (this.trackCursor + 1) % MAX_TRACK_NODES;
+        if (this.trackWasGrounded && stepDist < 6.0) {
+          this.trackCumDist += stepDist;
+        }
+        const fwdX = playerVel.x / Math.max(0.1, speed);
+        const fwdZ = playerVel.z / Math.max(0.1, speed);
+        const rightX = -fwdZ;
+        const rightZ = fwdX;
+        const skid = (braking ? 0.48 : 0) + this.landingSkidBoost;
+        const halfW = 0.095 + skid * 0.032;
+
+        const vBase = this.trackCursor * 2;
+        this.trackPosArr[vBase * 3] = rearX - rightX * halfW;
+        this.trackPosArr[vBase * 3 + 1] = rearY;
+        this.trackPosArr[vBase * 3 + 2] = rearZ - rightZ * halfW;
+        this.trackPosArr[(vBase + 1) * 3] = rearX + rightX * halfW;
+        this.trackPosArr[(vBase + 1) * 3 + 1] = rearY;
+        this.trackPosArr[(vBase + 1) * 3 + 2] = rearZ + rightZ * halfW;
+
+        const intensity = 0.58 + skid * 0.68;
+        for (let side = 0; side < 2; side++) {
+          const m3 = (vBase + side) * 3;
+          this.trackMetaArr[m3] = this.trackCumDist;
+          this.trackMetaArr[m3 + 1] = Math.max(0.001, time);
+          this.trackMetaArr[m3 + 2] = intensity;
+        }
+
+        // Connect previous grounded node -> current node, and break ring-buffer wraparound seam ahead!
+        const breakBase = this.trackCursor * 6;
+        for (let k = 0; k < 6; k++) this.trackIdxArr[breakBase + k] = 0;
+
+        if (this.trackWasGrounded && prevCursor >= 0 && stepDist < 6.0) {
+          const segBase = prevCursor * 6;
+          const i0 = prevCursor * 2;
+          const i1 = this.trackCursor * 2;
+          this.trackIdxArr[segBase] = i0;
+          this.trackIdxArr[segBase + 1] = i0 + 1;
+          this.trackIdxArr[segBase + 2] = i1;
+          this.trackIdxArr[segBase + 3] = i0 + 1;
+          this.trackIdxArr[segBase + 4] = i1 + 1;
+          this.trackIdxArr[segBase + 5] = i1;
+        }
+
+        this.lastTrackPos.set(rearX, rearY, rearZ);
+        this.trackWasGrounded = true;
+        (this.tireTrackGeo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+        (this.tireTrackGeo.getAttribute('aTrackMeta') as THREE.BufferAttribute).needsUpdate = true;
+        this.tireTrackGeo.index!.needsUpdate = true;
+      }
+    } else {
+      this.trackWasGrounded = false;
+    }
+
+    if (grounded && speed > 7.5) {
+      const bridgeScale = onWoodBridge ? (isWetSpray ? 0.65 : 0.46) : 1.0;
+      const brakeRoost = braking ? 1.45 : 1.0;
+      const wetRateBoost = isWetSpray ? 1.45 : 1.0;
+      const rate =
+        THREE.MathUtils.clamp((speed - 7.0) * 1.55, 4, 42) * bridgeScale * brakeRoost * wetRateBoost;
       this.tireDustAccum += dt * rate;
       const fwdX = playerVel.x / Math.max(0.1, speed);
       const fwdZ = playerVel.z / Math.max(0.1, speed);
       while (this.tireDustAccum >= 1.0) {
         this.tireDustAccum -= 1.0;
         const speedNorm = Math.min(1, speed / 30);
-        this.emitSoftDustPuff(
-          playerPos.x - fwdX * 0.95 + (Math.random() - 0.5) * 0.24,
-          playerPos.y + (onWoodBridge ? 0.26 : 0.52) + Math.random() * 0.16,
-          playerPos.z - fwdZ * 0.95 + (Math.random() - 0.5) * 0.24,
-          -fwdX * (1.0 + Math.random() * 1.2) + (Math.random() - 0.5) * 0.85 + 0.45,
-          (onWoodBridge ? 0.45 : 0.75) + Math.random() * 0.75,
-          -fwdZ * (1.0 + Math.random() * 1.2) + (Math.random() - 0.5) * 0.85 + 0.25,
-          (0.22 + speedNorm * 0.14) * (onWoodBridge ? 0.78 : 1.0),
-          (0.76 + speedNorm * 0.46) * (onWoodBridge ? 0.75 : 1.0),
-          (0.45 + Math.random() * 0.26) * (onWoodBridge ? 0.85 : 1.0),
-          (0.11 + speedNorm * 0.10) * (onWoodBridge ? 0.62 : 1.0)
-        );
+        if (isWetSpray) {
+          // Monsoon high-arcing glistening water rooster-tail spray behind rear knobby tire!
+          this.emitSoftDustPuff(
+            playerPos.x - fwdX * 0.88 + (Math.random() - 0.5) * 0.16,
+            playerPos.y + 0.36 + Math.random() * 0.18,
+            playerPos.z - fwdZ * 0.88 + (Math.random() - 0.5) * 0.16,
+            -fwdX * (2.2 + speedNorm * 2.6) + (Math.random() - 0.5) * 0.75,
+            1.65 + speedNorm * 1.95 + Math.random() * 0.85,
+            -fwdZ * (2.2 + speedNorm * 2.6) + (Math.random() - 0.5) * 0.75,
+            0.16 + speedNorm * 0.12,
+            0.52 + speedNorm * 0.36,
+            0.34 + Math.random() * 0.20,
+            0.22 + speedNorm * 0.16
+          );
+        } else {
+          this.emitSoftDustPuff(
+            playerPos.x - fwdX * 0.95 + (Math.random() - 0.5) * 0.24,
+            playerPos.y + (onWoodBridge ? 0.26 : 0.52) + Math.random() * 0.16,
+            playerPos.z - fwdZ * 0.95 + (Math.random() - 0.5) * 0.24,
+            -fwdX * (1.0 + Math.random() * 1.2) + (Math.random() - 0.5) * 0.85 + 0.45,
+            (onWoodBridge ? 0.45 : 0.75) + Math.random() * 0.75,
+            -fwdZ * (1.0 + Math.random() * 1.2) + (Math.random() - 0.5) * 0.85 + 0.25,
+            (0.22 + speedNorm * 0.14) * (onWoodBridge ? 0.78 : 1.0),
+            (0.76 + speedNorm * 0.46) * (onWoodBridge ? 0.75 : 1.0),
+            (0.45 + Math.random() * 0.26) * (onWoodBridge ? 0.85 : 1.0),
+            (0.11 + speedNorm * 0.10) * (onWoodBridge ? 0.62 : 1.0) * (braking ? 1.35 : 1.0)
+          );
+        }
       }
     }
 
@@ -1711,7 +2033,7 @@ export class EncounterManager {
         const drag = Math.exp(-2.2 * dt);
         dp.vx = dp.vx * drag + 0.55 * dt;
         dp.vz = dp.vz * drag + 0.25 * dt;
-        dp.vy = dp.vy * drag + 0.15 * dt;
+        dp.vy = dp.vy * drag + (isWetSpray ? -6.2 : 0.15) * dt;
         dp.x += dp.vx * dt;
         dp.y += dp.vy * dt;
         dp.z += dp.vz * dt;
@@ -1790,6 +2112,8 @@ export class EncounterManager {
     this.aimLineRedMat.dispose();
     this.dustGeo.dispose();
     this.dustMat.dispose();
+    this.tireTrackGeo.dispose();
+    this.tireTrackMat.dispose();
     this.explosionFX.dispose();
     for (const g of this.extraGeos) g.dispose();
     for (const m of this.extraMats) m.dispose();

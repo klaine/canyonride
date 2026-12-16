@@ -7,6 +7,7 @@ import type { SolidStructureColliderData } from './WorldObstacles';
 export interface CanyonBridgesRig {
   group: THREE.Group;
   solidObjects: SolidStructureColliderData[];
+  lanternPositions: THREE.Vector3[];
   updateVisibility: (playerS: number) => void;
   dispose: () => void;
 }
@@ -281,6 +282,14 @@ export function buildCanyonBridges(
   disposables.push(pennantMat);
 
   const solidObjects: SolidStructureColliderData[] = [];
+  const lanternPositions: THREE.Vector3[] = [];
+  const lanternFlameMat = new THREE.MeshStandardMaterial({
+    color: 0xffc46b,
+    emissive: 0xff7e1c,
+    emissiveIntensity: 2.8,
+    roughness: 0.22,
+  });
+  disposables.push(lanternFlameMat);
   const visEntries: {
     sStart: number;
     sEnd: number;
@@ -308,6 +317,8 @@ export function buildCanyonBridges(
         hangerRopeMat,
         ironMat,
         pennantMat,
+        lanternFlameMat,
+        lanternPositions,
         group,
         disposables
       );
@@ -331,6 +342,7 @@ export function buildCanyonBridges(
   return {
     group,
     solidObjects,
+    lanternPositions,
     updateVisibility(playerS: number) {
       for (let i = 0; i < visEntries.length; i++) {
         const e = visEntries[i];
@@ -382,6 +394,8 @@ function buildRopeSuspensionBridge(
   hangerRopeMat: THREE.MeshStandardMaterial,
   ironMat: THREE.MeshStandardMaterial,
   pennantMat: THREE.MeshStandardMaterial,
+  lanternFlameMat: THREE.MeshStandardMaterial,
+  lanternPositions: THREE.Vector3[],
   parent: THREE.Group,
   disposables: { dispose: () => void }[]
 ): THREE.Group {
@@ -838,7 +852,9 @@ function buildRopeSuspensionBridge(
   const beamGeo = new THREE.BoxGeometry(railOffset * 2.45, 0.42, 0.46);
   const sillGeo = new THREE.BoxGeometry(railOffset * 2.35, 0.55, 1.45);
   const bollardGeo = new THREE.CylinderGeometry(0.28, 0.36, 1.3, 7);
-  disposables.push(postGeo, beamGeo, sillGeo, bollardGeo);
+  const towerLanternCageGeo = new THREE.ConeGeometry(0.14, 0.09, 7);
+  const towerLanternGlassGeo = new THREE.CylinderGeometry(0.086, 0.072, 0.20, 8);
+  disposables.push(postGeo, beamGeo, sillGeo, bollardGeo, towerLanternCageGeo, towerLanternGlassGeo);
 
   for (const isEnd of [false, true]) {
     const sTower = isEnd ? br.sEnd : br.sStart;
@@ -899,6 +915,23 @@ function buildRopeSuspensionBridge(
     }
 
     tower.add(postL, postR, header, sill, sadL, sadR);
+
+    // Hanging iron-capped bridge portal lantern suspended beneath the tower cross-header
+    const lanternSide = -1;
+    const lx = lanternSide * (railOffset - 0.52);
+    const ly = towerHeightAboveDeck - 0.36;
+    const lanternGlass = new THREE.Mesh(towerLanternGlassGeo, lanternFlameMat);
+    lanternGlass.position.set(lx, ly, 0);
+    const lanternCap = new THREE.Mesh(towerLanternCageGeo, ironMat);
+    lanternCap.position.y = 0.12;
+    lanternGlass.add(lanternCap);
+    tower.add(lanternGlass);
+
+    const worldLantern = new THREE.Vector3(lx, ly, 0)
+      .applyAxisAngle(new THREE.Vector3(0, 1, 0), yaw)
+      .add(tower.position);
+    lanternPositions.push(worldLantern);
+
     bridgeGroup.add(tower);
   }
 

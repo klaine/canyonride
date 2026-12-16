@@ -104,6 +104,8 @@ const CanyonDepthCinematicShader = {
     uDepthBlurStrength: { value: 1.0 },
     uIsFirstPerson: { value: 0.0 },
     uFrameSeed: { value: 0.0 },
+    uTime: { value: 0.0 },
+    uHeatShimmer: { value: 0.0 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -132,10 +134,18 @@ const CanyonDepthCinematicShader = {
     uniform float uDepthBlurStrength;
     uniform float uIsFirstPerson;
     uniform float uFrameSeed;
+    uniform float uTime;
+    uniform float uHeatShimmer;
     varying vec2 vUv;
 
     float ignHash(vec2 p) {
       return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+    }
+
+    // Spatio-temporal R2 / Golden-Ratio quasi-blue-noise sequence for band-free volumetric raymarching
+    float temporalBlueNoise(vec2 pixelCoord, float frameIdx) {
+      float spatial = fract(52.9829189 * fract(dot(pixelCoord, vec2(0.06711056, 0.00583715))));
+      return fract(spatial + frameIdx * 0.61803398875);
     }
 
     vec3 reconstructWorldPos(vec2 uv, float depthVal) {
@@ -163,6 +173,25 @@ const CanyonDepthCinematicShader = {
       if (uIsFirstPerson < 0.5 && !isSky) {
         vec3 rel = (worldPos - uBikeCenter) / vec3(1.15, 0.88, 1.35);
         bikeProtect = smoothstep(0.82, 1.38, length(rel));
+      }
+
+      // --- 0. DESERT CONVECTIVE HEAT-HAZE SHIMMER (>65m in hot dry clear/dust themes, depth-guarded) ---
+      if (uHeatShimmer > 0.005 && !isSky && linearDepth > 62.0) {
+        float distShimmer = smoothstep(62.0, 290.0, linearDepth) * bikeProtect;
+        // Strongest rising thermal plumes over lower sunlit canyon benches & gorge floor
+        float lowAirMask = clamp(1.15 - max(0.0, worldPos.y - 30.0) * 0.0022, 0.30, 1.0);
+        float amp = uHeatShimmer * distShimmer * lowAirMask * 0.00145;
+        if (amp > 0.00004) {
+          float wA = sin(vUv.y * 115.0 - uTime * 4.6 + vUv.x * 38.0);
+          float wB = cos(vUv.y * 185.0 - uTime * 6.8 - vUv.x * 62.0);
+          vec2 shimUv = clamp(vUv + vec2((wA + 0.55 * wB) * amp, wB * amp * 0.45), vec2(0.001), vec2(0.999));
+          float shimDepth = texture2D(tDepth, shimUv).r;
+          // Depth guard prevents foreground rock edges or aiming targets from bleeding into distant heat haze
+          if (shimDepth < 0.9999 && abs(shimDepth - rawDepth) < 0.0012) {
+            float shimAo = mix(1.0, texture2D(tAo, shimUv).r, uAoIntensity);
+            color = texture2D(tDiffuse, shimUv).rgb * shimAo;
+          }
+        }
       }
 
       // --- 1. CONFIGURABLE DEPTH BLUR / DEPTH OF FIELD ---
@@ -244,17 +273,17 @@ const CanyonDepthCinematicShader = {
         }
       }
 
-      // --- 3. SCREEN-SPACE VOLUMETRIC CANYON SUN SHAFTS (CREPUSCULAR RAYS) ---
+      // --- 3. SCREEN-SPACE VOLUMETRIC CANYON SUN SHAFTS (12-TAP TEMPORAL QUASI-BLUE-NOISE RAYMARCH) ---
       if (uSunShaftStrength > 0.004) {
         vec2 toSunUv = uSunScreenPos - vUv;
         float distToSun = length(toSunUv);
-        vec2 rayStep = toSunUv * min(0.52 / max(distToSun, 0.15), 1.0) / 9.0;
-        float dither = ignHash(gl_FragCoord.xy + vec2(uFrameSeed * 5.7, 29.3));
+        vec2 rayStep = toSunUv * min(0.54 / max(distToSun, 0.15), 1.0) / 12.0;
+        float dither = temporalBlueNoise(gl_FragCoord.xy, uFrameSeed);
         vec2 sampleUv = vUv + rayStep * dither;
 
         float shaftOcc = 0.0;
         float decay = 1.0;
-        for (int i = 0; i < 9; i++) {
+        for (int i = 0; i < 12; i++) {
           if (sampleUv.x >= 0.0 && sampleUv.x <= 1.0 && sampleUv.y >= 0.0 && sampleUv.y <= 1.0) {
             float sd = texture2D(tDepth, sampleUv).r;
             // Sky gaps (sd ~ 1.0) & far backlit canyon openings emit sunlit atmospheric shafts
@@ -262,9 +291,9 @@ const CanyonDepthCinematicShader = {
             shaftOcc += openSky * decay;
           }
           sampleUv += rayStep;
-          decay *= 0.86;
+          decay *= 0.885;
         }
-        shaftOcc /= 5.2;
+        shaftOcc /= 6.6;
 
         float sunAlign = max(dot(viewRay, normalize(uSunDir)), 0.0);
         float scatterPhase = pow(sunAlign, 3.6) * 0.65 + pow(sunAlign, 12.0) * 0.48;
@@ -387,9 +416,21 @@ const CanyonGradeVignetteShader = {
   `,
 };
 
+export interface SceneDepthState {
+  depthTexture: THREE.Texture | null;
+  prevViewProj: THREE.Matrix4;
+  near: number;
+  far: number;
+}
+
 export interface PostPipeline {
   isSoftware: boolean;
-  setLighting: (sunDirection: THREE.Vector3, shaftColor: THREE.Color, shaftScale?: number) => void;
+  setLighting: (
+    sunDirection: THREE.Vector3,
+    shaftColor: THREE.Color,
+    shaftScale?: number,
+    heatShimmer?: number
+  ) => void;
   setBlurSettings: (motionBlurIntensity: number, depthBlurIntensity: number) => void;
   triggerShockwave: (worldPos: THREE.Vector3, strength?: number) => void;
   setEffects: (
@@ -399,6 +440,7 @@ export interface PostPipeline {
     isFirstPerson?: boolean,
     dt?: number
   ) => void;
+  getSceneDepthState: () => SceneDepthState | null;
   resize: (width: number, height: number, pixelRatio: number) => void;
   forceDirectRender: () => void;
   render: () => void;
@@ -432,6 +474,9 @@ export function createPostProcessing(
       setBlurSettings() {},
       triggerShockwave() {},
       setEffects() {},
+      getSceneDepthState() {
+        return null;
+      },
       resize() {},
       forceDirectRender() {},
       render() {
@@ -587,11 +632,17 @@ export function createPostProcessing(
 
   return {
     isSoftware: false,
-    setLighting(nextSunDir: THREE.Vector3, shaftColor: THREE.Color, shaftScale = 1.0) {
+    setLighting(
+      nextSunDir: THREE.Vector3,
+      shaftColor: THREE.Color,
+      shaftScale = 1.0,
+      heatShimmer = 0.0
+    ) {
       sunDirRef.copy(nextSunDir).normalize();
       sunShaftScaleRef = Math.max(0, shaftScale);
       depthCinematicPass.uniforms.uSunDir.value.copy(sunDirRef);
       depthCinematicPass.uniforms.uSunShaftColor.value.copy(shaftColor);
+      depthCinematicPass.uniforms.uHeatShimmer.value = THREE.MathUtils.clamp(heatShimmer, 0, 1.5);
     },
     setBlurSettings(motionBlurIntensity: number, depthBlurIntensity: number) {
       motionBlurScaleRef = THREE.MathUtils.clamp(motionBlurIntensity, 0, 2);
@@ -640,6 +691,7 @@ export function createPostProcessing(
           }
         }
         depthCinematicPass.uniforms.uSpeedNorm.value = clampedSpeed;
+        depthCinematicPass.uniforms.uTime.value += dt;
         depthCinematicPass.uniforms.uMotionBlurScale.value = motionBlurScaleRef;
         depthCinematicPass.uniforms.uDepthBlurStrength.value = depthBlurScaleRef;
         depthCinematicPass.uniforms.uMotionStrength.value =
@@ -656,6 +708,15 @@ export function createPostProcessing(
           );
         }
       }
+    },
+    getSceneDepthState(): SceneDepthState | null {
+      if (directFallback || !hasPrevMatrix || !gtaoPass.depthTexture) return null;
+      return {
+        depthTexture: gtaoPass.depthTexture,
+        prevViewProj,
+        near: camera.near,
+        far: camera.far,
+      };
     },
     resize(w: number, h: number, pr: number) {
       if (!directFallback) {

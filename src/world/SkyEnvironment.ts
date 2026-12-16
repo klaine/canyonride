@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { CanyonTheme } from './CanyonTheme';
+import type { CanyonShaderUniforms } from '../shaders/CanyonRockMaterial';
 
 export interface SkyEnvironmentRig {
   skyMesh: THREE.Mesh;
@@ -8,9 +9,58 @@ export interface SkyEnvironmentRig {
   sunDirection: THREE.Vector3;
   baseSunIntensity: number;
   applyTheme: (theme: CanyonTheme, renderer: THREE.WebGLRenderer, scene: THREE.Scene) => void;
+  setLanternPositions: (positions: readonly THREE.Vector3[], theme: CanyonTheme) => void;
+  renderFarCascade: (
+    renderer: THREE.WebGLRenderer,
+    scene: THREE.Scene,
+    macroOnlyGroup: THREE.Object3D,
+    playerPos: THREE.Vector3,
+    forwardDir: THREE.Vector3,
+    uniforms: CanyonShaderUniforms,
+    force?: boolean
+  ) => void;
   update: (playerPos: THREE.Vector3, forwardDir: THREE.Vector3, time: number) => void;
   dispose: () => void;
 }
+
+const SHADOW_BIAS_MATRIX = new THREE.Matrix4().set(
+  0.5, 0.0, 0.0, 0.5,
+  0.0, 0.5, 0.0, 0.5,
+  0.0, 0.0, 0.5, 0.5,
+  0.0, 0.0, 0.0, 1.0
+);
+
+const LANTERN_CORONA_VERT = /* glsl */ `
+uniform float uTime;
+uniform float uCoronaScale;
+attribute float aSeed;
+varying float vFlicker;
+
+void main() {
+  float flick = 0.84 + 0.16 * sin(uTime * 11.4 + aSeed * 19.3) * cos(uTime * 7.1 + aSeed * 5.7);
+  vFlicker = flick;
+  vec4 mv = viewMatrix * modelMatrix * vec4(position, 1.0);
+  mv.z += 0.18; // Bias slightly forward of the lantern glass center so the soft halo isn't self-occluded
+  gl_PointSize = clamp(uCoronaScale * flick * (175.0 / max(2.5, -mv.z)), 0.0, 14.0);
+  gl_Position = projectionMatrix * mv;
+}
+`;
+
+const LANTERN_CORONA_FRAG = /* glsl */ `
+uniform float uCoronaOpacity;
+varying float vFlicker;
+
+void main() {
+  if (uCoronaOpacity <= 0.01) discard;
+  vec2 uv = gl_PointCoord * 2.0 - 1.0;
+  float r = length(uv);
+  if (r > 1.0) discard;
+  float core = exp(-r * r * 7.5);
+  float halo = pow(max(0.0, 1.0 - r), 2.4) * 0.48;
+  vec3 col = mix(vec3(1.0, 0.46, 0.10), vec3(1.0, 0.88, 0.58), core);
+  gl_FragColor = vec4(col, (core + halo) * uCoronaOpacity * vFlicker);
+}
+`;
 
 const SKY_VERT = /* glsl */ `
 varying vec3 vWorldDir;
@@ -183,6 +233,71 @@ export function createSkyEnvironment(
   const hemiLight = new THREE.HemisphereLight(0x7caae6, 0xb0663b, 0.36);
   scene.add(hemiLight);
 
+  // --- 2ND-CASCADE MID/FAR (+-225m) REAL-TIME SHADOW MAP (bridges, arches & cliff slabs 42..225m) ---
+  const farCascadeHalf = 225;
+  const farCascadeRes = 1024;
+  let farShadowTarget: THREE.WebGLRenderTarget | null = null;
+  const farShadowCam = new THREE.OrthographicCamera(
+    -farCascadeHalf,
+    farCascadeHalf,
+    farCascadeHalf,
+    -farCascadeHalf,
+    20,
+    760
+  );
+  const farDepthMat = new THREE.MeshBasicMaterial({ colorWrite: false });
+  const farFocus = new THREE.Vector3();
+  const farSunOffset = new THREE.Vector3();
+  const farProjView = new THREE.Matrix4();
+  const hiddenTopChildren: THREE.Object3D[] = [];
+  let farCascadeFrame = 0;
+
+  if (!isSoftwareRenderer) {
+    const depthTex = new THREE.DepthTexture(farCascadeRes, farCascadeRes);
+    depthTex.type = THREE.UnsignedIntType;
+    depthTex.minFilter = THREE.NearestFilter;
+    depthTex.magFilter = THREE.NearestFilter;
+    farShadowTarget = new THREE.WebGLRenderTarget(farCascadeRes, farCascadeRes, {
+      minFilter: THREE.NearestFilter,
+      magFilter: THREE.NearestFilter,
+      depthBuffer: true,
+      stencilBuffer: false,
+      depthTexture: depthTex,
+    });
+  }
+
+  // --- PERSISTENT POOLED WARM (2200 K) CAMP / BRIDGE / SIGN LANTERN ACCENT LIGHTS ---
+  // Pre-added permanently to scene so dynamic light count never changes mid-run (zero shader recompiles!)
+  const lanternLights: THREE.PointLight[] = [];
+  for (let i = 0; i < 2; i++) {
+    const pl = new THREE.PointLight(0xff9436, 0, 26, 1.65);
+    pl.position.set(0, -9999, 0);
+    scene.add(pl);
+    lanternLights.push(pl);
+  }
+  let registeredLanterns: THREE.Vector3[] = [];
+  let lanternBaseIntensity = 0;
+
+  const coronaGeo = new THREE.BufferGeometry();
+  const coronaMat = new THREE.ShaderMaterial({
+    vertexShader: LANTERN_CORONA_VERT,
+    fragmentShader: LANTERN_CORONA_FRAG,
+    uniforms: {
+      uTime: skyUniforms.uTime,
+      uCoronaScale: { value: 2.2 },
+      uCoronaOpacity: { value: 0.0 },
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const coronaPoints = new THREE.Points(coronaGeo, coronaMat);
+  coronaPoints.frustumCulled = false;
+  coronaPoints.renderOrder = 7;
+  coronaPoints.userData.skipGtao = true;
+  coronaPoints.visible = false;
+  scene.add(coronaPoints);
+
   const sunOffset = new THREE.Vector3();
   const shadowFocus = new THREE.Vector3();
   const lightZ = new THREE.Vector3();
@@ -231,6 +346,102 @@ export function createSkyEnvironment(
       updateLightBasis(rig.sunDirection);
       bakePMREM(targetRenderer, targetScene);
     },
+    setLanternPositions(positions: readonly THREE.Vector3[], theme: CanyonTheme) {
+      registeredLanterns = positions.map((p) => p.clone());
+      const isWarmNightfall =
+        theme.timeOfDayId === 'dawn' ||
+        theme.timeOfDayId === 'sunset' ||
+        theme.rainIntensity > 0.15;
+      const isGolden = theme.timeOfDayId === 'golden';
+      lanternBaseIntensity = isWarmNightfall ? 7.8 : isGolden ? 2.4 : 0.0;
+
+      if (registeredLanterns.length > 0 && lanternBaseIntensity > 0.1) {
+        const posArr = new Float32Array(registeredLanterns.length * 3);
+        const seedArr = new Float32Array(registeredLanterns.length);
+        for (let i = 0; i < registeredLanterns.length; i++) {
+          const p = registeredLanterns[i];
+          posArr[i * 3] = p.x;
+          posArr[i * 3 + 1] = p.y;
+          posArr[i * 3 + 2] = p.z;
+          seedArr[i] = ((i * 0.6180339) % 1);
+        }
+        coronaGeo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+        coronaGeo.setAttribute('aSeed', new THREE.BufferAttribute(seedArr, 1));
+        coronaMat.uniforms.uCoronaOpacity.value = isWarmNightfall ? 0.52 : 0.22;
+        coronaMat.uniforms.uCoronaScale.value = isWarmNightfall ? 0.85 : 0.52;
+        coronaPoints.visible = true;
+      } else {
+        coronaPoints.visible = false;
+        for (const pl of lanternLights) pl.intensity = 0;
+      }
+    },
+    renderFarCascade(
+      targetRenderer: THREE.WebGLRenderer,
+      targetScene: THREE.Scene,
+      macroOnlyGroup: THREE.Object3D,
+      playerPos: THREE.Vector3,
+      forwardDir: THREE.Vector3,
+      uniforms: CanyonShaderUniforms,
+      force = false
+    ) {
+      if (!farShadowTarget || !farShadowTarget.depthTexture || isSoftwareRenderer) {
+        if (uniforms.uHasFarShadow) uniforms.uHasFarShadow.value = 0;
+        return;
+      }
+      farCascadeFrame = (farCascadeFrame + 1) & 3;
+      if (!force && farCascadeFrame !== 1) return;
+
+      // Focus +-225m cascade 65m ahead of rider and snap to 0.44m light-space texel grid (zero swimming!)
+      farFocus.copy(playerPos).addScaledVector(forwardDir, 65);
+      const farTexel = (2 * farCascadeHalf) / farCascadeRes;
+      const fx = farFocus.dot(lightX);
+      const fy = farFocus.dot(lightY);
+      farFocus
+        .addScaledVector(lightX, Math.round(fx / farTexel) * farTexel - fx)
+        .addScaledVector(lightY, Math.round(fy / farTexel) * farTexel - fy);
+
+      farSunOffset.copy(lightZ).multiplyScalar(340);
+      farShadowCam.position.copy(farFocus).add(farSunOffset);
+      farShadowCam.lookAt(farFocus);
+      farShadowCam.updateMatrixWorld(true);
+
+      farProjView.multiplyMatrices(farShadowCam.projectionMatrix, farShadowCam.matrixWorldInverse);
+      if (uniforms.uFarShadowMatrix) {
+        uniforms.uFarShadowMatrix.value.multiplyMatrices(SHADOW_BIAS_MATRIX, farProjView);
+      }
+      if (uniforms.uFarShadowMap) {
+        uniforms.uFarShadowMap.value = farShadowTarget.depthTexture;
+      }
+      if (uniforms.uHasFarShadow) {
+        uniforms.uHasFarShadow.value = 1;
+      }
+
+      // Render ONLY macro terrain/bridge/arch geometry with a depth-only override pass (<0.05ms amortized!)
+      hiddenTopChildren.length = 0;
+      for (let i = 0; i < targetScene.children.length; i++) {
+        const ch = targetScene.children[i];
+        if (ch !== macroOnlyGroup && ch.visible && !(ch as THREE.Light).isLight) {
+          ch.visible = false;
+          hiddenTopChildren.push(ch);
+        }
+      }
+
+      const prevTarget = targetRenderer.getRenderTarget();
+      const prevOverride = targetScene.overrideMaterial;
+      const prevShadowAuto = targetRenderer.shadowMap.autoUpdate;
+      targetRenderer.shadowMap.autoUpdate = false;
+      targetScene.overrideMaterial = farDepthMat;
+      targetRenderer.setRenderTarget(farShadowTarget);
+      targetRenderer.clear(false, true, false);
+      targetRenderer.render(targetScene, farShadowCam);
+
+      targetScene.overrideMaterial = prevOverride;
+      targetRenderer.setRenderTarget(prevTarget);
+      targetRenderer.shadowMap.autoUpdate = prevShadowAuto;
+      for (let i = 0; i < hiddenTopChildren.length; i++) {
+        hiddenTopChildren[i].visible = true;
+      }
+    },
     update(playerPos: THREE.Vector3, forwardDir: THREE.Vector3, time: number) {
       skyUniforms.uTime.value = time;
       skyMesh.position.copy(playerPos);
@@ -246,10 +457,52 @@ export function createSkyEnvironment(
       sunLight.position.copy(shadowFocus).add(sunOffset);
       sunLight.target.position.copy(shadowFocus);
       sunLight.target.updateMatrixWorld();
+
+      // Assign the 2 pooled warm PointLights to the 2 closest camp/bridge/sign lanterns within 68m
+      if (lanternBaseIntensity > 0.1 && registeredLanterns.length > 0) {
+        let bestIdx0 = -1;
+        let bestIdx1 = -1;
+        let bestD0 = 68 * 68;
+        let bestD1 = 68 * 68;
+        for (let i = 0; i < registeredLanterns.length; i++) {
+          const d2 = registeredLanterns[i].distanceToSquared(playerPos);
+          if (d2 < bestD0) {
+            bestD1 = bestD0;
+            bestIdx1 = bestIdx0;
+            bestD0 = d2;
+            bestIdx0 = i;
+          } else if (d2 < bestD1) {
+            bestD1 = d2;
+            bestIdx1 = i;
+          }
+        }
+        const picks = [bestIdx0, bestIdx1];
+        const dists = [bestD0, bestD1];
+        for (let k = 0; k < 2; k++) {
+          const idx = picks[k];
+          const pl = lanternLights[k];
+          if (idx >= 0) {
+            pl.position.copy(registeredLanterns[idx]);
+            const rangeFade = 1.0 - THREE.MathUtils.smoothstep(Math.sqrt(dists[k]), 38, 68);
+            const flicker =
+              0.86 + 0.14 * Math.sin(time * 12.8 + idx * 3.7) * Math.cos(time * 7.9 + idx * 1.9);
+            pl.intensity = lanternBaseIntensity * rangeFade * flicker;
+          } else {
+            pl.intensity = 0;
+          }
+        }
+      }
     },
     dispose() {
       skyGeo.dispose();
       skyMat.dispose();
+      farDepthMat.dispose();
+      if (farShadowTarget) {
+        farShadowTarget.depthTexture?.dispose();
+        farShadowTarget.dispose();
+      }
+      coronaGeo.dispose();
+      coronaMat.dispose();
       if (envRT) envRT.dispose();
     },
   };

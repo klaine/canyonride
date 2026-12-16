@@ -1,5 +1,9 @@
 import * as THREE from 'three';
+import type { CanyonShaderUniforms } from '../shaders/CanyonRockMaterial';
 import {
+  applyDynamicMacroShadowProbe,
+  applyEntityCavityAO,
+  bakeCavityOcclusionAttribute,
   createBrushedSteelPBR,
   createFabricWeavePBR,
   createKnobbyTirePBR,
@@ -140,6 +144,73 @@ function createHelicalSpringGeometry(
   return new THREE.TubeGeometry(curve, steps, wireRadius, 6, false);
 }
 
+/**
+ * Anatomical contoured motocross boot shin & calf guard geometry (tapered ankle flex zone + flared calf cuff).
+ */
+function createContouredBootShinGeometry(): THREE.BufferGeometry {
+  const profile = [
+    new THREE.Vector2(0.044, -0.15),
+    new THREE.Vector2(0.050, -0.10),
+    new THREE.Vector2(0.047, -0.05), // narrow ankle flex bellows
+    new THREE.Vector2(0.060, 0.03),
+    new THREE.Vector2(0.068, 0.11), // armored calf flare
+    new THREE.Vector2(0.065, 0.15),
+    new THREE.Vector2(0.052, 0.16),
+  ];
+  const geo = new THREE.LatheGeometry(profile, 12);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Subdivided 3D cloth ribbon (for wind-whipped bandana tails & split trail-duster jacket coattail).
+ */
+function createWindClothGeometry(
+  widthTop: number,
+  widthBot: number,
+  length: number,
+  segsX: number,
+  segsY: number,
+  archZ = 0.02
+): { geo: THREE.BufferGeometry; basePos: Float32Array } {
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  for (let iy = 0; iy <= segsY; iy++) {
+    const v = iy / segsY; // 0 = anchored top, 1 = free trailing hem
+    const w = widthTop + (widthBot - widthTop) * v;
+    const y = -v * length;
+    for (let ix = 0; ix <= segsX; ix++) {
+      const u = ix / segsX;
+      const nx = (u - 0.5) * 2.0;
+      const x = nx * w * 0.5;
+      const z = (1.0 - nx * nx * 0.65) * archZ * Math.sin(v * Math.PI * 0.85);
+      positions.push(x, y, z);
+      uvs.push(u, 1.0 - v);
+    }
+  }
+  const stride = segsX + 1;
+  for (let iy = 0; iy < segsY; iy++) {
+    for (let ix = 0; ix < segsX; ix++) {
+      const a = iy * stride + ix;
+      const b = a + 1;
+      const c = a + stride;
+      const d = c + 1;
+      indices.push(a, b, c, b, d, c);
+    }
+  }
+  const basePos = new Float32Array(positions);
+  const geo = new THREE.BufferGeometry();
+  const posAttr = new THREE.BufferAttribute(new Float32Array(positions), 3);
+  posAttr.setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute('position', posAttr);
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return { geo, basePos };
+}
+
 export class DirtBike {
   readonly root = new THREE.Group();
   readonly chassisGroup = new THREE.Group();
@@ -200,6 +271,14 @@ export class DirtBike {
   private revolverHammer!: THREE.Mesh;
   private scarfTailA!: THREE.Mesh;
   private scarfTailB!: THREE.Mesh;
+  private scarfGeoA!: THREE.BufferGeometry;
+  private scarfGeoB!: THREE.BufferGeometry;
+  private scarfBasePosA!: Float32Array;
+  private scarfBasePosB!: Float32Array;
+  private jacketTailL!: THREE.Mesh;
+  private jacketTailR!: THREE.Mesh;
+  private jacketTailGeo!: THREE.BufferGeometry;
+  private jacketTailBasePos!: Float32Array;
   private contactShadow!: THREE.Mesh;
   private contactShadowMat!: THREE.MeshBasicMaterial;
   private tailLightMat!: THREE.MeshStandardMaterial;
@@ -214,10 +293,26 @@ export class DirtBike {
   private readonly materials: THREE.Material[] = [];
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly textures: THREE.Texture[] = [];
+  private macroLightingBound = false;
 
   constructor() {
     this.buildBike();
     this.buildRider();
+  }
+
+  /**
+   * Binds the 3D altitude-aware Macro Canyon Shadow & Sky-AO probe texture across all PBR bike & rider materials.
+   */
+  bindMacroLighting(uniforms: CanyonShaderUniforms): void {
+    if (this.macroLightingBound) return;
+    this.macroLightingBound = true;
+    for (let i = 0; i < this.materials.length; i++) {
+      const m = this.materials[i];
+      if ((m as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+        applyDynamicMacroShadowProbe(m as THREE.MeshStandardMaterial, uniforms, `bike-m${i}`);
+        m.needsUpdate = true;
+      }
+    }
   }
 
   private addMat<T extends THREE.Material>(m: T): T {
@@ -289,21 +384,25 @@ export class DirtBike {
       })
     );
     const brushedAlum = this.addMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshPhysicalMaterial({
         map: steelPbr.map,
         normalMap: steelPbr.normalMap,
         normalScale: new THREE.Vector2(0.45, 0.45),
         roughnessMap: steelPbr.roughnessMap,
         color: 0xd8dde4,
-        roughness: 0.42,
-        metalness: 0.88,
+        roughness: 0.40,
+        metalness: 0.90,
+        anisotropy: 0.68,
+        anisotropyRotation: 0.0,
       })
     );
     const chromeMetal = this.addMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xe2e7ee,
-        roughness: 0.16,
-        metalness: 0.96,
+      new THREE.MeshPhysicalMaterial({
+        color: 0xe6ebf2,
+        roughness: 0.15,
+        metalness: 0.97,
+        anisotropy: 0.78,
+        anisotropyRotation: Math.PI * 0.5,
       })
     );
     const titaniumHeat = this.addMat(
@@ -381,6 +480,10 @@ export class DirtBike {
         metalness: 0.1,
       })
     );
+    applyEntityCavityAO(frameDark, 'bike-frame');
+    applyEntityCavityAO(brushedAlum, 'bike-alum');
+    applyEntityCavityAO(darkRimMat, 'bike-rim');
+    applyEntityCavityAO(lugRubber, 'bike-lugs');
     this.tailLightMat = this.addMat(
       new THREE.MeshStandardMaterial({
         color: 0xff2c14,
@@ -438,39 +541,72 @@ export class DirtBike {
       pushTubePart(subframeParts, new THREE.Vector3(side * 0.10, 0.74, 0.08), new THREE.Vector3(side * 0.09, 0.87, 0.68), 0.016);
       pushTubePart(subframeParts, new THREE.Vector3(side * 0.11, 0.48, 0.14), new THREE.Vector3(side * 0.09, 0.84, 0.58), 0.014);
     }
-    const trellisMesh = new THREE.Mesh(this.addGeo(mergeTransformedGeometries(frameParts)), frameDark);
+    const trellisMesh = new THREE.Mesh(
+      this.addGeo(bakeCavityOcclusionAttribute(mergeTransformedGeometries(frameParts))),
+      frameDark
+    );
     trellisMesh.castShadow = true;
-    const subframeMesh = new THREE.Mesh(this.addGeo(mergeTransformedGeometries(subframeParts)), brushedAlum);
+    const subframeMesh = new THREE.Mesh(
+      this.addGeo(bakeCavityOcclusionAttribute(mergeTransformedGeometries(subframeParts))),
+      brushedAlum
+    );
     subframeMesh.castShadow = true;
     this.chassisGroup.add(trellisMesh, subframeMesh);
 
     // --- 2. FINNED 450cc ENGINE BLOCK, CLUTCH COVER, RADIATOR & SKID PLATE ---
-    const crankcase = new THREE.Mesh(this.addGeo(new THREE.CylinderGeometry(0.145, 0.155, 0.30, 14)), brushedAlum);
+    const crankcase = new THREE.Mesh(
+      this.addGeo(bakeCavityOcclusionAttribute(new THREE.CylinderGeometry(0.145, 0.155, 0.30, 14))),
+      brushedAlum
+    );
     crankcase.rotation.z = Math.PI * 0.5;
     crankcase.position.set(0, 0.47, -0.04);
     crankcase.castShadow = true;
 
-    const clutchCover = new THREE.Mesh(this.addGeo(new THREE.CylinderGeometry(0.11, 0.11, 0.33, 14)), frameDark);
+    const clutchCover = new THREE.Mesh(
+      this.addGeo(bakeCavityOcclusionAttribute(new THREE.CylinderGeometry(0.11, 0.11, 0.33, 14))),
+      frameDark
+    );
     clutchCover.rotation.z = Math.PI * 0.5;
     clutchCover.position.set(0, 0.45, -0.02);
 
-    const cylCore = new THREE.Mesh(this.addGeo(new THREE.CylinderGeometry(0.095, 0.105, 0.25, 12)), brushedAlum);
+    const cylCore = new THREE.Mesh(
+      this.addGeo(bakeCavityOcclusionAttribute(new THREE.CylinderGeometry(0.095, 0.105, 0.25, 12))),
+      brushedAlum
+    );
     cylCore.position.set(0, 0.63, -0.10);
     cylCore.rotation.x = 0.22;
     cylCore.castShadow = true;
 
-    // 5 crisp cast-aluminum cooling fins merged into 1 draw call
-    const finUnitGeo = new THREE.BoxGeometry(0.24, 0.014, 0.22);
-    tempUnitGeos.push(finUnitGeo);
+    // 6 crisp cast-aluminum cooling fins + radiator louver slats merged with baked crevice AO
+    const finUnitGeo = new THREE.BoxGeometry(0.24, 0.013, 0.22);
+    const louverUnitGeo = new THREE.BoxGeometry(0.27, 0.010, 0.068);
+    tempUnitGeos.push(finUnitGeo, louverUnitGeo);
     const finParts: GeometryPartSpec[] = [];
-    for (let f = 0; f < 5; f++) {
-      dummy.position.set(0, 0.56 + f * 0.036, -0.085 - f * 0.008);
+    for (let f = 0; f < 6; f++) {
+      dummy.position.set(0, 0.555 + f * 0.032, -0.085 - f * 0.007);
       dummy.rotation.set(0.22, 0, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       finParts.push({ geo: finUnitGeo, matrix: dummy.matrix.clone() });
     }
-    this.chassisGroup.add(new THREE.Mesh(this.addGeo(mergeTransformedGeometries(finParts)), brushedAlum));
+    for (let lv = 0; lv < 5; lv++) {
+      dummy.position.set(0, 0.655 + lv * 0.042, -0.328 - lv * 0.012);
+      dummy.rotation.set(0.55, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      finParts.push({ geo: louverUnitGeo, matrix: dummy.matrix.clone() });
+    }
+    this.chassisGroup.add(
+      new THREE.Mesh(
+        this.addGeo(
+          bakeCavityOcclusionAttribute(mergeTransformedGeometries(finParts), {
+            creviceStrength: 0.48,
+            undersideStrength: 0.34,
+          })
+        ),
+        brushedAlum
+      )
+    );
 
     const valveCover = new THREE.Mesh(this.addGeo(new THREE.BoxGeometry(0.21, 0.065, 0.21)), frameDark);
     valveCover.position.set(0, 0.76, -0.13);
@@ -731,12 +867,16 @@ export class DirtBike {
 
     const forkLowerGeo = this.addGeo(new THREE.CylinderGeometry(0.022, 0.022, 0.42, 10));
     const forkGuardGeo = this.addGeo(new THREE.BoxGeometry(0.048, 0.26, 0.062));
+    const dustSealGeo = this.addGeo(new THREE.TorusGeometry(0.027, 0.007, 6, 12));
+    dustSealGeo.rotateX(Math.PI * 0.5);
     for (const side of [-1, 1]) {
       const forkL = new THREE.Mesh(forkLowerGeo, chromeMetal);
       forkL.position.set(side * 0.125, 0.12, 0);
       const forkGuard = new THREE.Mesh(forkGuardGeo, creamPlastic);
       forkGuard.position.set(side * 0.128, 0.08, -0.032);
-      this.frontForkLower.add(forkL, forkGuard);
+      const seal = new THREE.Mesh(dustSealGeo, frameDark);
+      seal.position.set(side * 0.125, 0.30, 0);
+      this.frontForkLower.add(forkL, forkGuard, seal);
     }
 
     // Front brake caliper (gold anodized)
@@ -781,7 +921,9 @@ export class DirtBike {
     chainBot.rotation.x = 0.08;
     const rearCaliper = new THREE.Mesh(this.addGeo(new THREE.BoxGeometry(0.045, 0.075, 0.075)), goldAnodized);
     rearCaliper.position.set(0.085, 0.04, 0.53);
-    this.rearSwingarm.add(chainTop, chainBot, rearCaliper);
+    const chainGuide = new THREE.Mesh(this.addGeo(new THREE.BoxGeometry(0.038, 0.075, 0.11)), frameDark);
+    chainGuide.position.set(-0.105, -0.145, 0.50);
+    this.rearSwingarm.add(chainTop, chainBot, rearCaliper, chainGuide);
 
     this.buildWheel(
       this.rearWheel,
@@ -848,7 +990,10 @@ export class DirtBike {
       lugDummy.updateMatrix();
       lugParts.push({ geo: sideLugUnit, matrix: lugDummy.matrix.clone() });
     }
-    const mergedLugs = new THREE.Mesh(this.addGeo(mergeTransformedGeometries(lugParts)), lugMat);
+    const mergedLugs = new THREE.Mesh(
+      this.addGeo(bakeCavityOcclusionAttribute(mergeTransformedGeometries(lugParts), { creviceStrength: 0.34 })),
+      lugMat
+    );
     mergedLugs.castShadow = true;
     centerLugUnit.dispose();
     sideLugUnit.dispose();
@@ -927,14 +1072,17 @@ export class DirtBike {
     });
 
     const jacketLeather = this.addMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshPhysicalMaterial({
         map: leatherPbr.map,
         normalMap: leatherPbr.normalMap,
         normalScale: new THREE.Vector2(0.70, 0.70),
         roughnessMap: leatherPbr.roughnessMap,
         color: 0xffffff,
-        roughness: 0.92,
-        metalness: 0.06,
+        roughness: 0.90,
+        metalness: 0.05,
+        sheen: 0.42,
+        sheenRoughness: 0.72,
+        sheenColor: new THREE.Color(0xd2a87e),
       })
     );
     const darkLeather = this.addMat(
@@ -948,22 +1096,28 @@ export class DirtBike {
       })
     );
     const packCanvas = this.addMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshPhysicalMaterial({
         map: canvasPbr.map,
         normalMap: canvasPbr.normalMap,
         normalScale: new THREE.Vector2(0.55, 0.55),
         roughnessMap: canvasPbr.roughnessMap,
         color: 0xffffff,
-        roughness: 0.98,
+        roughness: 0.96,
         metalness: 0.0,
+        sheen: 0.64,
+        sheenRoughness: 0.76,
+        sheenColor: new THREE.Color(0xdec49e),
       })
     );
     const bedrollCanvas = this.addMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshPhysicalMaterial({
         normalMap: canvasPbr.normalMap,
         normalScale: new THREE.Vector2(0.50, 0.50),
         color: 0x5c664a,
         roughness: 0.92,
+        sheen: 0.58,
+        sheenRoughness: 0.74,
+        sheenColor: new THREE.Color(0xc2c8a4),
       })
     );
     const brassMetal = this.addMat(
@@ -974,14 +1128,17 @@ export class DirtBike {
       })
     );
     const denimPants = this.addMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshPhysicalMaterial({
         map: denimPbr.map,
         normalMap: denimPbr.normalMap,
         normalScale: new THREE.Vector2(0.55, 0.55),
         roughnessMap: denimPbr.roughnessMap,
         color: 0xffffff,
-        roughness: 0.96,
+        roughness: 0.95,
         metalness: 0.02,
+        sheen: 0.62,
+        sheenRoughness: 0.75,
+        sheenColor: new THREE.Color(0xb8a894),
       })
     );
     const armorPolymer = this.addMat(
@@ -1001,12 +1158,15 @@ export class DirtBike {
       new THREE.MeshStandardMaterial({ color: 0xcbd1da, roughness: 0.25, metalness: 0.88 })
     );
     const scarfCrimson = this.addMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshPhysicalMaterial({
         map: scarfPbr.map,
         normalMap: scarfPbr.normalMap,
         normalScale: new THREE.Vector2(0.45, 0.45),
         color: 0xffffff,
         roughness: 0.84,
+        sheen: 0.72,
+        sheenRoughness: 0.68,
+        sheenColor: new THREE.Color(0xf29c85),
         side: THREE.DoubleSide,
       })
     );
@@ -1039,14 +1199,15 @@ export class DirtBike {
       })
     );
     const gunBluedSteel = this.addMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshPhysicalMaterial({
         map: bluedSteel.map,
         normalMap: bluedSteel.normalMap,
         normalScale: new THREE.Vector2(0.45, 0.45),
         roughnessMap: bluedSteel.roughnessMap,
         color: 0xffffff,
-        roughness: 0.36,
-        metalness: 0.92,
+        roughness: 0.34,
+        metalness: 0.93,
+        anisotropy: 0.72,
       })
     );
     const gunWalnut = this.addMat(
@@ -1132,20 +1293,59 @@ export class DirtBike {
     }
     this.packGroup.add(packBody, packFlap, bedroll);
 
-    // Woven crimson trail bandana + fluttering tails
+    // Woven crimson trail bandana + subdivided 3D wind-rippling tails + split leather trail-jacket coattails
     this.bandanaMesh = new THREE.Mesh(this.addGeo(new THREE.CylinderGeometry(0.112, 0.142, 0.11, 12)), scarfCrimson);
     this.bandanaMesh.position.set(0, 0.48, -0.01);
 
-    const tailGeo = this.addGeo(new THREE.PlaneGeometry(0.088, 0.38, 1, 4));
-    tailGeo.translate(0, -0.19, 0);
-    this.scarfTailA = new THREE.Mesh(tailGeo, scarfCrimson);
-    this.scarfTailA.position.set(-0.042, 0.46, 0.115);
-    this.scarfTailA.rotation.x = 0.85;
-    this.scarfTailB = new THREE.Mesh(tailGeo, scarfCrimson);
-    this.scarfTailB.position.set(0.042, 0.45, 0.115);
-    this.scarfTailB.rotation.x = 0.95;
+    const scarfClothA = createWindClothGeometry(0.076, 0.105, 0.40, 2, 7, 0.018);
+    const scarfClothB = createWindClothGeometry(0.072, 0.098, 0.36, 2, 7, 0.016);
+    this.scarfGeoA = this.addGeo(scarfClothA.geo);
+    this.scarfGeoB = this.addGeo(scarfClothB.geo);
+    this.scarfBasePosA = scarfClothA.basePos;
+    this.scarfBasePosB = scarfClothB.basePos;
+    this.scarfTailA = new THREE.Mesh(this.scarfGeoA, scarfCrimson);
+    this.scarfTailA.position.set(-0.044, 0.46, 0.115);
+    this.scarfTailA.rotation.x = 0.78;
+    this.scarfTailB = new THREE.Mesh(this.scarfGeoB, scarfCrimson);
+    this.scarfTailB.position.set(0.044, 0.45, 0.115);
+    this.scarfTailB.rotation.x = 0.86;
 
-    this.torsoGroup.add(this.chestMesh, this.packGroup, this.bandanaMesh, this.scarfTailA, this.scarfTailB);
+    const tailCloth = createWindClothGeometry(0.145, 0.185, 0.26, 3, 6, 0.022);
+    this.jacketTailGeo = this.addGeo(tailCloth.geo);
+    this.jacketTailBasePos = tailCloth.basePos;
+    const jacketTailMat = this.addMat(
+      new THREE.MeshPhysicalMaterial({
+        map: leatherPbr.map,
+        normalMap: leatherPbr.normalMap,
+        normalScale: new THREE.Vector2(0.65, 0.65),
+        roughnessMap: leatherPbr.roughnessMap,
+        color: 0xffffff,
+        roughness: 0.90,
+        metalness: 0.05,
+        sheen: 0.48,
+        sheenRoughness: 0.72,
+        sheenColor: new THREE.Color(0xd2a87e),
+        side: THREE.DoubleSide,
+      })
+    );
+    this.jacketTailL = new THREE.Mesh(this.jacketTailGeo, jacketTailMat);
+    this.jacketTailL.position.set(-0.088, 0.09, 0.125);
+    this.jacketTailL.rotation.set(0.42, -0.14, 0.08);
+    this.jacketTailL.castShadow = true;
+    this.jacketTailR = new THREE.Mesh(this.jacketTailGeo, jacketTailMat);
+    this.jacketTailR.position.set(0.088, 0.09, 0.125);
+    this.jacketTailR.rotation.set(0.42, 0.14, -0.08);
+    this.jacketTailR.castShadow = true;
+
+    this.torsoGroup.add(
+      this.chestMesh,
+      this.packGroup,
+      this.bandanaMesh,
+      this.scarfTailA,
+      this.scarfTailB,
+      this.jacketTailL,
+      this.jacketTailR
+    );
 
     // --- CONTOURED MOTOCROSS HELMET + CURVED PEAK + IRIDIUM MIRROR GOGGLES ---
     this.headGroup.position.set(0, 0.59, -0.02);
@@ -1431,8 +1631,8 @@ export class DirtBike {
       kneePad.scale.set(0.88, 1.12, 0.85);
       kneePad.position.set(side * 0.025, -0.25, -0.20);
 
-      // Armored motocross boot shin + foot toe-box + lug sole + 3 aluminum buckles
-      const shin = new THREE.Mesh(this.addGeo(new THREE.CapsuleGeometry(0.062, 0.26, 6, 10)), bootDark);
+      // Anatomical lathed motocross boot shin + foot toe-box + lug sole + 3 aluminum buckles
+      const shin = new THREE.Mesh(this.addGeo(createContouredBootShinGeometry()), bootDark);
       shin.position.set(side * 0.02, -0.38, -0.11);
       shin.rotation.x = 0.24;
       shin.castShadow = true;
@@ -1520,12 +1720,19 @@ export class DirtBike {
     this.torsoGroup.rotation.x = 0.30 + this.superBlend * 0.95 * fpStuntScale;
     this.torsoGroup.rotation.z = (-steerVisual * 0.24 + this.nacBlend * 0.22) * (this.isFirstPerson ? 0.45 : 1.0);
 
-    // Wind-whipped bandana tail flutter proportional to riding speed
+    // Live vertex-rippling wind cloth on bandana tails & split gunslinger jacket coattails
     const windSpeed = 0.25 + Math.min(1.0, speed / 26.0);
-    const flutterA = Math.sin(this.windClock * (11.0 + windSpeed * 12.0)) * 0.24 * windSpeed;
-    const flutterB = Math.cos(this.windClock * (13.5 + windSpeed * 11.0) + 1.1) * 0.28 * windSpeed;
-    this.scarfTailA.rotation.set(0.65 + windSpeed * 0.55 + flutterA, flutterB * 0.6, -0.18 + flutterA * 0.5);
-    this.scarfTailB.rotation.set(0.72 + windSpeed * 0.52 - flutterB, flutterA * 0.6, 0.18 - flutterB * 0.5);
+    const flutterA = Math.sin(this.windClock * (11.0 + windSpeed * 12.0)) * 0.18 * windSpeed;
+    const flutterB = Math.cos(this.windClock * (13.5 + windSpeed * 11.0) + 1.1) * 0.20 * windSpeed;
+    this.scarfTailA.rotation.set(0.62 + windSpeed * 0.56 + flutterA, flutterB * 0.45 - steerVisual * 0.22, -0.16);
+    this.scarfTailB.rotation.set(0.68 + windSpeed * 0.52 - flutterB, flutterA * 0.45 - steerVisual * 0.22, 0.16);
+    this.deformClothRibbon(this.scarfGeoA, this.scarfBasePosA, 0.40, windSpeed, steerVisual, 0.0, 0.046);
+    this.deformClothRibbon(this.scarfGeoB, this.scarfBasePosB, 0.36, windSpeed, steerVisual, 1.9, 0.042);
+
+    const coatLift = 0.36 + windSpeed * 0.44 + (grounded ? 0 : 0.18);
+    this.jacketTailL.rotation.set(coatLift + flutterA * 0.4, -0.14 - steerVisual * 0.16, 0.08 + windSpeed * 0.08);
+    this.jacketTailR.rotation.set(coatLift - flutterB * 0.4, 0.14 - steerVisual * 0.16, -0.08 - windSpeed * 0.08);
+    this.deformClothRibbon(this.jacketTailGeo, this.jacketTailBasePos, 0.26, windSpeed, steerVisual, 0.8, 0.026);
 
     // Legs stretch back in Superman or swing right leg across seat in Nac-Nac
     this.leftLegGroup.rotation.x = this.superBlend * 1.25;
@@ -1570,6 +1777,36 @@ export class DirtBike {
       0,
       'YXZ'
     );
+  }
+
+  private deformClothRibbon(
+    geo: THREE.BufferGeometry,
+    basePos: Float32Array,
+    length: number,
+    windSpeed: number,
+    steerVisual: number,
+    phaseOffset: number,
+    amp: number
+  ): void {
+    const posAttr = geo.attributes.position as THREE.BufferAttribute;
+    const arr = posAttr.array as Float32Array;
+    const invLen = 1.0 / Math.max(0.05, length);
+    const freq = 14.5 + windSpeed * 11.0;
+    for (let i = 0; i < posAttr.count; i++) {
+      const i3 = i * 3;
+      const bx = basePos[i3];
+      const by = basePos[i3 + 1];
+      const bz = basePos[i3 + 2];
+      const vFrac = THREE.MathUtils.clamp(-by * invLen, 0, 1);
+      const env = vFrac * vFrac;
+      const wave1 = Math.sin(this.windClock * freq - vFrac * 5.6 + phaseOffset + bx * 6.0);
+      const wave2 = Math.cos(this.windClock * (freq * 0.73) - vFrac * 3.8 + phaseOffset * 1.4);
+      arr[i3] = bx + (-steerVisual * 0.08 + wave2 * amp * 0.48) * env * windSpeed;
+      arr[i3 + 1] = by;
+      arr[i3 + 2] = bz + (wave1 * amp + wave2 * amp * 0.35) * env * windSpeed;
+    }
+    posAttr.needsUpdate = true;
+    geo.computeVertexNormals();
   }
 
   /**

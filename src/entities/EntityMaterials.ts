@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import {
+  CANYON_MACRO_PROBE_PARS,
+  CanyonShaderUniforms,
+} from '../shaders/CanyonRockMaterial';
 
 function seededHash(n: number): number {
   const s = Math.sin(n * 127.1 + 311.7) * 43758.5453;
@@ -775,6 +779,256 @@ export function createExplosiveBarrelPBR(): PairedPBRTextures {
       return 0.48 + rustMask * 0.46 + baseDust + ribSheen;
     },
     true
+  );
+  return { map, bumpMap, normalMap, roughnessMap };
+}
+
+/**
+ * Bakes analytical local mechanical crevice, core-proximity & underside ambient occlusion into
+ * `aCavityOcc` (0 = open lit exterior, up to ~0.58 = deep inner pocket / cooling-fin slot).
+ * Any geometry sharing the material without `aCavityOcc` safely defaults to 0.0 in WebGL.
+ */
+export function bakeCavityOcclusionAttribute(
+  geo: THREE.BufferGeometry,
+  opts?: {
+    center?: THREE.Vector3;
+    coreRadius?: number;
+    undersideStrength?: number;
+    creviceStrength?: number;
+  }
+): THREE.BufferGeometry {
+  geo.computeBoundingBox();
+  const bb = geo.boundingBox!;
+  const center = opts?.center ?? bb.getCenter(new THREE.Vector3());
+  const size = bb.getSize(new THREE.Vector3());
+  const maxSpan = Math.max(0.05, Math.max(size.x, size.y, size.z) * 0.5);
+  const coreRad = opts?.coreRadius ?? maxSpan;
+  const underStr = opts?.undersideStrength ?? 0.30;
+  const crevStr = opts?.creviceStrength ?? 0.36;
+
+  if (!geo.attributes.normal) geo.computeVertexNormals();
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const norm = geo.attributes.normal as THREE.BufferAttribute;
+  const occ = new Float32Array(pos.count);
+  const v = new THREE.Vector3();
+  const n = new THREE.Vector3();
+  const outDir = new THREE.Vector3();
+
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i);
+    n.fromBufferAttribute(norm, i);
+    outDir.subVectors(v, center);
+    const dist = outDir.length();
+    if (dist > 1e-4) outDir.divideScalar(dist);
+    else outDir.set(0, 1, 0);
+
+    // Inward-facing normals & recessed inner-radius pockets accumulate mechanical cavity occlusion
+    const radialOpen = THREE.MathUtils.clamp(dist / Math.max(0.02, coreRad), 0, 1);
+    const facingInward = THREE.MathUtils.clamp(0.5 - 0.5 * n.dot(outDir), 0, 1);
+    const downFacing = THREE.MathUtils.clamp(-n.y, 0, 1);
+    const lowHeight = THREE.MathUtils.clamp(1.0 - (v.y - bb.min.y) / Math.max(0.04, size.y), 0, 1);
+
+    const cavity = (1.0 - radialOpen * 0.72) * (0.45 + 0.55 * facingInward) * crevStr;
+    const underside = (downFacing * 0.65 + lowHeight * 0.35) * underStr;
+    occ[i] = Math.min(0.62, Math.max(0, cavity + underside));
+  }
+
+  geo.setAttribute('aCavityOcc', new THREE.BufferAttribute(occ, 1));
+  return geo;
+}
+
+/**
+ * Enhances a standard/physical entity material with `aCavityOcc` indirect crevice AO so
+ * cooling fins, frame cradles, wheel hubs, and coat folds show deep grounded shadow without
+ * darkening geometries that omit `aCavityOcc`.
+ */
+export function applyEntityCavityAO(mat: THREE.MeshStandardMaterial, keyTag: string): void {
+  const prevCompile = mat.onBeforeCompile;
+  const prevKey = mat.customProgramCacheKey;
+  mat.customProgramCacheKey = () => `${prevKey ? prevKey.call(mat) : ''}|ent-cav-${keyTag}`;
+  mat.onBeforeCompile = (shader, renderer) => {
+    if (prevCompile) prevCompile.call(mat, shader, renderer);
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        attribute float aCavityOcc;
+        varying float vCavityOcc;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vCavityOcc = aCavityOcc;`
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying float vCavityOcc;`
+      )
+      .replace(
+        '#include <aomap_fragment>',
+        `#include <aomap_fragment>
+        {
+          float cavAO = clamp(1.0 - vCavityOcc, 0.36, 1.0);
+          reflectedLight.indirectDiffuse *= cavAO;
+          reflectedLight.indirectSpecular *= cavAO;
+          reflectedLight.directDiffuse *= mix(1.0, cavAO, 0.38);
+        }`
+      );
+  };
+}
+
+/**
+ * Injects 3D altitude-aware Macro Canyon Shadow & Sky-Dome AO probe into dynamic vehicle/rider materials
+ * so riding deep inside shadowed gorge corridors dims direct sun & adds warm sandstone wall bounce,
+ * while launching high off kickers above the shadow line breaks back into blazing sunlight!
+ */
+export function applyDynamicMacroShadowProbe(
+  mat: THREE.MeshStandardMaterial,
+  uniforms: CanyonShaderUniforms,
+  keyTag: string
+): void {
+  const prevCompile = mat.onBeforeCompile;
+  const prevKey = mat.customProgramCacheKey;
+  mat.customProgramCacheKey = () => `${prevKey ? prevKey.call(mat) : ''}|dyn-mp-${keyTag}`;
+  mat.onBeforeCompile = (shader, renderer) => {
+    if (prevCompile) prevCompile.call(mat, shader, renderer);
+    if (uniforms.uMacroLightTex) shader.uniforms.uMacroLightTex = uniforms.uMacroLightTex;
+    if (uniforms.uMacroLightBounds) shader.uniforms.uMacroLightBounds = uniforms.uMacroLightBounds;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vDynWorldPos;`
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        vec4 dynWp = modelMatrix * vec4( transformed, 1.0 );
+        vDynWorldPos = dynWp.xyz;`
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vDynWorldPos;
+        ${CANYON_MACRO_PROBE_PARS}`
+      )
+      .replace(
+        '#include <aomap_fragment>',
+        `#include <aomap_fragment>
+        {
+          vec2 macroLit = sampleCanyonMacroLight(vDynWorldPos);
+          reflectedLight.directDiffuse *= macroLit.x;
+          reflectedLight.directSpecular *= macroLit.x;
+          reflectedLight.indirectDiffuse *= macroLit.y;
+          reflectedLight.indirectSpecular *= macroLit.y;
+          reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(1.0, 0.58, 0.34) * ((1.0 - macroLit.x) * 0.22 * macroLit.y);
+        }`
+      );
+  };
+}
+
+/**
+ * Generates weathered frontier pine supply/ammo crate diffuse + Sobel normal + roughness PBR maps.
+ */
+export function createWoodenCratePBR(): PairedPBRTextures {
+  const size = 256;
+  const cDiff = document.createElement('canvas');
+  cDiff.width = size;
+  cDiff.height = size;
+  const ctx = cDiff.getContext('2d')!;
+  const cBump = document.createElement('canvas');
+  cBump.width = size;
+  cBump.height = size;
+  const bCtx = cBump.getContext('2d')!;
+
+  ctx.fillStyle = '#7c5838';
+  ctx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#888888';
+  bCtx.fillRect(0, 0, size, size);
+
+  // Horizontal rough-sawn pine slats + dark gaps
+  const slats = 5;
+  const slatH = size / slats;
+  for (let s = 0; s < slats; s++) {
+    const y0 = s * slatH;
+    const tone = (seededHash(s * 9.1) - 0.5) * 18;
+    ctx.fillStyle = `rgb(${122 + tone}, ${86 + tone * 0.8}, ${54 + tone * 0.6})`;
+    ctx.fillRect(0, y0 + 2, size, slatH - 4);
+    ctx.fillStyle = '#2b1b10';
+    ctx.fillRect(0, y0, size, 3);
+    bCtx.fillStyle = '#222222';
+    bCtx.fillRect(0, y0, size, 3);
+
+    for (let g = 0; g < 18; g++) {
+      const gy = y0 + 4 + seededHash(s * 31 + g) * (slatH - 8);
+      ctx.strokeStyle = g % 2 === 0 ? 'rgba(54, 34, 18, 0.30)' : 'rgba(164, 122, 78, 0.22)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(0, gy);
+      ctx.bezierCurveTo(size * 0.33, gy + 3, size * 0.66, gy - 3, size, gy + 1);
+      ctx.stroke();
+      bCtx.strokeStyle = 'rgba(105, 105, 105, 0.45)';
+      bCtx.beginPath();
+      ctx.moveTo(0, gy);
+      bCtx.moveTo(0, gy);
+      bCtx.lineTo(size, gy + 1);
+      bCtx.stroke();
+    }
+  }
+
+  // Perimeter framing battens + diagonal cross brace + iron nail heads
+  const frameW = 24;
+  ctx.fillStyle = '#68472b';
+  ctx.fillRect(0, 0, size, frameW);
+  ctx.fillRect(0, size - frameW, size, frameW);
+  ctx.fillRect(0, 0, frameW, size);
+  ctx.fillRect(size - frameW, 0, frameW, size);
+
+  bCtx.fillStyle = '#c4c4c4';
+  bCtx.fillRect(0, 0, size, frameW);
+  bCtx.fillRect(0, size - frameW, size, frameW);
+  bCtx.fillRect(0, 0, frameW, size);
+  bCtx.fillRect(size - frameW, 0, frameW, size);
+
+  // Stenciled frontier cargo marking
+  ctx.save();
+  ctx.fillStyle = 'rgba(30, 22, 16, 0.68)';
+  ctx.font = 'bold 24px Impact, Arial Black, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('KAIBAB CO.', size * 0.5, size * 0.47);
+  ctx.font = 'bold 18px Impact, Arial Black, sans-serif';
+  ctx.fillStyle = 'rgba(158, 42, 24, 0.72)';
+  ctx.fillText('SUPPLY · 44', size * 0.5, size * 0.60);
+  ctx.restore();
+
+  // Iron corner straps & nails
+  ctx.fillStyle = '#2a2624';
+  bCtx.fillStyle = '#f0f0f0';
+  for (const [cx, cy] of [
+    [0, 0],
+    [size - 30, 0],
+    [0, size - 30],
+    [size - 30, size - 30],
+  ]) {
+    ctx.fillRect(cx, cy, 30, 30);
+    bCtx.fillRect(cx, cy, 30, 30);
+  }
+
+  const map = new THREE.CanvasTexture(cDiff);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
+  map.needsUpdate = true;
+
+  const bumpMap = new THREE.CanvasTexture(cBump);
+  bumpMap.needsUpdate = true;
+  const { normalMap, roughnessMap } = buildNormalAndRoughnessFromBumpCanvas(
+    cBump,
+    bCtx,
+    1.85,
+    (h01) => (h01 > 0.88 ? 0.54 : 0.84 + (0.5 - h01) * 0.16)
   );
   return { map, bumpMap, normalMap, roughnessMap };
 }
