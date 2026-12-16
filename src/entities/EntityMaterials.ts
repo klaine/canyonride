@@ -6,12 +6,202 @@ function seededHash(n: number): number {
 }
 
 /**
- * Generates paired diffuse + bump + roughness CanvasTextures for high-detail character, bike, weapon & prop surfaces.
+ * Generates paired diffuse + Sobel tangent-space normal + spatially-varying roughness textures
+ * for high-detail character, bike, weapon & prop surfaces, plus static sub-mesh geometry batching.
  */
 export interface PairedPBRTextures {
   map: THREE.CanvasTexture;
   bumpMap: THREE.CanvasTexture;
-  roughnessMap?: THREE.CanvasTexture;
+  normalMap: THREE.DataTexture;
+  roughnessMap: THREE.DataTexture;
+}
+
+export interface GeometryPartSpec {
+  geo: THREE.BufferGeometry;
+  matrix?: THREE.Matrix4;
+}
+
+/**
+ * Merges multiple transformed BufferGeometries sharing the same material into a single indexed
+ * BufferGeometry so complex procedural props/vehicles/characters render in 1 draw call per material.
+ */
+export function mergeTransformedGeometries(parts: readonly GeometryPartSpec[]): THREE.BufferGeometry {
+  let totalVerts = 0;
+  let totalIndices = 0;
+  let hasUv = true;
+
+  for (let i = 0; i < parts.length; i++) {
+    const g = parts[i].geo;
+    const pos = g.attributes.position;
+    totalVerts += pos.count;
+    totalIndices += g.index ? g.index.count : pos.count;
+    if (!g.attributes.uv) hasUv = false;
+  }
+
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const uvs = hasUv ? new Float32Array(totalVerts * 2) : null;
+  const indices = totalVerts > 65535 ? new Uint32Array(totalIndices) : new Uint16Array(totalIndices);
+
+  const tmpPos = new THREE.Vector3();
+  const tmpNorm = new THREE.Vector3();
+  const normalMat = new THREE.Matrix3();
+
+  let vOffset = 0;
+  let iOffset = 0;
+
+  for (let p = 0; p < parts.length; p++) {
+    const { geo, matrix } = parts[p];
+    if (!geo.attributes.normal) geo.computeVertexNormals();
+    const posAttr = geo.attributes.position as THREE.BufferAttribute;
+    const normAttr = geo.attributes.normal as THREE.BufferAttribute;
+    const uvAttr = hasUv ? (geo.attributes.uv as THREE.BufferAttribute) : null;
+
+    if (matrix) {
+      normalMat.getNormalMatrix(matrix);
+    }
+
+    for (let i = 0; i < posAttr.count; i++) {
+      tmpPos.fromBufferAttribute(posAttr, i);
+      tmpNorm.fromBufferAttribute(normAttr, i);
+      if (matrix) {
+        tmpPos.applyMatrix4(matrix);
+        tmpNorm.applyMatrix3(normalMat).normalize();
+      }
+      const dst3 = (vOffset + i) * 3;
+      positions[dst3] = tmpPos.x;
+      positions[dst3 + 1] = tmpPos.y;
+      positions[dst3 + 2] = tmpPos.z;
+      normals[dst3] = tmpNorm.x;
+      normals[dst3 + 1] = tmpNorm.y;
+      normals[dst3 + 2] = tmpNorm.z;
+
+      if (uvs && uvAttr) {
+        const dst2 = (vOffset + i) * 2;
+        uvs[dst2] = uvAttr.getX(i);
+        uvs[dst2 + 1] = uvAttr.getY(i);
+      }
+    }
+
+    if (geo.index) {
+      const idxArr = geo.index.array;
+      for (let k = 0; k < idxArr.length; k++) {
+        indices[iOffset + k] = vOffset + idxArr[k];
+      }
+      iOffset += idxArr.length;
+    } else {
+      for (let k = 0; k < posAttr.count; k++) {
+        indices[iOffset + k] = vOffset + k;
+      }
+      iOffset += posAttr.count;
+    }
+
+    vOffset += posAttr.count;
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  if (uvs) merged.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  merged.setIndex(new THREE.BufferAttribute(indices, 1));
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+/**
+ * Converts a grayscale height canvas into a smooth 3x3 Sobel tangent-space normal DataTexture
+ * plus a spatially-coupled roughness DataTexture (eliminating 8-bit finite-difference bump stair-stepping).
+ */
+function buildNormalAndRoughnessFromBumpCanvas(
+  cBump: HTMLCanvasElement,
+  bCtx: CanvasRenderingContext2D,
+  normalStrength: number,
+  roughFromHeight: (h01: number, x: number, y: number, rByte: number, bByte: number) => number,
+  wrap = false,
+  repeatX = 1,
+  repeatY = 1
+): { normalMap: THREE.DataTexture; roughnessMap: THREE.DataTexture } {
+  const w = cBump.width;
+  const h = cBump.height;
+  const img = bCtx.getImageData(0, 0, w, h).data;
+  const heights = new Float32Array(w * h);
+  const roughRgba = new Uint8Array(w * h * 4);
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = y * w + x;
+      const p4 = idx * 4;
+      const hVal = img[p4 + 1] / 255;
+      heights[idx] = hVal;
+      const r01 = Math.max(0.04, Math.min(1.0, roughFromHeight(hVal, x, y, img[p4], img[p4 + 2])));
+      const rByte = Math.round(r01 * 255);
+      roughRgba[p4] = rByte;
+      roughRgba[p4 + 1] = rByte;
+      roughRgba[p4 + 2] = rByte;
+      roughRgba[p4 + 3] = 255;
+    }
+  }
+
+  const normRgba = new Uint8Array(w * h * 4);
+  const sampleH = (sx: number, sy: number): number => {
+    const xx = wrap ? ((sx % w) + w) % w : sx < 0 ? 0 : sx >= w ? w - 1 : sx;
+    const yy = wrap ? ((sy % h) + h) % h : sy < 0 ? 0 : sy >= h ? h - 1 : sy;
+    return heights[yy * w + xx];
+  };
+
+  for (let y = 0; y < h; y++) {
+    const srcY = h - 1 - y;
+    for (let x = 0; x < w; x++) {
+      const tl = sampleH(x - 1, srcY - 1);
+      const tc = sampleH(x, srcY - 1);
+      const tr = sampleH(x + 1, srcY - 1);
+      const ml = sampleH(x - 1, srcY);
+      const mr = sampleH(x + 1, srcY);
+      const bl = sampleH(x - 1, srcY + 1);
+      const bc = sampleH(x, srcY + 1);
+      const br = sampleH(x + 1, srcY + 1);
+
+      const dx = (tr + 2 * mr + br - (tl + 2 * ml + bl)) * normalStrength;
+      const dy = (tl + 2 * tc + tr - (bl + 2 * bc + br)) * normalStrength;
+      const inv = 1.0 / Math.hypot(dx, dy, 1.0);
+      const nx = -dx * inv;
+      const ny = -dy * inv;
+      const nz = inv;
+
+      const dst4 = (y * w + x) * 4;
+      normRgba[dst4] = Math.round((nx * 0.5 + 0.5) * 255);
+      normRgba[dst4 + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+      normRgba[dst4 + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+      normRgba[dst4 + 3] = 255;
+    }
+  }
+
+  const roughFlipped = new Uint8Array(w * h * 4);
+  const rowBytes = w * 4;
+  for (let y = 0; y < h; y++) {
+    const srcOff = (h - 1 - y) * rowBytes;
+    const dstOff = y * rowBytes;
+    roughFlipped.set(roughRgba.subarray(srcOff, srcOff + rowBytes), dstOff);
+  }
+
+  const configureDataTex = (arr: Uint8Array) => {
+    const tex = new THREE.DataTexture(arr, w, h, THREE.RGBAFormat);
+    tex.wrapS = wrap ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
+    tex.wrapT = wrap ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
+    if (repeatX !== 1 || repeatY !== 1) tex.repeat.set(repeatX, repeatY);
+    tex.colorSpace = THREE.NoColorSpace;
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.anisotropy = 4;
+    tex.needsUpdate = true;
+    return tex;
+  };
+
+  return {
+    normalMap: configureDataTex(normRgba),
+    roughnessMap: configureDataTex(roughFlipped),
+  };
 }
 
 export function createMotoGraphicsTexture(): PairedPBRTextures {
@@ -88,17 +278,28 @@ export function createMotoGraphicsTexture(): PairedPBRTextures {
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
-    bCtx.fillStyle = 'rgba(165, 165, 165, 0.25)';
+    bCtx.fillStyle = 'rgba(235, 168, 90, 0.35)';
     bCtx.fillRect(x, y, r, r);
   }
 
   const map = new THREE.CanvasTexture(cDiff);
   map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
   map.needsUpdate = true;
 
   const bumpMap = new THREE.CanvasTexture(cBump);
   bumpMap.needsUpdate = true;
-  return { map, bumpMap };
+  const { normalMap, roughnessMap } = buildNormalAndRoughnessFromBumpCanvas(
+    cBump,
+    bCtx,
+    1.55,
+    (h01, _x, _y, rByte, bByte) => {
+      const mudMask = Math.max(0, (rByte - bByte) / 145);
+      const ventMask = h01 < 0.35 ? 0.32 : 0.0;
+      return 0.34 + mudMask * 0.56 + ventMask;
+    }
+  );
+  return { map, bumpMap, normalMap, roughnessMap };
 }
 
 export function createNumberPlateTexture(numStr = '42'): THREE.CanvasTexture {
@@ -179,6 +380,7 @@ export function createKnobbyTirePBR(): PairedPBRTextures {
   map.wrapT = THREE.RepeatWrapping;
   map.repeat.set(9, 2);
   map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
   map.needsUpdate = true;
 
   const bumpMap = new THREE.CanvasTexture(cBump);
@@ -187,7 +389,17 @@ export function createKnobbyTirePBR(): PairedPBRTextures {
   bumpMap.repeat.set(9, 2);
   bumpMap.needsUpdate = true;
 
-  return { map, bumpMap };
+  const { normalMap, roughnessMap } = buildNormalAndRoughnessFromBumpCanvas(
+    cBump,
+    ctxB,
+    2.35,
+    (h01) => 0.98 - h01 * 0.22,
+    true,
+    9,
+    2
+  );
+
+  return { map, bumpMap, normalMap, roughnessMap };
 }
 
 export function createLeatherPBR(baseHex = '#663c24', accentHex = '#c88d42'): PairedPBRTextures {
@@ -257,11 +469,21 @@ export function createLeatherPBR(baseHex = '#663c24', accentHex = '#c88d42'): Pa
 
   const map = new THREE.CanvasTexture(cDiff);
   map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
   map.needsUpdate = true;
 
   const bumpMap = new THREE.CanvasTexture(cBump);
   bumpMap.needsUpdate = true;
-  return { map, bumpMap };
+  const { normalMap, roughnessMap } = buildNormalAndRoughnessFromBumpCanvas(
+    cBump,
+    bCtx,
+    1.75,
+    (h01, _x, y) => {
+      const lowerDust = Math.max(0, (y / size - 0.55) * 0.35);
+      return 0.92 - h01 * 0.34 + lowerDust;
+    }
+  );
+  return { map, bumpMap, normalMap, roughnessMap };
 }
 
 export function createFabricWeavePBR(
@@ -318,13 +540,21 @@ export function createFabricWeavePBR(
   map.wrapS = THREE.RepeatWrapping;
   map.wrapT = THREE.RepeatWrapping;
   map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
   map.needsUpdate = true;
 
   const bumpMap = new THREE.CanvasTexture(cBump);
   bumpMap.wrapS = THREE.RepeatWrapping;
   bumpMap.wrapT = THREE.RepeatWrapping;
   bumpMap.needsUpdate = true;
-  return { map, bumpMap };
+  const { normalMap, roughnessMap } = buildNormalAndRoughnessFromBumpCanvas(
+    cBump,
+    bCtx,
+    1.35,
+    (h01, _x, y) => 0.84 + (1.0 - h01) * 0.14 + Math.max(0, (y / size - 0.5) * 0.12),
+    true
+  );
+  return { map, bumpMap, normalMap, roughnessMap };
 }
 
 export function createWalnutGripPBR(): PairedPBRTextures {
@@ -373,10 +603,17 @@ export function createWalnutGripPBR(): PairedPBRTextures {
 
   const map = new THREE.CanvasTexture(cDiff);
   map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
   map.needsUpdate = true;
   const bumpMap = new THREE.CanvasTexture(cBump);
   bumpMap.needsUpdate = true;
-  return { map, bumpMap };
+  const { normalMap, roughnessMap } = buildNormalAndRoughnessFromBumpCanvas(
+    cBump,
+    bCtx,
+    1.85,
+    (h01) => (h01 < 0.35 ? 0.92 : 0.56 + (1.0 - h01) * 0.24)
+  );
+  return { map, bumpMap, normalMap, roughnessMap };
 }
 
 export function createBrushedSteelPBR(baseHex = '#383d46'): PairedPBRTextures {
@@ -408,12 +645,20 @@ export function createBrushedSteelPBR(baseHex = '#383d46'): PairedPBRTextures {
   map.wrapS = THREE.RepeatWrapping;
   map.wrapT = THREE.RepeatWrapping;
   map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
   map.needsUpdate = true;
   const bumpMap = new THREE.CanvasTexture(cBump);
   bumpMap.wrapS = THREE.RepeatWrapping;
   bumpMap.wrapT = THREE.RepeatWrapping;
   bumpMap.needsUpdate = true;
-  return { map, bumpMap };
+  const { normalMap, roughnessMap } = buildNormalAndRoughnessFromBumpCanvas(
+    cBump,
+    bCtx,
+    1.25,
+    (h01) => 0.68 + (0.5 - h01) * 0.38,
+    true
+  );
+  return { map, bumpMap, normalMap, roughnessMap };
 }
 
 /**
@@ -505,7 +750,7 @@ export function createExplosiveBarrelPBR(): PairedPBRTextures {
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
     if (isRust) {
-      bCtx.fillStyle = 'rgba(55, 55, 55, 0.4)';
+      bCtx.fillStyle = 'rgba(220, 52, 35, 0.48)';
       bCtx.fillRect(x, y, r, r);
     }
   }
@@ -513,10 +758,23 @@ export function createExplosiveBarrelPBR(): PairedPBRTextures {
   const map = new THREE.CanvasTexture(cDiff);
   map.wrapS = THREE.RepeatWrapping;
   map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
   map.needsUpdate = true;
 
   const bumpMap = new THREE.CanvasTexture(cBump);
   bumpMap.wrapS = THREE.RepeatWrapping;
   bumpMap.needsUpdate = true;
-  return { map, bumpMap };
+  const { normalMap, roughnessMap } = buildNormalAndRoughnessFromBumpCanvas(
+    cBump,
+    bCtx,
+    2.1,
+    (h01, _x, y, rByte, bByte) => {
+      const rustMask = Math.max(0, (rByte - bByte) / 170);
+      const ribSheen = h01 > 0.72 ? -0.14 : 0.0;
+      const baseDust = Math.max(0, (y / size - 0.72) * 0.65);
+      return 0.48 + rustMask * 0.46 + baseDust + ribSheen;
+    },
+    true
+  );
+  return { map, bumpMap, normalMap, roughnessMap };
 }

@@ -1049,6 +1049,8 @@ interface PropChunk {
   sStart: number;
   sEnd: number;
   group: THREE.Group;
+  shadowCasters: THREE.InstancedMesh[];
+  inShadow: boolean;
 }
 
 interface PlantInstanceEntry {
@@ -1224,7 +1226,14 @@ export function buildCanyonProps(
     const sEnd = (ci + 1) * chunkSpan;
     const chunkGroup = new THREE.Group();
     rootGroup.add(chunkGroup);
-    propChunks.push({ sStart, sEnd, group: chunkGroup });
+    const chunkShadowCasters: THREE.InstancedMesh[] = [];
+    propChunks.push({
+      sStart,
+      sEnd,
+      group: chunkGroup,
+      shadowCasters: chunkShadowCasters,
+      inShadow: true,
+    });
 
     const variantEntries: RockInstanceEntry[][] = [[], [], [], [], [], [], []];
     const grassEntries: PlantInstanceEntry[] = [];
@@ -1665,10 +1674,14 @@ export function buildCanyonProps(
       disposableInstGeos.push(instGeo);
 
       const inst = new THREE.InstancedMesh(instGeo, rockMat, entries.length);
-      inst.castShadow = v < 5 || !isSoftware;
+      // Tiny 3..6cm flush trail cobbles/flagstones (v >= 5) are below shadow normalBias (7.5cm) so skip shadow pass!
+      const castsShadow = v < 5;
+      inst.castShadow = castsShadow;
+      if (castsShadow) chunkShadowCasters.push(inst);
       inst.receiveShadow = true;
       for (let i = 0; i < entries.length; i++) inst.setMatrixAt(i, entries[i].matrix);
       inst.instanceMatrix.needsUpdate = true;
+      inst.computeBoundingSphere();
       chunkGroup.add(inst);
     }
     boulderChunks.push({ sStart, sEnd, entries: chunkBoulders });
@@ -1697,9 +1710,11 @@ export function buildCanyonProps(
 
       const inst = new THREE.InstancedMesh(instGeo, mat, entries.length);
       inst.castShadow = castShadow;
+      if (castShadow) chunkShadowCasters.push(inst);
       inst.receiveShadow = true;
       for (let i = 0; i < entries.length; i++) inst.setMatrixAt(i, entries[i].matrix);
       inst.instanceMatrix.needsUpdate = true;
+      inst.computeBoundingSphere();
       chunkGroup.add(inst);
     };
 
@@ -1799,8 +1814,23 @@ export function buildCanyonProps(
     boulderChunks,
     solidSigns,
     updateVisibility(playerS: number) {
-      for (const pc of propChunks) {
-        pc.group.visible = pc.sEnd >= playerS - 160 && pc.sStart <= playerS + 720;
+      for (let i = 0; i < propChunks.length; i++) {
+        const pc = propChunks[i];
+        const visible = pc.sEnd >= playerS - 160 && pc.sStart <= playerS + 680;
+        pc.group.visible = visible;
+        const wantShadow = visible && pc.sEnd >= playerS - 75 && pc.sStart <= playerS + 90;
+        if (wantShadow !== pc.inShadow) {
+          pc.inShadow = wantShadow;
+          for (let j = 0; j < pc.shadowCasters.length; j++) {
+            pc.shadowCasters[j].castShadow = wantShadow;
+          }
+        }
+      }
+      for (let i = 0; i < solidSigns.length; i++) {
+        const sg = solidSigns[i];
+        const vis = sg.sEnd >= playerS - 120 && sg.sStart <= playerS + 520;
+        sg.object.visible = vis;
+        sg.object.castShadow = vis && sg.sEnd >= playerS - 65 && sg.sStart <= playerS + 85;
       }
     },
     dispose() {

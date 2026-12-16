@@ -8,6 +8,8 @@ import {
   createFabricWeavePBR,
   createLeatherPBR,
   createWalnutGripPBR,
+  GeometryPartSpec,
+  mergeTransformedGeometries,
 } from './EntityMaterials';
 import { ShootableTarget, ShotHitResult } from './PistolCombat';
 import { TrickSystem } from './TrickSystem';
@@ -18,6 +20,8 @@ interface BullseyeEntity {
   s: number;
   group: THREE.Group;
   plate: THREE.Mesh;
+  shadowCasters: THREE.Object3D[];
+  inShadow: boolean;
   target: ShootableTarget;
   alive: boolean;
   isAerial: boolean;
@@ -29,6 +33,8 @@ interface BarrelEntity {
   s: number;
   groundY: number;
   mesh: THREE.Object3D;
+  bodyMesh: THREE.Mesh;
+  inShadow: boolean;
   target: ShootableTarget;
   alive: boolean;
 }
@@ -60,6 +66,8 @@ interface BanditEntity {
   aimLine: THREE.Line;
   gunMuzzle: THREE.Vector3;
   hitFlashTimer: number;
+  shadowCasters: THREE.Object3D[];
+  inShadow: boolean;
 }
 
 interface EnemyBullet {
@@ -259,6 +267,18 @@ export class EncounterManager {
   private readonly dustSizeArr = new Float32Array(MAX_DUST_PUFFS);
   private readonly dustAlphaArr = new Float32Array(MAX_DUST_PUFFS);
   private readonly dustSeedArr = new Float32Array(MAX_DUST_PUFFS);
+  private activeDustCount = 0;
+
+  // Pooled debris chip meshes + scratch vectors for zero-allocation combat & update loops
+  private readonly burstMeshPool: THREE.Mesh[] = [];
+  private readonly tmpRiderChest = new THREE.Vector3();
+  private readonly tmpToPlayer = new THREE.Vector3();
+  private readonly tmpAimSpot = new THREE.Vector3();
+  private readonly tmpPrevPos = new THREE.Vector3();
+  private readonly tmpStepDir = new THREE.Vector3();
+  private readonly tmpToRider = new THREE.Vector3();
+  private readonly tmpClosestPt = new THREE.Vector3();
+  private readonly tmpBulletLook = new THREE.Vector3();
 
   banditsEliminated = 0;
   targetsHit = 0;
@@ -279,9 +299,8 @@ export class EncounterManager {
   private readonly bullseyeRimGeo = new THREE.TorusGeometry(0.86, 0.055, 8, 24);
   private readonly postGeo = new THREE.CylinderGeometry(0.08, 0.1, 2.8, 7);
   private readonly barrelGeo = new THREE.CylinderGeometry(0.49, 0.51, 1.36, 18);
-  private readonly barrelRibGeo = new THREE.TorusGeometry(0.505, 0.026, 7, 20);
-  private readonly barrelLidGeo = new THREE.CylinderGeometry(0.45, 0.45, 0.04, 16);
-  private readonly barrelCapGeo = new THREE.CylinderGeometry(0.055, 0.055, 0.05, 8);
+  private readonly barrelTrimGeo: THREE.BufferGeometry;
+  private readonly barrelCapsGeo: THREE.BufferGeometry;
   private readonly bulletGeo = new THREE.CapsuleGeometry(0.09, 0.65, 4, 8);
   private readonly particleGeo = new THREE.DodecahedronGeometry(0.24, 0);
 
@@ -294,6 +313,16 @@ export class EncounterManager {
   private readonly postMat: THREE.MeshStandardMaterial;
   private readonly ropeMat: THREE.MeshStandardMaterial;
   private readonly bulletMat = new THREE.MeshBasicMaterial({ color: 0xff9238 });
+  private readonly aimLineAmberMat = new THREE.LineBasicMaterial({
+    color: 0xffb84d,
+    transparent: true,
+    opacity: 0.58,
+  });
+  private readonly aimLineRedMat = new THREE.LineBasicMaterial({
+    color: 0xff3b1f,
+    transparent: true,
+    opacity: 0.95,
+  });
 
   constructor(
     path: CanyonPath,
@@ -306,8 +335,43 @@ export class EncounterManager {
     this.enemiesEnabled = enemiesEnabled;
 
     this.bullseyeGeo.rotateX(Math.PI * 0.5);
-    this.barrelRibGeo.rotateX(Math.PI * 0.5);
     this.bulletGeo.rotateX(Math.PI * 0.5);
+
+    // Pre-merge static barrel steel reinforcement hoops + lid and twin bung caps (8 -> 3 meshes per barrel!)
+    {
+      const ribUnit = new THREE.TorusGeometry(0.505, 0.026, 7, 20);
+      ribUnit.rotateX(Math.PI * 0.5);
+      const lidUnit = new THREE.CylinderGeometry(0.45, 0.45, 0.04, 16);
+      const capUnit = new THREE.CylinderGeometry(0.055, 0.055, 0.05, 8);
+      const d = new THREE.Object3D();
+      const trimParts: GeometryPartSpec[] = [];
+      for (const ry of [-0.64, -0.22, 0.22, 0.65]) {
+        d.position.set(0, ry, 0);
+        d.scale.set(1, 1, 1);
+        d.updateMatrix();
+        trimParts.push({ geo: ribUnit, matrix: d.matrix.clone() });
+      }
+      d.position.set(0, 0.67, 0);
+      d.updateMatrix();
+      trimParts.push({ geo: lidUnit, matrix: d.matrix.clone() });
+      this.barrelTrimGeo = mergeTransformedGeometries(trimParts);
+
+      const capParts: GeometryPartSpec[] = [];
+      d.position.set(0.20, 0.70, 0.08);
+      d.scale.set(1, 1, 1);
+      d.updateMatrix();
+      capParts.push({ geo: capUnit, matrix: d.matrix.clone() });
+      d.position.set(-0.22, 0.70, -0.06);
+      d.scale.set(0.65, 0.9, 0.65);
+      d.updateMatrix();
+      capParts.push({ geo: capUnit, matrix: d.matrix.clone() });
+      this.barrelCapsGeo = mergeTransformedGeometries(capParts);
+
+      ribUnit.dispose();
+      lidUnit.dispose();
+      capUnit.dispose();
+    }
+
     this.bullseyeTex = createWeatheredBullseyeTexture();
 
     this.bullseyeMat = new THREE.MeshStandardMaterial({
@@ -337,14 +401,15 @@ export class EncounterManager {
     applyCanyonAerialHaze(this.bullseyeIronMat, uniforms, 'target-iron');
 
     const barrelPbr = createExplosiveBarrelPBR();
-    this.extraTexs.push(barrelPbr.map, barrelPbr.bumpMap);
+    this.extraTexs.push(barrelPbr.map, barrelPbr.bumpMap, barrelPbr.normalMap, barrelPbr.roughnessMap);
     this.barrelMat = new THREE.MeshStandardMaterial({
       map: barrelPbr.map,
-      bumpMap: barrelPbr.bumpMap,
-      bumpScale: 0.024,
+      normalMap: barrelPbr.normalMap,
+      normalScale: new THREE.Vector2(0.82, 0.82),
+      roughnessMap: barrelPbr.roughnessMap,
       color: 0xffffff,
       emissive: 0x1e0502,
-      roughness: 0.54,
+      roughness: 0.96,
       metalness: 0.46,
     });
     applyCanyonAerialHaze(this.barrelMat, uniforms, 'prop-barrel-v2');
@@ -389,11 +454,15 @@ export class EncounterManager {
         alpha: 0,
       });
     }
+    const dustPosAttr = new THREE.BufferAttribute(this.dustPosArr, 3).setUsage(THREE.DynamicDrawUsage);
+    const dustSizeAttr = new THREE.BufferAttribute(this.dustSizeArr, 1).setUsage(THREE.DynamicDrawUsage);
+    const dustAlphaAttr = new THREE.BufferAttribute(this.dustAlphaArr, 1).setUsage(THREE.DynamicDrawUsage);
+    const dustSeedAttr = new THREE.BufferAttribute(this.dustSeedArr, 1).setUsage(THREE.DynamicDrawUsage);
     this.dustGeo = new THREE.BufferGeometry();
-    this.dustGeo.setAttribute('position', new THREE.BufferAttribute(this.dustPosArr, 3));
-    this.dustGeo.setAttribute('aSize', new THREE.BufferAttribute(this.dustSizeArr, 1));
-    this.dustGeo.setAttribute('aAlpha', new THREE.BufferAttribute(this.dustAlphaArr, 1));
-    this.dustGeo.setAttribute('aSeed', new THREE.BufferAttribute(this.dustSeedArr, 1));
+    this.dustGeo.setAttribute('position', dustPosAttr);
+    this.dustGeo.setAttribute('aSize', dustSizeAttr);
+    this.dustGeo.setAttribute('aAlpha', dustAlphaAttr);
+    this.dustGeo.setAttribute('aSeed', dustSeedAttr);
     this.dustMat = new THREE.ShaderMaterial({
       vertexShader: SOFT_DUST_VERT,
       fragmentShader: SOFT_DUST_FRAG,
@@ -449,17 +518,19 @@ export class EncounterManager {
     const steelPbr = createBrushedSteelPBR('#2b3038');
     const walnutPbr = createWalnutGripPBR();
     [leatherPbr, denimPbr, coatRustPbr, coatSlatePbr, coatTanPbr, steelPbr, walnutPbr].forEach((p) => {
-      this.extraTexs.push(p.map, p.bumpMap);
+      this.extraTexs.push(p.map, p.bumpMap, p.normalMap, p.roughnessMap);
     });
 
     const coatMats = [coatRustPbr, coatSlatePbr, coatTanPbr].map((pbr, idx) => {
       const m = addMat(
         new THREE.MeshStandardMaterial({
           map: pbr.map,
-          bumpMap: pbr.bumpMap,
-          bumpScale: 0.018,
-          roughness: 0.88,
+          normalMap: pbr.normalMap,
+          normalScale: new THREE.Vector2(0.60, 0.60),
+          roughnessMap: pbr.roughnessMap,
+          roughness: 0.96,
           metalness: 0.02,
+          side: THREE.DoubleSide,
         })
       );
       applyCanyonAerialHaze(m, uniforms, `bandit-coat-${idx}`);
@@ -469,10 +540,10 @@ export class EncounterManager {
     const scarfMats = scarfHexes.map((hex, idx) => {
       const m = addMat(
         new THREE.MeshStandardMaterial({
-          bumpMap: coatRustPbr.bumpMap,
-          bumpScale: 0.012,
+          normalMap: coatRustPbr.normalMap,
+          normalScale: new THREE.Vector2(0.45, 0.45),
           color: hex,
-          roughness: 0.82,
+          roughness: 0.84,
         })
       );
       applyCanyonAerialHaze(m, uniforms, `bandit-scarf-${idx}`);
@@ -482,28 +553,31 @@ export class EncounterManager {
     const hatMat = addMat(
       new THREE.MeshStandardMaterial({
         map: leatherPbr.map,
-        bumpMap: leatherPbr.bumpMap,
-        bumpScale: 0.016,
+        normalMap: leatherPbr.normalMap,
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        roughnessMap: leatherPbr.roughnessMap,
         color: 0x422a1c,
-        roughness: 0.82,
+        roughness: 0.92,
         metalness: 0.04,
       })
     );
     const leatherDarkMat = addMat(
       new THREE.MeshStandardMaterial({
-        bumpMap: leatherPbr.bumpMap,
-        bumpScale: 0.015,
+        normalMap: leatherPbr.normalMap,
+        normalScale: new THREE.Vector2(0.50, 0.50),
+        roughnessMap: leatherPbr.roughnessMap,
         color: 0x261912,
-        roughness: 0.72,
+        roughness: 0.84,
         metalness: 0.08,
       })
     );
     const pantsMat = addMat(
       new THREE.MeshStandardMaterial({
         map: denimPbr.map,
-        bumpMap: denimPbr.bumpMap,
-        bumpScale: 0.016,
-        roughness: 0.90,
+        normalMap: denimPbr.normalMap,
+        normalScale: new THREE.Vector2(0.55, 0.55),
+        roughnessMap: denimPbr.roughnessMap,
+        roughness: 0.96,
         metalness: 0.02,
       })
     );
@@ -513,9 +587,10 @@ export class EncounterManager {
     const gunSteelMat = addMat(
       new THREE.MeshStandardMaterial({
         map: steelPbr.map,
-        bumpMap: steelPbr.bumpMap,
-        bumpScale: 0.010,
-        roughness: 0.26,
+        normalMap: steelPbr.normalMap,
+        normalScale: new THREE.Vector2(0.45, 0.45),
+        roughnessMap: steelPbr.roughnessMap,
+        roughness: 0.38,
         metalness: 0.90,
       })
     );
@@ -525,9 +600,10 @@ export class EncounterManager {
     const gunWalnutMat = addMat(
       new THREE.MeshStandardMaterial({
         map: walnutPbr.map,
-        bumpMap: walnutPbr.bumpMap,
-        bumpScale: 0.018,
-        roughness: 0.62,
+        normalMap: walnutPbr.normalMap,
+        normalScale: new THREE.Vector2(0.70, 0.70),
+        roughnessMap: walnutPbr.roughnessMap,
+        roughness: 0.82,
         metalness: 0.04,
       })
     );
@@ -545,43 +621,127 @@ export class EncounterManager {
       applyCanyonAerialHaze(m, uniforms, `bandit-shared-${i}`)
     );
 
-    // Pooled Bandit & Lever-Action Winchester Carbine geometries
+    // Pre-merged static Bandit & Lever-Action Winchester Carbine geometries (37 -> 11 draw calls per bandit!)
+    const unitGeos = {
+      thigh: new THREE.CapsuleGeometry(0.082, 0.30, 5, 10),
+      shin: new THREE.CapsuleGeometry(0.072, 0.30, 5, 10),
+      boot: new THREE.CapsuleGeometry(0.056, 0.14, 4, 8),
+      pelvis: new THREE.CapsuleGeometry(0.135, 0.16, 5, 10),
+      torso: new THREE.CapsuleGeometry(0.185, 0.34, 6, 12),
+      coatSkirt: new THREE.CylinderGeometry(0.22, 0.31, 0.56, 12, 1, true, -Math.PI * 0.72, Math.PI * 1.44),
+      shoulder: new THREE.SphereGeometry(0.095, 8, 8),
+      bandolier: new THREE.TorusGeometry(0.24, 0.024, 6, 16),
+      cartridge: new THREE.CylinderGeometry(0.011, 0.011, 0.052, 6),
+      buckle: new THREE.BoxGeometry(0.09, 0.06, 0.032),
+      hatBrim: this.createCurledHatBrimGeometry(),
+      hatCrown: new THREE.CylinderGeometry(0.155, 0.188, 0.21, 12),
+      hatBand: new THREE.TorusGeometry(0.186, 0.016, 6, 16),
+      armUpper: new THREE.CapsuleGeometry(0.058, 0.22, 5, 8),
+      armFore: new THREE.CapsuleGeometry(0.050, 0.22, 5, 8),
+      hand: new THREE.SphereGeometry(0.048, 8, 8),
+      stock: new THREE.BoxGeometry(0.056, 0.115, 0.34),
+      receiver: new THREE.BoxGeometry(0.052, 0.088, 0.20),
+      barrel: new THREE.CylinderGeometry(0.017, 0.019, 0.64, 8),
+      magTube: new THREE.CylinderGeometry(0.013, 0.013, 0.56, 7),
+      forend: new THREE.CapsuleGeometry(0.028, 0.22, 4, 8),
+      leverLoop: new THREE.TorusGeometry(0.034, 0.008, 6, 10),
+      sight: new THREE.BoxGeometry(0.010, 0.024, 0.020),
+    };
+    unitGeos.pelvis.rotateZ(Math.PI * 0.5);
+    unitGeos.boot.rotateX(Math.PI * 0.5);
+    unitGeos.hatBand.rotateX(Math.PI * 0.5);
+    unitGeos.barrel.rotateX(Math.PI * 0.5);
+    unitGeos.magTube.rotateX(Math.PI * 0.5);
+    unitGeos.forend.rotateX(Math.PI * 0.5);
+    unitGeos.leverLoop.rotateY(Math.PI * 0.5);
+
+    const bDummy = new THREE.Object3D();
+    const partAt = (
+      geo: THREE.BufferGeometry,
+      px: number,
+      py: number,
+      pz: number,
+      rx = 0,
+      ry = 0,
+      rz = 0,
+      sx = 1,
+      sy = 1,
+      sz = 1
+    ): GeometryPartSpec => {
+      bDummy.position.set(px, py, pz);
+      bDummy.rotation.set(rx, ry, rz);
+      bDummy.scale.set(sx, sy, sz);
+      bDummy.updateMatrix();
+      return { geo, matrix: bDummy.matrix.clone() };
+    };
+
+    const pantsParts: GeometryPartSpec[] = [
+      partAt(unitGeos.thigh, -0.145, 0.72, -0.03, 0.14, 0, -0.08),
+      partAt(unitGeos.thigh, 0.145, 0.72, 0.03, -0.14, 0, 0.08),
+      partAt(unitGeos.pelvis, 0, 0.94, 0),
+    ];
+    const leatherParts: GeometryPartSpec[] = [
+      partAt(unitGeos.shin, -0.175, 0.34, -0.07, -0.06, 0, 0),
+      partAt(unitGeos.shin, 0.175, 0.34, 0.07, 0.06, 0, 0),
+      partAt(unitGeos.boot, -0.18, 0.08, -0.12),
+      partAt(unitGeos.boot, 0.18, 0.08, 0.02),
+      partAt(unitGeos.bandolier, 0, 1.26, 0, 0.22, 0.08, 0.78, 1.06, 1.05, 0.72),
+      partAt(unitGeos.hatBand, 0, 1.86, 0, 0, 0, 0, 0.94, 1.10, 1.0),
+    ];
+    const brassGearParts: GeometryPartSpec[] = [partAt(unitGeos.buckle, 0, 0.99, -0.17)];
+    for (let c = -2; c <= 2; c++) {
+      brassGearParts.push(partAt(unitGeos.cartridge, c * 0.055, 1.26 + c * 0.052, -0.175, 0, 0, -0.68));
+    }
+    const coatBodyParts: GeometryPartSpec[] = [
+      partAt(unitGeos.torso, 0, 1.24, 0, 0, 0, 0, 1.16, 1.0, 0.80),
+      partAt(unitGeos.coatSkirt, 0, 0.82, 0.02),
+      partAt(unitGeos.shoulder, -0.24, 1.44, 0),
+      partAt(unitGeos.shoulder, 0.24, 1.44, 0),
+    ];
+    const hatParts: GeometryPartSpec[] = [
+      partAt(unitGeos.hatBrim, 0, 1.83, -0.01, 0.08, 0, 0),
+      partAt(unitGeos.hatCrown, 0, 1.94, 0, 0, 0, 0, 0.92, 1.0, 1.08),
+    ];
+    const armsCoatParts: GeometryPartSpec[] = [
+      partAt(unitGeos.armUpper, 0.24, -0.08, -0.08, Math.PI * 0.5 + 0.55, 0, -0.18),
+      partAt(unitGeos.armFore, 0.18, -0.14, -0.24, Math.PI * 0.5 - 0.15, 0.35, 0),
+      partAt(unitGeos.armUpper, -0.22, -0.09, -0.14, Math.PI * 0.5 + 0.32, -0.35, 0.20),
+      partAt(unitGeos.armFore, -0.04, -0.12, -0.40, Math.PI * 0.5 - 0.08, -0.58, 0),
+    ];
+    const handsParts: GeometryPartSpec[] = [
+      partAt(unitGeos.hand, 0.14, -0.11, -0.34),
+      partAt(unitGeos.hand, 0.10, -0.09, -0.54),
+    ];
+    const rifleWoodParts: GeometryPartSpec[] = [
+      partAt(unitGeos.stock, 0, -0.02, 0.24, 0.08, 0, 0),
+      partAt(unitGeos.forend, 0, 0.010, -0.24),
+    ];
+    const rifleSteelParts: GeometryPartSpec[] = [
+      partAt(unitGeos.leverLoop, 0, -0.048, 0.03),
+      partAt(unitGeos.barrel, 0, 0.036, -0.40),
+      partAt(unitGeos.magTube, 0, 0.008, -0.36),
+    ];
+    const rifleBrassParts: GeometryPartSpec[] = [
+      partAt(unitGeos.receiver, 0, 0.015, 0.0),
+      partAt(unitGeos.sight, 0, 0.062, -0.68),
+    ];
+
     const banditGeos = {
-      thigh: addGeo(new THREE.CapsuleGeometry(0.082, 0.30, 5, 10)),
-      shin: addGeo(new THREE.CapsuleGeometry(0.072, 0.30, 5, 10)),
-      boot: addGeo(new THREE.CapsuleGeometry(0.056, 0.14, 4, 8)),
-      pelvis: addGeo(new THREE.CapsuleGeometry(0.135, 0.16, 5, 10)),
-      torso: addGeo(new THREE.CapsuleGeometry(0.185, 0.34, 6, 12)),
-      coatSkirt: addGeo(new THREE.CylinderGeometry(0.22, 0.31, 0.56, 12, 1, true, -Math.PI * 0.72, Math.PI * 1.44)),
-      shoulder: addGeo(new THREE.SphereGeometry(0.095, 8, 8)),
-      bandolier: addGeo(new THREE.TorusGeometry(0.24, 0.024, 6, 16)),
-      cartridge: addGeo(new THREE.CylinderGeometry(0.011, 0.011, 0.052, 6)),
-      buckle: addGeo(new THREE.BoxGeometry(0.09, 0.06, 0.032)),
+      lowerPants: addGeo(mergeTransformedGeometries(pantsParts)),
+      leatherGear: addGeo(mergeTransformedGeometries(leatherParts)),
+      brassGear: addGeo(mergeTransformedGeometries(brassGearParts)),
+      coatBody: addGeo(mergeTransformedGeometries(coatBodyParts)),
+      hat: addGeo(mergeTransformedGeometries(hatParts)),
       scarfMask: addGeo(new THREE.CylinderGeometry(0.145, 0.175, 0.14, 10)),
       head: addGeo(new THREE.SphereGeometry(0.162, 12, 10)),
-      hatBrim: addGeo(this.createCurledHatBrimGeometry()),
-      hatCrown: addGeo(new THREE.CylinderGeometry(0.155, 0.188, 0.21, 12)),
-      hatBand: addGeo(new THREE.TorusGeometry(0.186, 0.016, 6, 16)),
-      armUpper: addGeo(new THREE.CapsuleGeometry(0.058, 0.22, 5, 8)),
-      armFore: addGeo(new THREE.CapsuleGeometry(0.050, 0.22, 5, 8)),
-      hand: addGeo(new THREE.SphereGeometry(0.048, 8, 8)),
-      // Winchester Lever-Action Carbine parts
-      stock: addGeo(new THREE.BoxGeometry(0.056, 0.115, 0.34)),
-      receiver: addGeo(new THREE.BoxGeometry(0.052, 0.088, 0.20)),
-      barrel: addGeo(new THREE.CylinderGeometry(0.017, 0.019, 0.64, 8)),
-      magTube: addGeo(new THREE.CylinderGeometry(0.013, 0.013, 0.56, 7)),
-      forend: addGeo(new THREE.CapsuleGeometry(0.028, 0.22, 4, 8)),
-      leverLoop: addGeo(new THREE.TorusGeometry(0.034, 0.008, 6, 10)),
-      sight: addGeo(new THREE.BoxGeometry(0.010, 0.024, 0.020)),
+      armsCoat: addGeo(mergeTransformedGeometries(armsCoatParts)),
+      hands: addGeo(mergeTransformedGeometries(handsParts)),
+      rifleWood: addGeo(mergeTransformedGeometries(rifleWoodParts)),
+      rifleSteel: addGeo(mergeTransformedGeometries(rifleSteelParts)),
+      rifleBrass: addGeo(mergeTransformedGeometries(rifleBrassParts)),
       flash: addGeo(new THREE.OctahedronGeometry(0.18, 0)),
     };
-    banditGeos.pelvis.rotateZ(Math.PI * 0.5);
-    banditGeos.boot.rotateX(Math.PI * 0.5);
-    banditGeos.hatBand.rotateX(Math.PI * 0.5);
-    banditGeos.barrel.rotateX(Math.PI * 0.5);
-    banditGeos.magTube.rotateX(Math.PI * 0.5);
-    banditGeos.forend.rotateX(Math.PI * 0.5);
-    banditGeos.leverLoop.rotateY(Math.PI * 0.5);
+    Object.values(unitGeos).forEach((ug) => ug.dispose());
 
     const banditPalette = {
       coatMats,
@@ -648,6 +808,11 @@ export class EncounterManager {
     this.totalTargetsAndBandits = this.bullseyes.length + this.bandits.length;
   }
 
+  private trackGeo<T extends THREE.BufferGeometry>(g: T): T {
+    this.extraGeos.push(g);
+    return g;
+  }
+
   private spawnBullseye(
     s: number,
     d: number,
@@ -681,8 +846,6 @@ export class EncounterManager {
       post.castShadow = true;
       g.add(post);
     } else if (ps.onBridge && ps.onBridge.style === 'rope_suspension') {
-      // Physically anchor bridge aerial bullseye with timber stanchions bolted right down into the bridge deck
-      // + gently sagging hemp cross-span line so it feels built into the bridge rather than floating!
       const railSpan = ps.onBridge.deckHalfWidth + 0.14;
       const uNorm = THREE.MathUtils.clamp((s - ps.onBridge.sStart) / Math.max(1, ps.onBridge.sEnd - ps.onBridge.sStart), 0, 1);
       const cableHAtS = ps.ledgeY + 1.35 + (5.6 - 1.35) * Math.pow(2 * uNorm - 1, 2);
@@ -690,67 +853,89 @@ export class EncounterManager {
       const relAnchorY = topAnchorY - y;
       const deckRelY = ps.ledgeY - 0.18 - y;
 
-      // Twin weathered timber stanchions + rustic top crossbar & diagonal corner knee braces
       const leftX = -railSpan - d;
       const rightX = railSpan - d;
       const spanW = rightX - leftX;
       const midX = (leftX + rightX) * 0.5;
+      const braceGeo = this.trackGeo(new THREE.BoxGeometry(0.68, 0.085, 0.085));
+      const clampGeo = this.trackGeo(new THREE.BoxGeometry(0.16, 0.13, 0.16));
       for (const side of [-1, 1]) {
         const localX = side * railSpan - d;
         const postH = Math.max(1.2, relAnchorY - deckRelY);
-        const stMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.074, postH, 7), this.postMat);
+        const stMesh = new THREE.Mesh(
+          this.trackGeo(new THREE.CylinderGeometry(0.056, 0.074, postH, 7)),
+          this.postMat
+        );
         stMesh.position.set(localX, deckRelY + postH * 0.5, 0);
         stMesh.castShadow = true;
         stMesh.receiveShadow = true;
         g.add(stMesh);
 
-        // Diagonal 45-deg frontier timber knee brace tying post cleanly up into the overhead crossbeam
-        const brace = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.085, 0.085), this.postMat);
+        const brace = new THREE.Mesh(braceGeo, this.postMat);
         brace.position.set(localX - side * 0.24, relAnchorY - 0.24, 0);
         brace.rotation.z = -side * Math.PI * 0.25;
         brace.castShadow = true;
         g.add(brace);
 
-        // Iron lashing bracket where stanchion meets handrail
-        const clamp = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.13, 0.16), this.bullseyeIronMat);
+        const clamp = new THREE.Mesh(clampGeo, this.bullseyeIronMat);
         clamp.position.set(localX, ps.ledgeY + 1.05 - y, 0);
         g.add(clamp);
       }
 
-      // Weathered timber overhead beam tying the gantry together + short rope sling to target ring
-      const crossBeam = new THREE.Mesh(new THREE.BoxGeometry(spanW + 0.45, 0.11, 0.11), this.postMat);
+      const crossBeam = new THREE.Mesh(
+        this.trackGeo(new THREE.BoxGeometry(spanW + 0.45, 0.11, 0.11)),
+        this.postMat
+      );
       crossBeam.position.set(midX, relAnchorY, 0);
       crossBeam.castShadow = true;
       g.add(crossBeam);
 
       const slingLen = Math.max(0.20, relAnchorY - 0.88);
-      const sling = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, slingLen, 5), this.ropeMat);
+      const sling = new THREE.Mesh(
+        this.trackGeo(new THREE.CylinderGeometry(0.024, 0.024, slingLen, 5)),
+        this.ropeMat
+      );
       sling.position.set(0, 0.88 + slingLen * 0.5, 0);
       g.add(sling);
 
-      const hook = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.14, 6), this.bullseyeIronMat);
+      const hook = new THREE.Mesh(
+        this.trackGeo(new THREE.CylinderGeometry(0.032, 0.032, 0.14, 6)),
+        this.bullseyeIronMat
+      );
       hook.position.set(0, 0.90, 0);
       g.add(hook);
     } else {
-      // Trailside aerial target: rustic wooden timber gallows pole anchored to the trail shoulder + crossbeam + rope
       const poleSide = d >= 0 ? 1 : -1;
       const poleOffX = poleSide * 2.1;
       const heightAboveGround = Math.max(2.6, y - ps.ledgeY);
       const mastH = heightAboveGround + 1.65;
-      const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.12, mastH, 6), this.postMat);
+      const mast = new THREE.Mesh(
+        this.trackGeo(new THREE.CylinderGeometry(0.085, 0.12, mastH, 6)),
+        this.postMat
+      );
       mast.position.set(poleOffX, 1.45 - mastH * 0.5, 0);
       mast.castShadow = true;
 
-      const jib = new THREE.Mesh(new THREE.BoxGeometry(Math.abs(poleOffX) + 0.55, 0.14, 0.14), this.postMat);
+      const jib = new THREE.Mesh(
+        this.trackGeo(new THREE.BoxGeometry(Math.abs(poleOffX) + 0.55, 0.14, 0.14)),
+        this.postMat
+      );
       jib.position.set(poleOffX * 0.5, 1.35, 0);
       jib.castShadow = true;
 
-      const hangRope = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.55, 5), this.ropeMat);
+      const hangRope = new THREE.Mesh(
+        this.trackGeo(new THREE.CylinderGeometry(0.022, 0.022, 0.55, 5)),
+        this.ropeMat
+      );
       hangRope.position.set(0, 1.08, 0);
 
       g.add(mast, jib, hangRope);
     }
 
+    const shadowCasters: THREE.Object3D[] = [];
+    g.traverse((ch) => {
+      if (ch.castShadow) shadowCasters.push(ch);
+    });
     this.group.add(g);
 
     const target: ShootableTarget = {
@@ -766,6 +951,8 @@ export class EncounterManager {
       s,
       group: g,
       plate,
+      shadowCasters,
+      inShadow: true,
       target,
       alive: true,
       isAerial,
@@ -790,24 +977,10 @@ export class EncounterManager {
     const body = new THREE.Mesh(this.barrelGeo, this.barrelMat);
     body.castShadow = true;
     body.receiveShadow = true;
-    drumGroup.add(body);
 
-    // 4 raised rolled steel reinforcement hoops (top rim, 2 rolling ribs, bottom rim)
-    for (const ry of [-0.64, -0.22, 0.22, 0.65]) {
-      const rib = new THREE.Mesh(this.barrelRibGeo, this.barrelLidMat);
-      rib.position.y = ry;
-      drumGroup.add(rib);
-    }
-
-    // Recessed dark metal top lid + twin steel bung caps
-    const lid = new THREE.Mesh(this.barrelLidGeo, this.barrelLidMat);
-    lid.position.y = 0.67;
-    const capBig = new THREE.Mesh(this.barrelCapGeo, this.bullseyeIronMat);
-    capBig.position.set(0.20, 0.70, 0.08);
-    const capSmall = new THREE.Mesh(this.barrelCapGeo, this.bullseyeIronMat);
-    capSmall.scale.set(0.65, 0.9, 0.65);
-    capSmall.position.set(-0.22, 0.70, -0.06);
-    drumGroup.add(lid, capBig, capSmall);
+    const trim = new THREE.Mesh(this.barrelTrimGeo, this.barrelLidMat);
+    const caps = new THREE.Mesh(this.barrelCapsGeo, this.bullseyeIronMat);
+    drumGroup.add(body, trim, caps);
 
     this.group.add(drumGroup);
 
@@ -819,7 +992,16 @@ export class EncounterManager {
       active: true,
     };
     this.activeTargets.push(target);
-    this.barrels.push({ id, s, groundY: y - 0.68, mesh: drumGroup, target, alive: true });
+    this.barrels.push({
+      id,
+      s,
+      groundY: y - 0.68,
+      mesh: drumGroup,
+      bodyMesh: body,
+      inShadow: true,
+      target,
+      alive: true,
+    });
   }
 
   private spawnBandit(
@@ -855,60 +1037,18 @@ export class EncounterManager {
     // Face back up the trail toward incoming rider (local -Z faces aim target)
     g.rotation.y = Math.atan2(ps.tangent2D.x, ps.tangent2D.z);
 
-    // 1. Wide gunfighter stance: separate articulated thighs, shins & heeled leather cowboy boots
-    for (const side of [-1, 1]) {
-      const thigh = new THREE.Mesh(geos.thigh, palette.pantsMat);
-      thigh.position.set(side * 0.145, 0.72, side * 0.03);
-      thigh.rotation.set(side * -0.14, 0, side * 0.08);
-      thigh.castShadow = true;
+    // 1. Batched static bandit body meshes (1 draw call per shared material!)
+    const lowerPants = new THREE.Mesh(geos.lowerPants, palette.pantsMat);
+    lowerPants.castShadow = true;
 
-      const shin = new THREE.Mesh(geos.shin, palette.leatherDarkMat);
-      shin.position.set(side * 0.175, 0.34, side * 0.07);
-      shin.rotation.set(side * 0.06, 0, 0);
-      shin.castShadow = true;
+    const leatherGear = new THREE.Mesh(geos.leatherGear, palette.leatherDarkMat);
+    leatherGear.castShadow = true;
 
-      const boot = new THREE.Mesh(geos.boot, palette.leatherDarkMat);
-      boot.position.set(side * 0.18, 0.08, side * 0.07 - 0.05);
-      boot.castShadow = true;
-      g.add(thigh, shin, boot);
-    }
+    const brassGear = new THREE.Mesh(geos.brassGear, palette.gunBrassMat);
 
-    // 2. Pelvis, gunbelt + brass buckle, torso, flared western duster coat & diagonal ammo bandolier
-    const pelvis = new THREE.Mesh(geos.pelvis, palette.pantsMat);
-    pelvis.position.set(0, 0.94, 0);
+    const coatBody = new THREE.Mesh(geos.coatBody, coatMat);
+    coatBody.castShadow = true;
 
-    const torso = new THREE.Mesh(geos.torso, coatMat);
-    torso.scale.set(1.16, 1.0, 0.80);
-    torso.position.set(0, 1.24, 0);
-    torso.castShadow = true;
-
-    const coatSkirt = new THREE.Mesh(geos.coatSkirt, coatMat);
-    coatSkirt.position.set(0, 0.82, 0.02);
-    coatSkirt.castShadow = true;
-
-    const beltBuckle = new THREE.Mesh(geos.buckle, palette.gunBrassMat);
-    beltBuckle.position.set(0, 0.99, -0.17);
-
-    // Diagonal leather bandolier studded with gleaming brass carbine cartridges
-    const bandolier = new THREE.Mesh(geos.bandolier, palette.leatherDarkMat);
-    bandolier.position.set(0, 1.26, 0);
-    bandolier.rotation.set(0.22, 0.08, 0.78);
-    bandolier.scale.set(1.06, 1.05, 0.72);
-    for (let c = -2; c <= 2; c++) {
-      const shell = new THREE.Mesh(geos.cartridge, palette.gunBrassMat);
-      shell.position.set(c * 0.055, 1.26 + c * 0.052, -0.175);
-      shell.rotation.z = -0.68;
-      g.add(shell);
-    }
-
-    for (const side of [-1, 1]) {
-      const sh = new THREE.Mesh(geos.shoulder, coatMat);
-      sh.position.set(side * 0.24, 1.44, 0);
-      sh.castShadow = true;
-      g.add(sh);
-    }
-
-    // 3. Bandana face-mask, head & curved-brim Stetson cowboy hat with leather band
     const scarfMask = new THREE.Mesh(geos.scarfMask, scarfMat);
     scarfMask.position.set(0, 1.56, -0.02);
 
@@ -916,76 +1056,25 @@ export class EncounterManager {
     head.position.set(0, 1.71, 0);
     head.castShadow = true;
 
-    const hatBrim = new THREE.Mesh(geos.hatBrim, palette.hatMat);
-    hatBrim.position.set(0, 1.83, -0.01);
-    hatBrim.rotation.x = 0.08;
-    hatBrim.castShadow = true;
+    const hat = new THREE.Mesh(geos.hat, palette.hatMat);
+    hat.castShadow = true;
 
-    const hatCrown = new THREE.Mesh(geos.hatCrown, palette.hatMat);
-    hatCrown.scale.set(0.92, 1.0, 1.08);
-    hatCrown.position.set(0, 1.94, 0);
-    hatCrown.castShadow = true;
-
-    const hatBand = new THREE.Mesh(geos.hatBand, palette.leatherDarkMat);
-    hatBand.position.set(0, 1.86, 0);
-    hatBand.scale.set(0.94, 1.10, 1.0);
-
-    // 4. Articulated Two-Handed Aiming Pivot + Detailed Lever-Action Winchester Carbine!
+    // 2. Articulated Two-Handed Aiming Pivot + Batched Lever-Action Winchester Carbine
     const armsPivot = new THREE.Group();
     armsPivot.position.set(0, 1.38, -0.04);
 
-    // Right trigger arm (shoulder -> elbow -> forearm -> trigger hand)
-    const rUpper = new THREE.Mesh(geos.armUpper, coatMat);
-    rUpper.position.set(0.24, -0.08, -0.08);
-    rUpper.rotation.set(Math.PI * 0.5 + 0.55, 0, -0.18);
-    rUpper.castShadow = true;
-    const rFore = new THREE.Mesh(geos.armFore, coatMat);
-    rFore.position.set(0.18, -0.14, -0.24);
-    rFore.rotation.set(Math.PI * 0.5 - 0.15, 0.35, 0);
-    rFore.castShadow = true;
-    const rHand = new THREE.Mesh(geos.hand, palette.leatherDarkMat);
-    rHand.position.set(0.14, -0.11, -0.34);
+    const armsCoat = new THREE.Mesh(geos.armsCoat, coatMat);
+    armsCoat.castShadow = true;
+    const hands = new THREE.Mesh(geos.hands, palette.leatherDarkMat);
 
-    // Left support arm reaching forward under wooden forend
-    const lUpper = new THREE.Mesh(geos.armUpper, coatMat);
-    lUpper.position.set(-0.22, -0.09, -0.14);
-    lUpper.rotation.set(Math.PI * 0.5 + 0.32, -0.35, 0.20);
-    lUpper.castShadow = true;
-    const lFore = new THREE.Mesh(geos.armFore, coatMat);
-    lFore.position.set(-0.04, -0.12, -0.40);
-    lFore.rotation.set(Math.PI * 0.5 - 0.08, -0.58, 0);
-    lFore.castShadow = true;
-    const lHand = new THREE.Mesh(geos.hand, palette.leatherDarkMat);
-    lHand.position.set(0.10, -0.09, -0.54);
-
-    // Detailed Winchester 1873 Lever-Action Carbine (walnut stock + brass receiver + blued barrel + lever loop!)
     const rifleGroup = new THREE.Group();
     rifleGroup.position.set(0.14, -0.06, -0.36);
 
-    const stock = new THREE.Mesh(geos.stock, palette.gunWalnutMat);
-    stock.position.set(0, -0.02, 0.24);
-    stock.rotation.x = 0.08;
-    stock.castShadow = true;
-
-    const receiver = new THREE.Mesh(geos.receiver, palette.gunBrassMat);
-    receiver.position.set(0, 0.015, 0.0);
-    receiver.castShadow = true;
-
-    const leverLoop = new THREE.Mesh(geos.leverLoop, palette.gunSteelMat);
-    leverLoop.position.set(0, -0.048, 0.03);
-
-    const barrel = new THREE.Mesh(geos.barrel, palette.gunSteelMat);
-    barrel.position.set(0, 0.036, -0.40);
-    barrel.castShadow = true;
-
-    const magTube = new THREE.Mesh(geos.magTube, palette.gunSteelMat);
-    magTube.position.set(0, 0.008, -0.36);
-
-    const forend = new THREE.Mesh(geos.forend, palette.gunWalnutMat);
-    forend.position.set(0, 0.010, -0.24);
-
-    const frontSight = new THREE.Mesh(geos.sight, palette.gunBrassMat);
-    frontSight.position.set(0, 0.062, -0.68);
+    const rifleWood = new THREE.Mesh(geos.rifleWood, palette.gunWalnutMat);
+    rifleWood.castShadow = true;
+    const rifleSteel = new THREE.Mesh(geos.rifleSteel, palette.gunSteelMat);
+    rifleSteel.castShadow = true;
+    const rifleBrass = new THREE.Mesh(geos.rifleBrass, palette.gunBrassMat);
 
     const muzzleAnchor = new THREE.Object3D();
     muzzleAnchor.position.set(0, 0.036, -0.74);
@@ -993,24 +1082,29 @@ export class EncounterManager {
     const muzzleFlash = new THREE.Mesh(geos.flash, palette.muzzleFlashMat);
     muzzleFlash.position.copy(muzzleAnchor.position);
     muzzleFlash.visible = false;
+    muzzleFlash.userData.skipGtao = true;
 
-    rifleGroup.add(stock, receiver, leverLoop, barrel, magTube, forend, frontSight, muzzleAnchor, muzzleFlash);
-    armsPivot.add(rUpper, rFore, rHand, lUpper, lFore, lHand, rifleGroup);
+    rifleGroup.add(rifleWood, rifleSteel, rifleBrass, muzzleAnchor, muzzleFlash);
+    armsPivot.add(armsCoat, hands, rifleGroup);
 
-    g.add(pelvis, torso, coatSkirt, beltBuckle, bandolier, scarfMask, head, hatBrim, hatCrown, hatBand, armsPivot);
+    g.add(lowerPants, leatherGear, brassGear, coatBody, scarfMask, head, hat, armsPivot);
+    const shadowCasters: THREE.Object3D[] = [
+      lowerPants,
+      leatherGear,
+      coatBody,
+      head,
+      hat,
+      armsCoat,
+      rifleWood,
+      rifleSteel,
+    ];
     this.group.add(g);
 
-    // Telegraph laser/glint sightline
-    const lineGeo = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(),
-      new THREE.Vector3(),
-    ]);
-    const lineMat = new THREE.LineBasicMaterial({
-      color: 0xffb84d,
-      transparent: true,
-      opacity: 0.72,
-    });
-    const aimLine = new THREE.Line(lineGeo, lineMat);
+    // Telegraph laser/glint sightline (tracked for clean VRAM disposal + shared pooled materials)
+    const lineGeo = this.trackGeo(
+      new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()])
+    );
+    const aimLine = new THREE.Line(lineGeo, this.aimLineAmberMat);
     aimLine.visible = false;
     aimLine.frustumCulled = false;
     this.group.add(aimLine);
@@ -1053,6 +1147,8 @@ export class EncounterManager {
       aimLine,
       gunMuzzle: new THREE.Vector3(wx, y + 1.34, wz),
       hitFlashTimer: 0,
+      shadowCasters,
+      inShadow: true,
     });
   }
 
@@ -1217,6 +1313,19 @@ export class EncounterManager {
     return mat;
   }
 
+  private acquireBurstMesh(mat: THREE.Material): THREE.Mesh {
+    const recycled = this.burstMeshPool.pop();
+    if (recycled) {
+      recycled.material = mat;
+      recycled.visible = true;
+      return recycled;
+    }
+    const mesh = new THREE.Mesh(this.particleGeo, mat);
+    mesh.userData.skipGtao = true;
+    this.group.add(mesh);
+    return mesh;
+  }
+
   spawnBurst(
     pos: THREE.Vector3,
     count: number,
@@ -1226,10 +1335,9 @@ export class EncounterManager {
   ): void {
     const mat = this.getBurstMaterial(colorHex, emissive);
     for (let i = 0; i < count; i++) {
-      const mesh = new THREE.Mesh(this.particleGeo, mat);
+      const mesh = this.acquireBurstMesh(mat);
       mesh.position.copy(pos);
       mesh.scale.setScalar(emissive ? 1.5 : 0.75);
-      this.group.add(mesh);
 
       const vel = new THREE.Vector3(
         (Math.random() - 0.5) * speed * 2,
@@ -1261,6 +1369,7 @@ export class EncounterManager {
   ): void {
     const p = this.dustPuffs[this.dustCursor];
     this.dustCursor = (this.dustCursor + 1) % MAX_DUST_PUFFS;
+    if (!p.active) this.activeDustCount++;
     p.active = true;
     p.x = x;
     p.y = y;
@@ -1304,10 +1413,9 @@ export class EncounterManager {
     const chipMat = this.getBurstMaterial(0xb68158, false);
     for (let i = 0; i < 5; i++) {
       const isSpark = i < 2;
-      const mesh = new THREE.Mesh(this.particleGeo, isSpark ? sparkMat : chipMat);
+      const mesh = this.acquireBurstMesh(isSpark ? sparkMat : chipMat);
       mesh.position.copy(pos);
       mesh.scale.setScalar(isSpark ? 0.52 : 0.44);
-      this.group.add(mesh);
 
       const spread = isSpark ? 6.2 : 4.0;
       const vel = new THREE.Vector3(
@@ -1355,20 +1463,44 @@ export class EncounterManager {
       barrelExploded: false,
     };
 
-    const riderChest = playerPos.clone().add(new THREE.Vector3(0, 1.15, 0));
+    const riderChest = this.tmpRiderChest.set(playerPos.x, playerPos.y + 1.15, playerPos.z);
 
-    // Animate aerial hanging targets gently
-    for (const b of this.bullseyes) {
+    // Distance-cull & shadow-gate explosive barrels
+    for (let i = 0; i < this.barrels.length; i++) {
+      const br = this.barrels[i];
+      if (!br.alive) continue;
+      const absDs = Math.abs(br.s - playerS);
+      const vis = absDs < 240;
+      br.mesh.visible = vis;
+      const wantShadow = vis && absDs < 82;
+      if (wantShadow !== br.inShadow) {
+        br.inShadow = wantShadow;
+        br.bodyMesh.castShadow = wantShadow;
+      }
+    }
+
+    // Animate aerial hanging targets gently & gate shadow casters
+    for (let i = 0; i < this.bullseyes.length; i++) {
+      const b = this.bullseyes[i];
       if (!b.alive) continue;
-      const inRange = Math.abs(b.s - playerS) < 220;
+      const absDs = Math.abs(b.s - playerS);
+      const inRange = absDs < 220;
       b.group.visible = inRange;
+      const wantShadow = inRange && absDs < 82;
+      if (wantShadow !== b.inShadow) {
+        b.inShadow = wantShadow;
+        for (let j = 0; j < b.shadowCasters.length; j++) {
+          b.shadowCasters[j].castShadow = wantShadow;
+        }
+      }
       if (inRange && b.isAerial) {
         b.plate.rotation.z = Math.sin(time * 2.2 + b.swayPhase) * 0.14;
       }
     }
 
     // Update Bandits & Telegraphed Combat
-    for (const bandit of this.bandits) {
+    for (let bi = 0; bi < this.bandits.length; bi++) {
+      const bandit = this.bandits[bi];
       if (bandit.dying) {
         bandit.deathVel.y -= 20 * dt;
         bandit.group.position.addScaledVector(bandit.deathVel, dt);
@@ -1384,15 +1516,24 @@ export class EncounterManager {
       if (!bandit.alive) continue;
 
       const ds = bandit.s - playerS;
+      const absDs = Math.abs(ds);
+      const wantShadow = absDs < 82;
+      if (wantShadow !== bandit.inShadow) {
+        bandit.inShadow = wantShadow;
+        for (let j = 0; j < bandit.shadowCasters.length; j++) {
+          bandit.shadowCasters[j].castShadow = wantShadow;
+        }
+      }
+
       if (ds < -10 || ds > 110) {
         bandit.aimLine.visible = false;
-        bandit.group.visible = Math.abs(ds) < 220;
+        bandit.group.visible = absDs < 220;
         continue;
       }
       bandit.group.visible = true;
 
       // Turn smoothly toward incoming rider + pitch rifle arms cleanly along elevation!
-      const toPlayer = riderChest.clone().sub(bandit.group.position);
+      const toPlayer = this.tmpToPlayer.subVectors(riderChest, bandit.group.position);
       const dist = toPlayer.length();
       const horizDist = Math.hypot(toPlayer.x, toPlayer.z) || 0.001;
       bandit.group.rotation.y = Math.atan2(-toPlayer.x, -toPlayer.z);
@@ -1424,15 +1565,13 @@ export class EncounterManager {
           bandit.aimTimer += dt;
           bandit.aimLine.visible = true;
 
-          // Update visible amber telegraph sightline
+          // Update visible amber/crimson telegraph sightline via pooled materials (zero per-frame Color mutation!)
           const posAttr = bandit.aimLine.geometry.getAttribute('position') as THREE.BufferAttribute;
           posAttr.setXYZ(0, bandit.gunMuzzle.x, bandit.gunMuzzle.y, bandit.gunMuzzle.z);
           posAttr.setXYZ(1, riderChest.x, riderChest.y, riderChest.z);
           posAttr.needsUpdate = true;
-
-          const lMat = bandit.aimLine.material as THREE.LineBasicMaterial;
-          lMat.color.setHex(bandit.aimTimer > 0.72 ? 0xff3b1f : 0xffb84d);
-          lMat.opacity = bandit.aimTimer > 0.72 ? 0.95 : 0.55;
+          bandit.aimLine.material =
+            bandit.aimTimer > 0.72 ? this.aimLineRedMat : this.aimLineAmberMat;
 
           // Fire dodgeable tracer round after 0.92s telegraph
           if (bandit.aimTimer >= 0.92) {
@@ -1445,19 +1584,20 @@ export class EncounterManager {
 
             const projSpeed = 54;
             const travelT = Math.min(0.65, dist / projSpeed) * 0.55;
-            const aimSpot = riderChest.clone().addScaledVector(playerVel, travelT);
-            // Small inaccuracy cone so skilled riding naturally dodges some shots
+            const aimSpot = this.tmpAimSpot.copy(riderChest).addScaledVector(playerVel, travelT);
             aimSpot.x += (Math.random() - 0.5) * 1.4;
             aimSpot.y += (Math.random() - 0.5) * 0.6;
             const dir = aimSpot.sub(bandit.gunMuzzle).normalize();
 
             const bMesh = new THREE.Mesh(this.bulletGeo, this.bulletMat);
+            bMesh.userData.skipGtao = true;
             bMesh.position.copy(bandit.gunMuzzle);
-            bMesh.lookAt(bandit.gunMuzzle.clone().add(dir));
+            this.tmpBulletLook.copy(bandit.gunMuzzle).add(dir);
+            bMesh.lookAt(this.tmpBulletLook);
             this.group.add(bMesh);
             this.enemyBullets.push({
               pos: bandit.gunMuzzle.clone(),
-              vel: dir.multiplyScalar(projSpeed),
+              vel: dir.clone().multiplyScalar(projSpeed),
               mesh: bMesh,
               life: 2.2,
             });
@@ -1468,11 +1608,11 @@ export class EncounterManager {
       }
     }
 
-    // Update Enemy Projectiles (swept obstacle + rider checks so enemy rounds stop on rocks, cliffs & bridges!)
-    const prevPos = new THREE.Vector3();
-    const stepDir = new THREE.Vector3();
-    const toRider = new THREE.Vector3();
-    const closestPt = new THREE.Vector3();
+    // Update Enemy Projectiles (swept obstacle + rider checks using pre-allocated scratch vectors!)
+    const prevPos = this.tmpPrevPos;
+    const stepDir = this.tmpStepDir;
+    const toRider = this.tmpToRider;
+    const closestPt = this.tmpClosestPt;
     for (let i = this.enemyBullets.length - 1; i >= 0; i--) {
       const eb = this.enemyBullets[i];
       eb.life -= dt;
@@ -1549,44 +1689,48 @@ export class EncounterManager {
       }
     }
 
-    // Update Soft Volumetric Dust Billboards
-    for (let i = 0; i < MAX_DUST_PUFFS; i++) {
-      const dp = this.dustPuffs[i];
-      if (!dp.active) {
-        this.dustAlphaArr[i] = 0;
-        this.dustSizeArr[i] = 0;
-        continue;
-      }
-      dp.age += dt;
-      if (dp.age >= dp.maxLife) {
-        dp.active = false;
-        this.dustAlphaArr[i] = 0;
-        this.dustSizeArr[i] = 0;
-        continue;
-      }
-      const u = dp.age / dp.maxLife;
-      // Gentle air drag + desert breeze drift
-      const drag = Math.exp(-2.2 * dt);
-      dp.vx = dp.vx * drag + 0.55 * dt;
-      dp.vz = dp.vz * drag + 0.25 * dt;
-      dp.vy = dp.vy * drag + 0.15 * dt;
-      dp.x += dp.vx * dt;
-      dp.y += dp.vy * dt;
-      dp.z += dp.vz * dt;
+    // Update Soft Volumetric Dust Billboards (skip loop & 4 GPU bufferSubData uploads when idle!)
+    if (this.activeDustCount > 0) {
+      let liveAfter = 0;
+      for (let i = 0; i < MAX_DUST_PUFFS; i++) {
+        const dp = this.dustPuffs[i];
+        if (!dp.active) {
+          this.dustAlphaArr[i] = 0;
+          this.dustSizeArr[i] = 0;
+          continue;
+        }
+        dp.age += dt;
+        if (dp.age >= dp.maxLife) {
+          dp.active = false;
+          this.dustAlphaArr[i] = 0;
+          this.dustSizeArr[i] = 0;
+          continue;
+        }
+        liveAfter++;
+        const u = dp.age / dp.maxLife;
+        const drag = Math.exp(-2.2 * dt);
+        dp.vx = dp.vx * drag + 0.55 * dt;
+        dp.vz = dp.vz * drag + 0.25 * dt;
+        dp.vy = dp.vy * drag + 0.15 * dt;
+        dp.x += dp.vx * dt;
+        dp.y += dp.vy * dt;
+        dp.z += dp.vz * dt;
 
-      this.dustPosArr[i * 3] = dp.x;
-      this.dustPosArr[i * 3 + 1] = dp.y;
-      this.dustPosArr[i * 3 + 2] = dp.z;
-      this.dustSizeArr[i] = dp.startSize + (dp.endSize - dp.startSize) * Math.pow(u, 0.7);
-      const fadeIn = Math.min(1.0, u * 6.0);
-      const fadeOut = Math.pow(1.0 - u, 1.45);
-      this.dustAlphaArr[i] = dp.alpha * fadeIn * fadeOut;
-      this.dustSeedArr[i] = dp.seed;
+        this.dustPosArr[i * 3] = dp.x;
+        this.dustPosArr[i * 3 + 1] = dp.y;
+        this.dustPosArr[i * 3 + 2] = dp.z;
+        this.dustSizeArr[i] = dp.startSize + (dp.endSize - dp.startSize) * Math.pow(u, 0.7);
+        const fadeIn = Math.min(1.0, u * 6.0);
+        const fadeOut = Math.pow(1.0 - u, 1.45);
+        this.dustAlphaArr[i] = dp.alpha * fadeIn * fadeOut;
+        this.dustSeedArr[i] = dp.seed;
+      }
+      this.activeDustCount = liveAfter;
+      (this.dustGeo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+      (this.dustGeo.getAttribute('aSize') as THREE.BufferAttribute).needsUpdate = true;
+      (this.dustGeo.getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
+      (this.dustGeo.getAttribute('aSeed') as THREE.BufferAttribute).needsUpdate = true;
     }
-    (this.dustGeo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
-    (this.dustGeo.getAttribute('aSize') as THREE.BufferAttribute).needsUpdate = true;
-    (this.dustGeo.getAttribute('aAlpha') as THREE.BufferAttribute).needsUpdate = true;
-    (this.dustGeo.getAttribute('aSeed') as THREE.BufferAttribute).needsUpdate = true;
 
     // Process staggered chain-reaction barrel detonations & advance volumetric explosion FX
     for (let i = this.pendingChainBlasts.length - 1; i >= 0; i--) {
@@ -1604,12 +1748,13 @@ export class EncounterManager {
     }
     this.explosionFX.update(dt);
 
-    // Update Hard Explosion/Hit Debris Particles
+    // Update Hard Explosion/Hit Debris Particles (return expired meshes to pool!)
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
       p.life -= dt;
       if (p.life <= 0) {
-        this.group.remove(p.mesh);
+        p.mesh.visible = false;
+        this.burstMeshPool.push(p.mesh);
         this.particles.splice(i, 1);
         continue;
       }
@@ -1628,9 +1773,8 @@ export class EncounterManager {
     this.bullseyeRimGeo.dispose();
     this.postGeo.dispose();
     this.barrelGeo.dispose();
-    this.barrelRibGeo.dispose();
-    this.barrelLidGeo.dispose();
-    this.barrelCapGeo.dispose();
+    this.barrelTrimGeo.dispose();
+    this.barrelCapsGeo.dispose();
     this.bulletGeo.dispose();
     this.particleGeo.dispose();
     this.bullseyeTex.dispose();
@@ -1642,6 +1786,8 @@ export class EncounterManager {
     this.postMat.dispose();
     this.ropeMat.dispose();
     this.bulletMat.dispose();
+    this.aimLineAmberMat.dispose();
+    this.aimLineRedMat.dispose();
     this.dustGeo.dispose();
     this.dustMat.dispose();
     this.explosionFX.dispose();

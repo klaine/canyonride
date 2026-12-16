@@ -7,6 +7,7 @@ import type { SolidStructureColliderData } from './WorldObstacles';
 export interface CanyonBridgesRig {
   group: THREE.Group;
   solidObjects: SolidStructureColliderData[];
+  updateVisibility: (playerS: number) => void;
   dispose: () => void;
 }
 
@@ -280,6 +281,21 @@ export function buildCanyonBridges(
   disposables.push(pennantMat);
 
   const solidObjects: SolidStructureColliderData[] = [];
+  const visEntries: {
+    sStart: number;
+    sEnd: number;
+    object: THREE.Object3D;
+    shadowCasters: THREE.Object3D[];
+    inShadow: boolean;
+  }[] = [];
+
+  const registerVisEntry = (sStart: number, sEnd: number, object: THREE.Object3D) => {
+    const shadowCasters: THREE.Object3D[] = [];
+    object.traverse((ch) => {
+      if (ch.castShadow) shadowCasters.push(ch);
+    });
+    visEntries.push({ sStart, sEnd, object, shadowCasters, inShadow: true });
+  };
 
   for (const br of path.bridges) {
     if (br.style === 'rope_suspension') {
@@ -296,9 +312,11 @@ export function buildCanyonBridges(
         disposables
       );
       solidObjects.push({ sStart: br.sStart - 12, sEnd: br.sEnd + 12, object: brObj });
+      registerVisEntry(br.sStart - 12, br.sEnd + 12, brObj);
     } else {
       const archObj = buildNaturalSandstoneArch(path, br, rockMaterial, group, disposables);
       solidObjects.push({ sStart: br.sStart - 10, sEnd: br.sEnd + 10, object: archObj });
+      registerVisEntry(br.sStart - 10, br.sEnd + 10, archObj);
     }
   }
 
@@ -308,10 +326,25 @@ export function buildCanyonBridges(
     sEnd: path.forkZone.sSplitDecision + 4,
     object: forkObj,
   });
+  registerVisEntry(path.forkZone.sSplitDecision - 18, path.forkZone.sSplitDecision + 4, forkObj);
 
   return {
     group,
     solidObjects,
+    updateVisibility(playerS: number) {
+      for (let i = 0; i < visEntries.length; i++) {
+        const e = visEntries[i];
+        const visible = e.sEnd >= playerS - 190 && e.sStart <= playerS + 920;
+        e.object.visible = visible;
+        const wantShadow = visible && e.sEnd >= playerS - 80 && e.sStart <= playerS + 85;
+        if (wantShadow !== e.inShadow) {
+          e.inShadow = wantShadow;
+          for (let j = 0; j < e.shadowCasters.length; j++) {
+            e.shadowCasters[j].castShadow = wantShadow;
+          }
+        }
+      }
+    },
     dispose() {
       for (const d of disposables) d.dispose();
     },

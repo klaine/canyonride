@@ -1,7 +1,12 @@
 import * as THREE from 'three';
 import { CanyonPath } from './CanyonPath';
 import type { CanyonTheme } from './CanyonTheme';
-import { CanyonShaderUniforms } from '../shaders/CanyonRockMaterial';
+import {
+  CANYON_AERIAL_HAZE_FRAG,
+  CANYON_AERIAL_HAZE_PARS,
+  CANYON_CLOUD_PARS,
+  CanyonShaderUniforms,
+} from '../shaders/CanyonRockMaterial';
 import { SeededRandom } from '../core/SeededRandom';
 
 export interface CanyonAtmosphereRig {
@@ -167,6 +172,7 @@ export function buildCanyonAtmosphere(
 ): CanyonAtmosphereRig {
   const effTheme = theme ?? path.theme;
   const group = new THREE.Group();
+  group.userData.skipGtao = true;
   const rng = new SeededRandom(`${path.seed}-atmos`);
 
   const dustIntensity = effTheme.dustIntensity;
@@ -285,14 +291,21 @@ export function buildCanyonAtmosphere(
     metalness: 0.0,
     side: THREE.DoubleSide,
   });
-  hawkMat.customProgramCacheKey = () => 'canyon-hawk-soar';
+  hawkMat.customProgramCacheKey = () => 'canyon-hawk-soar-v2';
   hawkMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uSunDir = uniforms.uSunDir;
+    shader.uniforms.uHazeCoolColor = uniforms.uHazeCoolColor;
+    shader.uniforms.uHazeWarmColor = uniforms.uHazeWarmColor;
+    shader.uniforms.uHazeDensity = uniforms.uHazeDensity;
     shader.uniforms.uTime = uniforms.uTime;
+    shader.uniforms.uCloudSunScale = uniforms.uCloudSunScale;
+    shader.uniforms.uCloudShadowStrength = uniforms.uCloudShadowStrength ?? { value: 0.62 };
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
         `#include <common>
-        uniform float uTime;`
+        uniform float uTime;
+        varying vec3 vCanyonWorldPos;`
       )
       .replace(
         '#include <begin_vertex>',
@@ -308,6 +321,37 @@ export function buildCanyonAtmosphere(
           float flap = smoothstep(0.55, 1.0, sin(uTime * 0.45 + instPos.z * 0.05)) * flapWave * 0.34;
           transformed.y += wingSpan * wingSpan * (0.04 + flap);
         }`
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        vec4 canyonWp = vec4( transformed, 1.0 );
+        #ifdef USE_INSTANCING
+          canyonWp = instanceMatrix * canyonWp;
+        #endif
+        canyonWp = modelMatrix * canyonWp;
+        vCanyonWorldPos = canyonWp.xyz;`
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        ${CANYON_AERIAL_HAZE_PARS}
+        ${CANYON_CLOUD_PARS}`
+      )
+      .replace(
+        '#include <aomap_fragment>',
+        `#include <aomap_fragment>
+        {
+          float cloudSun = canyonCloudSunFactor(vCanyonWorldPos);
+          reflectedLight.directDiffuse *= cloudSun;
+          reflectedLight.directSpecular *= cloudSun;
+        }`
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        `${CANYON_AERIAL_HAZE_FRAG}
+        #include <opaque_fragment>`
       );
   };
 
@@ -341,8 +385,14 @@ export function buildCanyonAtmosphere(
       moteMat.uniforms.uCamPos.value.copy(cameraPos);
       if (rainMat) rainMat.uniforms.uCamPos.value.copy(cameraPos);
 
+      let activeCount = 0;
+      const maxDistSq = 920 * 920;
       for (let i = 0; i < orbits.length; i++) {
         const o = orbits[i];
+        const dx = o.centerX - cameraPos.x;
+        const dz = o.centerZ - cameraPos.z;
+        if (dx * dx + dz * dz > maxDistSq) continue;
+
         const ang = o.phase + time * o.angularSpeed;
         const x = o.centerX + Math.cos(ang) * o.radius;
         const z = o.centerZ + Math.sin(ang) * o.radius;
@@ -357,9 +407,12 @@ export function buildCanyonAtmosphere(
         dummy.rotation.set(0, yaw, -dirSign * 0.28, 'YXZ');
         dummy.scale.setScalar(o.scale);
         dummy.updateMatrix();
-        hawkInst.setMatrixAt(i, dummy.matrix);
+        hawkInst.setMatrixAt(activeCount++, dummy.matrix);
       }
-      hawkInst.instanceMatrix.needsUpdate = true;
+      hawkInst.count = activeCount;
+      if (activeCount > 0) {
+        hawkInst.instanceMatrix.needsUpdate = true;
+      }
     },
     dispose() {
       moteGeo.dispose();

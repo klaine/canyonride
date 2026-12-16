@@ -83,6 +83,10 @@ class CanyonRideApp {
   private slowFrameStreak = 0;
   private adaptiveFastMode = false;
   private devShotFreezeAt = -1;
+  private loadedWorldKey = '';
+  private readonly tmpTitleAim = new THREE.Vector3();
+  private readonly tmpPlayerVel = new THREE.Vector3();
+  private readonly tmpSidePlane = { point: new THREE.Vector3(), normal: new THREE.Vector3() };
 
   constructor() {
     // Allow sharing canyon seeds & custom biome/time/weather via URL query parameters
@@ -234,10 +238,15 @@ class CanyonRideApp {
     }
   }
 
+  private computeWorldKey(cleanSeed: string): string {
+    return `${cleanSeed}|${this.customOptions.biome ?? 'auto'}|${this.customOptions.timeOfDay ?? 'auto'}|${this.customOptions.weather ?? 'auto'}`;
+  }
+
   private loadSeedWorld(seedStr: string): void {
     const cleanSeed = seedStr.trim().toUpperCase() || 'KAIBAB-402';
     this.seed = cleanSeed;
     this.hud.seedInput.value = cleanSeed;
+    this.loadedWorldKey = this.computeWorldKey(cleanSeed);
 
     if (this.world) {
       this.scene.remove(this.world.worldGeo.group);
@@ -266,6 +275,9 @@ class CanyonRideApp {
     this.shaderUniforms.uHazeDensity.value = theme.hazeDensity;
     if (this.shaderUniforms.uCloudShadowStrength) {
       this.shaderUniforms.uCloudShadowStrength.value = theme.cloudShadowStrength;
+    }
+    if (this.shaderUniforms.uWetness) {
+      this.shaderUniforms.uWetness.value = THREE.MathUtils.clamp(theme.rainIntensity * 0.85, 0, 0.85);
     }
     this.renderer.toneMappingExposure = theme.exposure;
 
@@ -448,7 +460,26 @@ class CanyonRideApp {
   }
 
   private restartCurrentSeed(): void {
-    this.loadSeedWorld(this.seed);
+    const expectedKey = this.computeWorldKey(this.seed);
+    if (!this.world || this.loadedWorldKey !== expectedKey) {
+      this.loadSeedWorld(this.seed);
+      return;
+    }
+    // Fast (<3ms) run reset: static terrain, DEM shadows, bridges, river, props & obstacle BVH are immutable!
+    this.reloadEncounters();
+    this.physics.resetToStart();
+    this.tricks.resetRun();
+    this.combat.reset();
+    this.runTime = 0;
+    this.damageFlash = 0;
+    this.hud.clearCallouts();
+
+    this.bike.root.position.copy(this.physics.worldPos);
+    this.bike.root.quaternion.copy(this.physics.worldQuat);
+    this.world.worldGeo.updateVisibility(this.physics.s);
+    this.world.props.updateVisibility(this.physics.s);
+    this.cameraRig.reset(this.physics, this.world.path);
+    this.world.encounters.prewarm(this.renderer, this.cameraRig.camera, this.scene);
   }
 
   private startPlaying(): void {
@@ -519,15 +550,12 @@ class CanyonRideApp {
       }
     } else if (this.phase === 'title') {
       this.bike.setFirstPersonView(false);
-      this.bike.updateVisuals(
-        rawDt,
-        0,
-        0,
-        0.12,
-        0.12,
-        'none',
-        this.physics.worldPos.clone().add(new THREE.Vector3(0, 1.4, -20))
+      this.tmpTitleAim.set(
+        this.physics.worldPos.x,
+        this.physics.worldPos.y + 1.4,
+        this.physics.worldPos.z - 20
       );
+      this.bike.updateVisuals(rawDt, 0, 0, 0.12, 0.12, 'none', this.tmpTitleAim);
       this.cameraRig.update(rawDt, this.elapsed, this.physics, this.bike, this.world.path, true);
       this.skyRig.update(this.physics.worldPos, this.physics.forwardDir, this.elapsed);
       this.world.atmosphere.update(this.cameraRig.camera.position, this.elapsed, 0);
@@ -641,10 +669,12 @@ class CanyonRideApp {
     this.cameraRig.camera.updateMatrixWorld();
 
     // Update Pistol Gunplay (projects cursor onto 2.5D vertical trail plane in Side-Scroller mode!)
-    const sideAimPlane =
-      this.cameraRig.mode === 'side'
-        ? { point: curSample.trailPos, normal: curSample.right2D }
-        : undefined;
+    let sideAimPlane: { point: THREE.Vector3; normal: THREE.Vector3 } | undefined;
+    if (this.cameraRig.mode === 'side') {
+      this.tmpSidePlane.point.copy(curSample.trailPos);
+      this.tmpSidePlane.normal.copy(curSample.right2D);
+      sideAimPlane = this.tmpSidePlane;
+    }
     this.combat.update(
       dt,
       this.input,
@@ -690,7 +720,7 @@ class CanyonRideApp {
     );
 
     // Update Bandits, Targets, Projectiles & Soft Volumetric Dust Particles
-    const playerVel = this.physics.forwardDir.clone().multiplyScalar(this.physics.speed);
+    const playerVel = this.tmpPlayerVel.copy(this.physics.forwardDir).multiplyScalar(this.physics.speed);
     const encRes = this.world.encounters.update(
       dt,
       this.elapsed,
@@ -746,13 +776,20 @@ class CanyonRideApp {
       dt
     );
 
-    // Check upcoming drop for HUD alert
-    const dropAhead = this.world.path.drops.some(
-      (dr) =>
+    // Check upcoming drop for HUD alert (zero per-frame closure allocation)
+    let dropAhead = false;
+    const drops = this.world.path.drops;
+    for (let i = 0; i < drops.length; i++) {
+      const dr = drops[i];
+      if (
         dr.branch === this.physics.branch &&
         this.physics.s >= dr.sLipStart - 34 &&
         this.physics.s <= dr.sLipStart + 1
-    );
+      ) {
+        dropAhead = true;
+        break;
+      }
+    }
 
     const progress = (this.physics.s - 16) / (this.world.path.totalLength - 58);
     this.hud.update({

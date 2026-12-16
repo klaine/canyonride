@@ -125,8 +125,17 @@ export function buildCanyonWorld(
   });
   const mesaMaterial = createCanyonRockMaterial(uniforms, {
     hasTrailInfo: false,
+    isFarHorizon: true,
     keySuffix: 'canyon-mesa',
   });
+  const disposables: { dispose: () => void }[] = [];
+  const featureVis: {
+    sStart: number;
+    sEnd: number;
+    object: THREE.Object3D;
+    shadowCasters: THREE.Object3D[];
+    inShadow: boolean;
+  }[] = [];
 
   const chunks: CanyonChunk[] = [];
   const totalGenStart = -56;
@@ -858,10 +867,25 @@ export function buildCanyonWorld(
   group.add(bridges.group);
 
   const solidStructures: SolidStructureColliderData[] = [...bridges.solidObjects];
-  buildKickerMeshes(path, rockMaterial, uniforms, group, solidStructures);
-  buildDropLipMeshes(path, rockMaterial, uniforms, group, solidStructures);
-  buildStartAndFinishLandmarks(path, uniforms, group, solidStructures);
-  buildHorizonMesas(path, mesaMaterial, group, effTheme, strataCol);
+  const prevStructCount = solidStructures.length;
+  buildKickerMeshes(path, rockMaterial, uniforms, group, solidStructures, disposables);
+  buildDropLipMeshes(path, rockMaterial, uniforms, group, solidStructures, disposables);
+  buildStartAndFinishLandmarks(path, uniforms, group, solidStructures, disposables);
+  for (let i = prevStructCount; i < solidStructures.length; i++) {
+    const st = solidStructures[i];
+    const shadowCasters: THREE.Object3D[] = [];
+    st.object.traverse((ch) => {
+      if (ch.castShadow) shadowCasters.push(ch);
+    });
+    featureVis.push({
+      sStart: st.sStart,
+      sEnd: st.sEnd,
+      object: st.object,
+      shadowCasters,
+      inShadow: true,
+    });
+  }
+  buildHorizonMesas(path, mesaMaterial, group, effTheme, strataCol, disposables);
 
   const probeRaycaster = new THREE.Raycaster();
   const probeOrigin = new THREE.Vector3();
@@ -951,9 +975,23 @@ export function buildCanyonWorld(
         chunk.mesh.visible = visible;
         chunk.mesh.castShadow = visible && chunk.sEnd >= playerS - 75 && chunk.sStart <= playerS + 75;
       }
+      bridges.updateVisibility(playerS);
+      for (let i = 0; i < featureVis.length; i++) {
+        const fv = featureVis[i];
+        const vis = fv.sEnd >= playerS - 180 && fv.sStart <= playerS + 860;
+        fv.object.visible = vis;
+        const wantShadow = vis && fv.sEnd >= playerS - 75 && fv.sStart <= playerS + 85;
+        if (wantShadow !== fv.inShadow) {
+          fv.inShadow = wantShadow;
+          for (let j = 0; j < fv.shadowCasters.length; j++) {
+            fv.shadowCasters[j].castShadow = wantShadow;
+          }
+        }
+      }
     },
     dispose() {
       for (const c of chunks) c.mesh.geometry.dispose();
+      for (const d of disposables) d.dispose();
       bridges.dispose();
       rockMaterial.dispose();
       mesaMaterial.dispose();
@@ -966,7 +1004,8 @@ function buildKickerMeshes(
   rockMaterial: THREE.MeshStandardMaterial,
   uniforms: CanyonShaderUniforms,
   group: THREE.Group,
-  solidStructures: SolidStructureColliderData[]
+  solidStructures: SolidStructureColliderData[],
+  disposables: { dispose: () => void }[]
 ): void {
   const timberMat = new THREE.MeshStandardMaterial({
     map: uniforms.planks.map,
@@ -976,6 +1015,7 @@ function buildKickerMeshes(
     color: 0xb89c80,
   });
   applyCanyonAerialHaze(timberMat, uniforms, 'kicker-timber');
+  disposables.push(timberMat);
 
   for (const k of path.kickers) {
     const segs = 12;
@@ -1025,6 +1065,7 @@ function buildKickerMeshes(
     geo.setAttribute('aGeoMeta', new THREE.BufferAttribute(new Float32Array((positions.length / 3) * 3), 3));
     geo.setIndex(indices);
     geo.computeVertexNormals();
+    disposables.push(geo);
 
     const mesh = new THREE.Mesh(geo, rockMaterial);
     mesh.castShadow = true;
@@ -1034,7 +1075,9 @@ function buildKickerMeshes(
 
     const psEnd = path.samplePath(k.sEnd, k.branch);
     const lipY = psEnd.ledgeY + k.height;
-    const lipBeam = new THREE.Mesh(new THREE.BoxGeometry(k.halfWidth * 2.02, 0.24, 0.36), timberMat);
+    const lipGeo = new THREE.BoxGeometry(k.halfWidth * 2.02, 0.24, 0.36);
+    disposables.push(lipGeo);
+    const lipBeam = new THREE.Mesh(lipGeo, timberMat);
     lipBeam.position.set(
       psEnd.trailPos.x + psEnd.right2D.x * k.dCenter,
       lipY - 0.08,
@@ -1089,6 +1132,7 @@ function bakeMacroCanyonShadows(
   }
 
   const temp = new Float32Array(gw * gh);
+  let maxDemY = -9999;
   for (let pass = 0; pass < 2; pass++) {
     for (let z = 0; z < gh; z++) {
       const z0 = Math.max(0, z - 1);
@@ -1105,6 +1149,7 @@ function bakeMacroCanyonShadows(
           }
         }
         temp[z * gw + x] = m;
+        if (pass === 1 && m > maxDemY) maxDemY = m;
       }
     }
     dem.set(temp);
@@ -1131,6 +1176,7 @@ function bakeMacroCanyonShadows(
   const marchDists = [
     10, 18, 28, 40, 54, 70, 88, 108, 130, 155, 182, 212, 245, 280, 318, 360, 405, 455,
   ];
+  const invMarchDenom = marchDists.map((t) => 1.0 / (3.4 + t * 0.036));
   const sx = sunDir.x;
   const sy = sunDir.y;
   const sz = sunDir.z;
@@ -1147,39 +1193,50 @@ function bakeMacroCanyonShadows(
     [-0.707, -0.707],
   ];
   const aoRadii = [34, 82, 160];
+  const invAoRadii = [1 / 34, 1 / 82, 1 / 160];
 
   const evalLighting = (wx: number, wy: number, wz: number) => {
     let shadowDeficit = 0.0;
-    for (let m = 0; m < marchDists.length; m++) {
+    for (let m = 0; m < 18; m++) {
       const t = marchDists[m];
+      const rayY = wy + sy * t;
+      // Once the sun ray climbs past the highest DEM elevation in the canyon, no further step can occlude
+      if (rayY + 1.4 >= maxDemY) break;
       const demY = sampleDem(wx + sx * t, wz + sz * t);
-      if (demY > -900) {
-        const rayY = wy + sy * t;
-        const occ = (demY - rayY - 1.4) / (3.4 + t * 0.036);
+      if (demY > rayY + 1.4) {
+        const occ = (demY - rayY - 1.4) * invMarchDenom[m];
         if (occ > shadowDeficit) {
-          shadowDeficit = occ > 0.88 ? 0.88 : occ;
+          if (occ >= 0.88) {
+            shadowDeficit = 0.88;
+            break;
+          }
+          shadowDeficit = occ;
         }
       }
     }
 
-    // Horizon-angle sky-view occlusion: deep inner gorge & box alcoves see much less sky than rims
+    // Horizon-angle sky-view occlusion: monotonic maxSlope avoids 24 inner-loop Math.hypot calls per vertex!
     let sinHorizonSum = 0;
-    for (let a = 0; a < 8; a++) {
-      const dx = azDirs[a][0];
-      const dz = azDirs[a][1];
-      let maxSinH = 0;
-      for (let rIdx = 0; rIdx < 3; rIdx++) {
-        const rad = aoRadii[rIdx];
-        const h = sampleDem(wx + dx * rad, wz + dz * rad);
-        if (h > wy + 1.0) {
-          const dh = h - wy;
-          const sinH = dh / Math.hypot(dh, rad);
-          if (sinH > maxSinH) maxSinH = sinH;
+    const minH = wy + 1.0;
+    if (minH < maxDemY) {
+      for (let a = 0; a < 8; a++) {
+        const dx = azDirs[a][0];
+        const dz = azDirs[a][1];
+        let maxSlope = 0;
+        for (let rIdx = 0; rIdx < 3; rIdx++) {
+          const rad = aoRadii[rIdx];
+          const h = sampleDem(wx + dx * rad, wz + dz * rad);
+          if (h > minH) {
+            const slope = (h - wy) * invAoRadii[rIdx];
+            if (slope > maxSlope) maxSlope = slope;
+          }
+        }
+        if (maxSlope > 0) {
+          sinHorizonSum += maxSlope / Math.sqrt(1.0 + maxSlope * maxSlope);
         }
       }
-      sinHorizonSum += maxSinH;
     }
-    const skyDeficit = Math.min(0.60, (sinHorizonSum / 8.0) * 0.76);
+    const skyDeficit = Math.min(0.60, (sinHorizonSum * 0.125) * 0.76);
     return { shadowDeficit, skyDeficit };
   };
 
@@ -1202,7 +1259,8 @@ function buildDropLipMeshes(
   rockMaterial: THREE.MeshStandardMaterial,
   uniforms: CanyonShaderUniforms,
   group: THREE.Group,
-  solidStructures: SolidStructureColliderData[]
+  solidStructures: SolidStructureColliderData[],
+  disposables: { dispose: () => void }[]
 ): void {
   const timberMat = new THREE.MeshStandardMaterial({
     map: uniforms.planks.map,
@@ -1211,6 +1269,7 @@ function buildDropLipMeshes(
     roughness: 0.9,
   });
   applyCanyonAerialHaze(timberMat, uniforms, 'drop-plank');
+  disposables.push(timberMat);
 
   for (const dr of path.drops) {
     const psStart = path.samplePath(dr.sLipStart, dr.branch);
@@ -1230,6 +1289,7 @@ function buildDropLipMeshes(
     }
     rockGeo.setAttribute('aTrailInfo', new THREE.BufferAttribute(ti, 2));
     rockGeo.setAttribute('aGeoMeta', new THREE.BufferAttribute(new Float32Array(count * 3), 3));
+    disposables.push(rockGeo);
 
     const deck = new THREE.Mesh(rockGeo, rockMaterial);
     deck.position.set(midPos.x, dr.yUpper - 0.22, midPos.z);
@@ -1239,7 +1299,9 @@ function buildDropLipMeshes(
     group.add(deck);
     solidStructures.push({ sStart: dr.sLipStart - 4, sEnd: dr.sLipEnd + 4, object: deck });
 
-    const lipTimber = new THREE.Mesh(new THREE.BoxGeometry(deckWidth * 0.98, 0.16, 0.34), timberMat);
+    const lipTimberGeo = new THREE.BoxGeometry(deckWidth * 0.98, 0.16, 0.34);
+    disposables.push(lipTimberGeo);
+    const lipTimber = new THREE.Mesh(lipTimberGeo, timberMat);
     lipTimber.position.set(psEnd.trailPos.x, dr.yUpper - 0.36, psEnd.trailPos.z);
     lipTimber.rotation.y = yaw;
     lipTimber.castShadow = true;
@@ -1252,7 +1314,8 @@ function buildStartAndFinishLandmarks(
   path: CanyonPath,
   uniforms: CanyonShaderUniforms,
   group: THREE.Group,
-  solidStructures: SolidStructureColliderData[]
+  solidStructures: SolidStructureColliderData[],
+  disposables: { dispose: () => void }[]
 ): void {
   const timberMat = new THREE.MeshStandardMaterial({ color: 0x4f301b, roughness: 0.88 });
   applyCanyonAerialHaze(timberMat, uniforms, 'arch-timber');
@@ -1266,6 +1329,8 @@ function buildStartAndFinishLandmarks(
     roughness: 0.6,
   });
   applyCanyonAerialHaze(goldMat, uniforms, 'arch-gold');
+  const postGeo = new THREE.CylinderGeometry(0.24, 0.32, 7.6, 8);
+  disposables.push(timberMat, bannerMat, goldMat, postGeo);
 
   const placeArch = (s: number, isFinish: boolean) => {
     const ps = path.samplePath(s, 'main');
@@ -1276,7 +1341,6 @@ function buildStartAndFinishLandmarks(
     archGroup.position.set(ps.trailPos.x, ps.ledgeY, ps.trailPos.z);
     archGroup.rotation.y = yaw;
 
-    const postGeo = new THREE.CylinderGeometry(0.24, 0.32, 7.6, 8);
     const postL = new THREE.Mesh(postGeo, timberMat);
     postL.position.set(-span * 0.5, 2.3, 0);
     postL.castShadow = true;
@@ -1284,14 +1348,15 @@ function buildStartAndFinishLandmarks(
     postR.position.set(span * 0.5, 2.3, 0);
     postR.castShadow = true;
 
-    const crossBeam = new THREE.Mesh(new THREE.BoxGeometry(span + 1.4, 0.45, 0.45), timberMat);
+    const beamGeo = new THREE.BoxGeometry(span + 1.4, 0.45, 0.45);
+    const bannerGeo = new THREE.BoxGeometry(span * 0.84, 1.05, 0.16);
+    disposables.push(beamGeo, bannerGeo);
+
+    const crossBeam = new THREE.Mesh(beamGeo, timberMat);
     crossBeam.position.set(0, 5.8, 0);
     crossBeam.castShadow = true;
 
-    const banner = new THREE.Mesh(
-      new THREE.BoxGeometry(span * 0.84, 1.05, 0.16),
-      isFinish ? goldMat : bannerMat
-    );
+    const banner = new THREE.Mesh(bannerGeo, isFinish ? goldMat : bannerMat);
     banner.position.set(0, 5.0, 0);
 
     archGroup.add(postL, postR, crossBeam, banner);
@@ -1312,7 +1377,8 @@ function buildHorizonMesas(
   mesaMaterial: THREE.MeshStandardMaterial,
   group: THREE.Group,
   theme: CanyonTheme,
-  strataCol: StrataColumn
+  strataCol: StrataColumn,
+  disposables: { dispose: () => void }[]
 ): void {
   const endSample = path.samplePath(path.totalLength);
   const startSample = path.samplePath(0);
@@ -1399,8 +1465,10 @@ function buildHorizonMesas(
     }
 
     geo.computeVertexNormals();
+    geo.computeBoundingBox();
+    geo.computeBoundingSphere();
+    disposables.push(geo);
     const m = new THREE.Mesh(geo, mesaMaterial);
-    m.frustumCulled = false;
     return m;
   };
 
@@ -1611,7 +1679,9 @@ function buildHorizonMesas(
   rimGeo.setAttribute('position', new THREE.BufferAttribute(rimPos, 3));
   rimGeo.setIndex(rimIdx);
   rimGeo.computeVertexNormals();
+  rimGeo.computeBoundingBox();
+  rimGeo.computeBoundingSphere();
+  disposables.push(rimGeo);
   const rimMesh = new THREE.Mesh(rimGeo, mesaMaterial);
-  rimMesh.frustumCulled = false;
   group.add(rimMesh);
 }

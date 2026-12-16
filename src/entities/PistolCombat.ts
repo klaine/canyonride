@@ -16,11 +16,15 @@ export interface ShotHitResult {
   hitPoint: THREE.Vector3;
 }
 
-interface TracerBeam {
+interface TracerSlot {
   mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
   life: number;
   maxLife: number;
+  active: boolean;
 }
+
+const TRACER_POOL_SIZE = 6;
 
 export class PistolCombat {
   readonly maxAmmo = 8;
@@ -42,15 +46,19 @@ export class PistolCombat {
   private readonly raycaster = new THREE.Raycaster();
   private readonly sidePlane = new THREE.Plane();
   private readonly sidePlaneHit = new THREE.Vector3();
-  private readonly tracers: TracerBeam[] = [];
+  private readonly tracerPool: TracerSlot[] = [];
+  private tracerCursor = 0;
   private readonly tracerGeo = new THREE.CylinderGeometry(0.015, 0.032, 1, 6);
-  private readonly tracerMat = new THREE.MeshBasicMaterial({
-    color: 0xffdf88,
-    transparent: true,
-    opacity: 0.96,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
+
+  // Pre-allocated scratch vectors for zero-allocation firing & cone magnetism
+  private readonly tmpMuzzlePos = new THREE.Vector3();
+  private readonly tmpMissEnd = new THREE.Vector3();
+  private readonly tmpRawTarget = new THREE.Vector3();
+  private readonly tmpMuzzleDir = new THREE.Vector3();
+  private readonly tmpToTarget = new THREE.Vector3();
+  private readonly tmpSegVec = new THREE.Vector3();
+  private readonly tmpSegDir = new THREE.Vector3();
+  private readonly tmpToOther = new THREE.Vector3();
 
   private readonly flashGroup = new THREE.Group();
   private readonly flashLight: THREE.PointLight;
@@ -61,6 +69,22 @@ export class PistolCombat {
   constructor(scene: THREE.Scene) {
     this.scene = scene;
     this.tracerGeo.rotateX(Math.PI * 0.5);
+    this.flashGroup.userData.skipGtao = true;
+
+    for (let i = 0; i < TRACER_POOL_SIZE; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xffdf88,
+        transparent: true,
+        opacity: 0.96,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(this.tracerGeo, mat);
+      mesh.visible = false;
+      mesh.userData.skipGtao = true;
+      scene.add(mesh);
+      this.tracerPool.push({ mesh, mat, life: 0, maxLife: 0.085, active: false });
+    }
 
     // Multi-layered star-burst revolver muzzle flash (bright hot core + crossed flame plumes)
     const coreGeo = new THREE.OctahedronGeometry(0.11, 1);
@@ -110,10 +134,11 @@ export class PistolCombat {
     this.muzzleFlashTimer = 0;
     this.flashGroup.visible = false;
     this.flashLight.intensity = 0;
-    for (const tr of this.tracers) {
-      this.scene.remove(tr.mesh);
+    for (const tr of this.tracerPool) {
+      tr.active = false;
+      tr.life = 0;
+      tr.mesh.visible = false;
     }
-    this.tracers.length = 0;
   }
 
   startReload(isAirborne: boolean): boolean {
@@ -156,33 +181,32 @@ export class PistolCombat {
       }
     }
 
-    // Update tracers
-    for (let i = this.tracers.length - 1; i >= 0; i--) {
-      const tr = this.tracers[i];
+    // Update pooled tracers (zero scene graph churn or material disposal)
+    for (let i = 0; i < TRACER_POOL_SIZE; i++) {
+      const tr = this.tracerPool[i];
+      if (!tr.active) continue;
       tr.life -= dt;
       if (tr.life <= 0) {
-        this.scene.remove(tr.mesh);
-        (tr.mesh.material as THREE.Material).dispose();
-        this.tracers.splice(i, 1);
+        tr.active = false;
+        tr.mesh.visible = false;
       } else {
-        (tr.mesh.material as THREE.MeshBasicMaterial).opacity = tr.life / tr.maxLife;
+        tr.mat.opacity = tr.life / tr.maxLife;
       }
     }
 
     // Compute world aim ray from camera through mouse reticle
     this.raycaster.setFromCamera(input.mouseNDC, camera);
     const ray = this.raycaster.ray;
-    let missEndPoint: THREE.Vector3 | null = null;
+    let hasSidePlaneHit = false;
     if (sideAimPlane) {
-      // In Side-Scroller mode, project cursor onto the vertical canyon trail plane so the rider's pistol arm
-      // and tracers aim cleanly in 360 deg along the canyon profile instead of shooting straight into the cliff wall!
       this.sidePlane.setFromNormalAndCoplanarPoint(sideAimPlane.normal, sideAimPlane.point);
       if (
         ray.intersectPlane(this.sidePlane, this.sidePlaneHit) &&
         this.sidePlaneHit.distanceTo(sideAimPlane.point) < 150
       ) {
         this.aimWorldPoint.copy(this.sidePlaneHit);
-        missEndPoint = this.sidePlaneHit.clone();
+        this.tmpMissEnd.copy(this.sidePlaneHit);
+        hasSidePlaneHit = true;
       } else {
         this.aimWorldPoint.copy(ray.origin).addScaledVector(ray.direction, 90);
       }
@@ -218,7 +242,7 @@ export class PistolCombat {
       bike.triggerRecoil();
       onFired();
 
-      const muzzlePos = bike.getMuzzleWorldPos(new THREE.Vector3());
+      const muzzlePos = bike.getMuzzleWorldPos(this.tmpMuzzlePos);
 
       // 1. Check solid world obstacles along the camera crosshair ray first
       const camObsHit = obstacles
@@ -242,11 +266,13 @@ export class PistolCombat {
         endPoint = hit.hitPoint;
       } else {
         const rawTarget = sideAimPlane
-          ? missEndPoint ?? ray.origin.clone().addScaledVector(ray.direction, 130)
+          ? hasSidePlaneHit
+            ? this.tmpRawTarget.copy(this.tmpMissEnd)
+            : this.tmpRawTarget.copy(ray.origin).addScaledVector(ray.direction, 130)
           : camObsHit
-            ? camObsHit.point.clone()
-            : ray.origin.clone().addScaledVector(ray.direction, 130);
-        const muzzleDir = rawTarget.clone().sub(muzzlePos);
+            ? this.tmpRawTarget.copy(camObsHit.point)
+            : this.tmpRawTarget.copy(ray.origin).addScaledVector(ray.direction, 130);
+        const muzzleDir = this.tmpMuzzleDir.subVectors(rawTarget, muzzlePos);
         const rawDist = muzzleDir.length();
         let obsHit = sideAimPlane ? null : camObsHit;
         if (obstacles && rawDist > 0.25) {
@@ -292,7 +318,7 @@ export class PistolCombat {
   ): ShotHitResult | null {
     const maxRange = 155;
     const coneSin = Math.sin(THREE.MathUtils.degToRad(coneDeg));
-    const toTarget = new THREE.Vector3();
+    const toTarget = this.tmpToTarget;
 
     interface Candidate {
       target: ShootableTarget;
@@ -356,12 +382,12 @@ export class PistolCombat {
     if (!bestTarget) return null;
 
     // Prevent shooting through a closer solid target (e.g. steel fuel drum or closer bandit) directly along the muzzle line
-    const segVec = new THREE.Vector3().subVectors(bestTarget.worldPos, muzzlePos);
+    const segVec = this.tmpSegVec.subVectors(bestTarget.worldPos, muzzlePos);
     const segLen = segVec.length();
     if (segLen > 2.0) {
-      const segDir = segVec.clone().multiplyScalar(1 / segLen);
+      const segDir = this.tmpSegDir.copy(segVec).multiplyScalar(1 / segLen);
       let closestBlockerDist = segLen - 1.2;
-      const toOther = new THREE.Vector3();
+      const toOther = this.tmpToOther;
       for (const other of targets) {
         if (!other.active || other.id === bestTarget.id) continue;
         toOther.subVectors(other.worldPos, muzzlePos);
@@ -397,18 +423,24 @@ export class PistolCombat {
   private spawnTracer(start: THREE.Vector3, end: THREE.Vector3): void {
     const dist = start.distanceTo(end);
     if (dist < 0.2) return;
-    const mat = this.tracerMat.clone();
-    const mesh = new THREE.Mesh(this.tracerGeo, mat);
-    mesh.position.lerpVectors(start, end, 0.5);
-    mesh.scale.set(1, 1, dist);
-    mesh.lookAt(end);
-    this.scene.add(mesh);
-    this.tracers.push({ mesh, life: 0.085, maxLife: 0.085 });
+    const slot = this.tracerPool[this.tracerCursor];
+    this.tracerCursor = (this.tracerCursor + 1) % TRACER_POOL_SIZE;
+    slot.active = true;
+    slot.life = 0.085;
+    slot.maxLife = 0.085;
+    slot.mat.opacity = 0.96;
+    slot.mesh.position.lerpVectors(start, end, 0.5);
+    slot.mesh.scale.set(1, 1, dist);
+    slot.mesh.lookAt(end);
+    slot.mesh.visible = true;
   }
 
   dispose(): void {
     this.tracerGeo.dispose();
-    this.tracerMat.dispose();
+    for (const tr of this.tracerPool) {
+      this.scene.remove(tr.mesh);
+      tr.mat.dispose();
+    }
     for (const g of this.flashGeos) g.dispose();
     for (const m of this.flashMats) m.dispose();
   }

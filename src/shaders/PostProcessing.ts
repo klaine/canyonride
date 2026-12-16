@@ -1,10 +1,80 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { Pass } from 'three/examples/jsm/postprocessing/Pass.js';
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+
+/**
+ * Renders the 3D scene once into a dedicated 4x MSAA HalfFloat render target so downstream
+ * fullscreen post-processing passes run on lightweight 1x (non-MSAA, depthless) ping-pong buffers
+ * without triggering redundant per-pass MSAA resolves.
+ */
+class MsaaSceneRenderPass extends Pass {
+  private readonly scene: THREE.Scene;
+  private readonly camera: THREE.Camera;
+  readonly target: THREE.WebGLRenderTarget;
+
+  constructor(scene: THREE.Scene, camera: THREE.Camera, target: THREE.WebGLRenderTarget) {
+    super();
+    this.scene = scene;
+    this.camera = camera;
+    this.target = target;
+    this.needsSwap = false;
+  }
+
+  override setSize(width: number, height: number): void {
+    this.target.setSize(Math.max(1, Math.floor(width)), Math.max(1, Math.floor(height)));
+  }
+
+  override render(renderer: THREE.WebGLRenderer): void {
+    const oldAutoClear = renderer.autoClear;
+    renderer.autoClear = false;
+    renderer.setRenderTarget(this.target);
+    renderer.clear(true, true, false);
+    renderer.render(this.scene, this.camera);
+    renderer.autoClear = oldAutoClear;
+  }
+}
+
+function shouldExcludeMeshFromGtao(mat: THREE.Material): boolean {
+  return mat.transparent || !mat.depthWrite || mat.alphaTest > 0;
+}
+
+function collectGtaoHiddenObjects(obj: THREE.Object3D, cache: THREE.Object3D[]): void {
+  if (!obj.visible) return;
+
+  if (
+    obj.userData?.skipGtao === true ||
+    (obj as THREE.Points).isPoints ||
+    (obj as THREE.Line).isLine ||
+    (obj as unknown as { isLine2?: boolean }).isLine2
+  ) {
+    obj.visible = false;
+    cache.push(obj);
+    return;
+  }
+
+  if ((obj as THREE.Mesh).isMesh) {
+    const mat = (obj as THREE.Mesh).material;
+    const exclude = Array.isArray(mat)
+      ? mat.some(shouldExcludeMeshFromGtao)
+      : mat
+        ? shouldExcludeMeshFromGtao(mat)
+        : false;
+    if (exclude) {
+      obj.visible = false;
+      cache.push(obj);
+      return;
+    }
+  }
+
+  const children = obj.children;
+  for (let i = 0, n = children.length; i < n; i++) {
+    collectGtaoHiddenObjects(children[i], cache);
+  }
+}
 
 /**
  * Unified HDR Depth-Aware Cinematic Pass (runs in linear HDR right after GTAO and before Bloom):
@@ -17,6 +87,8 @@ const CanyonDepthCinematicShader = {
   uniforms: {
     tDiffuse: { value: null as THREE.Texture | null },
     tDepth: { value: null as THREE.Texture | null },
+    tAo: { value: null as THREE.Texture | null },
+    uAoIntensity: { value: 0.66 },
     uResolution: { value: new THREE.Vector2(1280, 720) },
     uInvViewProj: { value: new THREE.Matrix4() },
     uPrevViewProj: { value: new THREE.Matrix4() },
@@ -43,6 +115,8 @@ const CanyonDepthCinematicShader = {
   fragmentShader: /* glsl */ `
     uniform sampler2D tDiffuse;
     uniform sampler2D tDepth;
+    uniform sampler2D tAo;
+    uniform float uAoIntensity;
     uniform vec2 uResolution;
     uniform mat4 uInvViewProj;
     uniform mat4 uPrevViewProj;
@@ -72,11 +146,12 @@ const CanyonDepthCinematicShader = {
 
     void main() {
       vec4 baseSample = texture2D(tDiffuse, vUv);
-      vec3 color = baseSample.rgb;
       vec2 texel = 1.0 / max(uResolution, vec2(1.0));
 
       float rawDepth = texture2D(tDepth, vUv).r;
       bool isSky = rawDepth >= 0.99992;
+      float centerAo = isSky ? 1.0 : mix(1.0, texture2D(tAo, vUv).r, uAoIntensity);
+      vec3 color = baseSample.rgb * centerAo;
       vec3 worldPos = reconstructWorldPos(vUv, rawDepth);
       vec3 toFrag = worldPos - uCamPos;
       float linearDepth = isSky ? 10500.0 : length(toFrag);
@@ -117,7 +192,8 @@ const CanyonDepthCinematicShader = {
               ? 1.0
               : smoothstep(-0.00018, 0.00004, tapD - rawDepth + 0.00008);
             float w = mix(0.25, 1.0, depthOk);
-            dofSum += texture2D(tDiffuse, tapUv).rgb * w;
+            float tapAo = tapD >= 0.99992 ? 1.0 : mix(1.0, texture2D(tAo, tapUv).r, uAoIntensity);
+            dofSum += texture2D(tDiffuse, tapUv).rgb * tapAo * w;
             dofW += w;
           }
           color = mix(color, dofSum / dofW, clamp(coc * 0.88, 0.0, 0.92));
@@ -160,7 +236,8 @@ const CanyonDepthCinematicShader = {
             // Soft depth-discontinuity guard so bike silhouette never halos onto planks
             float dDiff = abs(sDepth - rawDepth);
             float w = 1.0 - smoothstep(0.0006, 0.0045, dDiff) * 0.65;
-            mbSum += texture2D(tDiffuse, sUv).rgb * w;
+            float tapAo = sDepth >= 0.99992 ? 1.0 : mix(1.0, texture2D(tAo, sUv).r, uAoIntensity);
+            mbSum += texture2D(tDiffuse, sUv).rgb * tapAo * w;
             mbW += w;
           }
           color = mbSum / mbW;
@@ -367,51 +444,105 @@ export function createPostProcessing(
   const width = window.innerWidth;
   const height = window.innerHeight;
   const pixelRatio = Math.min(window.devicePixelRatio || 1, 1.5);
+  const effW = Math.max(1, Math.floor(width * pixelRatio));
+  const effH = Math.max(1, Math.floor(height * pixelRatio));
 
-  const renderTarget = new THREE.WebGLRenderTarget(
-    Math.max(1, Math.floor(width * pixelRatio)),
-    Math.max(1, Math.floor(height * pixelRatio)),
-    {
-      type: THREE.HalfFloatType,
-      samples: 4,
-    }
-  );
+  // Dedicated 4x MSAA target ONLY for the primary 3D geometry render pass (1 single MSAA resolve/frame)
+  const msaaSceneTarget = new THREE.WebGLRenderTarget(effW, effH, {
+    type: THREE.HalfFloatType,
+    depthBuffer: true,
+    stencilBuffer: false,
+    samples: 4,
+  });
 
-  const composer = new EffectComposer(renderer, renderTarget);
+  // Non-MSAA, depthless HalfFloat ping-pong targets for fullscreen post-processing passes
+  const composerTarget = new THREE.WebGLRenderTarget(effW, effH, {
+    type: THREE.HalfFloatType,
+    depthBuffer: false,
+    stencilBuffer: false,
+  });
+
+  const composer = new EffectComposer(renderer, composerTarget);
   composer.setPixelRatio(pixelRatio);
   composer.setSize(width, height);
 
-  composer.addPass(new RenderPass(scene, camera));
+  const msaaScenePass = new MsaaSceneRenderPass(scene, camera, msaaSceneTarget);
+  composer.addPass(msaaScenePass);
 
-  // Near-field Ground-Truth Ambient Occlusion (grounds bike, boulders, cliff overhangs & bridge planks
-  // while exposing a full-scene 24-bit DepthTexture reused by our motion blur, DoF & sun-shaft pass!)
-  const gtaoPass = new GTAOPass(scene, camera, width, height);
-  gtaoPass.blendIntensity = 0.66;
+  // Near-field Ground-Truth Ambient Occlusion:
+  // - Full-res 24-bit Depth + 8-bit Normal G-buffer (shared cleanly with Motion Blur, DoF & Sun Shafts)
+  // - 0.6x resolution GTAO horizon search + bilateral Poisson denoise (~2.8x faster AO shading)
+  // - OUTPUT.Off + fused directly into CanyonDepthCinematicShader (eliminates 2 fullscreen passes & sky bleed)
+  // - Early-exit visibility pruning skips hidden chunks, transparent FX/water/decals & alpha-cutout foliage cards
+  const AO_RES_SCALE = 0.6;
+  const gtaoPass = new GTAOPass(scene, camera, effW, effH);
+  gtaoPass.output = GTAOPass.OUTPUT.Off;
+  gtaoPass.needsSwap = false;
+
+  const gtaoInternal = gtaoPass as unknown as {
+    width: number;
+    height: number;
+    normalRenderTarget?: THREE.WebGLRenderTarget;
+    gtaoRenderTarget: THREE.WebGLRenderTarget;
+    pdRenderTarget: THREE.WebGLRenderTarget;
+    gtaoMaterial: THREE.ShaderMaterial;
+    pdMaterial: THREE.ShaderMaterial;
+    camera: THREE.Camera;
+    scene: THREE.Scene;
+    _visibilityCache: THREE.Object3D[];
+    _overrideVisibility: () => void;
+    setSize: (w: number, h: number) => void;
+  };
+  if (gtaoInternal.normalRenderTarget) {
+    gtaoInternal.normalRenderTarget.texture.type = THREE.UnsignedByteType;
+  }
+  gtaoInternal._overrideVisibility = function () {
+    collectGtaoHiddenObjects(this.scene, this._visibilityCache);
+  };
+  gtaoInternal.setSize = function (fullW: number, fullH: number) {
+    const gw = Math.max(1, Math.floor(fullW));
+    const gh = Math.max(1, Math.floor(fullH));
+    const aoW = Math.max(1, Math.round(gw * AO_RES_SCALE));
+    const aoH = Math.max(1, Math.round(gh * AO_RES_SCALE));
+    this.width = gw;
+    this.height = gh;
+    if (this.normalRenderTarget) this.normalRenderTarget.setSize(gw, gh);
+    this.gtaoRenderTarget.setSize(aoW, aoH);
+    this.pdRenderTarget.setSize(aoW, aoH);
+    this.gtaoMaterial.uniforms.resolution.value.set(aoW, aoH);
+    this.gtaoMaterial.uniforms.cameraProjectionMatrix.value.copy(this.camera.projectionMatrix);
+    this.gtaoMaterial.uniforms.cameraProjectionMatrixInverse.value.copy(this.camera.projectionMatrixInverse);
+    this.pdMaterial.uniforms.resolution.value.set(aoW, aoH);
+    this.pdMaterial.uniforms.cameraProjectionMatrixInverse.value.copy(this.camera.projectionMatrixInverse);
+  };
+  gtaoPass.setSize(effW, effH);
+
   gtaoPass.updateGtaoMaterial({
     radius: 1.25,
     distanceExponent: 1.2,
     thickness: 1.3,
     scale: 1.0,
-    samples: 12,
+    samples: 10,
     distanceFallOff: 1.0,
   });
   gtaoPass.updatePdMaterial({
     lumaPhi: 10,
     depthPhi: 2,
     normalPhi: 3,
-    radius: 6,
+    radius: 4,
     rings: 2,
-    samples: 12,
+    samples: 10,
   });
   composer.addPass(gtaoPass);
 
-  // Unified HDR depth-driven Motion Blur, subtle DoF & volumetric sun shafts
-  const depthCinematicPass = new ShaderPass(CanyonDepthCinematicShader);
+  // Unified HDR depth-driven GTAO composite, Motion Blur, subtle DoF & volumetric sun shafts
+  // Empty textureID keeps tDiffuse bound directly to the resolved 4x MSAA scene color buffer
+  const depthCinematicPass = new ShaderPass(CanyonDepthCinematicShader, '');
+  depthCinematicPass.uniforms.tDiffuse.value = msaaSceneTarget.texture;
   depthCinematicPass.uniforms.tDepth.value = gtaoPass.depthTexture;
-  depthCinematicPass.uniforms.uResolution.value.set(
-    Math.max(1, Math.floor(width * pixelRatio)),
-    Math.max(1, Math.floor(height * pixelRatio))
-  );
+  depthCinematicPass.uniforms.tAo.value = gtaoPass.gtaoMap;
+  depthCinematicPass.uniforms.uAoIntensity.value = 0.66;
+  depthCinematicPass.uniforms.uResolution.value.set(effW, effH);
   if (sunDirection) {
     depthCinematicPass.uniforms.uSunDir.value.copy(sunDirection).normalize();
   }
@@ -559,7 +690,9 @@ export function createPostProcessing(
           hasPrevMatrix = true;
         }
 
+        depthCinematicPass.uniforms.tDiffuse.value = msaaSceneTarget.texture;
         depthCinematicPass.uniforms.tDepth.value = gtaoPass.depthTexture;
+        depthCinematicPass.uniforms.tAo.value = gtaoPass.gtaoMap;
         depthCinematicPass.uniforms.uInvViewProj.value.copy(invViewProj);
         depthCinematicPass.uniforms.uPrevViewProj.value.copy(prevViewProj);
         depthCinematicPass.uniforms.uCamPos.value.copy(camera.position);
@@ -590,7 +723,8 @@ export function createPostProcessing(
       }
     },
     dispose() {
-      renderTarget.dispose();
+      msaaSceneTarget.dispose();
+      composerTarget.dispose();
       gtaoPass.dispose();
       depthCinematicPass.dispose();
       bloomPass.dispose();

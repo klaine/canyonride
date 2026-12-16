@@ -121,6 +121,33 @@ export class HUDController {
   private pipElements: HTMLElement[] = [];
   private recoilTimeout = 0;
 
+  // Dirty-value cache eliminates redundant 60-144Hz DOM text/style/class mutations & layout reflows
+  private prevElev = '';
+  private prevTimer = '';
+  private prevPctBar = '';
+  private prevSeedBadge = '';
+  private prevProgressPct = '';
+  private prevScore = -1;
+  private prevMultiplier = -1;
+  private prevComboWidth = '';
+  private prevHpRound = -1;
+  private prevHpLow: boolean | null = null;
+  private prevSpeedRound = -1;
+  private prevAirState = '';
+  private prevPreloadWidth = '';
+  private prevAmmoText = '';
+  private prevAmmoCount = -1;
+  private prevCamLabel = '';
+  private prevMuteLabel = '';
+  private prevDropHidden: boolean | null = null;
+  private prevRespawnHidden: boolean | null = null;
+  private prevReticleX = -9999;
+  private prevReticleY = -9999;
+  private prevReloading: boolean | null = null;
+  private prevReloadDash = '';
+  private prevHitActive: boolean | null = null;
+  private prevHitCritical: boolean | null = null;
+
   constructor() {
     this.buildAmmoPips(8);
   }
@@ -243,58 +270,156 @@ export class HUDController {
   }
 
   update(snap: HudSnapshot): void {
-    this.hudElev.textContent = `${Math.round(snap.elevation)}m`;
-    this.hudTimer.textContent = formatTime(snap.runTime);
+    const elevStr = `${Math.round(snap.elevation)}m`;
+    if (elevStr !== this.prevElev) {
+      this.prevElev = elevStr;
+      this.hudElev.textContent = elevStr;
+    }
+
+    const timerStr = formatTime(snap.runTime);
+    if (timerStr !== this.prevTimer) {
+      this.prevTimer = timerStr;
+      this.hudTimer.textContent = timerStr;
+    }
+
     const pct = Math.max(0, Math.min(100, snap.progress * 100));
-    this.descentFill.style.width = `${pct.toFixed(1)}%`;
-    this.descentMarker.style.left = `${pct.toFixed(1)}%`;
-    this.hudSeedBadge.textContent = `${snap.seed} · ${snap.biomeLabel}`;
-    this.hudProgressPct.textContent = `${Math.round(pct)}% TO RIVER`;
+    const pctBar = `${pct.toFixed(1)}%`;
+    if (pctBar !== this.prevPctBar) {
+      this.prevPctBar = pctBar;
+      this.descentFill.style.width = pctBar;
+      this.descentMarker.style.left = pctBar;
+    }
 
-    this.hudScore.textContent = Math.round(snap.score).toLocaleString();
-    this.hudMultiplier.textContent = `x${snap.multiplier}`;
-    this.comboBarFill.style.width = `${Math.max(0, Math.min(100, snap.comboRatio * 100)).toFixed(1)}%`;
+    const seedBadge = `${snap.seed} · ${snap.biomeLabel}`;
+    if (seedBadge !== this.prevSeedBadge) {
+      this.prevSeedBadge = seedBadge;
+      this.hudSeedBadge.textContent = seedBadge;
+    }
 
-    this.hudHpNum.textContent = `${Math.round(snap.hp)}`;
-    this.gritFill.style.width = `${Math.max(0, Math.min(100, snap.hp))}%`;
-    this.gritFill.classList.toggle('low', snap.hp <= 30);
+    const progressPct = `${Math.round(pct)}% TO RIVER`;
+    if (progressPct !== this.prevProgressPct) {
+      this.prevProgressPct = progressPct;
+      this.hudProgressPct.textContent = progressPct;
+    }
 
-    this.hudSpeed.textContent = `${Math.round(snap.speedKmh)}`;
-    this.hudAirState.textContent = snap.grounded
+    const scoreRound = Math.round(snap.score);
+    if (scoreRound !== this.prevScore) {
+      this.prevScore = scoreRound;
+      this.hudScore.textContent = scoreRound.toLocaleString();
+    }
+
+    if (snap.multiplier !== this.prevMultiplier) {
+      this.prevMultiplier = snap.multiplier;
+      this.hudMultiplier.textContent = `x${snap.multiplier}`;
+    }
+
+    const comboWidth = `${Math.max(0, Math.min(100, snap.comboRatio * 100)).toFixed(1)}%`;
+    if (comboWidth !== this.prevComboWidth) {
+      this.prevComboWidth = comboWidth;
+      this.comboBarFill.style.width = comboWidth;
+    }
+
+    const hpRound = Math.round(snap.hp);
+    if (hpRound !== this.prevHpRound) {
+      this.prevHpRound = hpRound;
+      this.hudHpNum.textContent = `${hpRound}`;
+      this.gritFill.style.width = `${Math.max(0, Math.min(100, hpRound))}%`;
+    }
+    const hpLow = snap.hp <= 30;
+    if (hpLow !== this.prevHpLow) {
+      this.prevHpLow = hpLow;
+      this.gritFill.classList.toggle('low', hpLow);
+    }
+
+    const speedRound = Math.round(snap.speedKmh);
+    if (speedRound !== this.prevSpeedRound) {
+      this.prevSpeedRound = speedRound;
+      this.hudSpeed.textContent = `${speedRound}`;
+    }
+
+    const airState = snap.grounded
       ? snap.preload > 0.08
         ? 'PRELOADING'
         : 'ON LEDGE'
       : `AIR ${snap.airTime.toFixed(1)}S`;
-    this.preloadFill.style.width = `${(snap.preload * 100).toFixed(0)}%`;
-
-    this.hudAmmoText.textContent = snap.isReloading
-      ? 'RELOADING'
-      : `${snap.ammo} / ${snap.maxAmmo}`;
-    for (let i = 0; i < this.pipElements.length; i++) {
-      this.pipElements[i].classList.toggle('spent', i >= snap.ammo);
+    if (airState !== this.prevAirState) {
+      this.prevAirState = airState;
+      this.hudAirState.textContent = airState;
     }
 
-    this.hudCamLabel.textContent =
+    const preloadWidth = `${(snap.preload * 100).toFixed(0)}%`;
+    if (preloadWidth !== this.prevPreloadWidth) {
+      this.prevPreloadWidth = preloadWidth;
+      this.preloadFill.style.width = preloadWidth;
+    }
+
+    const ammoText = snap.isReloading ? 'RELOADING' : `${snap.ammo} / ${snap.maxAmmo}`;
+    if (ammoText !== this.prevAmmoText) {
+      this.prevAmmoText = ammoText;
+      this.hudAmmoText.textContent = ammoText;
+    }
+    if (snap.ammo !== this.prevAmmoCount) {
+      this.prevAmmoCount = snap.ammo;
+      for (let i = 0; i < this.pipElements.length; i++) {
+        this.pipElements[i].classList.toggle('spent', i >= snap.ammo);
+      }
+    }
+
+    const camLabel =
       snap.cameraMode === 'third'
         ? '3RD PERSON'
         : snap.cameraMode === 'side'
           ? 'SIDE SCROLLER'
           : 'HELMET CAM';
-    this.hudMuteLabel.textContent = snap.muted ? 'MUTED' : 'AUDIO ON';
-
-    this.dropAlert.classList.toggle('hidden', !snap.dropAhead || snap.isRespawning);
-    this.respawnBanner.classList.toggle('hidden', !snap.isRespawning);
-
-    // Reticle positioning & reload arc
-    this.reticle.style.transform = `translate3d(${snap.reticleX}px, ${snap.reticleY}px, 0)`;
-    this.reticle.classList.toggle('reloading', snap.isReloading);
-    if (snap.isReloading) {
-      const dashOffset = 132 * (1 - Math.max(0, Math.min(1, snap.reloadProgress)));
-      this.reticleReloadArc.style.strokeDashoffset = `${dashOffset}`;
+    if (camLabel !== this.prevCamLabel) {
+      this.prevCamLabel = camLabel;
+      this.hudCamLabel.textContent = camLabel;
     }
 
-    this.hitMarker.classList.toggle('active', snap.hitMarkerActive);
-    this.hitMarker.classList.toggle('critical', snap.hitMarkerCritical);
+    const muteLabel = snap.muted ? 'MUTED' : 'AUDIO ON';
+    if (muteLabel !== this.prevMuteLabel) {
+      this.prevMuteLabel = muteLabel;
+      this.hudMuteLabel.textContent = muteLabel;
+    }
+
+    const dropHidden = !snap.dropAhead || snap.isRespawning;
+    if (dropHidden !== this.prevDropHidden) {
+      this.prevDropHidden = dropHidden;
+      this.dropAlert.classList.toggle('hidden', dropHidden);
+    }
+
+    const respawnHidden = !snap.isRespawning;
+    if (respawnHidden !== this.prevRespawnHidden) {
+      this.prevRespawnHidden = respawnHidden;
+      this.respawnBanner.classList.toggle('hidden', respawnHidden);
+    }
+
+    if (snap.reticleX !== this.prevReticleX || snap.reticleY !== this.prevReticleY) {
+      this.prevReticleX = snap.reticleX;
+      this.prevReticleY = snap.reticleY;
+      this.reticle.style.transform = `translate3d(${snap.reticleX}px, ${snap.reticleY}px, 0)`;
+    }
+
+    if (snap.isReloading !== this.prevReloading) {
+      this.prevReloading = snap.isReloading;
+      this.reticle.classList.toggle('reloading', snap.isReloading);
+    }
+    if (snap.isReloading) {
+      const dashOffset = `${(132 * (1 - Math.max(0, Math.min(1, snap.reloadProgress)))).toFixed(1)}`;
+      if (dashOffset !== this.prevReloadDash) {
+        this.prevReloadDash = dashOffset;
+        this.reticleReloadArc.style.strokeDashoffset = dashOffset;
+      }
+    }
+
+    if (snap.hitMarkerActive !== this.prevHitActive) {
+      this.prevHitActive = snap.hitMarkerActive;
+      this.hitMarker.classList.toggle('active', snap.hitMarkerActive);
+    }
+    if (snap.hitMarkerCritical !== this.prevHitCritical) {
+      this.prevHitCritical = snap.hitMarkerCritical;
+      this.hitMarker.classList.toggle('critical', snap.hitMarkerCritical);
+    }
   }
 
   showSummary(summary: FinishSummary): void {

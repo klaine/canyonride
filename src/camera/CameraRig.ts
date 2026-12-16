@@ -24,8 +24,29 @@ export class CameraRig {
   private initialized = false;
   private trauma = 0;
 
+  // Pre-allocated scratch vectors/quaternions (zero per-frame GC churn)
+  private readonly tmpCamPos = new THREE.Vector3();
+  private readonly tmpLookTarget = new THREE.Vector3();
+  private readonly tmpEyePos = new THREE.Vector3();
+  private readonly tmpBikeQuat = new THREE.Quaternion();
+  private readonly tmpChaseDir = new THREE.Vector3();
+  private readonly tmpChaseRight = new THREE.Vector3();
+  private readonly tmpDesiredPos = new THREE.Vector3();
+  private readonly tmpDesiredLook = new THREE.Vector3();
+  private readonly tmpOffsetDir = new THREE.Vector3();
+  private readonly tmpTargetFwd = new THREE.Vector3();
+  private readonly tmpVec = new THREE.Vector3();
+
   constructor(aspect: number) {
     this.camera = new THREE.PerspectiveCamera(64, aspect, 0.25, 11000);
+  }
+
+  private setCameraLens(near: number, fov: number): void {
+    if (this.camera.near !== near || Math.abs(this.camera.fov - fov) > 1e-4) {
+      this.camera.near = near;
+      this.camera.fov = fov;
+      this.camera.updateProjectionMatrix();
+    }
   }
 
   setMode(nextMode: CameraMode): CameraMode {
@@ -99,29 +120,24 @@ export class CameraRig {
     const shakeAmp = this.trauma * this.trauma;
 
     if (isTitleOrbit) {
-      if (this.camera.near !== 0.25) {
-        this.camera.near = 0.25;
-      }
       const ps = path.samplePath(physics.s, physics.branch);
       if (this.mode === 'side') {
-        // Dramatic side-scroller hero showcase over the open gorge looking across the rider & starting arch
         const sway = Math.sin(elapsed * 0.35) * 1.1;
         const fwd = ps.tangent2D;
         const right = ps.right2D;
-        const camPos = physics.worldPos
-          .clone()
+        const camPos = this.tmpCamPos
+          .copy(physics.worldPos)
           .addScaledVector(right, 16.4 + sway * 0.4)
-          .addScaledVector(fwd, -2.4 + sway * 0.6)
-          .add(new THREE.Vector3(0, 3.2, 0));
-        const lookTarget = physics.worldPos
-          .clone()
-          .addScaledVector(fwd, 5.4)
-          .add(new THREE.Vector3(0, 1.5, 0));
+          .addScaledVector(fwd, -2.4 + sway * 0.6);
+        camPos.y += 3.2;
+        const lookTarget = this.tmpLookTarget
+          .copy(physics.worldPos)
+          .addScaledVector(fwd, 5.4);
+        lookTarget.y += 1.5;
 
         this.camera.position.copy(camPos);
         this.camera.lookAt(lookTarget);
-        this.camera.fov = 50;
-        this.camera.updateProjectionMatrix();
+        this.setCameraLens(0.25, 50);
         this.smoothPos.copy(camPos);
         this.smoothLook.copy(lookTarget);
         this.initialized = true;
@@ -129,19 +145,20 @@ export class CameraRig {
       }
 
       const orbitAngle = Math.sin(elapsed * 0.22) * 0.22;
-      const back = ps.tangent2D.clone().multiplyScalar(-6.4);
-      const side = ps.right2D.clone().multiplyScalar(2.6 + Math.sin(orbitAngle) * 2.0);
-      const camPos = physics.worldPos.clone().add(back).add(side).add(new THREE.Vector3(0, 2.75, 0));
-      const lookTarget = physics.worldPos
-        .clone()
+      const camPos = this.tmpCamPos
+        .copy(physics.worldPos)
+        .addScaledVector(ps.tangent2D, -6.4)
+        .addScaledVector(ps.right2D, 2.6 + Math.sin(orbitAngle) * 2.0);
+      camPos.y += 2.75;
+      const lookTarget = this.tmpLookTarget
+        .copy(physics.worldPos)
         .addScaledVector(ps.tangent2D, 32)
-        .addScaledVector(ps.right2D, 8)
-        .add(new THREE.Vector3(0, -3.5, 0));
+        .addScaledVector(ps.right2D, 8);
+      lookTarget.y -= 3.5;
 
       this.camera.position.copy(camPos);
       this.camera.lookAt(lookTarget);
-      this.camera.fov = 62;
-      this.camera.updateProjectionMatrix();
+      this.setCameraLens(0.25, 62);
       this.smoothPos.copy(camPos);
       this.smoothLook.copy(lookTarget);
       this.initialized = true;
@@ -149,32 +166,21 @@ export class CameraRig {
     }
 
     if (this.mode === 'first' && bike) {
-      const eyePos = new THREE.Vector3();
-      const bikeQuat = new THREE.Quaternion();
-      bike.getHelmetCameraPose(eyePos, bikeQuat);
+      bike.getHelmetCameraPose(this.tmpEyePos, this.tmpBikeQuat);
 
-      this.camera.position.copy(eyePos);
-      this.camera.quaternion.copy(bikeQuat);
+      this.camera.position.copy(this.tmpEyePos);
+      this.camera.quaternion.copy(this.tmpBikeQuat);
 
       if (shakeAmp > 0.001) {
         this.camera.position.x += (Math.random() - 0.5) * shakeAmp * 0.14;
         this.camera.position.y += (Math.random() - 0.5) * shakeAmp * 0.14;
       }
 
-      // Close near plane in Helmet Cam so rider's forearms, wrists & gloved hands are never sliced off
-      if (this.camera.near !== 0.06) {
-        this.camera.near = 0.06;
-      }
       const targetFov = 78 + Math.min(1, physics.speed / 30) * 10;
-      this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 8);
-      this.camera.updateProjectionMatrix();
+      const nextFov = this.camera.fov + (targetFov - this.camera.fov) * Math.min(1, dt * 8);
+      this.setCameraLens(0.06, nextFov);
       this.initialized = false;
       return;
-    }
-
-    if (this.camera.near !== 0.25) {
-      this.camera.near = 0.25;
-      this.camera.updateProjectionMatrix();
     }
 
     if (this.mode === 'side') {
@@ -182,21 +188,18 @@ export class CameraRig {
       return;
     }
 
-    // 3rd-Person Over-Shoulder Chase Camera (branch- & wallSide-aware!)
+    // 3rd-Person Over-Shoulder Chase Camera (branch- & wallSide-aware, zero heap allocations!)
     const ps = path.samplePath(physics.s, physics.branch);
     const aheadS = Math.min(path.totalLength, physics.s + 18);
     const psAhead = path.samplePath(aheadS, physics.branch);
 
-    const chaseDir = ps.tangent2D
-      .clone()
-      .lerp(
-        new THREE.Vector3(physics.forwardDir.x, 0, physics.forwardDir.z).normalize(),
-        physics.grounded ? 0.52 : 0.20
-      )
+    this.tmpVec.set(physics.forwardDir.x, 0, physics.forwardDir.z).normalize();
+    const chaseDir = this.tmpChaseDir
+      .copy(ps.tangent2D)
+      .lerp(this.tmpVec, physics.grounded ? 0.52 : 0.20)
       .normalize();
-    const chaseRight = new THREE.Vector3(-chaseDir.z, 0, chaseDir.x);
+    const chaseRight = this.tmpChaseRight.set(-chaseDir.z, 0, chaseDir.x);
 
-    // Mirror over-shoulder framing toward the gorge side (+0.62 on Left Wall, 0 centered on Bridges, -0.62 on Right Wall!)
     const targetShoulder = ps.wallSide === -1 ? 0.62 : ps.wallSide === 1 ? -0.62 : 0.0;
     this.smoothShoulder += (targetShoulder - this.smoothShoulder) * Math.min(1, dt * 2.8);
 
@@ -204,14 +207,13 @@ export class CameraRig {
     const dropExtraHeight = Math.min(2.6, dropAhead * 0.18);
     const bridgeExtraHeight = ps.onBridge ? 0.38 : 0.0;
 
-    const desiredPos = physics.worldPos
-      .clone()
+    const desiredPos = this.tmpDesiredPos
+      .copy(physics.worldPos)
       .addScaledVector(chaseDir, ps.onBridge ? -5.55 : -5.15)
-      .addScaledVector(chaseRight, this.smoothShoulder)
-      .add(new THREE.Vector3(0, 2.22 + dropExtraHeight + bridgeExtraHeight, 0));
+      .addScaledVector(chaseRight, this.smoothShoulder);
+    desiredPos.y += 2.22 + dropExtraHeight + bridgeExtraHeight;
 
-    // Keep camera safely out of whichever side has the rising cliff wall!
-    const lateralFromCenter = desiredPos.clone().sub(ps.trailPos).dot(ps.right2D);
+    const lateralFromCenter = this.tmpVec.subVectors(desiredPos, ps.trailPos).dot(ps.right2D);
     if (ps.leftBound === 'wall' && lateralFromCenter < -ps.halfWidth + 1.0) {
       const push = -ps.halfWidth + 1.0 - lateralFromCenter;
       desiredPos.addScaledVector(ps.right2D, push);
@@ -220,11 +222,11 @@ export class CameraRig {
       desiredPos.addScaledVector(ps.right2D, -push);
     }
 
-    const desiredLook = physics.worldPos
-      .clone()
+    const desiredLook = this.tmpDesiredLook
+      .copy(physics.worldPos)
       .addScaledVector(chaseDir, 14.5)
-      .addScaledVector(chaseRight, this.smoothShoulder * 0.55)
-      .add(new THREE.Vector3(0, 1.35 - Math.min(4.8, dropAhead * 0.32), 0));
+      .addScaledVector(chaseRight, this.smoothShoulder * 0.55);
+    desiredLook.y += 1.35 - Math.min(4.8, dropAhead * 0.32);
 
     if (!this.initialized) {
       this.smoothPos.copy(desiredPos);
@@ -248,8 +250,8 @@ export class CameraRig {
 
     const speedNorm = Math.min(1, physics.speed / 31);
     const targetFov = 62 + speedNorm * 14 + (physics.airTime > 0.25 ? 3 : 0);
-    this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6);
-    this.camera.updateProjectionMatrix();
+    const nextFov = this.camera.fov + (targetFov - this.camera.fov) * Math.min(1, dt * 6);
+    this.setCameraLens(0.25, nextFov);
   }
 
   /**
@@ -272,7 +274,7 @@ export class CameraRig {
     const dw = path.sampleDualWall(physics.s);
 
     const targetTheta = this.computeTargetSideTheta(physics, path);
-    const targetFwd = ps.tangent2D.clone().lerp(psMid.tangent2D, 0.45).normalize();
+    const targetFwd = this.tmpTargetFwd.copy(ps.tangent2D).lerp(psMid.tangent2D, 0.45).normalize();
 
     if (!this.initialized) {
       this.sideTheta = targetTheta;
@@ -282,23 +284,20 @@ export class CameraRig {
       const thetaRate = ps.onBridge ? 4.8 : 3.2;
       this.sideTheta += (targetTheta - this.sideTheta) * (1 - Math.exp(-thetaRate * dt));
       this.smoothFwd.lerp(targetFwd, 1 - Math.exp(-5.0 * dt)).normalize();
-      // Gently filter vertical chatter over trail bumps while tracking drops & big air responsively
       const yRate = physics.grounded ? 6.8 : 4.2;
       this.smoothBikeY += (physics.worldPos.y - this.smoothBikeY) * (1 - Math.exp(-yRate * dt));
     }
 
     const fwd = this.smoothFwd;
-    const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
+    const right = this.tmpChaseRight.set(-fwd.z, 0, fwd.x);
 
     const speedNorm = Math.min(1, physics.speed / 31);
     const airBoost = Math.min(1, Math.max(0, physics.airTime - 0.08) / 0.85);
     const dropAhead = Math.max(0, ps.ledgeY - psFar.ledgeY);
 
-    // Measure exact distance across the gorge so narrow biomes (Black Gorge / bridge headlands) NEVER clip the far wall!
     const gorgeSpan = dw.leftPos.distanceTo(dw.rightPos);
     const safeMaxSideDist = Math.max(11.5, gorgeSpan * 0.56 - 4.0);
 
-    // Smooth blend weight: 0 when in pure side-profile on canyon wall, 1 when swinging behind rider at bridge mid-span
     const rearSweepW = Math.pow(Math.max(0, Math.sin(this.sideTheta)), 2.2);
 
     const sideBaseDist = Math.min(
@@ -308,13 +307,12 @@ export class CameraRig {
     const bridgeRearDist = 9.8 + speedNorm * 2.4 + airBoost * 2.2;
     const radialDist = sideBaseDist * (1 - rearSweepW) + bridgeRearDist * rearSweepW;
 
-    // Horizontal offset vector around bike: +right at theta=0, -fwd at theta=PI/2, -right at theta=PI
-    const offsetDir = new THREE.Vector3()
+    const offsetDir = this.tmpOffsetDir
+      .set(0, 0, 0)
       .addScaledVector(right, Math.cos(this.sideTheta))
       .addScaledVector(fwd, -Math.sin(this.sideTheta))
       .normalize();
 
-    // Anchor horizontally near trail centerline (with subtle bike bias) so side-to-side lane dodging stays smooth
     const anchorX = ps.trailPos.x * 0.65 + physics.worldPos.x * 0.35;
     const anchorZ = ps.trailPos.z * 0.65 + physics.worldPos.z * 0.35;
 
@@ -325,17 +323,15 @@ export class CameraRig {
       Math.min(2.6, dropAhead * 0.16) +
       rearSweepW * 1.1;
 
-    // offsetDir already trails ~9 deg aft (-sin(0.16)*18 ≈ -2.9m), placing rider squarely in the trailing ~28..32% third!
-    const desiredPos = new THREE.Vector3(
+    const desiredPos = this.tmpDesiredPos.set(
       anchorX + offsetDir.x * radialDist,
       this.smoothBikeY + camHeight,
       anchorZ + offsetDir.z * radialDist
     );
 
-    // Look ahead along the upcoming slope & landing zone (~18..22 deg ahead of bike = ~70% clear forward view)
     const lookAhead = 5.4 + speedNorm * 3.6 + airBoost * 1.4 + rearSweepW * 5.8;
     const lookDropBias = Math.min(5.2, dropAhead * 0.28);
-    const desiredLook = new THREE.Vector3(
+    const desiredLook = this.tmpDesiredLook.set(
       physics.worldPos.x + fwd.x * lookAhead,
       this.smoothBikeY + 1.45 - lookDropBias - airBoost * 0.5,
       physics.worldPos.z + fwd.z * lookAhead
@@ -360,9 +356,8 @@ export class CameraRig {
     }
     this.camera.lookAt(this.smoothLook);
 
-    // Crisp telephoto framing (50..56 deg) compresses towering canyon walls & sharpens bike silhouette
     const targetFov = 50 + speedNorm * 4.5 + airBoost * 2.8 + rearSweepW * 8.5;
-    this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 5.5);
-    this.camera.updateProjectionMatrix();
+    const nextFov = this.camera.fov + (targetFov - this.camera.fov) * Math.min(1, dt * 5.5);
+    this.setCameraLens(0.25, nextFov);
   }
 }

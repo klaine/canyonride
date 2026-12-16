@@ -489,5 +489,6 @@ export function createRiverMesh(
   const mesh = new THREE.Mesh(geo, mat);
   mesh.frustumCulled = false;
   mesh.renderOrder = 1;
+  mesh.userData.skipGtao = true;
   return mesh;
 }
