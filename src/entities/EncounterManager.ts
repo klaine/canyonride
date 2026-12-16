@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { CanyonPath, PathBranch } from '../world/CanyonPath';
 import type { WorldObstacleIndex } from '../world/WorldObstacles';
-import { applyCanyonAerialHaze, CanyonShaderUniforms } from '../shaders/CanyonRockMaterial';
+import { applyCanyonAerialHaze, CANYON_MACRO_PROBE_PARS, CanyonShaderUniforms } from '../shaders/CanyonRockMaterial';
+import { RoostFX } from './RoostFX';
 import {
   applyEntityCavityAO,
   bakeCavityOcclusionAttribute,
@@ -105,7 +106,7 @@ interface SoftDustPuff {
   alpha: number;
 }
 
-const MAX_DUST_PUFFS = 240;
+const MAX_DUST_PUFFS = 420;
 
 /**
  * Generates a distressed frontier painted-wood bullseye target texture (wood grain + weathered red/cream rings + scratches)
@@ -176,6 +177,7 @@ function createWeatheredBullseyeTexture(): THREE.CanvasTexture {
 }
 
 const SOFT_DUST_VERT = /* glsl */ `
+uniform float uPixelsPerUnit;
 attribute float aSize;
 attribute float aAlpha;
 attribute float aSeed;
@@ -189,7 +191,7 @@ void main() {
   vec4 wp = modelMatrix * vec4(position, 1.0);
   vWorldPos = wp.xyz;
   vec4 mvPosition = viewMatrix * wp;
-  gl_PointSize = clamp(aSize * (420.0 / max(1.0, -mvPosition.z)), 1.0, 180.0);
+  gl_PointSize = clamp(aSize * uPixelsPerUnit / max(0.8, -mvPosition.z), 1.0, 420.0);
   gl_Position = projectionMatrix * mvPosition;
 }
 `;
@@ -197,9 +199,11 @@ void main() {
 const SOFT_DUST_FRAG = /* glsl */ `
 uniform vec3 uSunDir;
 uniform float uWetness;
+uniform vec3 uDustColor;
 varying float vAlpha;
 varying float vSeed;
 varying vec3 vWorldPos;
+${CANYON_MACRO_PROBE_PARS}
 
 float dHash(vec2 p) {
   return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
@@ -224,11 +228,11 @@ void main() {
 
   float wetMix = smoothstep(0.15, 0.55, uWetness);
   // Billowing organic cloud edge in dry weather; sharper beaded rooster-tail water spray droplets in Monsoon Rain!
-  vec2 np = uv * mix(2.1, 4.4, wetMix) + vec2(vSeed * 13.7, vSeed * 7.3);
+  vec2 np = uv * mix(2.1, 3.0, wetMix) + vec2(vSeed * 13.7, vSeed * 7.3);
   float wisp = dNoise(np) * 0.65 + dNoise(np * 2.4) * 0.35;
   float radial = pow(max(0.0, 1.0 - r * r), mix(1.65, 1.25, wetMix));
-  float threshLo = mix(0.18, 0.36, wetMix);
-  float threshHi = mix(0.72, 0.68, wetMix);
+  float threshLo = mix(0.18, 0.14, wetMix);
+  float threshHi = mix(0.72, 0.86, wetMix);
   float density = radial * smoothstep(threshLo, threshHi, wisp + (1.0 - r) * mix(0.45, 0.28, wetMix));
   float alpha = density * vAlpha * mix(1.0, 1.35, wetMix);
   if (alpha <= 0.004) discard;
@@ -237,10 +241,13 @@ void main() {
   float sunScatter = pow(max(dot(viewDir, normalize(uSunDir)), 0.0), 3.0);
   float puffShade = 0.72 + 0.28 * (-uv.y * 0.5 + 0.5) + (wisp - 0.5) * 0.16;
 
-  vec3 dryDust = vec3(0.62, 0.41, 0.24) * puffShade + vec3(0.32, 0.22, 0.12) * sunScatter;
+  // Airborne soil: dim in canyon shade, warm in sun, and glowing when the sun shines through it toward the camera
+  vec2 lit = sampleCanyonMacroLight(vWorldPos);
+  vec3 dryDust = uDustColor * (0.46 * lit.y + lit.x * (0.85 * puffShade + 1.9 * sunScatter));
   // Glistening silver-blue translucent water droplets + bright specular rim glints
   float dropletGlint = smoothstep(0.68, 0.94, wisp) * 0.42;
   vec3 wetSpray = vec3(0.66, 0.75, 0.84) * (0.68 + 0.32 * puffShade) + vec3(0.55, 0.58, 0.62) * (sunScatter + dropletGlint);
+  wetSpray *= 0.16 * lit.y + 0.55 * lit.x;
   vec3 outCol = mix(dryDust, wetSpray, wetMix);
 
   gl_FragColor = vec4(outCol, clamp(alpha, 0.0, 0.92));
@@ -325,6 +332,8 @@ export class EncounterManager {
   private readonly particles: ParticleBurst[] = [];
 
   // Soft billowing desert dust particle system (THREE.Points, no depth write)
+  private readonly roost: RoostFX;
+  private readonly tmpRearTyre = new THREE.Vector3();
   private readonly dustPuffs: SoftDustPuff[] = [];
   private dustCursor = 0;
   private tireDustAccum = 0;
@@ -553,12 +562,23 @@ export class EncounterManager {
       uniforms: {
         uSunDir: uniforms.uSunDir,
         uWetness: uniforms.uWetness ?? { value: 0 },
+        uDustColor: { value: path.theme.groundBounceColor.clone().lerp(new THREE.Color(0.64, 0.46, 0.31), 0.55) },
+        uPixelsPerUnit: { value: 420 },
+        uMacroLightTex: uniforms.uMacroLightTex ?? { value: null },
+        uMacroLightBounds: uniforms.uMacroLightBounds ?? { value: new THREE.Vector4(0, 0, 0.001, 0.001) },
       },
       transparent: true,
       depthWrite: false,
     });
+    // Freshly dug soil is darker than the sun-baked surface
+    this.roost = new RoostFX(uniforms, path.theme.groundBounceColor.clone().lerp(new THREE.Color(0.2, 0.12, 0.075), 0.7).multiplyScalar(0.62));
+    this.group.add(this.roost.points);
     const dustPoints = new THREE.Points(this.dustGeo, this.dustMat);
     dustPoints.frustumCulled = false;
+    dustPoints.onBeforeRender = (renderer, _scene, camera) => {
+      const height = renderer.getRenderTarget()?.height ?? renderer.domElement.height;
+      this.dustMat.uniforms.uPixelsPerUnit.value = camera.projectionMatrix.elements[5] * height * 0.36;
+    };
     dustPoints.renderOrder = 4;
     this.group.add(dustPoints);
 
@@ -1707,7 +1727,8 @@ export class EncounterManager {
     grounded = true,
     onWoodBridge = false,
     obstacles?: WorldObstacleIndex,
-    braking = false
+    braking = false,
+    throttle = false
   ): EncounterUpdateResult {
     const res: EncounterUpdateResult = {
       playerHitDamage: 0,
@@ -1984,12 +2005,18 @@ export class EncounterManager {
       this.trackWasGrounded = false;
     }
 
+    const digging = grounded && !onWoodBridge ? THREE.MathUtils.clamp((speed - 5) / 20, 0, 1) : 0;
+    this.tmpRearTyre.copy(playerPos);
+    this.tmpRearTyre.x -= (playerVel.x / Math.max(0.1, speed)) * 0.78;
+    this.tmpRearTyre.z -= (playerVel.z / Math.max(0.1, speed)) * 0.78;
+    this.roost.update(dt, time, digging * (throttle ? 1 : braking ? 0.8 : 0.22), this.tmpRearTyre, playerVel);
+
     if (grounded && speed > 7.5) {
       const bridgeScale = onWoodBridge ? (isWetSpray ? 0.65 : 0.46) : 1.0;
       const brakeRoost = braking ? 1.45 : 1.0;
       const wetRateBoost = isWetSpray ? 1.45 : 1.0;
       const rate =
-        THREE.MathUtils.clamp((speed - 7.0) * 1.55, 4, 42) * bridgeScale * brakeRoost * wetRateBoost;
+        THREE.MathUtils.clamp((speed - 7.0) * (isWetSpray ? 1.55 : 3.6), 6, isWetSpray ? 42 : 85) * bridgeScale * brakeRoost * wetRateBoost;
       this.tireDustAccum += dt * rate;
       const fwdX = playerVel.x / Math.max(0.1, speed);
       const fwdZ = playerVel.z / Math.max(0.1, speed);
@@ -2018,10 +2045,10 @@ export class EncounterManager {
             -fwdX * (1.0 + Math.random() * 1.2) + (Math.random() - 0.5) * 0.85 + 0.45,
             (onWoodBridge ? 0.45 : 0.75) + Math.random() * 0.75,
             -fwdZ * (1.0 + Math.random() * 1.2) + (Math.random() - 0.5) * 0.85 + 0.25,
-            (0.22 + speedNorm * 0.14) * (onWoodBridge ? 0.78 : 1.0),
-            (0.76 + speedNorm * 0.46) * (onWoodBridge ? 0.75 : 1.0),
-            (0.45 + Math.random() * 0.26) * (onWoodBridge ? 0.85 : 1.0),
-            (0.11 + speedNorm * 0.10) * (onWoodBridge ? 0.62 : 1.0) * (braking ? 1.35 : 1.0)
+            (0.26 + speedNorm * 0.16) * (onWoodBridge ? 0.78 : 1.0),
+            (1.5 + speedNorm * 1.3 + Math.random() * 0.7) * (onWoodBridge ? 0.5 : 1.0),
+            (1.5 + Math.random() * 1.6) * (onWoodBridge ? 0.4 : 1.0),
+            (0.24 + speedNorm * 0.2) * (onWoodBridge ? 0.35 : 1.0) * (braking ? 1.3 : 1.0)
           );
         }
       }
@@ -2058,7 +2085,8 @@ export class EncounterManager {
         this.dustPosArr[i * 3 + 1] = dp.y;
         this.dustPosArr[i * 3 + 2] = dp.z;
         this.dustSizeArr[i] = dp.startSize + (dp.endSize - dp.startSize) * Math.pow(u, 0.7);
-        const fadeIn = Math.min(1.0, u * 6.0);
+        // Quick fixed-time fade-in: at speed the camera is past the puff within a few tenths
+        const fadeIn = Math.min(1.0, dp.age / 0.07);
         const fadeOut = Math.pow(1.0 - u, 1.45);
         this.dustAlphaArr[i] = dp.alpha * fadeIn * fadeOut;
         this.dustSeedArr[i] = dp.seed;
@@ -2131,6 +2159,7 @@ export class EncounterManager {
     this.tireTrackGeo.dispose();
     this.tireTrackMat.dispose();
     this.explosionFX.dispose();
+    this.roost.dispose();
     for (const g of this.extraGeos) g.dispose();
     for (const m of this.extraMats) m.dispose();
     for (const m of this.burstMatCache.values()) m.dispose();

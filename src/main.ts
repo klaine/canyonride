@@ -1046,7 +1046,8 @@ class CanyonRideApp {
       this.physics.grounded,
       onWoodBridge,
       this.world.obstacles,
-      this.input.brake
+      this.input.brake,
+      this.input.throttle
     );
     if (encRes.barrelExploded) {
       this.audio.playExplosion();
