@@ -40,6 +40,7 @@ import { CameraMode, CameraRig } from './camera/CameraRig';
 import { HUDController, GamePhase } from './ui/HUDController';
 import { TouchControls } from './ui/TouchControls';
 import { IS_MOBILE_LITE } from './core/DeviceProfile';
+import { DynamicResolution } from './core/DynamicResolution';
 
 interface WorldBundle {
   path: CanyonPath;
@@ -95,6 +96,8 @@ class CanyonRideApp {
   private fpsAvg = 60;
   private slowFrameStreak = 0;
   private adaptiveFastMode = false;
+  /** Desktop only, and off for deterministic ?shot= captures. */
+  private dynamicResolution: DynamicResolution | null = null;
   private devShotFreezeAt = -1;
   private worldReady = false;
   private loadedWorldKey = '';
@@ -172,9 +175,7 @@ class CanyonRideApp {
       powerPreference: 'high-performance',
     });
     this.isSoftware = detectSoftwareWebGL(this.renderer);
-    const maxPr = this.isMobileLite ? 1.35 : 1.5;
-    const pr = this.isSoftware ? 1.0 : Math.min(window.devicePixelRatio || 1, maxPr);
-    this.renderer.setPixelRatio(pr);
+    this.renderer.setPixelRatio(this.renderPixelRatio());
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = this.isSoftware ? THREE.BasicShadowMap : THREE.PCFShadowMap;
@@ -183,7 +184,8 @@ class CanyonRideApp {
     this.renderer.toneMappingExposure = 0.92;
 
     this.strataLUT = createStrataLUTTexture();
-    const maxAniso = this.isSoftware ? 1 : this.renderer.capabilities.getMaxAnisotropy();
+    // 8x looks the same as 16x on these surfaces but is much cheaper across the rock shader's many samples
+    const maxAniso = this.isSoftware ? 1 : Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
     this.rockTextures = createProceduralRockTextures(maxAniso, this.renderer, this.isMobileLite);
     if (this.isSoftware) this.rockTextures.setFastFilterMode();
     this.shaderUniforms = createCanyonShaderUniforms(this.strataLUT, this.rockTextures);
@@ -239,6 +241,11 @@ class CanyonRideApp {
     this.exposeTelemetry();
 
     const isDevShot = import.meta.env.DEV && params.has('shot');
+    if (!isDevShot && !this.isSoftware && !this.isMobileLite) {
+      this.dynamicResolution = new DynamicResolution(
+        this.renderer.getContext() as WebGL2RenderingContext
+      );
+    }
     if (isDevShot) {
       this.loadSeedWorld(this.seed);
       this.setupDevShotMode();
@@ -743,11 +750,16 @@ class CanyonRideApp {
     this.hud.setCameraModeUI(mode);
   }
 
+  private renderPixelRatio(): number {
+    if (this.isSoftware) return 1.0;
+    const maxPr = this.isMobileLite ? 1.35 : 1.5;
+    return Math.min(window.devicePixelRatio || 1, maxPr) * (this.dynamicResolution?.scale ?? 1);
+  }
+
   private handleResize(): void {
     const w = window.innerWidth;
     const h = Math.max(1, window.innerHeight);
-    const maxPr = this.isMobileLite ? 1.35 : 1.5;
-    const pr = this.isSoftware ? 1.0 : Math.min(window.devicePixelRatio || 1, maxPr);
+    const pr = this.renderPixelRatio();
     this.cameraRig.camera.aspect = w / h;
     this.cameraRig.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(pr);
@@ -791,6 +803,7 @@ class CanyonRideApp {
     }
 
     this.shaderUniforms.uTime.value = this.elapsed;
+    this.dynamicResolution?.beginFrame();
 
     if (this.phase === 'playing' && this.worldReady) {
       this.stepPlaying(rawDt);
@@ -837,6 +850,10 @@ class CanyonRideApp {
       syncRiverSceneDepth(this.world.riverMesh, this.post.getSceneDepthState());
     }
     this.post.render();
+    if (this.dynamicResolution?.endFrame(nowMs, frameWallMs)) {
+      this.handleResize();
+      this.slowFrameStreak = 0;
+    }
     if (!this.isSoftware && !this.adaptiveFastMode) {
       // Only fall back to the direct (no post-processing) path on SUSTAINED very low frame rates
       // (~1.2s below ~10 fps). Short hitches from shader compiles / chunk streaming no longer
@@ -846,6 +863,7 @@ class CanyonRideApp {
         if (this.slowFrameStreak >= 12) {
           console.warn('[CanyonRide] Sustained low frame rate: switching to fast direct-render mode');
           this.adaptiveFastMode = true;
+          this.dynamicResolution = null;
           this.post.forceDirectRender();
           this.rockTextures.setFastFilterMode();
           this.renderer.setPixelRatio(1.0);
@@ -1226,6 +1244,7 @@ class CanyonRideApp {
         touchActive: this.input.isTouchActive,
         shaderProgramCount: this.renderer.info.programs?.length ?? 0,
         fps: Math.round(this.fpsAvg),
+        renderScale: this.dynamicResolution?.scale ?? 1,
       }),
       startRun: () => {
         this.audio.unlock();

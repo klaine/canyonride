@@ -403,6 +403,25 @@ function applyTimeOfDayOverride(
   theme.exposure = clamp(theme.exposure + preset.exposureOffset, 0.82, 1.06);
 }
 
+/** Pulls a blue-leaning color toward its own luminance (linear space); warm colors are left alone. */
+function muteBlue(color: THREE.Color, amount: number): void {
+  if (color.b <= color.r) return;
+  const lum = color.r * 0.2126 + color.g * 0.7152 + color.b * 0.0722;
+  color.r += (lum - color.r) * amount;
+  color.g += (lum - color.g) * amount;
+  color.b += (lum - color.b) * amount;
+}
+
+/**
+ * Saturated blue haze and skylight added onto red sandstone reads as purple rock and teal plants.
+ * Real canyon haze is a pale blue-grey and shadows are only slightly cool, so mute both for every
+ * time of day and weather. Dust storms keep their warm tint.
+ */
+function neutralizeCoolLight(theme: CanyonTheme): void {
+  muteBlue(theme.hazeCoolColor, 0.68);
+  muteBlue(theme.hemiSkyColor, 0.45);
+}
+
 function applyWeatherPreset(theme: CanyonTheme, weatherId: WeatherId): void {
   theme.weatherId = weatherId;
   switch (weatherId) {
@@ -957,6 +976,7 @@ export function createCanyonTheme(seedStr: string, custom?: CanyonCustomOptions)
   if (hasExplicitWeather || !isCanonical) {
     applyWeatherPreset(theme, chosenWeather);
   }
+  neutralizeCoolLight(theme);
 
   return theme;
 }

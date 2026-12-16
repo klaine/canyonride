@@ -1,10 +1,13 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { Pass } from 'three/examples/jsm/postprocessing/Pass.js';
+import { FullScreenQuad, Pass } from 'three/examples/jsm/postprocessing/Pass.js';
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+
+/** GTAO (and its normal reconstruction) run at this fraction of the render resolution. */
+const AO_RES_SCALE = 0.5;
 
 /**
  * Renders the 3D scene once into a dedicated 4x MSAA HalfFloat render target so downstream
@@ -38,41 +41,108 @@ class MsaaSceneRenderPass extends Pass {
   }
 }
 
-function shouldExcludeMeshFromGtao(mat: THREE.Material): boolean {
-  return mat.transparent || !mat.depthWrite || mat.alphaTest > 0;
-}
+/**
+ * Rebuilds view-space normals from the resolved scene depth so GTAO never has to redraw the scene
+ * into a separate normal G-buffer (that second scene traversal used to cost ~half the CPU frame).
+ * Running once at AO resolution is also far cheaper than letting GTAO + its denoiser reconstruct
+ * normals per tap.
+ */
+class DepthNormalPass extends Pass {
+  readonly target: THREE.WebGLRenderTarget;
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly material: THREE.ShaderMaterial;
+  private readonly quad: FullScreenQuad;
 
-function collectGtaoHiddenObjects(obj: THREE.Object3D, cache: THREE.Object3D[]): void {
-  if (!obj.visible) return;
+  constructor(camera: THREE.PerspectiveCamera, depthTexture: THREE.DepthTexture) {
+    super();
+    this.camera = camera;
+    this.needsSwap = false;
+    this.target = new THREE.WebGLRenderTarget(1, 1, {
+      minFilter: THREE.NearestFilter,
+      magFilter: THREE.NearestFilter,
+      depthBuffer: false,
+    });
+    this.material = new THREE.ShaderMaterial({
+      uniforms: {
+        tDepth: { value: depthTexture },
+        uProjInverse: { value: new THREE.Matrix4() },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform highp sampler2D tDepth;
+        uniform mat4 uProjInverse;
+        varying vec2 vUv;
 
-  if (
-    obj.userData?.skipGtao === true ||
-    (obj as THREE.Points).isPoints ||
-    (obj as THREE.Line).isLine ||
-    (obj as unknown as { isLine2?: boolean }).isLine2
-  ) {
-    obj.visible = false;
-    cache.push(obj);
-    return;
+        float depthAt(ivec2 p, ivec2 maxP) {
+          return texelFetch(tDepth, clamp(p, ivec2(0), maxP), 0).r;
+        }
+        vec3 viewPos(vec2 uv, float d) {
+          vec4 v = uProjInverse * vec4(vec3(uv, d) * 2.0 - 1.0, 1.0);
+          return v.xyz / v.w;
+        }
+
+        void main() {
+          ivec2 size = textureSize(tDepth, 0);
+          ivec2 maxP = size - 1;
+          vec2 px = 1.0 / vec2(size);
+          ivec2 p = ivec2(vUv * vec2(size));
+          vec2 uv = (vec2(p) + 0.5) * px;
+
+          float c = depthAt(p, maxP);
+          if (c >= 1.0) {
+            gl_FragColor = vec4(0.5, 0.5, 1.0, 1.0);
+            return;
+          }
+          float l1 = depthAt(p - ivec2(1, 0), maxP);
+          float l2 = depthAt(p - ivec2(2, 0), maxP);
+          float r1 = depthAt(p + ivec2(1, 0), maxP);
+          float r2 = depthAt(p + ivec2(2, 0), maxP);
+          float b1 = depthAt(p - ivec2(0, 1), maxP);
+          float b2 = depthAt(p - ivec2(0, 2), maxP);
+          float t1 = depthAt(p + ivec2(0, 1), maxP);
+          float t2 = depthAt(p + ivec2(0, 2), maxP);
+
+          // Differentiate toward whichever neighbour lies on the same surface so silhouettes stay crisp
+          vec3 ce = viewPos(uv, c);
+          vec3 dx = abs(2.0 * l1 - l2 - c) < abs(2.0 * r1 - r2 - c)
+            ? ce - viewPos(uv - vec2(px.x, 0.0), l1)
+            : viewPos(uv + vec2(px.x, 0.0), r1) - ce;
+          vec3 dy = abs(2.0 * b1 - b2 - c) < abs(2.0 * t1 - t2 - c)
+            ? ce - viewPos(uv - vec2(0.0, px.y), b1)
+            : viewPos(uv + vec2(0.0, px.y), t1) - ce;
+          gl_FragColor = vec4(normalize(cross(dx, dy)) * 0.5 + 0.5, 1.0);
+        }
+      `,
+      blending: THREE.NoBlending,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.quad = new FullScreenQuad(this.material);
   }
 
-  if ((obj as THREE.Mesh).isMesh) {
-    const mat = (obj as THREE.Mesh).material;
-    const exclude = Array.isArray(mat)
-      ? mat.some(shouldExcludeMeshFromGtao)
-      : mat
-        ? shouldExcludeMeshFromGtao(mat)
-        : false;
-    if (exclude) {
-      obj.visible = false;
-      cache.push(obj);
-      return;
-    }
+  override setSize(width: number, height: number): void {
+    this.target.setSize(
+      Math.max(1, Math.round(width * AO_RES_SCALE)),
+      Math.max(1, Math.round(height * AO_RES_SCALE))
+    );
   }
 
-  const children = obj.children;
-  for (let i = 0, n = children.length; i < n; i++) {
-    collectGtaoHiddenObjects(children[i], cache);
+  override render(renderer: THREE.WebGLRenderer): void {
+    this.material.uniforms.uProjInverse.value.copy(this.camera.projectionMatrixInverse);
+    renderer.setRenderTarget(this.target);
+    this.quad.render(renderer);
+  }
+
+  override dispose(): void {
+    this.target.dispose();
+    this.material.dispose();
+    this.quad.dispose();
   }
 }
 
@@ -80,7 +150,7 @@ function collectGtaoHiddenObjects(obj: THREE.Object3D, cache: THREE.Object3D[]):
  * Unified HDR Depth-Aware Cinematic Pass (runs in linear HDR right after GTAO and before Bloom):
  * 1. Camera-velocity reprojection motion blur (protected around the bike/rider ellipsoid so bike stays crisp
  *    while bridge planks, railings & close cliff rock streak naturally with parallax).
- * 2. Subtle near-foreground (<3.8m) & far-horizon (>240m) Depth of Field keeping gameplay mid-field sharp.
+ * 2. Subtle near-foreground (<3.8m) Depth of Field, plus optional far-horizon blur above 100% slider strength.
  * 3. Jittered screen-space volumetric sun shafts (crepuscular rays) pouring past canyon rims & bridge towers.
  */
 const CanyonDepthCinematicShader = {
@@ -180,14 +250,17 @@ const CanyonDepthCinematicShader = {
       }
 
       // --- 1. CONFIGURABLE DEPTH BLUR / DEPTH OF FIELD ---
-      // Calibrated so slider 100% => uDepthBlurStrength = 1.7, and slider 200% => uDepthBlurStrength = 3.4 (2x)
+      // Calibrated so slider 100% => uDepthBlurStrength = 1.7, and slider 200% => uDepthBlurStrength = 3.4 (2x).
+      // Up to 100% only the near foreground softens: a real wide lens keeps canyon vistas sharp to the horizon.
+      // Past 100% far blur fades in as a deliberate stylistic effect.
       if (uDepthBlurStrength > 0.005) {
         float extraDof = max(0.0, uDepthBlurStrength - 1.0);
         float nearStart = 3.6 + extraDof * 1.1;
         float farStart = max(85.0, 260.0 - extraDof * 105.0);
         float farEnd = max(310.0, 1100.0 - extraDof * 420.0);
         float nearCoc = isSky ? 0.0 : smoothstep(nearStart, 1.0, linearDepth) * (1.0 - uIsFirstPerson * 0.45);
-        float farCoc = smoothstep(farStart, farEnd, linearDepth) * min(0.62 + extraDof * 0.34, 1.06);
+        float farBlur = clamp((uDepthBlurStrength - 1.7) / 1.7, 0.0, 1.0);
+        float farCoc = farBlur * smoothstep(farStart, farEnd, linearDepth) * min(0.62 + extraDof * 0.34, 1.06);
         float coc = max(nearCoc * 0.95, farCoc) * bikeProtect * min(uDepthBlurStrength, 2.08);
 
         if (coc > 0.03) {
@@ -486,12 +559,16 @@ export function createPostProcessing(
   const effW = Math.max(1, Math.floor(width * pixelRatio));
   const effH = Math.max(1, Math.floor(height * pixelRatio));
 
-  // Dedicated 4x MSAA target ONLY for the primary 3D geometry render pass (1 single MSAA resolve/frame)
+  // Dedicated 4x MSAA target ONLY for the primary 3D geometry render pass (1 single MSAA resolve/frame).
+  // Its depth resolves alongside color into sceneDepthTexture, which feeds GTAO, Motion Blur, DoF, Sun Shafts
+  // and (one frame later) the river's depth-coupled shoreline, so the scene is only ever drawn once.
+  const sceneDepthTexture = new THREE.DepthTexture(effW, effH, THREE.UnsignedIntType);
   const msaaSceneTarget = new THREE.WebGLRenderTarget(effW, effH, {
     type: THREE.HalfFloatType,
     depthBuffer: true,
     stencilBuffer: false,
     samples: 4,
+    depthTexture: sceneDepthTexture,
   });
 
   // Non-MSAA, depthless HalfFloat ping-pong targets for fullscreen post-processing passes
@@ -508,51 +585,27 @@ export function createPostProcessing(
   const msaaScenePass = new MsaaSceneRenderPass(scene, camera, msaaSceneTarget);
   composer.addPass(msaaScenePass);
 
+  const depthNormalPass = new DepthNormalPass(camera, sceneDepthTexture);
+  depthNormalPass.setSize(effW, effH);
+  composer.addPass(depthNormalPass);
+
   // Near-field Ground-Truth Ambient Occlusion:
-  // - Full-res 24-bit Depth + 8-bit Normal G-buffer (shared cleanly with Motion Blur, DoF & Sun Shafts)
-  // - 0.6x resolution GTAO horizon search + bilateral Poisson denoise (~2.8x faster AO shading)
+  // - Reads the main pass's resolved depth + normals rebuilt from it (no second scene draw)
+  // - Half-resolution GTAO horizon search + bilateral Poisson denoise
   // - OUTPUT.Off + fused directly into CanyonDepthCinematicShader (eliminates 2 fullscreen passes & sky bleed)
-  // - Early-exit visibility pruning skips hidden chunks, transparent FX/water/decals & alpha-cutout foliage cards
-  const AO_RES_SCALE = 0.6;
-  const gtaoPass = new GTAOPass(scene, camera, effW, effH);
+  const gtaoPass = new GTAOPass(scene, camera, effW, effH, {
+    depthTexture: sceneDepthTexture,
+    normalTexture: depthNormalPass.target.texture,
+  });
   gtaoPass.output = GTAOPass.OUTPUT.Off;
   gtaoPass.needsSwap = false;
 
-  const gtaoInternal = gtaoPass as unknown as {
-    width: number;
-    height: number;
-    normalRenderTarget?: THREE.WebGLRenderTarget;
-    gtaoRenderTarget: THREE.WebGLRenderTarget;
-    pdRenderTarget: THREE.WebGLRenderTarget;
-    gtaoMaterial: THREE.ShaderMaterial;
-    pdMaterial: THREE.ShaderMaterial;
-    camera: THREE.Camera;
-    scene: THREE.Scene;
-    _visibilityCache: THREE.Object3D[];
-    _overrideVisibility: () => void;
-    setSize: (w: number, h: number) => void;
-  };
-  if (gtaoInternal.normalRenderTarget) {
-    gtaoInternal.normalRenderTarget.texture.type = THREE.UnsignedByteType;
-  }
-  gtaoInternal._overrideVisibility = function () {
-    collectGtaoHiddenObjects(this.scene, this._visibilityCache);
-  };
-  gtaoInternal.setSize = function (fullW: number, fullH: number) {
-    const gw = Math.max(1, Math.floor(fullW));
-    const gh = Math.max(1, Math.floor(fullH));
-    const aoW = Math.max(1, Math.round(gw * AO_RES_SCALE));
-    const aoH = Math.max(1, Math.round(gh * AO_RES_SCALE));
-    this.width = gw;
-    this.height = gh;
-    if (this.normalRenderTarget) this.normalRenderTarget.setSize(gw, gh);
-    this.gtaoRenderTarget.setSize(aoW, aoH);
-    this.pdRenderTarget.setSize(aoW, aoH);
-    this.gtaoMaterial.uniforms.resolution.value.set(aoW, aoH);
-    this.gtaoMaterial.uniforms.cameraProjectionMatrix.value.copy(this.camera.projectionMatrix);
-    this.gtaoMaterial.uniforms.cameraProjectionMatrixInverse.value.copy(this.camera.projectionMatrixInverse);
-    this.pdMaterial.uniforms.resolution.value.set(aoW, aoH);
-    this.pdMaterial.uniforms.cameraProjectionMatrixInverse.value.copy(this.camera.projectionMatrixInverse);
+  const setGtaoFullSize = gtaoPass.setSize.bind(gtaoPass);
+  gtaoPass.setSize = (fullW: number, fullH: number) => {
+    setGtaoFullSize(
+      Math.max(1, Math.round(fullW * AO_RES_SCALE)),
+      Math.max(1, Math.round(fullH * AO_RES_SCALE))
+    );
   };
   gtaoPass.setSize(effW, effH);
 
@@ -578,7 +631,7 @@ export function createPostProcessing(
   // Empty textureID keeps tDiffuse bound directly to the resolved 4x MSAA scene color buffer
   const depthCinematicPass = new ShaderPass(CanyonDepthCinematicShader, '');
   depthCinematicPass.uniforms.tDiffuse.value = msaaSceneTarget.texture;
-  depthCinematicPass.uniforms.tDepth.value = gtaoPass.depthTexture;
+  depthCinematicPass.uniforms.tDepth.value = sceneDepthTexture;
   depthCinematicPass.uniforms.tAo.value = gtaoPass.gtaoMap;
   depthCinematicPass.uniforms.uAoIntensity.value = 0.66;
   depthCinematicPass.uniforms.uResolution.value.set(effW, effH);
@@ -729,9 +782,9 @@ export function createPostProcessing(
       }
     },
     getSceneDepthState(): SceneDepthState | null {
-      if (directFallback || !hasPrevMatrix || !gtaoPass.depthTexture) return null;
+      if (directFallback || !hasPrevMatrix) return null;
       return {
-        depthTexture: gtaoPass.depthTexture,
+        depthTexture: sceneDepthTexture,
         prevViewProj,
         near: camera.near,
         far: camera.far,
@@ -787,7 +840,7 @@ export function createPostProcessing(
         );
 
         depthCinematicPass.uniforms.tDiffuse.value = msaaSceneTarget.texture;
-        depthCinematicPass.uniforms.tDepth.value = gtaoPass.depthTexture;
+        depthCinematicPass.uniforms.tDepth.value = sceneDepthTexture;
         depthCinematicPass.uniforms.tAo.value = gtaoPass.gtaoMap;
         depthCinematicPass.uniforms.uInvViewProj.value.copy(invViewProj);
         depthCinematicPass.uniforms.uPrevViewProj.value.copy(prevViewProj);
@@ -819,8 +872,10 @@ export function createPostProcessing(
       }
     },
     dispose() {
+      sceneDepthTexture.dispose();
       msaaSceneTarget.dispose();
       composerTarget.dispose();
+      depthNormalPass.dispose();
       gtaoPass.dispose();
       depthCinematicPass.dispose();
       bloomPass.dispose();

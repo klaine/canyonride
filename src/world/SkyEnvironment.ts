@@ -302,7 +302,6 @@ export function createSkyEnvironment(
   const coronaPoints = new THREE.Points(coronaGeo, coronaMat);
   coronaPoints.frustumCulled = false;
   coronaPoints.renderOrder = 7;
-  coronaPoints.userData.skipGtao = true;
   coronaPoints.visible = false;
   scene.add(coronaPoints);
 

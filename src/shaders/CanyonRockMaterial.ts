@@ -305,7 +305,9 @@ export function applyCanyonFoliageShader(
   const useInstLit = options.useInstLit ?? false;
   const tintVariance = options.tintVariance ?? 0.16;
 
-  material.customProgramCacheKey = () => `${cacheKeySuffix}-v2`;
+  // Match the rock's muted sky reflections; at full strength the blue sky IBL turns plants teal
+  material.envMapIntensity = 0.35;
+  material.customProgramCacheKey = () => `${cacheKeySuffix}-v3`;
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uSunDir = uniforms.uSunDir;
     shader.uniforms.uHazeCoolColor = uniforms.uHazeCoolColor;
@@ -391,8 +393,8 @@ export function applyCanyonFoliageShader(
         {
           // Subtle natural per-plant dryness & sun-bleach botanical tint variation (kills clone uniformity)
           vec3 dryTint = vec3(1.0 + ${(tintVariance * 0.75).toFixed(3)}, 1.0 + ${(tintVariance * 0.15).toFixed(3)}, 1.0 - ${(tintVariance * 0.65).toFixed(3)});
-          vec3 coolSageTint = vec3(1.0 - ${(tintVariance * 0.55).toFixed(3)}, 1.0 + ${(tintVariance * 0.30).toFixed(3)}, 1.0 + ${(tintVariance * 0.25).toFixed(3)});
-          diffuseColor.rgb *= mix(coolSageTint, dryTint, vPlantSeed);
+          vec3 oliveTint = vec3(1.0 - ${(tintVariance * 0.20).toFixed(3)}, 1.0 + ${(tintVariance * 0.12).toFixed(3)}, 1.0 - ${(tintVariance * 0.45).toFixed(3)});
+          diffuseColor.rgb *= mix(oliveTint, dryTint, vPlantSeed);
           diffuseColor.rgb *= mix(0.84, 1.12, fract(vPlantSeed * 7.31));
         }`
       )
@@ -409,6 +411,8 @@ export function applyCanyonFoliageShader(
           reflectedLight.directSpecular *= sunFactor * vRootAO;
           reflectedLight.indirectDiffuse *= vRootAO * macroSkyVis;
           reflectedLight.indirectSpecular *= vRootAO * macroSkyVis;
+          // Warm light bounced off sunlit dirt & cliffs, so shaded leaves read dusty olive instead of sky-blue teal
+          reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(1.0, 0.78, 0.54) * (0.20 * vRootAO * macroSkyVis);
 
           vec3 viewRay = normalize(vCanyonWorldPos - cameraPosition);
           float backLit = pow(max(dot(viewRay, normalize(uSunDir)), 0.0), 3.6);
@@ -862,7 +866,7 @@ export function createCanyonRockMaterial(
   });
 
   mat.customProgramCacheKey = () =>
-    `canyon-geology-v5-${suffix}-${isFarHorizon ? 'far' : 'near'}-${mobileLite ? 'mob' : 'dsk'}`;
+    `canyon-geology-v6-${suffix}-${isFarHorizon ? 'far' : 'near'}-${mobileLite ? 'mob' : 'dsk'}`;
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uStrataLUT = uniforms.uStrataLUT;
@@ -1003,12 +1007,30 @@ export function createCanyonRockMaterial(
 
         vec3 wPos = vCanyonWorldPos;
         vec3 wNorm = normalize(vCanyonWorldNormal);
-        vec3 triW = pow(abs(wNorm), vec3(5.0));
-        triW /= max(triW.x + triW.y + triW.z, 1e-5);
         float camDist = length(wPos - cameraPosition);
 
-        float slopeUp = clamp(wNorm.y, 0.0, 1.0);
-        float cliffVertical = 1.0 - smoothstep(0.20, 0.68, abs(wNorm.y));
+        // Vertex normals are smoothed across the trail lip and cliff toe, so steep faces there claim to be nearly
+        // flat (and flat ones steep), which picks the wrong projection axis and smears textures into streaks.
+        // Where the two disagree, texture projection & slope masks follow the true facet instead. Limited to the
+        // trail and the faces touching it: on open cliffs this would expose the mesh's triangles.
+        // (Lighting keeps using the smooth wNorm.)
+        vec3 shapeNorm = wNorm;
+        #ifdef CANYON_HAS_TRAIL
+          vec3 facetCross = cross(dFdx(wPos), dFdy(wPos));
+          float facetLen = length(facetCross);
+          float nearTrail = smoothstep(0.0, 0.10, vTrailInfo.y) * (1.0 - smoothstep(70.0, 130.0, camDist));
+          if (nearTrail > 0.0 && facetLen > 1e-9) {
+            vec3 facetNorm = facetCross / facetLen;
+            if (dot(facetNorm, wNorm) < 0.0) facetNorm = -facetNorm;
+            float slopeMismatch = smoothstep(0.08, 0.26, abs(wNorm.y - facetNorm.y));
+            shapeNorm = normalize(mix(wNorm, facetNorm, slopeMismatch * nearTrail));
+          }
+        #endif
+        vec3 triW = pow(abs(shapeNorm), vec3(5.0));
+        triW /= max(triW.x + triW.y + triW.z, 1e-5);
+
+        float slopeUp = clamp(shapeNorm.y, 0.0, 1.0);
+        float cliffVertical = 1.0 - smoothstep(0.20, 0.68, abs(shapeNorm.y));
 
         // 1:1 coupled stratigraphic coordinate + lithological hardness (strataSample.a)
         float macroNoise = canyonNoise2(wPos.xz * 0.012);
@@ -1044,6 +1066,9 @@ export function createCanyonRockMaterial(
           float sandSkirt = rawOnTrail * smoothstep(0.04, 0.45, rawOnTrail) * smoothstep(0.42, 0.78, slopeUp);
           float trailPresence = smoothstep(0.08, 0.58, rawOnTrail);
           float sandZoneCoverage = clamp(max(trailPresence * flatSlope, max(sandSkirt, riverBarWash)), 0.0, 1.0);
+
+          // Dirt & gravel are projected straight down, so let triplanar rock take over before they stretch
+          sandZoneCoverage *= smoothstep(0.54, 0.76, slopeUp + (canyonNoise2(wPos.xz * 1.7) - 0.5) * 0.14);
 
           // Exposed fractured sandstone bedrock / slickrock accent slabs (~20% of trail — ONLY evaluated on trail!)
           float slickrockMask = 0.0;
@@ -1446,6 +1471,10 @@ export function createCanyonRockMaterial(
         float riverWetMask = 0.0;
 
         #ifdef CANYON_HAS_TRAIL
+        // Rotated because the photo has faint parallel ripples that would otherwise lie square across the trail
+        vec2 gravelUv = (CANYON_TOP_ROT * wPos.xz) * 0.567;
+        vec2 gravelDx = dFdx(gravelUv);
+        vec2 gravelDy = dFdy(gravelUv);
         if (sandCoverage > 0.02) {
           // 1. Trail zone mapping: organic meandering singletrack line, rocky wash bands & chunky scree shoulders (zero straight seams!)
           float trackCenter = (canyonFbm2(wPos.xz * 0.018 + vec2(3.1, 1.7)) - 0.5) * 0.40;
@@ -1504,11 +1533,18 @@ export function createCanyonRockMaterial(
           }
           #endif
 
-          // 3. Dusty Canyon Dirt Matrix (dual-scale anti-tiled photoscanned sandy_gravel_02 — saves 1 fragment sampler!)
-          vec2 sUv1 = wPos.xz * 0.42;
+          // 3. Dusty Canyon Dirt Matrix (dual-scale photoscanned sandy_gravel_02 — saves 1 fragment sampler!)
           vec2 sUv2 = (CANYON_ANTI_ROT * wPos.xz) * 0.11 + vec2(0.17, 0.63);
-          vec3 gPhotoCol = texture2D(uGravelDiff, sUv1 * 1.35).rgb;
-          vec2 gPhotoNor = texture2D(uGravelNor, sUv1 * 1.35).xy * 2.0 - 1.0;
+          vec3 gPhotoCol;
+          vec2 gPhotoNor;
+          #ifdef CANYON_MOBILE_LITE
+            gPhotoCol = texture2D(uGravelDiff, gravelUv).rgb;
+            gPhotoNor = texture2D(uGravelNor, gravelUv).xy * 2.0 - 1.0;
+          #else
+            // Hex anti-tiling: a plain 1.76m repeat shows up as evenly spaced bands across the trail
+            sampleHexAlbedoNormal(uGravelDiff, uGravelNor, gravelUv, gravelDx, gravelDy, gPhotoCol, gPhotoNor);
+          #endif
+          gPhotoNor = gPhotoNor * CANYON_TOP_ROT;
           vec3 sPhotoCol = mix(gPhotoCol, texture2D(uGravelDiff, sUv2).rgb, 0.56);
           float sLum = clamp(dot(sPhotoCol, vec3(0.3, 0.59, 0.11)) / 0.26, 0.64, 1.36);
           float gLum = clamp(dot(gPhotoCol, vec3(0.3, 0.59, 0.11)) / 0.22, 0.52, 1.48);
@@ -1554,7 +1590,7 @@ export function createCanyonRockMaterial(
           vec2 combSandXY =
             coarseNor * coarseStr +
             fineNor * (0.52 + 0.26 * gravelDensity) +
-            gPhotoNor * 0.50 +
+            gPhotoNor * (0.50 - 0.32 * smoothstep(20.0, 70.0, camDist)) +
             vec2(rutSlopeX, 0.0);
 
           // Keep gentle wind-blown ripples strictly on sandy riverbars (NOT smoothing over the rocky bike trail)

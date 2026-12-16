@@ -457,7 +457,6 @@ export class BarrelExplosionFX {
   private readonly upY = new THREE.Vector3(0, 1, 0);
 
   constructor() {
-    this.group.userData.skipGtao = true;
     this.planeGeo.rotateX(-Math.PI * 0.5);
     this.emberGeo.rotateX(Math.PI * 0.5);
     this.spearGeo.translate(0, 0.5, 0);

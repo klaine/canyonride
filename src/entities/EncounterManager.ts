@@ -324,7 +324,7 @@ export class EncounterManager {
   private readonly enemyBullets: EnemyBullet[] = [];
   private readonly particles: ParticleBurst[] = [];
 
-  // Soft billowing desert dust particle system (THREE.Points — automatically ignored by GTAO G-buffer)
+  // Soft billowing desert dust particle system (THREE.Points, no depth write)
   private readonly dustPuffs: SoftDustPuff[] = [];
   private dustCursor = 0;
   private tireDustAccum = 0;
@@ -396,11 +396,13 @@ export class EncounterManager {
     color: 0xffb84d,
     transparent: true,
     opacity: 0.58,
+    depthWrite: false,
   });
   private readonly aimLineRedMat = new THREE.LineBasicMaterial({
     color: 0xff3b1f,
     transparent: true,
     opacity: 0.95,
+    depthWrite: false,
   });
 
   constructor(
@@ -599,7 +601,6 @@ export class EncounterManager {
     const trackMesh = new THREE.Mesh(this.tireTrackGeo, this.tireTrackMat);
     trackMesh.frustumCulled = false;
     trackMesh.renderOrder = 2;
-    trackMesh.userData.skipGtao = true;
     this.group.add(trackMesh);
 
     this.group.add(this.explosionFX.group);
@@ -1332,7 +1333,6 @@ export class EncounterManager {
     const muzzleFlash = new THREE.Mesh(geos.flash, palette.muzzleFlashMat);
     muzzleFlash.position.copy(muzzleAnchor.position);
     muzzleFlash.visible = false;
-    muzzleFlash.userData.skipGtao = true;
 
     rifleGroup.add(rifleWood, rifleSteel, rifleBrass, muzzleAnchor, muzzleFlash);
     armsPivot.add(armsCoat, hands, rifleGroup);
@@ -1571,7 +1571,6 @@ export class EncounterManager {
       return recycled;
     }
     const mesh = new THREE.Mesh(this.particleGeo, mat);
-    mesh.userData.skipGtao = true;
     this.group.add(mesh);
     return mesh;
   }
@@ -1844,7 +1843,6 @@ export class EncounterManager {
             const dir = aimSpot.sub(bandit.gunMuzzle).normalize();
 
             const bMesh = new THREE.Mesh(this.bulletGeo, this.bulletMat);
-            bMesh.userData.skipGtao = true;
             bMesh.position.copy(bandit.gunMuzzle);
             this.tmpBulletLook.copy(bandit.gunMuzzle).add(dir);
             bMesh.lookAt(this.tmpBulletLook);

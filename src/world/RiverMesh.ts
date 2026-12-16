@@ -517,12 +517,11 @@ export function createRiverMesh(
   const mesh = new THREE.Mesh(geo, mat);
   mesh.frustumCulled = false;
   mesh.renderOrder = 1;
-  mesh.userData.skipGtao = true;
   return mesh;
 }
 
 /**
- * Feeds the opaque GTAO depth texture + matching projection state into the river material
+ * Feeds last frame's resolved opaque scene depth + matching projection state into the river material
  * so submerged 3D instanced boulders & shorelines generate accurate optical depth & bow-wake foam.
  */
 export function syncRiverSceneDepth(

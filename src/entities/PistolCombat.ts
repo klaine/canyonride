@@ -69,7 +69,6 @@ export class PistolCombat {
   constructor(scene: THREE.Scene) {
     this.scene = scene;
     this.tracerGeo.rotateX(Math.PI * 0.5);
-    this.flashGroup.userData.skipGtao = true;
 
     for (let i = 0; i < TRACER_POOL_SIZE; i++) {
       const mat = new THREE.MeshBasicMaterial({
@@ -81,7 +80,6 @@ export class PistolCombat {
       });
       const mesh = new THREE.Mesh(this.tracerGeo, mat);
       mesh.visible = false;
-      mesh.userData.skipGtao = true;
       scene.add(mesh);
       this.tracerPool.push({ mesh, mat, life: 0, maxLife: 0.085, active: false });
     }

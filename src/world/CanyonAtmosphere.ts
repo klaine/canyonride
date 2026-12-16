@@ -269,7 +269,6 @@ export function buildCanyonAtmosphere(
 ): CanyonAtmosphereRig {
   const effTheme = theme ?? path.theme;
   const group = new THREE.Group();
-  group.userData.skipGtao = true;
   const rng = new SeededRandom(`${path.seed}-atmos`);
 
   const dustIntensity = effTheme.dustIntensity;

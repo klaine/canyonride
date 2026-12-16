@@ -519,7 +519,6 @@ export class DirtBike {
     );
     this.contactShadow.rotation.x = -Math.PI * 0.5;
     this.contactShadow.position.set(0, 0.035, 0.05);
-    this.contactShadow.userData.skipGtao = true;
     this.root.add(this.contactShadow);
 
     // --- 1. TUBULAR STEEL TRELLIS FRAME & SUBFRAME (batched into 2 draw calls instead of 10!) ---
