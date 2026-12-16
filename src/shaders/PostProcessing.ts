@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { DustVolume } from '../entities/moments/Moment';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { FullScreenQuad, Pass } from 'three/examples/jsm/postprocessing/Pass.js';
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
@@ -178,6 +179,10 @@ const CanyonDepthCinematicShader = {
     uFrameSeed: { value: 0.0 },
     uTime: { value: 0.0 },
     uHeatShimmer: { value: 0.0 },
+    uDustAxis: { value: new THREE.Vector3(0, 0, -1) },
+    uDustFront: { value: 0.0 },
+    uDustDepth: { value: 0.0 },
+    uDustColor: { value: new THREE.Color(0.5, 0.34, 0.2) },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -210,7 +215,59 @@ const CanyonDepthCinematicShader = {
     uniform float uFrameSeed;
     uniform float uTime;
     uniform float uHeatShimmer;
+    uniform vec3 uDustAxis;
+    uniform float uDustFront;
+    uniform float uDustDepth;
+    uniform vec3 uDustColor;
     varying vec2 vUv;
+
+    float dustHash(vec3 p) {
+      p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+      p += dot(p, p.yxz + 33.33);
+      return fract((p.x + p.y) * p.z);
+    }
+    float dustNoise(vec3 p) {
+      vec3 i = floor(p);
+      vec3 f = fract(p);
+      f = f * f * (3.0 - 2.0 * f);
+      return mix(
+        mix(mix(dustHash(i), dustHash(i + vec3(1, 0, 0)), f.x), mix(dustHash(i + vec3(0, 1, 0)), dustHash(i + vec3(1, 1, 0)), f.x), f.y),
+        mix(mix(dustHash(i + vec3(0, 0, 1)), dustHash(i + vec3(1, 0, 1)), f.x), mix(dustHash(i + vec3(0, 1, 1)), dustHash(i + vec3(1, 1, 1)), f.x), f.y),
+        f.z
+      );
+    }
+
+    /**
+     * Blowing dust between two planes across the canyon. The near face billows and leans back with height,
+     * so it reads as a rolling wall from outside and as streaming murk from within.
+     */
+    vec3 applyDustWall(vec3 color, vec3 ray, float dist) {
+      float along = dot(ray, uDustAxis);
+      float camAt = dot(uCamPos, uDustAxis) - uDustFront;
+      float safeAlong = abs(along) < 1e-3 ? 1e-3 : along;
+      float a = -camAt / safeAlong;
+      float b = (uDustDepth - camAt) / safeAlong;
+      float tIn = max(0.0, min(a, b));
+      float tOut = min(dist, max(a, b));
+      if (tOut <= tIn) return color;
+
+      bool outside = camAt < 0.0;
+      vec3 entry = uCamPos + ray * tIn;
+      vec3 drift = vec3(uTime * 1.6, -uTime * 2.6, uTime * 1.1);
+      float billow = dustNoise(entry * 0.028 + drift * 0.10) * 0.60 + dustNoise(entry * 0.075 + drift * 0.22) * 0.28 + dustNoise(entry * 0.19 + drift * 0.4) * 0.12;
+      if (outside) {
+        // Hollows between the billows sit deeper; the crest leans back and thins out
+        float height = max(0.0, entry.y - uCamPos.y);
+        tIn += (1.0 - billow) * 34.0 + height * height * 0.0035;
+      }
+      float depthIn = max(0.0, tOut - tIn);
+      float streaks = 0.75 + 0.5 * dustNoise(vec3(ray.xy * 5.0, 0.0) + vec3(uTime * 3.2, uTime * 0.5, uTime * 0.9));
+      float amount = 1.0 - exp(-depthIn * (outside ? 0.06 : 0.030 * streaks));
+      float sunward = pow(max(0.0, dot(ray, normalize(uSunDir))), 3.0);
+      float crest = outside ? smoothstep(-10.0, 90.0, entry.y - uCamPos.y) : 0.35;
+      vec3 dust = uDustColor * (0.40 + 0.45 * crest + 0.55 * sunward) * (outside ? mix(0.62, 1.18, billow) : 0.92 + 0.16 * streaks);
+      return mix(color, dust, min(amount, 0.985));
+    }
 
     float ignHash(vec2 p) {
       return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
@@ -368,6 +425,8 @@ const CanyonDepthCinematicShader = {
         color += shaftCol;
       }
 
+      if (uDustDepth > 0.0) color = applyDustWall(color, viewRay, linearDepth);
+
       gl_FragColor = vec4(max(color, vec3(0.0)), baseSample.a);
     }
   `,
@@ -498,6 +557,8 @@ export interface PostPipeline {
   ) => void;
   setBlurSettings: (motionBlurIntensity: number, depthBlurIntensity: number) => void;
   triggerShockwave: (worldPos: THREE.Vector3, strength?: number) => void;
+  /** Draws a wall of blowing dust across the canyon (see DustWall.ts), or clears it. */
+  setDust: (volume: DustVolume | null, color?: THREE.Color) => void;
   setEffects: (
     speedNorm: number,
     damageFlash: number,
@@ -540,6 +601,7 @@ export function createPostProcessing(
       setLighting() {},
       setBlurSettings() {},
       triggerShockwave() {},
+      setDust() {},
       setEffects() {},
       getSceneDepthState() {
         return null;
@@ -709,6 +771,14 @@ export function createPostProcessing(
         depthCinematicPass.uniforms.uMotionStrength.value = 0.0;
         motionStrengthSmoothed = 0;
       }
+    },
+    setDust(volume: DustVolume | null, color?: THREE.Color) {
+      const u = depthCinematicPass.uniforms;
+      u.uDustDepth.value = volume ? volume.depth : 0;
+      if (!volume) return;
+      u.uDustAxis.value.copy(volume.axis);
+      u.uDustFront.value = volume.front;
+      if (color) u.uDustColor.value.copy(color);
     },
     triggerShockwave(worldPos: THREE.Vector3, strength = 1.0) {
       if (directFallback) return;

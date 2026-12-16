@@ -27,6 +27,7 @@ import {
   createWoodenCratePBR,
 } from '../entities/EntityMaterials';
 import { IS_MOBILE_LITE } from '../core/DeviceProfile';
+import { createCliffProbe } from './CliffProbe';
 import { buildSectionLandmarks } from './SectionLandmarks';
 
 interface CanyonChunk {
@@ -194,7 +195,7 @@ export function assembleCanyonWorldFromPayload(
     campLanternPositions,
     disposables
   );
-  const landmarks = buildSectionLandmarks(path, rockMaterial, uniforms, chunks);
+  const landmarks = buildSectionLandmarks(path, rockMaterial, uniforms, createCliffProbe(path, terrainColliders));
   disposables.push(landmarks);
   for (const st of landmarks.structures) group.add(st.object);
   solidStructures.push(...landmarks.structures);

@@ -29,12 +29,15 @@ import type {
   TerrainWorkerResponse,
 } from './world/CanyonTerrainWorker';
 import { buildCanyonProps, PropInstancerRig } from './world/PropInstancer';
+import { createCliffProbe } from './world/CliffProbe';
 import { buildCanyonAtmosphere, CanyonAtmosphereRig } from './world/CanyonAtmosphere';
 import { WorldObstacleIndex } from './world/WorldObstacles';
 import { createPostProcessing, detectSoftwareWebGL, PostPipeline } from './shaders/PostProcessing';
 import { DirtBike } from './entities/DirtBike';
 import { TrickSystem } from './entities/TrickSystem';
 import { BikePhysics } from './entities/BikePhysics';
+import { BigMoments } from './entities/BigMoments';
+import type { MomentHooks } from './entities/moments/Moment';
 import { PistolCombat } from './entities/PistolCombat';
 import { EncounterManager } from './entities/EncounterManager';
 import { CameraMode, CameraRig } from './camera/CameraRig';
@@ -54,6 +57,7 @@ interface WorldBundle {
   props: PropInstancerRig;
   atmosphere: CanyonAtmosphereRig;
   encounters: EncounterManager;
+  moments: BigMoments;
   obstacles: WorldObstacleIndex;
 }
 
@@ -400,6 +404,8 @@ class CanyonRideApp {
       this.scene.remove(this.world.props.group);
       this.scene.remove(this.world.atmosphere.group);
       this.scene.remove(this.world.encounters.group);
+      this.scene.remove(this.world.moments.group);
+      this.world.moments.dispose();
       this.world.worldGeo.dispose();
       this.world.riverMesh.geometry.dispose();
       (this.world.riverMesh.material as THREE.Material).dispose();
@@ -457,7 +463,18 @@ class CanyonRideApp {
     const atmosphere = buildCanyonAtmosphere(path, this.shaderUniforms, theme);
     const encounters = new EncounterManager(path, this.shaderUniforms, this.tricks, this.enemiesEnabled);
 
-    this.scene.add(worldGeo.group, riverMesh, props.group, atmosphere.group, encounters.group);
+    const moments = new BigMoments({
+      path,
+      uniforms: this.shaderUniforms,
+      hooks: this.createMomentHooks(theme),
+      bike: this.bike,
+      decks: worldGeo.bridges.decks,
+      boulder: props.rockVariantGeos[0],
+      cliffAt: createCliffProbe(path, worldGeo.terrainColliders),
+      encounters: () => this.world.encounters,
+      enemiesEnabled: () => this.enemiesEnabled,
+    });
+    this.scene.add(worldGeo.group, riverMesh, props.group, atmosphere.group, encounters.group, moments.group);
     worldGeo.group.updateMatrixWorld(true);
     props.group.updateMatrixWorld(true);
     const obstacles = new WorldObstacleIndex(
@@ -466,7 +483,7 @@ class CanyonRideApp {
       props.boulderChunks,
       [...worldGeo.solidStructures, ...props.solidSigns]
     );
-    this.world = { path, worldGeo, riverMesh, props, atmosphere, encounters, obstacles };
+    this.world = { path, worldGeo, riverMesh, props, atmosphere, encounters, moments, obstacles };
 
     this.physics = new BikePhysics(path, this.tricks, worldGeo.sampleTerrainY);
     this.physics.assist = this.assist;
@@ -680,6 +697,42 @@ class CanyonRideApp {
     }
   }
 
+  private createMomentHooks(theme: CanyonTheme): MomentHooks {
+    const dustColor = theme.hazeWarmColor.clone().lerp(theme.groundBounceColor, 0.55);
+    return {
+      announce: (name, caption) => this.hud.showSection(name, caption),
+      shake: (amount) => this.cameraRig.addShake(amount),
+      tremor: (amount) => this.cameraRig.tremor(amount),
+      rumble: (level) => this.audio.setRumble(level),
+      hurt: () => {
+        this.damageFlash = Math.max(this.damageFlash, 0.7);
+        this.cameraRig.addShake(0.5);
+        this.audio.playHitDamage();
+      },
+      thud: (strength) => this.audio.playLandingThud(strength),
+      dust: (position, strength) => this.world.encounters.puffAt(position, strength),
+      explode: (position, groundY) => {
+        this.world.encounters.explodeAt(position, groundY);
+        this.audio.playExplosion();
+        const nearness = THREE.MathUtils.clamp(1.2 - this.physics.worldPos.distanceTo(position) / 50, 0.2, 1);
+        this.cameraRig.addShake(0.6 * nearness);
+        this.post.triggerShockwave(position, nearness);
+      },
+      dustVolume: (volume) => {
+        this.post.setDust(volume, dustColor);
+        if (!this.isMobileLite) return;
+        // Phones skip the post pass, so thicken the haze instead while inside the cloud
+        const into = volume ? this.physics.worldPos.dot(volume.axis) - volume.front : -1;
+        const inside = volume ? THREE.MathUtils.smoothstep(into, -40, 20) * (1 - THREE.MathUtils.smoothstep(into, volume.depth - 30, volume.depth + 10)) : 0;
+        this.shaderUniforms.uHazeDensity.value = theme.hazeDensity + inside * 0.02;
+      },
+      bonus: (label, points) => {
+        this.tricks.pushCallout(label, points, 'bonus', true);
+        this.audio.playTrickChime(this.tricks.multiplier);
+      },
+    };
+  }
+
   private loadAssistPreference(fromUrl: string | undefined): boolean {
     if (fromUrl) return fromUrl === 'on' || fromUrl === 'true' || fromUrl === '1';
     try {
@@ -702,6 +755,8 @@ class CanyonRideApp {
 
   private reloadEncounters(): void {
     if (!this.world) return;
+    // Riders from a running chase are registered with the old encounters
+    this.world.moments.reset();
     this.scene.remove(this.world.encounters.group);
     this.world.encounters.dispose();
     const encounters = new EncounterManager(
@@ -768,6 +823,7 @@ class CanyonRideApp {
     this.touchControls.setPhase(phase);
     if (phase !== 'playing') {
       this.audio.updateContinuous(false, 0, false, true, 0);
+      this.audio.setRumble(0);
     }
   }
 
@@ -996,6 +1052,12 @@ class CanyonRideApp {
         this.finishRun(false);
         return;
       }
+    }
+
+    this.world.moments.update(dt, this.elapsed, this.physics);
+    if (this.physics.hp <= 0) {
+      this.finishRun(false);
+      return;
     }
 
     // Interpolate sub-frame render pose from 120Hz physics remainder so bike & side-scroller camera glide stutter-free at any monitor refresh rate!

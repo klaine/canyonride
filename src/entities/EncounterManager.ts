@@ -335,6 +335,10 @@ export interface EncounterUpdateResult {
 export class EncounterManager {
   readonly group = new THREE.Group();
   readonly activeTargets: ShootableTarget[] = [];
+  private readonly externalTargets = new Map<
+    ShootableTarget,
+    (headshot: boolean, airborne: boolean) => void
+  >();
 
   private readonly bullseyes: BullseyeEntity[] = [];
   private readonly barrels: BarrelEntity[] = [];
@@ -1435,6 +1439,40 @@ export class EncounterManager {
     });
   }
 
+  /** Lets moving enemies that live elsewhere (outlaw riders) be shot like any other target. */
+  addExternalTarget(target: ShootableTarget, onHit: (headshot: boolean, airborne: boolean) => void): void {
+    this.activeTargets.push(target);
+    this.externalTargets.set(target, onHit);
+  }
+
+  removeExternalTarget(target: ShootableTarget): void {
+    const i = this.activeTargets.indexOf(target);
+    if (i >= 0) this.activeTargets.splice(i, 1);
+    this.externalTargets.delete(target);
+  }
+
+  /** Sends a dodgeable tracer round at the rider, leading them by how far it has to fly. */
+  fireAtRider(muzzle: THREE.Vector3, riderChest: THREE.Vector3, riderVel: THREE.Vector3): void {
+    const projSpeed = 54;
+    const travelT = Math.min(0.65, muzzle.distanceTo(riderChest) / projSpeed) * 0.55;
+    const aimSpot = this.tmpAimSpot.copy(riderChest).addScaledVector(riderVel, travelT);
+    aimSpot.x += (Math.random() - 0.5) * 1.4;
+    aimSpot.y += (Math.random() - 0.5) * 0.6;
+    const dir = aimSpot.sub(muzzle).normalize();
+
+    const bMesh = new THREE.Mesh(this.bulletGeo, this.bulletMat);
+    bMesh.position.copy(muzzle);
+    this.tmpBulletLook.copy(muzzle).add(dir);
+    bMesh.lookAt(this.tmpBulletLook);
+    this.group.add(bMesh);
+    this.enemyBullets.push({
+      pos: muzzle.clone(),
+      vel: dir.clone().multiplyScalar(projSpeed),
+      mesh: bMesh,
+      life: 2.2,
+    });
+  }
+
   handlePlayerShotHit(
     hit: ShotHitResult,
     isAirborne: boolean,
@@ -1476,6 +1514,14 @@ export class EncounterManager {
         res.explosionPos = br.mesh.position.clone();
         res.targetHitCombo = true;
       }
+      return res;
+    }
+
+    const external = this.externalTargets.get(t);
+    if (external) {
+      this.spawnBurst(hit.hitPoint, 8, 0xd94b2b, 5.5);
+      external(t.kind === 'bandit_head', isAirborne);
+      res.targetHitCombo = true;
       return res;
     }
 
@@ -1665,6 +1711,35 @@ export class EncounterManager {
     p.endSize = endSize;
     p.seed = Math.random() * 100;
     p.alpha = alpha;
+  }
+
+  /** A blast with no barrel behind it: dynamite. */
+  explodeAt(pos: THREE.Vector3, groundY: number): void {
+    this.explosionFX.spawnExplosion(pos, groundY, (x, y, z, vx, vy, vz, s0, s1, ml, a) => {
+      this.emitSoftDustPuff(x, y, z, vx, vy, vz, s0, s1, ml, a);
+    });
+  }
+
+  /** Dust kicked up by something other than the rider. */
+  puffAt(pos: THREE.Vector3, size: number): void {
+    const count = Math.max(1, Math.round(3 * size));
+    const scatter = () => (Math.random() - 0.5) * 2 * size;
+    for (let i = 0; i < count; i++) {
+      const dx = scatter();
+      const dz = scatter();
+      this.emitSoftDustPuff(
+        pos.x + dx,
+        pos.y + 0.2 + Math.random() * 0.4 * size,
+        pos.z + dz,
+        dx * 0.8,
+        0.6 + Math.random() * size,
+        dz * 0.8,
+        0.5 * size,
+        1.6 * size + Math.random(),
+        0.8 + Math.random() * 0.6,
+        0.34
+      );
+    }
   }
 
   spawnLandingDust(pos: THREE.Vector3, intensity = 1): void {
@@ -1868,24 +1943,7 @@ export class EncounterManager {
             bandit.muzzleFlashTimer = 0.075;
             bandit.muzzleFlash.visible = true;
 
-            const projSpeed = 54;
-            const travelT = Math.min(0.65, dist / projSpeed) * 0.55;
-            const aimSpot = this.tmpAimSpot.copy(riderChest).addScaledVector(playerVel, travelT);
-            aimSpot.x += (Math.random() - 0.5) * 1.4;
-            aimSpot.y += (Math.random() - 0.5) * 0.6;
-            const dir = aimSpot.sub(bandit.gunMuzzle).normalize();
-
-            const bMesh = new THREE.Mesh(this.bulletGeo, this.bulletMat);
-            bMesh.position.copy(bandit.gunMuzzle);
-            this.tmpBulletLook.copy(bandit.gunMuzzle).add(dir);
-            bMesh.lookAt(this.tmpBulletLook);
-            this.group.add(bMesh);
-            this.enemyBullets.push({
-              pos: bandit.gunMuzzle.clone(),
-              vel: dir.clone().multiplyScalar(projSpeed),
-              mesh: bMesh,
-              life: 2.2,
-            });
+            this.fireAtRider(bandit.gunMuzzle, riderChest, playerVel);
           }
         }
       } else {

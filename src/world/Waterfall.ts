@@ -9,17 +9,20 @@ import { CanyonPath, FORD_BANK, FORD_DEPTH } from './CanyonPath';
 import type { FordDef } from './RunLayout';
 
 /** Height of the fall above the trail, and how far the spill is drawn below it (m). */
-const FALL_HEIGHT = 34;
+export const FALL_HEIGHT = 34;
 const SPILL_HEIGHT = 48;
 const WATER_DEPTH = 0.2;
 const MIST_PUFFS = 34;
 
 const WATER_VERT = /* glsl */ `
 attribute vec4 aFlow; // across -1..1, metres along the flow, 0 = falling / 1 = flowing over the trail, strength
+attribute float aRun; // metres of water path from the rim to here
 varying vec4 vFlow;
+varying float vRun;
 varying vec3 vCanyonWorldPos;
 void main() {
   vFlow = aFlow;
+  vRun = aRun;
   vCanyonWorldPos = position;
   gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0);
 }
@@ -27,7 +30,10 @@ void main() {
 
 const WATER_FRAG = /* glsl */ `
 uniform float uTime;
+uniform float uFront;
+uniform float uMud;
 varying vec4 vFlow;
+varying float vRun;
 ${CANYON_AERIAL_HAZE_PARS}
 ${CANYON_MACRO_PROBE_PARS}
 
@@ -45,7 +51,7 @@ void main() {
   float stream = vFlow.z;
   vec2 lit = sampleCanyonMacroLight(vCanyonWorldPos);
   // Falls fray at the sides; the stream's banks are drawn by the terrain
-  float edge = stream > 0.5 ? 1.0 : 1.0 - smoothstep(0.62, 1.0, abs(across) + (noise(vec2(along * 0.45 - uTime * 2.0, across * 2.0)) - 0.5) * 0.35);
+  float edge = stream > 0.5 && uMud < 0.5 ? 1.0 : 1.0 - smoothstep(0.62, 1.0, abs(across) + (noise(vec2(along * 0.45 - uTime * 2.0, across * 2.0)) - 0.5) * 0.35);
 
   // Falling water: long strands racing down, swaying, and tearing apart the further they fall
   float speed = 9.0;
@@ -74,7 +80,15 @@ void main() {
 
   vec3 albedo = mix(fallCol, streamCol, stream);
   vec3 outgoingLight = albedo * (0.30 * lit.y + 0.95 * lit.x * max(0.25, normalize(uSunDir).y)) + vec3(3.0) * glint * stream;
+  // Floodwater: thick with silt, and only as far as it has got
+  // On the trail it boils along in pale, fast-moving ridges so it can be seen in bad light
+  float churn = smoothstep(0.35, 0.75, noise(vec2(across * 4.0, along * 0.9 - uTime * 7.0)) * 0.65 + noise(vec2(across * 11.0, along * 2.2 - uTime * 11.0)) * 0.35);
+  vec3 mud = mix(vec3(0.24, 0.145, 0.08), vec3(0.66, 0.50, 0.36), max((0.25 + 0.75 * churn) * stream, veil * (1.0 - stream)));
+  outgoingLight = mix(outgoingLight, mud * (0.42 * lit.y + 0.9 * lit.x), uMud);
   float alpha = mix(fallAlpha, streamAlpha, stream);
+  float muddyAlpha = mix(min(1.0, alpha * 1.7 + 0.1 * vFlow.w * edge), edge * (0.72 + 0.26 * churn), stream);
+  alpha = mix(alpha, muddyAlpha, uMud);
+  alpha *= 1.0 - smoothstep(uFront - 2.5, uFront, vRun + (noise(vec2(across * 5.0, 2.0)) - 0.5) * 4.0);
   if (alpha < 0.01) discard;
   ${CANYON_AERIAL_HAZE_FRAG}
   gl_FragColor = vec4(outgoingLight, alpha);
@@ -104,13 +118,15 @@ void main() {
 const MIST_FRAG = /* glsl */ `
 varying float vAlpha;
 varying vec3 vPos;
+uniform float uMud;
 ${CANYON_MACRO_PROBE_PARS}
 void main() {
   float r = length(gl_PointCoord * 2.0 - 1.0);
   float a = vAlpha * smoothstep(1.0, 0.1, r);
   if (a < 0.004) discard;
   vec2 lit = sampleCanyonMacroLight(vPos);
-  gl_FragColor = vec4(vec3(0.82, 0.88, 0.92) * (0.45 * lit.y + 0.75 * lit.x), a);
+  vec3 spray = mix(vec3(0.82, 0.88, 0.92), vec3(0.40, 0.30, 0.22), uMud);
+  gl_FragColor = vec4(spray * (0.45 * lit.y + 0.75 * lit.x), a);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
@@ -121,7 +137,8 @@ export interface WaterMaterials {
   mist: THREE.ShaderMaterial;
 }
 
-export function createWaterMaterials(uniforms: CanyonShaderUniforms): WaterMaterials {
+/** `flood` makes it muddy and starts it dry: raise uFront (m) to let the water run. */
+export function createWaterMaterials(uniforms: CanyonShaderUniforms, flood = false): WaterMaterials {
   const shared = {
     uTime: uniforms.uTime,
     uSunDir: uniforms.uSunDir,
@@ -135,7 +152,7 @@ export function createWaterMaterials(uniforms: CanyonShaderUniforms): WaterMater
     water: new THREE.ShaderMaterial({
       vertexShader: WATER_VERT,
       fragmentShader: WATER_FRAG,
-      uniforms: shared,
+      uniforms: { ...shared, uFront: { value: flood ? 0 : 1e6 }, uMud: { value: flood ? 1 : 0 } },
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
@@ -143,7 +160,7 @@ export function createWaterMaterials(uniforms: CanyonShaderUniforms): WaterMater
     mist: new THREE.ShaderMaterial({
       vertexShader: MIST_VERT,
       fragmentShader: MIST_FRAG,
-      uniforms: { ...shared, uPixelsPerUnit: { value: 800 } },
+      uniforms: { ...shared, uPixelsPerUnit: { value: 800 }, uMud: { value: flood ? 1 : 0 } },
       transparent: true,
       depthWrite: false,
     }),
@@ -158,16 +175,20 @@ export function buildWaterfall(
   path: CanyonPath,
   ford: FordDef,
   materials: WaterMaterials,
-  cliffAt: (s: number, y: number) => number
+  cliffAt: (s: number, y: number) => number,
+  /** Run over the trail as it lies instead of filling a level stream bed. */
+  overTrail = false
 ): THREE.Group {
   const centre = path.samplePath(ford.s, 'main');
   const wall = centre.wallSide || -1;
-  const waterY = centre.ledgeY - FORD_DEPTH + WATER_DEPTH;
+  const waterY = overTrail ? centre.ledgeY + 0.14 : centre.ledgeY - FORD_DEPTH + WATER_DEPTH;
+  const heightAt = (s: number) => (overTrail ? path.samplePath(s, 'main').ledgeY + 0.14 : waterY);
   const positions: number[] = [];
   const flow: number[] = [];
+  const run: number[] = [];
   const indices: number[] = [];
 
-  const strip = (rows: number, cols: number, at: (r: number, u: number) => { s: number; d: number; y: number; flow: [number, number, number] }) => {
+  const strip = (rows: number, cols: number, upstreamRun: number, at: (r: number, u: number) => { s: number; d: number; y: number; flow: [number, number, number] }) => {
     const base = positions.length / 3;
     for (let r = 0; r <= rows; r++) {
       for (let c = 0; c <= cols; c++) {
@@ -176,6 +197,7 @@ export function buildWaterfall(
         const ps = path.samplePath(v.s, 'main');
         positions.push(ps.trailPos.x + ps.right2D.x * v.d, v.y, ps.trailPos.z + ps.right2D.z * v.d);
         flow.push(u, ...v.flow);
+        run.push(upstreamRun + v.flow[0]);
       }
     }
     for (let r = 0; r < rows; r++) {
@@ -201,7 +223,7 @@ export function buildWaterfall(
       reach[c].push(nearest);
     }
   }
-  strip(fallRows, fallCols, (r, u) => {
+  strip(fallRows, fallCols, 0, (r, u) => {
     const c = Math.round(((u + 1) / 2) * fallCols);
     const t = r / fallRows;
     return {
@@ -214,28 +236,30 @@ export function buildWaterfall(
   });
 
   // Over the trail. Wider than its bed, so the terrain itself draws the shoreline.
-  const upstream = ford.halfLength + 5;
-  const downstream = ford.halfLength + FORD_BANK;
+  const upstream = ford.halfLength + (overTrail ? 0 : 5);
+  const downstream = ford.halfLength + (overTrail ? 0 : FORD_BANK);
   const inner = centre.halfWidth + 1.4;
   const outer = centre.halfWidth + 0.45;
-  strip(8, 10, (r, u) => {
+  strip(8, 10, FALL_HEIGHT, (r, u) => {
     const t = r / 8;
+    const s = ford.s + u * (u < 0 ? upstream : downstream);
     return {
-      s: ford.s + u * (u < 0 ? upstream : downstream),
+      s,
       d: wall * (inner - (inner + outer) * t),
-      y: waterY,
+      y: heightAt(s),
       flow: [t * (inner + outer), 1, 1],
     };
   });
 
   // Off the edge & down into the gorge
-  strip(10, 4, (r, u) => {
+  strip(10, 4, FALL_HEIGHT + inner + outer, (r, u) => {
     const t = r / 10;
     const drop = SPILL_HEIGHT * t * t;
+    const s = ford.s + u * ford.halfLength * 0.75;
     return {
-      s: ford.s + u * ford.halfLength * 0.75,
+      s,
       d: -wall * (outer + 1.5 * t),
-      y: waterY - drop,
+      y: heightAt(s) - drop,
       flow: [drop, 0, 1 - 0.75 * t],
     };
   });
@@ -243,6 +267,7 @@ export function buildWaterfall(
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('aFlow', new THREE.Float32BufferAttribute(flow, 4));
+  geo.setAttribute('aRun', new THREE.Float32BufferAttribute(run, 1));
   geo.setIndex(indices);
   geo.computeBoundingSphere();
   const water = new THREE.Mesh(geo, materials.water);

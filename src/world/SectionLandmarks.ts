@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { applyCanyonAerialHaze, CanyonShaderUniforms } from '../shaders/CanyonRockMaterial';
 import { createCampBuilder, createGlowTexture } from './BanditCamp';
 import type { CanyonPath } from './CanyonPath';
+import type { CliffProbe } from './CliffProbe';
 import { buildTunnelGeometry } from './RockTunnel';
 import { buildWaterfall, createWaterMaterials } from './Waterfall';
 import type { SolidStructureColliderData } from './WorldObstacles';
@@ -22,7 +23,7 @@ export function buildSectionLandmarks(
   path: CanyonPath,
   rockMaterial: THREE.Material,
   uniforms: CanyonShaderUniforms,
-  terrain: readonly { sStart: number; sEnd: number; mesh: THREE.Mesh }[]
+  cliffAt: CliffProbe
 ): SectionLandmarksRig {
   const { tunnels, fords, camps } = path.layout;
   const disposables: { dispose: () => void }[] = [];
@@ -85,16 +86,7 @@ export function buildSectionLandmarks(
   if (fords.length > 0) {
     const materials = createWaterMaterials(uniforms);
     disposables.push(materials.water, materials.mist);
-    const ray = new THREE.Raycaster();
     for (const ford of fords) {
-      const meshes = terrain.filter((c) => c.sEnd > ford.s - 15 && c.sStart < ford.s + 15).map((c) => c.mesh);
-      const cliffAt = (s: number, y: number) => {
-        const ps = path.samplePath(s, 'main');
-        const wall = ps.wallSide || -1;
-        ray.set(path.toWorld(s, 0, y), ps.right2D.clone().multiplyScalar(wall));
-        ray.far = 45;
-        return ray.intersectObjects(meshes, false)[0]?.distance ?? ps.halfWidth + 3;
-      };
       const fall = buildWaterfall(path, ford, materials, cliffAt);
       fall.traverse((o) => {
         if (o instanceof THREE.Mesh || o instanceof THREE.Points) disposables.push(o.geometry);

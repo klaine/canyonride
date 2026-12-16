@@ -4,10 +4,18 @@ import { SeededRandom } from '../core/SeededRandom';
 import { applyCanyonAerialHaze, CanyonShaderUniforms } from '../shaders/CanyonRockMaterial';
 import type { SolidStructureColliderData } from './WorldObstacles';
 
+/** A rope bridge's walkway and which vertices & stretch of trail each plank covers. */
+export interface BridgeDeck {
+  mesh: THREE.Mesh;
+  planks: { start: number; count: number; s: number }[];
+}
+
 export interface CanyonBridgesRig {
   group: THREE.Group;
   solidObjects: SolidStructureColliderData[];
   lanternPositions: THREE.Vector3[];
+  /** Rope bridge decks by bridge id. */
+  decks: Map<number, BridgeDeck>;
   updateVisibility: (playerS: number) => void;
   dispose: () => void;
 }
@@ -283,6 +291,7 @@ export function buildCanyonBridges(
 
   const solidObjects: SolidStructureColliderData[] = [];
   const lanternPositions: THREE.Vector3[] = [];
+  const decks = new Map<number, BridgeDeck>();
   const lanternFlameMat = new THREE.MeshStandardMaterial({
     color: 0xffc46b,
     emissive: 0xff7e1c,
@@ -320,7 +329,8 @@ export function buildCanyonBridges(
         lanternFlameMat,
         lanternPositions,
         group,
-        disposables
+        disposables,
+        decks
       );
       solidObjects.push({ sStart: br.sStart - 12, sEnd: br.sEnd + 12, object: brObj });
       registerVisEntry(br.sStart - 12, br.sEnd + 12, brObj);
@@ -343,6 +353,7 @@ export function buildCanyonBridges(
     group,
     solidObjects,
     lanternPositions,
+    decks,
     updateVisibility(playerS: number) {
       for (let i = 0; i < visEntries.length; i++) {
         const e = visEntries[i];
@@ -397,9 +408,11 @@ function buildRopeSuspensionBridge(
   lanternFlameMat: THREE.MeshStandardMaterial,
   lanternPositions: THREE.Vector3[],
   parent: THREE.Group,
-  disposables: { dispose: () => void }[]
+  disposables: { dispose: () => void }[],
+  decks: Map<number, BridgeDeck>
 ): THREE.Group {
   const bridgeGroup = new THREE.Group();
+  const planks: BridgeDeck['planks'] = [];
   const rng = new SeededRandom(`${path.seed}-rope-br-${br.id}`);
 
   const sSpan = br.sEnd - br.sStart;
@@ -690,6 +703,8 @@ function buildRopeSuspensionBridge(
       }
     }
 
+    planks.push({ start: baseVert, count: positions.length / 3 - baseVert, s: sample.s });
+
     // Advance by plank width + realistic tight suspension-bridge gap (2.4..5.8 cm, occasional 6.5..9.2 cm weathered gap)
     const gap = rng.chance(0.14) ? rng.range(0.065, 0.092) : rng.range(0.024, 0.056);
     cursorDist += plankDepth + gap;
@@ -709,6 +724,7 @@ function buildRopeSuspensionBridge(
   deckMesh.castShadow = true;
   deckMesh.receiveShadow = true;
   bridgeGroup.add(deckMesh);
+  decks.set(br.id, { mesh: deckMesh, planks });
 
   // Bolted longitudinal timber curb rails along outer plank shoulders
   for (const pts of [leftCurbPts, rightCurbPts]) {

@@ -1,0 +1,94 @@
+import * as THREE from 'three';
+import { applyCanyonAerialHaze, CanyonShaderUniforms } from '../shaders/CanyonRockMaterial';
+import type { BridgeDeck } from '../world/BridgeBuilder';
+import type { CanyonPath } from '../world/CanyonPath';
+import type { CliffProbe } from '../world/CliffProbe';
+import type { BikePhysics } from './BikePhysics';
+import type { DirtBike } from './DirtBike';
+import type { EncounterManager } from './EncounterManager';
+import { BridgeCollapse } from './moments/BridgeCollapse';
+import { DustWall } from './moments/DustWall';
+import { FlashFlood } from './moments/FlashFlood';
+import type { Moment, MomentHooks, MomentStage } from './moments/Moment';
+import { OutlawRiders } from './moments/OutlawRiders';
+import { Rockslide } from './moments/Rockslide';
+
+export interface BigMomentsInput {
+  path: CanyonPath;
+  uniforms: CanyonShaderUniforms;
+  hooks: MomentHooks;
+  bike: DirtBike;
+  decks: ReadonlyMap<number, BridgeDeck>;
+  /** Shape for the rockslide's boulders. */
+  boulder: THREE.BufferGeometry;
+  cliffAt: CliffProbe;
+  encounters: () => EncounterManager;
+  enemiesEnabled: () => boolean;
+}
+
+/** The one or two things in each run you'll remember. Where they happen is planned in RunLayout.ts. */
+export class BigMoments {
+  readonly group = new THREE.Group();
+  private readonly moments: Moment[] = [];
+  private readonly rockMat: THREE.MeshStandardMaterial;
+  private readonly hooks: MomentHooks;
+
+  constructor({ path, uniforms, hooks, bike, decks, boulder, cliffAt, encounters, enemiesEnabled }: BigMomentsInput) {
+    this.hooks = hooks;
+    const stage: MomentStage = { path, hooks };
+    this.rockMat = new THREE.MeshStandardMaterial({
+      map: uniforms.uCliffDiff.value,
+      // Same stone as the trail's dirt, lifted because the photo texture is dark
+      color: path.theme.groundBounceColor.clone().multiplyScalar(2.1),
+      roughness: 0.95,
+    });
+    applyCanyonAerialHaze(this.rockMat, uniforms);
+
+    for (const section of path.layout.sections) {
+      switch (section.type) {
+        case 'rockslide':
+          this.moments.push(new Rockslide(section, stage, boulder, this.rockMat));
+          break;
+        case 'storm':
+          this.moments.push(new DustWall(section, stage));
+          break;
+        case 'flood':
+          this.moments.push(new FlashFlood(section, stage, uniforms, cliffAt));
+          break;
+        case 'chase': {
+          const riders = new OutlawRiders(section, stage, [bike.createOutlaw(), bike.createOutlaw()], encounters);
+          // With enemies switched off the stretch is simply open trail
+          this.moments.push({
+            group: riders.group,
+            update: (dt, time, rider) => {
+              if (enemiesEnabled()) riders.update(dt, time, rider);
+            },
+            reset: () => riders.reset(),
+            dispose: () => riders.dispose(),
+          });
+          break;
+        }
+      }
+    }
+    const bridge = path.layout.collapsingBridge;
+    const deck = bridge && decks.get(bridge.id);
+    if (bridge && deck) this.moments.push(new BridgeCollapse(bridge, deck, stage));
+    for (const m of this.moments) this.group.add(m.group);
+  }
+
+  update(dt: number, time: number, rider: BikePhysics): void {
+    for (const m of this.moments) m.update(dt, time, rider);
+  }
+
+  reset(): void {
+    for (const m of this.moments) m.reset();
+    this.hooks.rumble(0);
+    this.hooks.dustVolume(null);
+  }
+
+  dispose(): void {
+    this.reset();
+    for (const m of this.moments) m.dispose();
+    this.rockMat.dispose();
+  }
+}

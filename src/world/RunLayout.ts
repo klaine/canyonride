@@ -24,7 +24,11 @@ export type SectionType =
   | 'tunnel'
   | 'ford'
   | 'wallride'
-  | 'camp';
+  | 'camp'
+  | MomentSection;
+
+/** Stretches of trail kept clear for something big to happen on (see BigMoments.ts). */
+export type MomentSection = 'rockslide' | 'flood' | 'storm' | 'chase';
 
 export interface TrailSection {
   /** Place in the run, from 0. */
@@ -100,6 +104,8 @@ export interface RunLayout {
   tunnels: Stretch[];
   fords: FordDef[];
   camps: Stretch[];
+  /** The rope bridge that comes apart behind the rider, if this run has one. */
+  collapsingBridge: BridgeDef | null;
   kickers: KickerDef[];
   drops: DropDef[];
   encounters: EncounterDef[];
@@ -131,6 +137,10 @@ export const SECTION_NAMES: Record<SectionType, string> = {
   ford: 'WATERFALL CROSSING',
   wallride: 'WALL RIDE',
   camp: 'BANDIT CAMP',
+  rockslide: 'ROCKSLIDE!',
+  flood: 'FLASH FLOOD!',
+  storm: 'DUST WALL!',
+  chase: 'OUTLAW RIDERS!',
 };
 
 /** The bike's closest approach to the cliff face (m); keep in step with BikePhysics' wall clamp. */
@@ -157,6 +167,7 @@ class LayoutBuilder {
     tunnels: [],
     fords: [],
     camps: [],
+    collapsingBridge: null,
     kickers: [],
     drops: [],
     encounters: [],
@@ -260,7 +271,7 @@ class LayoutBuilder {
   }
 }
 
-const SECTION_SPECS: Record<SectionType, SectionSpec> = {
+const SECTION_SPECS: Record<Exclude<SectionType, MomentSection>, SectionSpec> = {
   // Kickers and ledge drops with room to flip
   classic: {
     weight: 1.6,
@@ -536,6 +547,31 @@ const SECTION_SPECS: Record<SectionType, SectionSpec> = {
   },
 };
 
+/** Open, gently winding trail with nothing else on it. */
+const MOMENT_STAGE: SectionSpec = {
+  weight: 0,
+  length: [230, 280],
+  build(b, s0, s1) {
+    b.out.widths.push({ sStart: s0, sEnd: s1, halfWidth: 5.1 });
+    b.bends(s0, s1, b.rng.range(95, 130), b.rng.range(120, 150));
+  },
+};
+
+/** How likely each big moment is, given the weather. A collapsing bridge needs a rope bridge on the main line. */
+function momentOdds(input: RunLayoutInput): [MomentSection | 'collapse', number][] {
+  const { weatherId, rainIntensity, dustIntensity } = input.theme;
+  const raining = rainIntensity > 0.3;
+  const dusty = weatherId === 'dust_storm';
+  const ropeBridge = input.bridges.some((br) => br.branch === 'main' && br.style === 'rope_suspension');
+  return [
+    ['flood', raining ? 4 : 0],
+    ['storm', dusty ? 4 : raining ? 0 : 0.35 * Math.min(2, dustIntensity)],
+    ['rockslide', 1.3],
+    ['chase', 1.3],
+    ['collapse', ropeBridge ? 1 : 0],
+  ];
+}
+
 /** What each canyon is known for. Anything not listed keeps its normal odds. */
 const BIOME_TASTE: Record<CanyonBiomeId, Partial<Record<SectionType, number>>> = {
   kaibab: { classic: 1.5, ledges: 1.5, narrows: 1.3, sand: 0.5 },
@@ -549,11 +585,22 @@ const BIOME_TASTE: Record<CanyonBiomeId, Partial<Record<SectionType, number>>> =
 /** Sections gentle enough to start a run with. */
 const OPENERS: readonly SectionType[] = ['classic', 'ledges', 'rhythm', 'ford', 'camp', 'sand'];
 
+/** Runs at least this long (m) get a second big moment. */
+const TWO_MOMENTS_FROM = 2700;
+
 const FINALES: readonly [SectionType, number][] = [
   ['megadrop', 2],
   ['bowl', 1],
   ['wallride', 0.7],
 ];
+
+const SPECS: Record<SectionType, SectionSpec> = {
+  ...SECTION_SPECS,
+  rockslide: MOMENT_STAGE,
+  flood: MOMENT_STAGE,
+  storm: MOMENT_STAGE,
+  chase: MOMENT_STAGE,
+};
 
 const SECTION_GAP: readonly [number, number] = [16, 28];
 /** Keep clear of the start camp, the finish camp, and every bridge & the fork between them. */
@@ -584,23 +631,23 @@ export function planRun(input: RunLayoutInput): RunLayout {
   const types = Object.keys(SECTION_SPECS) as SectionType[];
   // Each use makes a type much less likely, so a run works through the deck instead of repeating itself
   const taste = BIOME_TASTE[input.theme.biomeId];
-  const appetite = new Map(types.map((t) => [t, SECTION_SPECS[t].weight * (taste[t] ?? 1)]));
+  const appetite = new Map(types.map((t) => [t, SPECS[t].weight * (taste[t] ?? 1)]));
   let previous: SectionType | null = null;
   let groundSections = 0;
 
   const add = (type: SectionType, sStart: number, sEnd: number, finale: boolean) => {
     b.out.sections.push({ id: b.out.sections.length, type, name: SECTION_NAMES[type], sStart, sEnd, finale });
-    SECTION_SPECS[type].build(b, sStart, sEnd);
+    SPECS[type].build(b, sStart, sEnd);
   };
 
   const spans = freeSpans(input);
   // The finale gets its place first, then everything else fills in before it
   const last = spans[spans.length - 1];
   const finaleRoom = last[1] - last[0];
-  const finales = FINALES.filter(([t]) => SECTION_SPECS[t].length[0] <= finaleRoom);
+  const finales = FINALES.filter(([t]) => SPECS[t].length[0] <= finaleRoom);
   let finalePick = rng.next() * finales.reduce((sum, [t, w]) => sum + w * (taste[t] ?? 1), 0);
   const finale = (finales.find(([t, w]) => (finalePick -= w * (taste[t] ?? 1)) <= 0) ?? finales[finales.length - 1])?.[0];
-  const finaleLength = finale ? Math.min(finaleRoom, rng.range(...SECTION_SPECS[finale].length)) : 0;
+  const finaleLength = finale ? Math.min(finaleRoom, rng.range(...SPECS[finale].length)) : 0;
   const finaleStart = last[1] - finaleLength;
   if (finale) {
     // Built first so its cliff gets first call on the canyon's height
@@ -609,18 +656,41 @@ export function planRun(input: RunLayoutInput): RunLayout {
     appetite.set(finale, appetite.get(finale)! * 0.2);
   }
 
+  // Then the big moments, each on the roomiest stretch still free
+  const odds = momentOdds(input);
+  for (let i = 0; i < (input.totalLength >= TWO_MOMENTS_FROM ? 2 : 1); i++) {
+    let pick = rng.next() * odds.reduce((sum, [, w]) => sum + w, 0);
+    const chosen = odds.find(([, w]) => w > 0 && (pick -= w) <= 0);
+    if (!chosen) break;
+    chosen[1] = 0;
+    if (chosen[0] === 'collapse') {
+      const ropes = input.bridges.filter((br) => br.branch === 'main' && br.style === 'rope_suspension');
+      b.out.collapsingBridge = rng.pick(ropes);
+      continue;
+    }
+    const length = rng.range(...MOMENT_STAGE.length);
+    // Not right out of the gate: the rider needs a section to warm up first
+    const room = ([from, to]: [number, number]) => to - Math.max(from, START_CLEAR + 170);
+    const span = [...spans].sort((x, y) => room(y) - room(x))[0];
+    if (room(span) < length) continue;
+    const earliest = Math.max(span[0], START_CLEAR + 170);
+    const sStart = rng.range(earliest, span[1] - length);
+    add(chosen[0], sStart, sStart + length, false);
+    spans.splice(spans.indexOf(span), 1, [span[0], sStart - SECTION_GAP[0]], [sStart + length + SECTION_GAP[0], span[1]]);
+  }
+
   for (const [from, to] of spans) {
     let s = from;
     while (to - s >= 95) {
       const room = to - s;
       const pool: readonly SectionType[] = previous ? types : OPENERS;
-      const fits = pool.filter((t) => t !== previous && SECTION_SPECS[t].length[0] <= room);
-      const jumps = fits.filter((t) => SECTION_SPECS[t].air);
+      const fits = pool.filter((t) => t !== previous && SPECS[t].length[0] <= room);
+      const jumps = fits.filter((t) => SPECS[t].air);
       const options = groundSections >= 2 && jumps.length > 0 ? jumps : fits;
       if (options.length === 0) break;
       let pick = rng.next() * options.reduce((sum, t) => sum + appetite.get(t)!, 0);
       const type = options.find((t) => (pick -= appetite.get(t)!) <= 0) ?? options[options.length - 1];
-      const spec = SECTION_SPECS[type];
+      const spec = SPECS[type];
       const length = Math.min(room, rng.range(spec.length[0], spec.length[1]));
       const sEnd = s + length;
       add(type, s, sEnd, false);

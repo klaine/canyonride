@@ -202,6 +202,17 @@ function createWindClothGeometry(
   return { geo, basePos };
 }
 
+/** A second rider on the same kind of bike, sharing the player's geometry. */
+export interface OutlawBike {
+  root: THREE.Object3D;
+  frontWheel: THREE.Object3D;
+  rearWheel: THREE.Object3D;
+  dispose: () => void;
+}
+
+/** Everything an outlaw wears or rides is the same gear gone black. */
+const OUTLAW_TINT = new THREE.Color(0.2, 0.19, 0.21);
+
 export class DirtBike {
   readonly root = new THREE.Group();
   readonly chassisGroup = new THREE.Group();
@@ -1574,6 +1585,45 @@ export class DirtBike {
       const std = m as THREE.MeshStandardMaterial;
       if (std.isMeshStandardMaterial && std !== this.tailLightMat) applyTrailDust(std, 0.42);
     }
+  }
+
+  createOutlaw(): OutlawBike {
+    const root = this.root.clone(true);
+    // clone() keeps the hierarchy's order, so parts can be matched up by position
+    const mine: THREE.Object3D[] = [];
+    const theirs: THREE.Object3D[] = [];
+    this.root.traverse((o) => mine.push(o));
+    root.traverse((o) => theirs.push(o));
+    const twin = (o: THREE.Object3D) => theirs[mine.indexOf(o)];
+
+    const dark = new Map<THREE.Material, THREE.Material>();
+    const darken = (m: THREE.Material): THREE.Material => {
+      const std = m as THREE.MeshStandardMaterial;
+      if (!std.isMeshStandardMaterial || std === this.tailLightMat) return m;
+      let copy = dark.get(m) as THREE.MeshStandardMaterial | undefined;
+      if (!copy) {
+        copy = std.clone();
+        copy.color.multiply(OUTLAW_TINT);
+        // Material.clone() leaves these behind, and with them the dust, haze & shadow code
+        copy.onBeforeCompile = std.onBeforeCompile;
+        copy.customProgramCacheKey = std.customProgramCacheKey;
+        dark.set(m, copy);
+      }
+      return copy;
+    };
+    for (const o of theirs) {
+      o.visible = true;
+      if (o instanceof THREE.Mesh) {
+        o.material = Array.isArray(o.material) ? o.material.map(darken) : darken(o.material);
+      }
+    }
+    root.visible = false;
+    return {
+      root,
+      frontWheel: twin(this.frontWheel),
+      rearWheel: twin(this.rearWheel),
+      dispose: () => dark.forEach((m) => m.dispose()),
+    };
   }
 
   triggerRecoil(): void {

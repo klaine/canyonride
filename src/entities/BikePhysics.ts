@@ -32,6 +32,7 @@ const BIKE_HALF_WIDTH = 0.4;
 const HAZARD_GRACE = 0.6;
 /** Sideways speed into the cliff (m/s) that counts as a scrape rather than leaning on it. */
 const SCRAPE_SPEED = 2.4;
+const RESPAWN_BACKUP = 12;
 
 export class BikePhysics {
   s = 18;
@@ -58,6 +59,11 @@ export class BikePhysics {
   respawnTimer = 0;
   finished = false;
   offCliff = false;
+
+  /** Sideways shove from wind or floodwater right now (m/s^2, + to the rider's right). */
+  shove = 0;
+  /** Overrides the trail's own surface while floodwater runs over it. */
+  flooded = false;
 
   /** Easy mode: holds every corner and steers around hazards whenever the rider isn't steering. */
   assist = false;
@@ -148,6 +154,8 @@ export class BikePhysics {
     this.hazardGrace = 0;
     this.slideVel = 0;
     this.slideYaw = 0;
+    this.shove = 0;
+    this.flooded = false;
     this.surface = 'dirt';
     this.section = null;
     this.spoiledSections.clear();
@@ -261,7 +269,7 @@ export class BikePhysics {
 
     const ps = this.path.samplePath(this.s, this.branch);
     const guided = this.assist || sideScrollerMode;
-    this.surface = ps.onBridge ? 'dirt' : this.path.surfaceAt(this.s, this.branch);
+    this.surface = this.flooded ? 'water' : ps.onBridge ? 'dirt' : this.path.surfaceAt(this.s, this.branch);
     const rut = this.path.relief.rutAmount(this.s, this.d, ps.halfWidth, this.branch);
 
     // 1. Speed, Throttle, Slope Gravity & Braking
@@ -712,7 +720,7 @@ export class BikePhysics {
     );
     // Banked ground pulls the bike back down toward the trail
     this.leanSlope = this.branch === 'main' ? this.path.crossSlope(this.s, this.d) : 0;
-    if (!guided) this.slideVel -= this.leanSlope * 8 * dt;
+    if (!guided) this.slideVel += (this.shove - this.leanSlope * 8) * dt;
 
     const excess =
       guided || bridgeNear ? 0 : needed - this.grip.cornering(this.surface, steerIn, braking, rut);
@@ -742,7 +750,7 @@ export class BikePhysics {
     const now = this.branch === 'main' ? this.path.sectionAt(this.s) : null;
     if (now === this.section) return;
     if (this.section && this.s >= this.section.sEnd && this.enteredSectionAtStart && !this.spoiledSections.has(this.section.id)) {
-      this.tricks.pushCallout(`${this.section.name} CLEAN`, 150, 'bonus', true);
+      this.tricks.pushCallout(`${this.section.name.replace('!', '')} CLEAN`, 150, 'bonus', true);
       this.heal(6);
       events.cleanSection = true;
     }
@@ -829,11 +837,27 @@ export class BikePhysics {
     return false;
   }
 
-  private crashInto(kind: HazardDef['kind'], label: string, damage: number, events: PhysicsEvents): void {
+  /** Hit by something that doesn't put the bike down: hurts, slows and throws it sideways. */
+  knock(damage: number, sideways: number, keepSpeed: number): void {
+    if (this.isRespawning || this.finished) return;
+    this.applyDamage(damage);
+    this.speed = Math.max(MIN_SPEED, this.speed * keepSpeed);
+    if (!this.assist) this.slideVel += sideways;
+  }
+
+  /** Puts the rider down. They get back up at `resumeAt`, or a little way back from here. */
+  wipeOut(label: string, damage: number, resumeAt?: number): void {
+    if (this.isRespawning || this.finished) return;
     this.tricks.breakCombo();
     this.tricks.pushCallout(label, 0, 'crash', false);
     this.applyDamage(damage);
     this.triggerWipeoutRespawn(0.95);
+    // respawnOnLedge backs up by RESPAWN_BACKUP
+    if (resumeAt !== undefined) this.s = resumeAt + RESPAWN_BACKUP;
+  }
+
+  private crashInto(kind: HazardDef['kind'], label: string, damage: number, events: PhysicsEvents): void {
+    this.wipeOut(label, damage);
     events.hitHazard = { kind, crashed: true };
   }
 
@@ -847,7 +871,7 @@ export class BikePhysics {
   private respawnOnLedge(): void {
     this.isRespawning = false;
     this.offCliff = false;
-    this.s = Math.max(16, this.s - 12);
+    this.s = Math.max(16, this.s - RESPAWN_BACKUP);
     for (const dr of this.path.drops) {
       if (dr.branch === this.branch && this.s >= dr.sLipStart - 3 && this.s <= dr.sLipEnd + 5) {
         this.s = Math.max(16, dr.sLipStart - 16);

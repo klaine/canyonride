@@ -1,0 +1,34 @@
+import type { CanyonPath } from './CanyonPath';
+import type { TerrainChunkColliderData } from './WorldObstacles';
+
+/** Finds how far the cliff face is from the trail centre (m) at path position s and world height y. */
+export type CliffProbe = (s: number, y: number) => number;
+
+/** Reads cliff profiles straight out of the terrain grid, which is far cheaper than casting rays at it. */
+export function createCliffProbe(path: CanyonPath, terrain: readonly TerrainChunkColliderData[]): CliffProbe {
+  return (s, y) => {
+    const ps = path.samplePath(s, 'main');
+    const wall = ps.wallSide || -1;
+    const fallback = ps.halfWidth + 1.5;
+    const chunk = terrain.find((c) => s >= c.sStart && s <= c.sEnd);
+    if (!chunk) return fallback;
+    const { positions, totalCols, numRows } = chunk;
+    const row = Math.round(((s - chunk.sStart) / (chunk.sEnd - chunk.sStart)) * (numRows - 1));
+    let nearest = Infinity;
+    let prevD = NaN;
+    let prevY = NaN;
+    for (let c = 0; c < totalCols; c++) {
+      const i = (row * totalCols + c) * 3;
+      const d =
+        ((positions[i] - ps.trailPos.x) * ps.right2D.x + (positions[i + 2] - ps.trailPos.z) * ps.right2D.z) * wall;
+      const h = positions[i + 1];
+      const crosses = (prevY - y) * (h - y) <= 0 && Math.abs(h - prevY) > 1e-3;
+      if (crosses && d > ps.halfWidth - 0.5 && prevD > ps.halfWidth - 0.5) {
+        nearest = Math.min(nearest, prevD + ((d - prevD) * (y - prevY)) / (h - prevY));
+      }
+      prevD = d;
+      prevY = h;
+    }
+    return nearest === Infinity ? fallback : nearest;
+  };
+}

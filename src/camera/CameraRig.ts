@@ -127,6 +127,11 @@ export class CameraRig {
     this.trauma = Math.min(1.0, this.trauma + amount);
   }
 
+  /** Keeps the camera trembling at least this much for now. */
+  tremor(amount: number): void {
+    this.trauma = Math.max(this.trauma, amount);
+  }
+
   reset(physics: BikePhysics, path: CanyonPath): void {
     this.initialized = false;
     this.trauma = 0;

@@ -16,6 +16,7 @@ export class AudioEngine {
 
   private gravelFilter: BiquadFilterNode | null = null;
   private gravelGain: GainNode | null = null;
+  private rumbleGain: GainNode | null = null;
 
   private noiseBuffer: AudioBuffer | null = null;
   private muted = false;
@@ -162,6 +163,28 @@ export class AudioEngine {
     gravSrc.start();
     this.gravelFilter = gravFilter;
     this.gravelGain = gravGain;
+  }
+
+  /** Deep roll of falling rock, floodwater or storm wind, held at `level` (0..1) until changed. */
+  setRumble(level: number): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    if (!this.rumbleGain) {
+      if (level <= 0) return;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      src.loop = true;
+      src.playbackRate.value = 0.55;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 190;
+      this.rumbleGain = this.ctx.createGain();
+      this.rumbleGain.gain.value = 0;
+      src.connect(filter);
+      filter.connect(this.rumbleGain);
+      this.rumbleGain.connect(this.masterGain);
+      src.start();
+    }
+    this.rumbleGain.gain.setTargetAtTime(level * 0.55, this.ctx.currentTime, level > 0 ? 0.15 : 0.4);
   }
 
   updateContinuous(
