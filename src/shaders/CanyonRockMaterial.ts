@@ -866,7 +866,7 @@ export function createCanyonRockMaterial(
   });
 
   mat.customProgramCacheKey = () =>
-    `canyon-geology-v6-${suffix}-${isFarHorizon ? 'far' : 'near'}-${mobileLite ? 'mob' : 'dsk'}`;
+    `canyon-geology-v8-${suffix}-${isFarHorizon ? 'far' : 'near'}-${mobileLite ? 'mob' : 'dsk'}`;
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uStrataLUT = uniforms.uStrataLUT;
@@ -902,8 +902,11 @@ export function createCanyonRockMaterial(
          varying vec4 vRockExtra;
          varying float vInstSeed;`
       : hasTrailInfo
-        ? `attribute vec2 aTrailInfo;
+        ? `attribute vec3 aTrailInfo; // (lateral -1..1, trail mask, wheel-rut amount; kickers & arches leave .z at 0)
            attribute vec3 aGeoMeta;
+           attribute vec4 aBounce;
+           varying vec4 vBounce;
+           varying float vRut;
            varying vec2 vTrailInfo;
            varying vec3 vGeoMeta;
            varying vec4 vRockExtra;
@@ -925,7 +928,9 @@ export function createCanyonRockMaterial(
          #endif
          vInstSeed = fract(sin(dot(instOrigin.xz, vec2(12.9898, 78.233))) * 43758.5453);`
       : hasTrailInfo
-        ? `vTrailInfo = aTrailInfo;
+        ? `vTrailInfo = aTrailInfo.xy;
+           vRut = aTrailInfo.z;
+           vBounce = aBounce;
            vGeoMeta = aGeoMeta;
            vRockExtra = vec4(1.0, -999.0, -999.0, 0.0);
            vInstSeed = 0.5;`
@@ -987,6 +992,8 @@ export function createCanyonRockMaterial(
         #ifdef CANYON_HAS_TRAIL
           uniform sampler2D uTrailGravelNor;
           uniform sampler2D uTrailGravelData;
+          varying float vRut;
+          varying vec4 vBounce;
         #endif
         uniform float uWetness;
         varying vec3 vCanyonWorldNormal;
@@ -1013,7 +1020,7 @@ export function createCanyonRockMaterial(
         // flat (and flat ones steep), which picks the wrong projection axis and smears textures into streaks.
         // Where the two disagree, texture projection & slope masks follow the true facet instead. Limited to the
         // trail and the faces touching it: on open cliffs this would expose the mesh's triangles.
-        // (Lighting keeps using the smooth wNorm.)
+        // (Rock lighting keeps using the smooth wNorm.)
         vec3 shapeNorm = wNorm;
         #ifdef CANYON_HAS_TRAIL
           vec3 facetCross = cross(dFdx(wPos), dFdy(wPos));
@@ -1477,10 +1484,10 @@ export function createCanyonRockMaterial(
         vec2 gravelDy = dFdy(gravelUv);
         if (sandCoverage > 0.02) {
           // 1. Trail zone mapping: organic meandering singletrack line, rocky wash bands & chunky scree shoulders (zero straight seams!)
-          float trackCenter = (canyonFbm2(wPos.xz * 0.018 + vec2(3.1, 1.7)) - 0.5) * 0.40;
-          float trackFade = 0.35 + 0.65 * smoothstep(0.18, 0.82, canyonFbm2(wPos.xz * 0.032 + vec2(8.4, 2.1)));
-          float dTrack = (vTrailInfo.x - trackCenter) * 3.8;
-          float trackMask = exp(-dTrack * dTrack) * rawOnTrail * trackFade;
+          // The packed line follows the real wheel rut sculpted into the mesh (see TrailRelief.ts)
+          // with crumbling, uneven edges rather than a painted stripe
+          float rutCrumble = (canyonNoise2(wPos.xz * 2.3) - 0.5) * 0.55 + (canyonNoise2(wPos.xz * 0.7 + vec2(4.1, 8.7)) - 0.5) * 0.45;
+          float trackMask = smoothstep(0.12, 0.95, vRut * (1.0 + rutCrumble)) * rawOnTrail;
 
           float lat = abs(vTrailInfo.x);
           float shoulderZone = rawOnTrail * smoothstep(0.36, 0.86, lat + (midNoise - 0.5) * 0.28);
@@ -1489,7 +1496,7 @@ export function createCanyonRockMaterial(
 
           // Rocky gravel runs organically across the entire trail (slightly more packed along the meandering singletrack, chunkier on shoulders & washes)
           float gravelDensity = clamp(
-            0.48 + shoulderZone * 0.48 + washBand * 0.38 + slickMargin * 0.46 - trackMask * 0.20,
+            0.48 + shoulderZone * 0.48 + washBand * 0.38 + slickMargin * 0.46 - trackMask * 0.38,
             0.28,
             1.0
           );
@@ -1574,11 +1581,9 @@ export function createCanyonRockMaterial(
 
           sandAlbedo = mix(dirtBase, stoneCol, stoneCov * 0.84);
 
-          // Soft, continuous shallow singletrack depression (true smooth Gaussian derivative — zero hard seams!)
-          float rutSlopeX = 0.0;
+          // Wheel-packed dirt in the rut is darker & finer
           if (rawOnTrail > 0.05) {
-            sandAlbedo *= 1.0 - trackMask * 0.12;
-            rutSlopeX = dTrack * exp(-dTrack * dTrack) * 0.11 * rawOnTrail * trackFade;
+            sandAlbedo *= 1.0 - trackMask * 0.15;
           }
 
           // Deep contact crevice AO tucked between stones & gravel pockets (gives crisp 3D depth even inside canyon shadow!)
@@ -1590,8 +1595,7 @@ export function createCanyonRockMaterial(
           vec2 combSandXY =
             coarseNor * coarseStr +
             fineNor * (0.52 + 0.26 * gravelDensity) +
-            gPhotoNor * (0.50 - 0.32 * smoothstep(20.0, 70.0, camDist)) +
-            vec2(rutSlopeX, 0.0);
+            gPhotoNor * (0.50 - 0.32 * smoothstep(20.0, 70.0, camDist));
 
           // Keep gentle wind-blown ripples strictly on sandy riverbars (NOT smoothing over the rocky bike trail)
           if (isRiverBank > 0.5) {
@@ -1752,7 +1756,8 @@ export function createCanyonRockMaterial(
             vec3(slickEdgeGrad * 0.25, 0.0, slickEdgeGrad * 0.25)
           );
 
-          vec3 sandPerturbedW = normalize(wNorm + sandWorldOff);
+          // Follows the corrected slope, or the trail's outer edge would catch light like the cliff below it
+          vec3 sandPerturbedW = normalize(shapeNorm + sandWorldOff);
           finalWorldNormal = normalize(mix(sandPerturbedW, rockPerturbedW, rockMask));
 
           normal = normalize((viewMatrix * vec4(finalWorldNormal, 0.0)).xyz);
@@ -1805,6 +1810,15 @@ export function createCanyonRockMaterial(
           float bounceFacing = clamp(dot(finalWorldNormal.xz, awayFromSun) * 0.78 + 0.22, 0.0, 1.0) * (1.0 - slopeUp * 0.62);
           float downFacing = clamp(0.5 - 0.5 * finalWorldNormal.y, 0.0, 1.0);
           vec3 bounceLight = vec3(1.0, 0.62, 0.36) * (bounceFacing * 0.30 + downFacing * 0.14);
+          #ifdef CANYON_HAS_TRAIL
+            // Baked: real light from the sunlit rock around this spot, tinted by the local stone (BounceLight.ts)
+            if (vBounce.w < 0.0) {
+              float bounceAmt = length(vBounce.xyz);
+              float bounceFace = max(0.0, dot(finalWorldNormal, vBounce.xyz / max(bounceAmt, 1e-4))) * 0.8 + 0.2;
+              vec3 wallTint = mix(vec3(0.96, 0.72, 0.52), strataSample.rgb / max(stLum, 0.06), 0.2);
+              bounceLight = wallTint * (bounceAmt * bounceFace * 1.25 + 0.045 + downFacing * 0.05);
+            }
+          #endif
           reflectedLight.indirectDiffuse += diffuseColor.rgb * bounceLight * finalAO * macroAlcoveAO;
         }
         `

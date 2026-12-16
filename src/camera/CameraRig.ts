@@ -32,6 +32,7 @@ export class CameraRig {
   private topGorgeBias = 1.0;
   private initialized = false;
   private trauma = 0;
+  private shakeTime = 0;
 
   // Pre-allocated scratch vectors/quaternions (zero per-frame GC churn)
   private readonly tmpCamPos = new THREE.Vector3();
@@ -106,6 +107,22 @@ export class CameraRig {
     return this.topTargetDist;
   }
 
+  /** Smooth -1..1 wobble (6 to 16 Hz), so shake looks like a mounted camera and is the same at any frame rate. */
+  private shakeNoise(channel: number): number {
+    const t = this.shakeTime;
+    return (
+      0.55 * Math.sin(t * 41 + channel * 1.7) +
+      0.3 * Math.sin(t * 67 + channel * 4.1) +
+      0.15 * Math.sin(t * 103 + channel * 2.3)
+    );
+  }
+
+  private applyShake(amplitude: number): void {
+    this.camera.position.x += this.shakeNoise(1) * amplitude;
+    this.camera.position.y += this.shakeNoise(2) * amplitude;
+    this.camera.position.z += this.shakeNoise(3) * amplitude;
+  }
+
   addShake(amount: number): void {
     this.trauma = Math.min(1.0, this.trauma + amount);
   }
@@ -163,6 +180,7 @@ export class CameraRig {
     isTitleOrbit: boolean
   ): void {
     this.trauma = Math.max(0, this.trauma - dt * 2.2);
+    this.shakeTime += dt;
     const shakeAmp = this.trauma * this.trauma;
 
     if (isTitleOrbit) {
@@ -247,8 +265,13 @@ export class CameraRig {
       this.camera.quaternion.copy(this.tmpBikeQuat);
 
       if (shakeAmp > 0.001) {
-        this.camera.position.x += (Math.random() - 0.5) * shakeAmp * 0.14;
-        this.camera.position.y += (Math.random() - 0.5) * shakeAmp * 0.14;
+        this.applyShake(shakeAmp * 0.07);
+      }
+      // Ground chatter reaching the rider's head
+      const rumble = physics.roughness * Math.min(1, physics.speed / 24);
+      if (rumble > 0.01) {
+        this.camera.position.y += this.shakeNoise(5) * rumble * 0.012;
+        this.camera.rotateX(this.shakeNoise(6) * rumble * 0.0035);
       }
 
       const targetFov = 78 + Math.min(1, physics.speed / 30) * 10;
@@ -329,11 +352,10 @@ export class CameraRig {
 
     this.camera.position.copy(this.smoothPos);
     if (shakeAmp > 0.001) {
-      this.camera.position.x += (Math.random() - 0.5) * shakeAmp * 0.42;
-      this.camera.position.y += (Math.random() - 0.5) * shakeAmp * 0.42;
-      this.camera.position.z += (Math.random() - 0.5) * shakeAmp * 0.42;
+      this.applyShake(shakeAmp * 0.21);
     }
     this.camera.lookAt(this.smoothLook);
+    if (shakeAmp > 0.001) this.camera.rotateZ(this.shakeNoise(4) * shakeAmp * 0.03);
 
     const speedNorm = Math.min(1, physics.speed / 31);
     const targetFov = 62 + speedNorm * 14 + (physics.airTime > 0.25 ? 3 : 0);
@@ -455,9 +477,7 @@ export class CameraRig {
 
     this.camera.position.copy(this.smoothPos);
     if (shakeAmp > 0.001) {
-      this.camera.position.x += (Math.random() - 0.5) * shakeAmp * 0.38;
-      this.camera.position.y += (Math.random() - 0.5) * shakeAmp * 0.38;
-      this.camera.position.z += (Math.random() - 0.5) * shakeAmp * 0.38;
+      this.applyShake(shakeAmp * 0.19);
     }
     this.camera.lookAt(this.smoothLook);
 
@@ -605,9 +625,7 @@ export class CameraRig {
     this.camera.position.copy(this.smoothPos);
     if (shakeAmp > 0.001) {
       const shakeScale = 0.34 * (1 + highZoomT * 0.35);
-      this.camera.position.x += (Math.random() - 0.5) * shakeAmp * shakeScale;
-      this.camera.position.y += (Math.random() - 0.5) * shakeAmp * shakeScale;
-      this.camera.position.z += (Math.random() - 0.5) * shakeAmp * shakeScale;
+      this.applyShake(shakeAmp * shakeScale * 0.5);
     }
     this.camera.lookAt(this.smoothLook);
 

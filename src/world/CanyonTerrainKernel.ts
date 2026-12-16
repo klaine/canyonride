@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { CanyonPath, DualWallRowSample } from './CanyonPath';
 import { CanyonCustomOptions, CanyonTheme, createCanyonTheme } from './CanyonTheme';
 import { computeStrataCoord, createStrataColumn, StrataColumn } from './StrataProfile';
+import { RUT_COLUMN_OFFSETS } from './TrailRelief';
+import { createBounceBaker } from './BounceLight';
 
 export interface SerializedChunkPayload {
   sStart: number;
@@ -12,6 +14,8 @@ export interface SerializedChunkPayload {
   normals: Float32Array;
   trailInfos: Float32Array;
   geoMetas: Float32Array;
+  /** Baked one-bounce wall light (see BounceLight.ts), 4 signed bytes per vertex. */
+  bounce: Int8Array;
   uvs: Float32Array;
   indices: Uint32Array;
 }
@@ -198,6 +202,37 @@ export function createMacroLightingSamplerFromDem(
  * Pure worker-safe terrain & DEM shadow baking kernel (zero DOM/WebGL dependencies).
  * Can execute either inside CanyonTerrainWorker.ts or synchronously on boot.
  */
+/**
+ * Lateral positions (m) of the trail's columns, dense around the wheel rut and sparse elsewhere, plus the same
+ * positions as 0..1 fractions across the ledge. Always ascending, so neighbouring columns never cross.
+ */
+function trailColumnLaterals(
+  innerLat: number,
+  outerLat: number,
+  rutCenter: number,
+  shelfWeight: number
+): { lats: number[]; fracs: number[] } {
+  const width = outerLat - innerLat;
+  const foot = width * 0.11;
+  const reach = RUT_COLUMN_OFFSETS[RUT_COLUMN_OFFSETS.length - 1];
+  // Squeeze the cluster on narrow or fading ledges so it always fits between the two feet
+  const room = Math.max(0, Math.min(rutCenter - (innerLat + foot), outerLat - foot - rutCenter));
+  const scale = Math.min(1, (room * 0.85) / reach) * shelfWeight;
+  const first = rutCenter - reach * scale;
+  const last = rutCenter + reach * scale;
+  const lats = [
+    innerLat,
+    innerLat + foot,
+    (innerLat + foot + first) * 0.5,
+    ...RUT_COLUMN_OFFSETS.map((o) => rutCenter + o * scale),
+    (last + outerLat - foot) * 0.5,
+    outerLat - foot,
+    outerLat,
+  ];
+  const n = lats.length - 1;
+  return { lats, fracs: lats.map((l, i) => (width > 1e-3 ? (l - innerLat) / width : i / n)) };
+}
+
 export function computeCanyonTerrainPayload(
   seed: string,
   customOptions: CanyonCustomOptions = {},
@@ -240,11 +275,12 @@ export function computeCanyonTerrainPayload(
   const leftPlateauCols = 3;
   const leftUpperCols = mobileLite ? 15 : 24;
   const leftHeroCols = mobileLite ? 12 : 18;
-  const leftTrailCols = 6;
+  // Inner edge, berm foot & mid + rut cluster + mid, rim foot & outer edge
+  const leftTrailCols = RUT_COLUMN_OFFSETS.length + 6;
   const leftDropCols = mobileLite ? 16 : 25;
   const riverCols = 3;
   const rightDropCols = mobileLite ? 16 : 25;
-  const rightTrailCols = 6;
+  const rightTrailCols = leftTrailCols;
   const rightHeroCols = mobileLite ? 12 : 18;
   const rightUpperCols = mobileLite ? 15 : 24;
   const rightPlateauCols = 3;
@@ -286,7 +322,7 @@ export function computeCanyonTerrainPayload(
     const numRowsExt = numRows + 2;
 
     const positions = new Float32Array(numRowsExt * totalCols * 3);
-    const trailInfos = new Float32Array(numRowsExt * totalCols * 2);
+    const trailInfos = new Float32Array(numRowsExt * totalCols * 3);
     const geoMetas = new Float32Array(numRowsExt * totalCols * 3);
     const uvs = new Float32Array(numRowsExt * totalCols * 2);
     const indices: number[] = [];
@@ -432,7 +468,8 @@ export function computeCanyonTerrainPayload(
         wz: number,
         tLat: number,
         tMask: number,
-        talus: number
+        talus: number,
+        rut = 0
       ) => {
         if (rowBridgeGuards.length > 0) {
           for (let g = 0; g < rowBridgeGuards.length; g++) {
@@ -461,8 +498,9 @@ export function computeCanyonTerrainPayload(
         positions[idx * 3] = wx;
         positions[idx * 3 + 1] = wy;
         positions[idx * 3 + 2] = wz;
-        trailInfos[idx * 2] = tLat;
-        trailInfos[idx * 2 + 1] = tMask;
+        trailInfos[idx * 3] = tLat;
+        trailInfos[idx * 3 + 1] = tMask;
+        trailInfos[idx * 3 + 2] = rut;
         geoMetas[idx * 3] = talus;
         uvs[idx * 2] = col / (totalCols - 1);
         uvs[idx * 2 + 1] = s * 0.02;
@@ -608,8 +646,17 @@ export function computeCanyonTerrainPayload(
         writeVert(wx, wy, wz, -1.1, skirtSand, 0.0);
       }
 
+      const leftBranch = wL > 0.5 ? path.branchOnWall(s, -1) : null;
+      const leftHW = dw.leftHalfWidth;
+      const leftLats = trailColumnLaterals(
+        -(effLeftHW + leftPadIn),
+        effLeftHW + effLeftFlare + leftPadOut,
+        leftBranch ? path.relief.rutCenter(s, leftHW, leftBranch) : 0,
+        wL
+      );
       for (let i = 0; i < leftTrailCols; i++) {
-        const frac = i / (leftTrailCols - 1);
+        const frac = leftLats.fracs[i];
+        const lat = leftLats.lats[i];
         const latNorm = frac * 2.0 - 1.0;
         const slopeOffX = (frac - 0.5) * 2.0 * bandHalfXL;
         const slopeOffY = (0.5 - frac) * 2.0 * bandHalfYL;
@@ -620,8 +667,10 @@ export function computeCanyonTerrainPayload(
           i === leftTrailCols - 1
             ? path.noise.noise2D(s * 0.38, 12.4) * 0.16 * wL
             : path.noise.noise2D(s * 0.32, frac * 3.0) * 0.03 * wL;
-        const wy = dw.leftY + innerBerm + outerLipCrag + slopeOffY;
-        writeVert(wx, wy, wz, latNorm, wL, 0.0);
+        const relief = leftBranch ? path.relief.height(s, lat, leftHW, leftBranch) * wL : 0;
+        const rut = leftBranch ? path.relief.rutAmount(s, lat, leftHW, leftBranch) * wL : 0;
+        const wy = dw.leftY + innerBerm + outerLipCrag + slopeOffY + relief;
+        writeVert(wx, wy, wz, latNorm, wL, 0.0, rut);
       }
 
       const leftDropTopY = dw.leftY - bandHalfYL;
@@ -726,8 +775,17 @@ export function computeCanyonTerrainPayload(
         }
       }
 
+      const rightBranch = wR > 0.5 ? path.branchOnWall(s, 1) : null;
+      const rightHW = dw.rightHalfWidth;
+      const rightLats = trailColumnLaterals(
+        -(effRightHW + effRightFlare + rightPadIn),
+        effRightHW + rightPadOut,
+        rightBranch ? path.relief.rutCenter(s, rightHW, rightBranch) : 0,
+        wR
+      );
       for (let i = 0; i < rightTrailCols; i++) {
-        const frac = i / (rightTrailCols - 1);
+        const frac = rightLats.fracs[i];
+        const lat = rightLats.lats[i];
         const latNorm = frac * 2.0 - 1.0;
         const slopeOffX = (frac - 0.5) * 2.0 * bandHalfXR;
         const slopeOffY = (frac - 0.5) * 2.0 * bandHalfYR;
@@ -738,8 +796,10 @@ export function computeCanyonTerrainPayload(
           i === 0
             ? path.noise.noise2D(s * 0.38, 41.7) * 0.16 * wR
             : path.noise.noise2D(s * 0.32, frac * 3.0 + 9.0) * 0.03 * wR;
-        const wy = dw.rightY + wallBerm + gorgeLipCrag + slopeOffY;
-        writeVert(wx, wy, wz, latNorm, wR, 0.0);
+        const relief = rightBranch ? path.relief.height(s, lat, rightHW, rightBranch) * wR : 0;
+        const rut = rightBranch ? path.relief.rutAmount(s, lat, rightHW, rightBranch) * wR : 0;
+        const wy = dw.rightY + wallBerm + gorgeLipCrag + slopeOffY + relief;
+        writeVert(wx, wy, wz, latNorm, wR, 0.0, rut);
       }
 
       for (let i = 0; i < rightHeroCols; i++) {
@@ -978,6 +1038,8 @@ export function computeCanyonTerrainPayload(
     }
   }
 
+  const bakeBounce = createBounceBaker(demGrid, sunDir, effTheme.sunLightIntensity / 4.1);
+
   // Compute seamless vertex normals & trim overlap skirts for all 16 chunks
   const chunks: SerializedChunkPayload[] = [];
   for (const pc of pendingChunks) {
@@ -1016,8 +1078,9 @@ export function computeCanyonTerrainPayload(
       totalCols,
       positions: trim(pc.positions, 3),
       normals: trim(extNormals, 3),
-      trailInfos: trim(pc.trailInfos, 2),
+      trailInfos: trim(pc.trailInfos, 3),
       geoMetas: trim(pc.geoMetas, 3),
+      bounce: bakeBounce(trim(pc.positions, 3)),
       uvs: trim(pc.uvs, 2),
       indices: idxArr,
     });

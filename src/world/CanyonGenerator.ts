@@ -150,8 +150,9 @@ export function assembleCanyonWorldFromPayload(
     geo.setAttribute('position', new THREE.BufferAttribute(ch.positions, 3));
     geo.setAttribute('normal', new THREE.BufferAttribute(ch.normals, 3));
     geo.setAttribute('uv', new THREE.BufferAttribute(ch.uvs, 2));
-    geo.setAttribute('aTrailInfo', new THREE.BufferAttribute(ch.trailInfos, 2));
+    geo.setAttribute('aTrailInfo', new THREE.BufferAttribute(ch.trailInfos, 3));
     geo.setAttribute('aGeoMeta', new THREE.BufferAttribute(ch.geoMetas, 3));
+    geo.setAttribute('aBounce', new THREE.BufferAttribute(ch.bounce, 4, true));
     geo.setIndex(new THREE.BufferAttribute(ch.indices, 1));
     geo.computeBoundingBox();
     geo.computeBoundingSphere();

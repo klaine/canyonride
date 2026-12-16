@@ -1304,6 +1304,7 @@ export function buildCanyonProps(
     createSculptedRockGeometry(12, 'river_boulder', heroDetail),
     createSculptedRockGeometry(21, 'trail_cobble', cobbleDetail),
     createSculptedRockGeometry(22, 'trail_flagstone', cobbleDetail),
+    createSculptedRockGeometry(23, 'trail_cobble', 1),
   ];
   const rockVariantsFar = [
     createSculptedRockGeometry(1, 'canyon_block', farBoulderDetail),
@@ -1451,7 +1452,7 @@ export function buildCanyonProps(
       isNearLod: true,
     });
 
-    const variantEntries: RockInstanceEntry[][] = [[], [], [], [], [], [], []];
+    const variantEntries: RockInstanceEntry[][] = rockVariants.map(() => []);
     const grassEntries: PlantInstanceEntry[] = [];
     const agaveEntries: PlantInstanceEntry[] = [];
     const cactusEntries: PlantInstanceEntry[] = [];
@@ -1628,7 +1629,7 @@ export function buildCanyonProps(
           const sy = sc * propRng.range(0.32, 0.56);
           dummy.position.set(
             psC.trailPos.x + psC.right2D.x * d,
-            psC.ledgeY - sy * 0.22,
+            psC.ledgeY + path.relief.height(psC.s, d, psC.halfWidth, branch) - sy * 0.22,
             psC.trailPos.z + psC.right2D.z * d
           );
           dummy.rotation.set(
@@ -1653,7 +1654,7 @@ export function buildCanyonProps(
           const hY = propRng.range(0.045, 0.095);
           dummy.position.set(
             ps.trailPos.x + ps.right2D.x * midD,
-            ps.ledgeY - hY * 0.36,
+            ps.ledgeY + path.relief.height(s, midD, ps.halfWidth, branch) - hY * 0.36,
             ps.trailPos.z + ps.right2D.z * midD
           );
           dummy.rotation.set(
@@ -1664,6 +1665,44 @@ export function buildCanyonProps(
           dummy.scale.set(wX, hY, wZ);
           dummy.updateMatrix();
           pushRock(propRng.chance(0.55) ? 6 : 5, trailLit.shadowDeficit, trailLit.skyDeficit, -999, ps.ledgeY);
+        }
+      }
+
+      // 2c. Loose stones kicked out of the wheel rut onto its lips, plus fines shed along the cliff toe.
+      // Small & numerous, so they use a low-poly rock, cast no shadow and stop at the near LOD.
+      const stoneRng = new SeededRandom(`${path.seed}-stones-${branch}-${ci}`);
+      for (let s = lo; s < hi; s += stoneRng.range(0.45, 0.95) * mobileStepMult) {
+        if (isBlockedBridgeOrFork(s)) continue;
+        const ps = path.samplePath(s, branch);
+        const toeSide = ps.wallSide === 1 ? 1 : -1;
+        const lit = sampleRockLit(ps.trailPos.x, ps.ledgeY + 0.3, ps.trailPos.z);
+        const rutD = path.relief.rutCenter(s, ps.halfWidth, branch);
+        const count = stoneRng.int(2, 4);
+        for (let c = 0; c < count; c++) {
+          const atToe = stoneRng.chance(0.34);
+          const spread = stoneRng.range(0.62, 1.25) + stoneRng.next() * stoneRng.next() * 1.4;
+          const rawD = atToe
+            ? toeSide * ps.halfWidth * stoneRng.range(0.8, 1.04)
+            : rutD + (stoneRng.chance(0.5) ? -1 : 1) * spread;
+          const maxD = ps.halfWidth - 0.15;
+          const d = toeSide === 1 ? Math.max(-maxD, rawD) : Math.min(maxD, rawD);
+          const surf = path.getSurfaceInfo(s, d, undefined, branch);
+          if (surf.isKicker || surf.isDropLip || surf.onBridgeStyle) continue;
+          const sc = atToe ? stoneRng.range(0.045, 0.17) : stoneRng.range(0.024, 0.085);
+          const sy = sc * stoneRng.range(0.55, 0.9);
+          dummy.position.set(
+            ps.trailPos.x + ps.right2D.x * d,
+            surf.groundY + sy * 0.25,
+            ps.trailPos.z + ps.right2D.z * d
+          );
+          dummy.rotation.set(
+            stoneRng.range(-0.5, 0.5),
+            stoneRng.range(0, Math.PI * 2),
+            stoneRng.range(-0.5, 0.5)
+          );
+          dummy.scale.set(sc * stoneRng.range(0.9, 1.5), sy, sc * stoneRng.range(0.8, 1.3));
+          dummy.updateMatrix();
+          pushRock(7, lit.shadowDeficit, lit.skyDeficit, -999, surf.groundY);
         }
       }
 

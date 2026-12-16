@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { SeededRandom, SimplexNoise } from '../core/SeededRandom';
 import { CanyonTheme, createCanyonTheme } from './CanyonTheme';
+import { TrailRelief } from './TrailRelief';
 
 export type PathBranch = 'main' | 'alt';
 export type BoundaryType = 'wall' | 'drop' | 'railing';
@@ -135,6 +136,8 @@ export class CanyonPath {
   readonly theme: CanyonTheme;
   readonly rng: SeededRandom;
   readonly noise: SimplexNoise;
+  /** Worn trail shape shared by the terrain mesh, bike physics & suspension. */
+  relief!: TrailRelief;
   readonly totalLength = TOTAL_PATH_LENGTH;
   readonly sampleStep = 1.0;
 
@@ -861,6 +864,40 @@ export class CanyonPath {
     this.bakeBranchArray('main', mainPos, mainY, this.samples);
     this.bakeBranchArray('alt', altPos, altY, this.altSamples);
     this.bakeDownstreamContinuation();
+    this.relief = this.createTrailRelief();
+  }
+
+  private createTrailRelief(): TrailRelief {
+    const [br0, br1] = this.bridges;
+    const end = this.totalLength;
+    const blockedOn = (branch: PathBranch): [number, number][] => [
+      ...this.kickers
+        .filter((k) => k.branch === branch)
+        .map((k): [number, number] => [k.sStart - 1.5, k.sEnd + 2]),
+      ...this.drops
+        .filter((dr) => dr.branch === branch)
+        .map((dr): [number, number] => [dr.sLipStart - 3, dr.sLipEnd + 5]),
+      ...this.bridges.map((br): [number, number] => [br.sStart - 4, br.sEnd + 4]),
+    ];
+    return new TrailRelief(this.noise, end, {
+      main: [
+        ...blockedOn('main'),
+        [0, 24],
+        [this.forkZone.sWidenStart - 4, br0.sEnd + 4],
+        [br1.sStart - 6, this.forkZone.sMergeEnd + 4],
+        [end - 70, end],
+      ],
+      // The alt line only has a ledge of its own between its bridge and the merge
+      alt: [...blockedOn('alt'), [0, br0.sEnd + 6], [br1.sStart - 8, end]],
+    });
+  }
+
+  /** Which branch, if any, rides the ledge on this canyon wall at s. */
+  branchOnWall(s: number, side: -1 | 1): PathBranch | null {
+    if (s <= 0 || s >= this.totalLength) return null;
+    const ps = this.samplePath(s, 'main');
+    if (!ps.onBridge && ps.wallSide === side) return 'main';
+    return side === 1 && s > this.bridges[0].sEnd && s < this.bridges[1].sStart ? 'alt' : null;
   }
 
   /**
@@ -1233,6 +1270,8 @@ export class CanyonPath {
     } else if (d >= minLedgeD - 0.15 && d <= maxLedgeD + 0.15) {
       const edgeFrac = Math.min(1.1, Math.abs(d) / Math.max(1, hw));
       groundY += this.noise.noise2D(s * 0.35, d * 0.4) * 0.06 * edgeFrac;
+      groundY += this.relief.height(s, d, hw, branch);
+      slopeTan += (this.relief.height(s + 0.6, d, hw, branch) - this.relief.height(s - 0.6, d, hw, branch)) / 1.2;
       // Match visual inner cliff-toe dirt berm so wheels ride cleanly up the bank instead of clipping through it
       if (ps.leftBound === 'wall' && d < -hw * 0.72) {
         const bermT = Math.min(1, (-d / Math.max(1, hw) - 0.72) / 0.28);

@@ -12,6 +12,11 @@ export interface PhysicsEvents {
   switchedBranch?: PathBranch;
 }
 
+/** Wheel contact points ahead of & behind the bike's origin (m). */
+const WHEEL_OFFSET = 0.7;
+/** Metres of bump to suspension compression units (DirtBike maps 1.0 to 0.16 m of fork travel). */
+const BUMP_TO_TRAVEL = 1 / 0.16;
+
 export class BikePhysics {
   s = 18;
   d = 0;
@@ -67,6 +72,11 @@ export class BikePhysics {
   private readonly tricks: TrickSystem;
   private readonly sampleVisualTerrainY?: (s: number, wx: number, wy: number, wz: number) => number | null;
   private wallScrapeCooldown = 0;
+  /** Ground height under each wheel as the sprung bike body has settled to it (suspension reference). */
+  private frontBodyH = 0;
+  private rearBodyH = 0;
+  /** 0..1 how hard the ground is currently working the suspension; drives camera rumble. */
+  roughness = 0;
 
   constructor(
     path: CanyonPath,
@@ -156,6 +166,15 @@ export class BikePhysics {
   heal(amount: number): void {
     if (this.hp <= 0) return;
     this.hp = Math.min(this.maxHp, this.hp + amount);
+  }
+
+  /** Height of the ground under a wheel (m, relative to the bare ledge), `offset` metres ahead of the bike. */
+  private wheelBump(offset: number, halfWidth: number): number {
+    const s = this.s + offset;
+    const { relief } = this.path;
+    return (
+      relief.height(s, this.d, halfWidth, this.branch) + relief.chatter(s, this.d, halfWidth, this.branch)
+    );
   }
 
   /** Seconds until touchdown if the bike left the ground right now (capped at 2.5). */
@@ -471,11 +490,23 @@ export class BikePhysics {
           // Subtle plank vibration feedback when riding across rope suspension bridges
           const plankJitter =
             surf.onBridgeStyle === 'rope_suspension' ? Math.sin(this.s * 19.5) * 0.045 : 0;
-          const targetComp = 0.12 + this.preload * 0.55 + (input.brake ? 0.18 : 0) + plankJitter;
-          this.frontComp += (targetComp - this.frontComp) * Math.min(1, dt * 12);
-          this.rearComp +=
-            (0.14 + this.preload * 0.55 + (input.throttle ? 0.15 : 0) - plankJitter - this.rearComp) *
-            Math.min(1, dt * 12);
+          // Each wheel follows the ruts, rollers & stones under it while the body lags behind: the gap is fork travel
+          const onDirt = !surf.onBridgeStyle && !surf.isKicker && !surf.isDropLip;
+          const bumpF = onDirt ? this.wheelBump(WHEEL_OFFSET, surf.halfWidth) : 0;
+          const bumpR = onDirt ? this.wheelBump(-WHEEL_OFFSET, surf.halfWidth) : 0;
+          const settle = 1 - Math.exp(-7 * dt);
+          this.frontBodyH += (bumpF - this.frontBodyH) * settle;
+          this.rearBodyH += (bumpR - this.rearBodyH) * settle;
+          const workF = THREE.MathUtils.clamp((bumpF - this.frontBodyH) * BUMP_TO_TRAVEL, -0.3, 0.5);
+          const workR = THREE.MathUtils.clamp((bumpR - this.rearBodyH) * BUMP_TO_TRAVEL, -0.3, 0.5);
+          this.roughness += (Math.min(1, (Math.abs(workF) + Math.abs(workR)) * 1.6) - this.roughness) * Math.min(1, dt * 6);
+
+          const frontTarget = 0.12 + this.preload * 0.55 + (input.brake ? 0.18 : 0) + plankJitter + workF;
+          const rearTarget = 0.14 + this.preload * 0.55 + (input.throttle ? 0.15 : 0) - plankJitter + workR;
+          // Quick enough to show individual stones; landings still settle over a few tenths
+          const response = Math.min(1, dt * 26);
+          this.frontComp += (frontTarget - this.frontComp) * response;
+          this.rearComp += (rearTarget - this.rearComp) * response;
 
           this.tricks.updateGrounded(dt);
         }
@@ -493,6 +524,7 @@ export class BikePhysics {
 
       this.frontComp += (-0.12 - this.frontComp) * Math.min(1, dt * 8);
       this.rearComp += (-0.12 - this.rearComp) * Math.min(1, dt * 8);
+      this.roughness *= Math.exp(-8 * dt);
 
       const aheadSurf = this.path.getSurfaceInfo(
         Math.min(this.path.totalLength, this.s + 3),
