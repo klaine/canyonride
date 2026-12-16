@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { IS_MOBILE_LITE } from '../core/DeviceProfile';
 
 const FIREBALL_VERT = /* glsl */ `
 uniform float uTime;
@@ -409,8 +410,8 @@ interface ExplosionSlot {
   scorchMat: THREE.ShaderMaterial;
   spearMat: THREE.ShaderMaterial;
   spears: PooledSpear[];
-  /** Always-visible persistent PointLight (intensity=0 when idle) so NUM_POINT_LIGHTS NEVER changes mid-run! */
-  light: THREE.PointLight;
+  /** Always-visible persistent PointLight on desktop (null on mobile so NUM_POINT_LIGHTS stays 0!) */
+  light: THREE.PointLight | null;
   lobes: PooledLobe[];
   embers: PooledEmber[];
   shrapnel: PooledShrapnel[];
@@ -428,9 +429,9 @@ export class BarrelExplosionFX {
   private readonly pool: ExplosionSlot[] = [];
   private poolCursor = 0;
 
-  private readonly lobeGeo = new THREE.IcosahedronGeometry(1.0, 3);
+  private readonly lobeGeo = new THREE.IcosahedronGeometry(1.0, IS_MOBILE_LITE ? 2 : 3);
   private readonly flashGeo = new THREE.SphereGeometry(1.0, 14, 10);
-  private readonly shockDomeGeo = new THREE.SphereGeometry(1.0, 32, 20);
+  private readonly shockDomeGeo = new THREE.SphereGeometry(1.0, IS_MOBILE_LITE ? 20 : 32, IS_MOBILE_LITE ? 12 : 20);
   private readonly planeGeo = new THREE.PlaneGeometry(2.0, 2.0);
   private readonly spearGeo = new THREE.ConeGeometry(0.45, 1.0, 7, 1, true);
   private readonly emberGeo = new THREE.CylinderGeometry(0.024, 0.048, 1.0, 5);
@@ -461,7 +462,8 @@ export class BarrelExplosionFX {
     this.emberGeo.rotateX(Math.PI * 0.5);
     this.spearGeo.translate(0, 0.5, 0);
 
-    for (let i = 0; i < POOL_SIZE; i++) {
+    const effPoolSize = IS_MOBILE_LITE ? 2 : POOL_SIZE;
+    for (let i = 0; i < effPoolSize; i++) {
       this.pool.push(this.createSlot());
     }
   }
@@ -471,11 +473,13 @@ export class BarrelExplosionFX {
     root.visible = false;
     this.group.add(root);
 
-    // Persistent PointLight attached directly to `this.group` (NEVER toggled visible=false, intensity=0 when idle!)
-    // Prevents Three.js from changing NUM_POINT_LIGHTS and recompiling every canyon shader on detonation!
-    const light = new THREE.PointLight(0xff7e1f, 0, 46, 1.45);
-    light.position.set(0, -500, 0);
-    this.group.add(light);
+    // Persistent PointLight on desktop only; omitted on mobile so NUM_POINT_LIGHTS stays 0 across all scene shaders!
+    let light: THREE.PointLight | null = null;
+    if (!IS_MOBILE_LITE) {
+      light = new THREE.PointLight(0xff7e1f, 0, 46, 1.45);
+      light.position.set(0, -500, 0);
+      this.group.add(light);
+    }
 
     const flashCoreMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(3.4, 2.1, 0.75),
@@ -640,6 +644,8 @@ export class BarrelExplosionFX {
    * so the very first detonation in a run has zero shader-compilation hitch.
    */
   prewarm(renderer: THREE.WebGLRenderer, camera: THREE.Camera, scene: THREE.Scene): void {
+    // On mobile, skip eager full-scene compilation spike so first frame & UI respond immediately!
+    if (IS_MOBILE_LITE) return;
     const slot = this.pool[0];
     if (!slot || slot.active) return;
 
@@ -654,10 +660,18 @@ export class BarrelExplosionFX {
     for (const em of slot.embers) em.mesh.visible = true;
     for (const sh of slot.shrapnel) sh.mesh.visible = true;
 
-    renderer.compile(scene, camera);
-
-    slot.root.scale.setScalar(1);
-    slot.root.visible = false;
+    if (typeof renderer.compileAsync === 'function') {
+      void renderer.compileAsync(scene, camera).finally(() => {
+        if (!slot.active) {
+          slot.root.scale.setScalar(1);
+          slot.root.visible = false;
+        }
+      });
+    } else {
+      renderer.compile(scene, camera);
+      slot.root.scale.setScalar(1);
+      slot.root.visible = false;
+    }
   }
 
   /**
@@ -695,9 +709,11 @@ export class BarrelExplosionFX {
     slot.root.scale.setScalar(1);
     slot.root.visible = true;
 
-    // 1. Reposition persistent fire PointLight & ignite intensity
-    slot.light.position.set(origin.x, origin.y + 1.5, origin.z);
-    slot.light.intensity = 34;
+    // 1. Reposition persistent fire PointLight & ignite intensity (desktop)
+    if (slot.light) {
+      slot.light.position.set(origin.x, origin.y + 1.5, origin.z);
+      slot.light.intensity = 34;
+    }
 
     // 2. Incandescent core flash
     slot.flashCore.visible = true;
@@ -848,17 +864,19 @@ export class BarrelExplosionFX {
       if (ex.age >= ex.maxDuration) {
         ex.active = false;
         ex.root.visible = false;
-        ex.light.intensity = 0;
+        if (ex.light) ex.light.intensity = 0;
         continue;
       }
 
       // 1. Dynamic flickering firelight (persistent PointLight — intensity only!)
-      if (ex.age < 1.4) {
-        const lt = ex.age / 1.4;
-        const flicker = 0.82 + 0.18 * Math.sin(ex.age * 54.0) * Math.cos(ex.age * 33.0);
-        ex.light.intensity = 34.0 * Math.pow(1.0 - lt, 1.85) * flicker;
-      } else {
-        ex.light.intensity = 0;
+      if (ex.light) {
+        if (ex.age < 1.4) {
+          const lt = ex.age / 1.4;
+          const flicker = 0.82 + 0.18 * Math.sin(ex.age * 54.0) * Math.cos(ex.age * 33.0);
+          ex.light.intensity = 34.0 * Math.pow(1.0 - lt, 1.85) * flicker;
+        } else {
+          ex.light.intensity = 0;
+        }
       }
 
       // 2. Crisp short incandescent core flash
@@ -994,14 +1012,14 @@ export class BarrelExplosionFX {
     for (const ex of this.pool) {
       ex.active = false;
       ex.root.visible = false;
-      ex.light.intensity = 0;
+      if (ex.light) ex.light.intensity = 0;
     }
   }
 
   dispose(): void {
     for (const ex of this.pool) {
       this.group.remove(ex.root);
-      this.group.remove(ex.light);
+      if (ex.light) this.group.remove(ex.light);
       ex.flashCoreMat.dispose();
       ex.spearMat.dispose();
       ex.shockDomeMat.dispose();

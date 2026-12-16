@@ -1247,23 +1247,41 @@ interface RockInstanceEntry {
   groundY: number;
 }
 
+const cachedSprigTextures = new Map<
+  'sage_juniper' | 'river_willow',
+  ReturnType<typeof createFoliageSprigTextures>
+>();
+
+function getCachedFoliageSprigTextures(
+  style: 'sage_juniper' | 'river_willow'
+): ReturnType<typeof createFoliageSprigTextures> {
+  const existing = cachedSprigTextures.get(style);
+  if (existing) return existing;
+  const created = createFoliageSprigTextures(style);
+  cachedSprigTextures.set(style, created);
+  return created;
+}
+
 export function buildCanyonProps(
   path: CanyonPath,
   uniforms: CanyonShaderUniforms,
   isSoftware = false,
   worldGeo?: CanyonWorldGeometry,
-  theme?: CanyonTheme
+  theme?: CanyonTheme,
+  isMobileLite = false
 ): PropInstancerRig {
   const effTheme = theme ?? path.theme;
   const flora = effTheme.flora;
-  const grassStepScale = 1.0 / Math.max(0.35, flora.grassDensity);
-  const agaveStepScale = 1.0 / Math.max(0.30, flora.agaveDensity);
-  const cactusStepScale = 1.0 / Math.max(0.28, flora.cactusDensity);
-  const sageStepScale = 1.0 / Math.max(0.35, flora.sageDensity);
-  const boulderStepScale = 1.0 / Math.max(0.55, flora.boulderDensity);
-  const willowChance = Math.max(0.18, Math.min(0.92, 0.72 * flora.willowDensity));
-  const riverRockChance = Math.max(0.28, Math.min(0.88, 0.58 * flora.boulderDensity));
-  const shoreRockChance = Math.max(0.22, Math.min(0.82, 0.48 * flora.boulderDensity));
+  const lowPolyProps = isSoftware || isMobileLite;
+  const mobileStepMult = isMobileLite ? 1.55 : 1.0;
+  const grassStepScale = (1.0 / Math.max(0.35, flora.grassDensity)) * mobileStepMult;
+  const agaveStepScale = (1.0 / Math.max(0.30, flora.agaveDensity)) * mobileStepMult;
+  const cactusStepScale = (1.0 / Math.max(0.28, flora.cactusDensity)) * mobileStepMult;
+  const sageStepScale = (1.0 / Math.max(0.35, flora.sageDensity)) * mobileStepMult;
+  const boulderStepScale = (1.0 / Math.max(0.55, flora.boulderDensity)) * (isMobileLite ? 1.25 : 1.0);
+  const willowChance = Math.max(0.18, Math.min(0.92, 0.72 * flora.willowDensity)) * (isMobileLite ? 0.78 : 1.0);
+  const riverRockChance = Math.max(0.28, Math.min(0.88, 0.58 * flora.boulderDensity)) * (isMobileLite ? 0.80 : 1.0);
+  const shoreRockChance = Math.max(0.22, Math.min(0.82, 0.48 * flora.boulderDensity)) * (isMobileLite ? 0.80 : 1.0);
 
   const rootGroup = new THREE.Group();
   const dummy = new THREE.Object3D();
@@ -1275,9 +1293,9 @@ export function buildCanyonProps(
     isPropRock: true,
     keySuffix: 'prop-rock-v3',
   });
-  const heroDetail = isSoftware ? 2 : 3;
-  const farBoulderDetail = 2;
-  const cobbleDetail = isSoftware ? 1 : 2;
+  const heroDetail = lowPolyProps ? 2 : 3;
+  const farBoulderDetail = isMobileLite ? 1 : 2;
+  const cobbleDetail = lowPolyProps ? 1 : 2;
   const rockVariants = [
     createSculptedRockGeometry(1, 'canyon_block', heroDetail),
     createSculptedRockGeometry(2, 'canyon_block', heroDetail),
@@ -1346,8 +1364,8 @@ export function buildCanyonProps(
     { normalUpBlend: 0.12, useInstLit: true, tintVariance: 0.14 }
   );
 
-  const sageSprigTex = createFoliageSprigTextures('sage_juniper');
-  const willowSprigTex = createFoliageSprigTextures('river_willow');
+  const sageSprigTex = getCachedFoliageSprigTextures('sage_juniper');
+  const willowSprigTex = getCachedFoliageSprigTextures('river_willow');
   const sageRig = createBranchingShrubGeometries('sage_juniper');
   const willowRig = createBranchingShrubGeometries('river_willow');
   const sageFarFoliageGeo = createFarLodShrubFoliageGeometry('sage_juniper');
@@ -1581,7 +1599,7 @@ export function buildCanyonProps(
 
       // 2. Trail-shoulder scree clusters & flush-embedded low-profile trail cobbles/flagstones
       // (adds crisp 3D shadow-casting rocky depth across the trail without ever obstructing the bike!)
-      for (let s = lo; s < hi; s += propRng.range(1.15, 2.05)) {
+      for (let s = lo; s < hi; s += propRng.range(1.15, 2.05) * mobileStepMult) {
         if (isBlockedBridgeOrFork(s)) continue;
         const nearDropOrKicker =
           path.drops.some((dr) => dr.branch === branch && s > dr.sLipStart - 5 && s < dr.sLipEnd + 6) ||
@@ -2198,10 +2216,6 @@ export function buildCanyonProps(
       willowRig.woodGeo.dispose();
       willowRig.foliageGeo.dispose();
       willowFarFoliageGeo.dispose();
-      sageSprigTex.map.dispose();
-      sageSprigTex.normalMap.dispose();
-      willowSprigTex.map.dispose();
-      willowSprigTex.normalMap.dispose();
       shrubWoodMat.dispose();
       sageFoliageMat.dispose();
       willowFoliageMat.dispose();

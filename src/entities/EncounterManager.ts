@@ -6,6 +6,7 @@ import {
   applyEntityCavityAO,
   bakeCavityOcclusionAttribute,
   createBrushedSteelPBR,
+  createEntitySurfaceMaterial,
   createExplosiveBarrelPBR,
   createFabricWeavePBR,
   createLeatherPBR,
@@ -685,24 +686,28 @@ export class EncounterManager {
       this.extraTexs.push(p.map, p.bumpMap, p.normalMap, p.roughnessMap);
     });
 
-    const coatMats = [coatRustPbr, coatSlatePbr, coatTanPbr].map((pbr, idx) => {
+    const coatMats = [coatRustPbr, coatSlatePbr, coatTanPbr].map((pbr) => {
       const m = addMat(
-        new THREE.MeshPhysicalMaterial({
-          map: pbr.map,
-          normalMap: pbr.normalMap,
-          normalScale: new THREE.Vector2(0.60, 0.60),
-          roughnessMap: pbr.roughnessMap,
-          roughness: 0.96,
-          metalness: 0.01,
-          sheen: 0.22,
-          sheenRoughness: 0.86,
-          sheenColor: new THREE.Color(0xcfb08e),
-          envMapIntensity: 0.40,
-          side: THREE.DoubleSide,
-        })
+        createEntitySurfaceMaterial(
+          {
+            map: pbr.map,
+            normalMap: pbr.normalMap,
+            normalScale: new THREE.Vector2(0.60, 0.60),
+            roughnessMap: pbr.roughnessMap,
+            roughness: 0.96,
+            metalness: 0.01,
+            envMapIntensity: 0.40,
+            side: THREE.DoubleSide,
+          },
+          {
+            sheen: 0.22,
+            sheenRoughness: 0.86,
+            sheenColor: new THREE.Color(0xcfb08e),
+          }
+        )
       );
-      applyCanyonAerialHaze(m, uniforms, `bandit-coat-${idx}`);
-      applyEntityCavityAO(m, `bandit-coat-cav-${idx}`);
+      applyCanyonAerialHaze(m, uniforms, 'bandit-coat');
+      applyEntityCavityAO(m, 'bandit-coat-cav');
       // Subtle GPU desert-wind ripple along lower duster coat skirt hem (y < 0.78 in bandit space)
       const prevCoatCompile = m.onBeforeCompile;
       const prevCoatKey = m.customProgramCacheKey;
@@ -734,20 +739,24 @@ export class EncounterManager {
       return m;
     });
     const scarfHexes = [0xb8281c, 0xc77d24, 0x8f2222];
-    const scarfMats = scarfHexes.map((hex, idx) => {
+    const scarfMats = scarfHexes.map((hex) => {
       const m = addMat(
-        new THREE.MeshPhysicalMaterial({
-          normalMap: coatRustPbr.normalMap,
-          normalScale: new THREE.Vector2(0.45, 0.45),
-          color: hex,
-          roughness: 0.88,
-          sheen: 0.24,
-          sheenRoughness: 0.84,
-          sheenColor: new THREE.Color(0xe2a88c),
-          envMapIntensity: 0.40,
-        })
+        createEntitySurfaceMaterial(
+          {
+            normalMap: coatRustPbr.normalMap,
+            normalScale: new THREE.Vector2(0.45, 0.45),
+            color: hex,
+            roughness: 0.88,
+            envMapIntensity: 0.40,
+          },
+          {
+            sheen: 0.24,
+            sheenRoughness: 0.84,
+            sheenColor: new THREE.Color(0xe2a88c),
+          }
+        )
       );
-      applyCanyonAerialHaze(m, uniforms, `bandit-scarf-${idx}`);
+      applyCanyonAerialHaze(m, uniforms, 'bandit-scarf');
       return m;
     });
 
@@ -773,18 +782,22 @@ export class EncounterManager {
       })
     );
     const pantsMat = addMat(
-      new THREE.MeshPhysicalMaterial({
-        map: denimPbr.map,
-        normalMap: denimPbr.normalMap,
-        normalScale: new THREE.Vector2(0.55, 0.55),
-        roughnessMap: denimPbr.roughnessMap,
-        roughness: 0.96,
-        metalness: 0.01,
-        sheen: 0.22,
-        sheenRoughness: 0.86,
-        sheenColor: new THREE.Color(0xb2a08c),
-        envMapIntensity: 0.38,
-      })
+      createEntitySurfaceMaterial(
+        {
+          map: denimPbr.map,
+          normalMap: denimPbr.normalMap,
+          normalScale: new THREE.Vector2(0.55, 0.55),
+          roughnessMap: denimPbr.roughnessMap,
+          roughness: 0.96,
+          metalness: 0.01,
+          envMapIntensity: 0.38,
+        },
+        {
+          sheen: 0.22,
+          sheenRoughness: 0.86,
+          sheenColor: new THREE.Color(0xb2a08c),
+        }
+      )
     );
     const skinMat = addMat(
       new THREE.MeshStandardMaterial({ color: 0xd49670, roughness: 0.78, metalness: 0.01, envMapIntensity: 0.38 })
@@ -2124,6 +2137,8 @@ export class EncounterManager {
     for (const m of this.extraMats) m.dispose();
     for (const m of this.burstMatCache.values()) m.dispose();
     this.burstMatCache.clear();
-    for (const t of this.extraTexs) t.dispose();
+    for (const t of this.extraTexs) {
+      if (!t.userData?.sharedCached) t.dispose();
+    }
   }
 }

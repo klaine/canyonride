@@ -118,7 +118,8 @@ const INV_AO_RADII = [1 / 34, 1 / 82, 1 / 160];
 
 export function createMacroLightingSamplerFromDem(
   demGrid: DemGridPayload,
-  sunDir: { x: number; y: number; z: number }
+  sunDir: { x: number; y: number; z: number },
+  fastMarch = false
 ): (wx: number, wy: number, wz: number) => { shadowDeficit: number; skyDeficit: number } {
   const { dem, gw, gh, minX, minZ, spanX, spanZ, maxDemY } = demGrid;
   const invSpanX = (gw - 1) / Math.max(1, spanX);
@@ -144,9 +145,14 @@ export function createMacroLightingSamplerFromDem(
     return a + (b - a) * tz;
   };
 
+  const marchStride = fastMarch ? 2 : 1;
+  const azStride = fastMarch ? 2 : 1;
+  const aoRadCount = fastMarch ? 2 : 3;
+  const skyScale = fastMarch ? 0.25 * 0.76 : 0.125 * 0.76;
+
   return (wx: number, wy: number, wz: number) => {
     let shadowDeficit = 0.0;
-    for (let m = 0; m < 18; m++) {
+    for (let m = 0; m < 18; m += marchStride) {
       const t = MARCH_DISTS[m];
       const rayY = wy + sy * t;
       if (rayY + 1.4 >= maxDemY) break;
@@ -166,11 +172,11 @@ export function createMacroLightingSamplerFromDem(
     let sinHorizonSum = 0;
     const minH = wy + 1.0;
     if (minH < maxDemY) {
-      for (let a = 0; a < 8; a++) {
+      for (let a = 0; a < 8; a += azStride) {
         const dx = AZ_DIRS[a][0];
         const dz = AZ_DIRS[a][1];
         let maxSlope = 0;
-        for (let rIdx = 0; rIdx < 3; rIdx++) {
+        for (let rIdx = 0; rIdx < aoRadCount; rIdx++) {
           const rad = AO_RADII[rIdx];
           const h = sampleDem(wx + dx * rad, wz + dz * rad);
           if (h > minH) {
@@ -183,7 +189,7 @@ export function createMacroLightingSamplerFromDem(
         }
       }
     }
-    const skyDeficit = Math.min(0.60, sinHorizonSum * 0.125 * 0.76);
+    const skyDeficit = Math.min(0.60, sinHorizonSum * skyScale);
     return { shadowDeficit, skyDeficit };
   };
 }
@@ -199,7 +205,8 @@ export function computeCanyonTerrainPayload(
     path: CanyonPath;
     theme: CanyonTheme;
     strataCol: StrataColumn;
-  }
+  },
+  mobileLite = false
 ): CanyonTerrainPayload {
   const effTheme = existing?.theme ?? createCanyonTheme(seed, customOptions);
   const strataCol = existing?.strataCol ?? createStrataColumn(effTheme.formations, seed);
@@ -212,32 +219,34 @@ export function computeCanyonTerrainPayload(
   const vistaChunkCount = 4;
   const playableSpan = (playableGenEnd - totalGenStart) / playableChunkCount;
   const vistaSpan = (vistaGenEnd - playableGenEnd) / vistaChunkCount;
+  const playableStep = mobileLite ? 3.1 : 2.1;
+  const vistaStep = mobileLite ? 8.8 : 6.2;
   const chunkSpecs: { sStart: number; sEnd: number; step: number }[] = [];
   for (let ci = 0; ci < playableChunkCount; ci++) {
     chunkSpecs.push({
       sStart: totalGenStart + ci * playableSpan,
       sEnd: totalGenStart + (ci + 1) * playableSpan,
-      step: 2.1,
+      step: playableStep,
     });
   }
   for (let vi = 0; vi < vistaChunkCount; vi++) {
     chunkSpecs.push({
       sStart: playableGenEnd + vi * vistaSpan,
       sEnd: playableGenEnd + (vi + 1) * vistaSpan,
-      step: 6.2,
+      step: vistaStep,
     });
   }
 
   const leftPlateauCols = 3;
-  const leftUpperCols = 24;
-  const leftHeroCols = 18;
+  const leftUpperCols = mobileLite ? 15 : 24;
+  const leftHeroCols = mobileLite ? 12 : 18;
   const leftTrailCols = 6;
-  const leftDropCols = 25;
+  const leftDropCols = mobileLite ? 16 : 25;
   const riverCols = 3;
-  const rightDropCols = 25;
+  const rightDropCols = mobileLite ? 16 : 25;
   const rightTrailCols = 6;
-  const rightHeroCols = 18;
-  const rightUpperCols = 24;
+  const rightHeroCols = mobileLite ? 12 : 18;
+  const rightUpperCols = mobileLite ? 15 : 24;
   const rightPlateauCols = 3;
   const totalCols =
     leftPlateauCols +
@@ -848,8 +857,8 @@ export function computeCanyonTerrainPayload(
     }
   }
 
-  const gw = 420;
-  const gh = 720;
+  const gw = mobileLite ? 250 : 420;
+  const gh = mobileLite ? 430 : 720;
   const spanX = Math.max(1, maxX - minX);
   const spanZ = Math.max(1, maxZ - minZ);
   const invSpanX = (gw - 1) / spanX;
@@ -893,7 +902,7 @@ export function computeCanyonTerrainPayload(
 
   const demGrid: DemGridPayload = { dem, gw, gh, minX, minZ, spanX, spanZ, maxDemY };
   const sunDir = effTheme.sunDir;
-  const evalLighting = createMacroLightingSamplerFromDem(demGrid, sunDir);
+  const evalLighting = createMacroLightingSamplerFromDem(demGrid, sunDir, mobileLite);
 
   for (const ch of pendingChunks) {
     const pos = ch.positions;
@@ -924,8 +933,8 @@ export function computeCanyonTerrainPayload(
     return a + (b - a) * tz;
   };
 
-  const pw = 140;
-  const ph = 240;
+  const pw = mobileLite ? 96 : 140;
+  const ph = mobileLite ? 164 : 240;
   const probeHalf = new Uint16Array(pw * ph * 4);
   const toHalf = THREE.DataUtils.toHalfFloat;
   const halfOne = toHalf(1.0);

@@ -58,6 +58,20 @@ body.touch-active.playing-cursor {
   display: none !important;
 }
 
+.damage-vignette {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 25;
+  opacity: 0;
+  background: radial-gradient(
+    circle at center,
+    rgba(220, 36, 18, 0) 40%,
+    rgba(218, 30, 16, 0.74) 100%
+  );
+  will-change: opacity;
+}
+
 /* --- Crosshair Reticle --- */
 .reticle {
   position: fixed;
@@ -505,35 +519,54 @@ body.touch-active.playing-cursor {
 }
 
 /* --- Overlays (Title, Pause, Finish) --- */
+/* Single native scroll container (.overlay-screen) avoids iOS Safari nested-overflow + 100dvh scroll lock */
 .overlay-screen {
   position: fixed;
   inset: 0;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   padding: max(14px, env(safe-area-inset-top, 0px))
     max(14px, env(safe-area-inset-right, 0px))
-    max(14px, env(safe-area-inset-bottom, 0px))
+    max(22px, env(safe-area-inset-bottom, 0px))
     max(14px, env(safe-area-inset-left, 0px));
   background: radial-gradient(circle at center, rgba(16, 10, 8, 0.28), rgba(12, 8, 6, 0.72));
+  overflow-x: hidden;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
   z-index: 50;
 }
 
 .overlay-card {
   width: min(560px, 94vw);
-  max-height: calc(
-    100dvh - 28px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)
-  );
-  overflow-y: auto;
-  -webkit-overflow-scrolling: touch;
+  margin: auto 0;
+  flex-shrink: 0;
+  max-height: none;
+  overflow: visible;
   touch-action: pan-y;
   padding: 26px 30px;
   background: rgba(14, 9, 7, 0.88);
   border: 1px solid rgba(244, 185, 66, 0.34);
   border-radius: 8px;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+}
+
+.overlay-screen button,
+.overlay-screen select,
+.overlay-screen label,
+.overlay-screen .ctrl-item {
+  touch-action: pan-y;
+}
+
+.overlay-screen .param-slider {
+  touch-action: pan-x pan-y;
+}
+
+body.mobile-lite .blur-params-grid {
+  display: none;
 }
 
 .compact-card {
@@ -1436,11 +1469,42 @@ body.touch-active .hud-action-btn {
 }
 
 @media (max-width: 700px) {
+  .overlay-card {
+    padding: 18px 16px;
+  }
+  .game-title {
+    font-size: clamp(2.5rem, 9vw, 3.3rem);
+  }
+  .subtitle {
+    margin: 6px 0 10px;
+    font-size: 0.83rem;
+    line-height: 1.38;
+  }
+  .seed-row {
+    margin-bottom: 10px;
+  }
+  .custom-params-grid {
+    gap: 6px;
+    margin-top: 8px;
+  }
+  .param-select {
+    padding: 6px 6px;
+    font-size: 0.72rem;
+  }
   .toggle-params-row {
     grid-template-columns: 1fr;
+    margin-top: 8px;
+    gap: 6px;
   }
   .camera-mode-pills {
     grid-template-columns: repeat(2, 1fr);
+  }
+  .controls-grid {
+    gap: 6px;
+    margin-bottom: 12px;
+  }
+  .ctrl-item {
+    padding: 6px 8px;
   }
   .controls-grid,
   .stats-grid {
@@ -1471,19 +1535,61 @@ body.touch-active .hud-action-btn {
 
 /* Portrait phones: dock telemetry strip right below top HUD so bottom corners stay 100% open for thumbs */
 @media (max-width: 639px) {
+  body.touch-active .hud-top {
+    top: max(10px, env(safe-area-inset-top, 0px));
+    left: max(10px, env(safe-area-inset-left, 0px));
+    right: max(10px, env(safe-area-inset-right, 0px));
+    gap: 8px;
+  }
+  body.touch-active .descent-panel {
+    padding: 6px 9px;
+    width: calc(55% - 4px);
+  }
+  body.touch-active .descent-sub {
+    gap: 6px;
+    font-size: 0.56rem;
+  }
+  body.touch-active #hud-seed-badge {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  body.touch-active #hud-progress-pct {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  body.touch-active .score-panel {
+    min-width: 0;
+    width: calc(45% - 4px);
+    padding: 6px 9px;
+  }
   body.touch-active .hud-bottom {
-    top: calc(92px + env(safe-area-inset-top, 0px));
+    top: calc(96px + env(safe-area-inset-top, 0px));
     bottom: auto;
-    left: max(12px, env(safe-area-inset-left, 0px));
-    right: max(12px, env(safe-area-inset-right, 0px));
+    left: max(10px, env(safe-area-inset-left, 0px));
+    right: max(10px, env(safe-area-inset-right, 0px));
     transform: none;
     justify-content: space-between;
+    gap: 8px;
   }
   body.touch-active .rider-panel,
   body.touch-active .weapon-panel {
     width: calc(50% - 4px);
     min-width: 0;
-    padding: 6px 9px;
+    padding: 6px 8px;
+  }
+  body.touch-active .hud-actions {
+    gap: 3px;
+  }
+  body.touch-active .hud-action-btn {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 26px;
+    padding: 3px 3px;
+    font-size: 0.50rem;
+    letter-spacing: 0.01em;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   body.touch-active .touch-stick-base {
     left: calc(70px + env(safe-area-inset-left, 0px));
@@ -1495,6 +1601,6 @@ body.touch-active .hud-action-btn {
     transform-origin: bottom right;
   }
   body.touch-active .drop-alert {
-    top: calc(178px + env(safe-area-inset-top, 0px));
+    top: calc(182px + env(safe-area-inset-top, 0px));
   }
 }

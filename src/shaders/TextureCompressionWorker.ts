@@ -5,6 +5,7 @@ export interface TextureWorkerRequest {
   url: string;
   packBlueChannelUrl?: string;
   compressBc1: boolean;
+  maxDimension?: number;
 }
 
 export interface Bc1MipLevel {
@@ -190,16 +191,38 @@ function downsample2xRgba(src: Uint8ClampedArray | Uint8Array, srcW: number, src
 const workerScope = self as unknown as DedicatedWorkerGlobalScope;
 
 workerScope.onmessage = async (ev: MessageEvent<TextureWorkerRequest>) => {
-  const { id, url, packBlueChannelUrl, compressBc1 } = ev.data;
+  const { id, url, packBlueChannelUrl, compressBc1, maxDimension } = ev.data;
   try {
     const resp = await fetch(url);
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const blob = await resp.blob();
-    // Flip Y during off-thread decode so both CompressedTexture and ImageBitmap match Three.js UV convention!
-    const bitmap = await createImageBitmap(blob, {
+    const decodeOpts: ImageBitmapOptions = {
       imageOrientation: 'flipY',
       premultiplyAlpha: 'none',
-    });
+    };
+    if (maxDimension && maxDimension > 0) {
+      decodeOpts.resizeWidth = maxDimension;
+      decodeOpts.resizeHeight = maxDimension;
+      decodeOpts.resizeQuality = 'medium';
+    }
+    // Flip Y (and optionally downscale for mobile VRAM budget) during off-thread decode!
+    let bitmap = await createImageBitmap(blob, decodeOpts);
+    if (
+      maxDimension &&
+      maxDimension > 0 &&
+      (bitmap.width > maxDimension || bitmap.height > maxDimension) &&
+      typeof OffscreenCanvas !== 'undefined'
+    ) {
+      const targetW = Math.min(bitmap.width, maxDimension);
+      const targetH = Math.min(bitmap.height, maxDimension);
+      const scaleCanvas = new OffscreenCanvas(targetW, targetH);
+      const sCtx = scaleCanvas.getContext('2d');
+      if (sCtx) {
+        sCtx.drawImage(bitmap, 0, 0, targetW, targetH);
+        bitmap.close();
+        bitmap = scaleCanvas.transferToImageBitmap();
+      }
+    }
 
     if (!compressBc1 && !packBlueChannelUrl) {
       const msg: TextureWorkerResponse = { id, kind: 'bitmap', bitmap };

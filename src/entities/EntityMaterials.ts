@@ -3,6 +3,38 @@ import {
   CANYON_MACRO_PROBE_PARS,
   CanyonShaderUniforms,
 } from '../shaders/CanyonRockMaterial';
+import { IS_MOBILE_LITE } from '../core/DeviceProfile';
+
+const sharedPbrCache = new Map<string, PairedPBRTextures>();
+
+function getOrBuildCachedPBR(key: string, builder: () => PairedPBRTextures): PairedPBRTextures {
+  const existing = sharedPbrCache.get(key);
+  if (existing) return existing;
+  const built = builder();
+  built.map.userData.sharedCached = true;
+  built.bumpMap.userData.sharedCached = true;
+  built.normalMap.userData.sharedCached = true;
+  built.roughnessMap.userData.sharedCached = true;
+  sharedPbrCache.set(key, built);
+  return built;
+}
+
+/**
+ * Returns MeshStandardMaterial on mobile devices (eliminating heavy #define PHYSICAL / sheen / clearcoat
+ * Metal shader compilation) while preserving full MeshPhysicalMaterial on desktop.
+ */
+export function createEntitySurfaceMaterial(
+  standardParams: THREE.MeshStandardMaterialParameters,
+  physicalExtras?: THREE.MeshPhysicalMaterialParameters
+): THREE.MeshStandardMaterial {
+  if (IS_MOBILE_LITE) {
+    return new THREE.MeshStandardMaterial(standardParams);
+  }
+  return new THREE.MeshPhysicalMaterial({
+    ...standardParams,
+    ...physicalExtras,
+  });
+}
 
 function seededHash(n: number): number {
   const s = Math.sin(n * 127.1 + 311.7) * 43758.5453;
@@ -197,7 +229,7 @@ function buildNormalAndRoughnessFromBumpCanvas(
     tex.generateMipmaps = true;
     tex.minFilter = THREE.LinearMipmapLinearFilter;
     tex.magFilter = THREE.LinearFilter;
-    tex.anisotropy = 4;
+    tex.anisotropy = IS_MOBILE_LITE ? 2 : 4;
     tex.needsUpdate = true;
     return tex;
   };
@@ -209,6 +241,7 @@ function buildNormalAndRoughnessFromBumpCanvas(
 }
 
 export function createMotoGraphicsTexture(): PairedPBRTextures {
+  return getOrBuildCachedPBR('moto-graphics', () => {
   const size = 256;
   const cDiff = document.createElement('canvas');
   cDiff.width = size;
@@ -304,6 +337,7 @@ export function createMotoGraphicsTexture(): PairedPBRTextures {
     }
   );
   return { map, bumpMap, normalMap, roughnessMap };
+  });
 }
 
 export function createNumberPlateTexture(numStr = '42'): THREE.CanvasTexture {
@@ -345,6 +379,7 @@ export function createNumberPlateTexture(numStr = '42'): THREE.CanvasTexture {
 }
 
 export function createKnobbyTirePBR(): PairedPBRTextures {
+  return getOrBuildCachedPBR('knobby-tire', () => {
   const size = 256;
   const cDiff = document.createElement('canvas');
   cDiff.width = size;
@@ -404,9 +439,11 @@ export function createKnobbyTirePBR(): PairedPBRTextures {
   );
 
   return { map, bumpMap, normalMap, roughnessMap };
+  });
 }
 
 export function createLeatherPBR(baseHex = '#663c24', accentHex = '#c88d42'): PairedPBRTextures {
+  return getOrBuildCachedPBR(`leather:${baseHex}:${accentHex}`, () => {
   const size = 256;
   const cDiff = document.createElement('canvas');
   cDiff.width = size;
@@ -488,12 +525,14 @@ export function createLeatherPBR(baseHex = '#663c24', accentHex = '#c88d42'): Pa
     }
   );
   return { map, bumpMap, normalMap, roughnessMap };
+  });
 }
 
 export function createFabricWeavePBR(
   baseHex: string,
   dustHex = 'rgba(176, 126, 86, 0.22)'
 ): PairedPBRTextures {
+  return getOrBuildCachedPBR(`fabric:${baseHex}:${dustHex}`, () => {
   const size = 256;
   const cDiff = document.createElement('canvas');
   cDiff.width = size;
@@ -559,9 +598,11 @@ export function createFabricWeavePBR(
     true
   );
   return { map, bumpMap, normalMap, roughnessMap };
+  });
 }
 
 export function createWalnutGripPBR(): PairedPBRTextures {
+  return getOrBuildCachedPBR('walnut-grip', () => {
   const size = 128;
   const cDiff = document.createElement('canvas');
   cDiff.width = size;
@@ -618,9 +659,11 @@ export function createWalnutGripPBR(): PairedPBRTextures {
     (h01) => (h01 < 0.35 ? 0.92 : 0.56 + (1.0 - h01) * 0.24)
   );
   return { map, bumpMap, normalMap, roughnessMap };
+  });
 }
 
 export function createBrushedSteelPBR(baseHex = '#383d46'): PairedPBRTextures {
+  return getOrBuildCachedPBR(`steel:${baseHex}`, () => {
   const size = 128;
   const cDiff = document.createElement('canvas');
   cDiff.width = size;
@@ -663,6 +706,7 @@ export function createBrushedSteelPBR(baseHex = '#383d46'): PairedPBRTextures {
     true
   );
   return { map, bumpMap, normalMap, roughnessMap };
+  });
 }
 
 /**
@@ -670,6 +714,7 @@ export function createBrushedSteelPBR(baseHex = '#383d46'): PairedPBRTextures {
  * black chevron warning stripe, chipped rust edges & desert dust coat.
  */
 export function createExplosiveBarrelPBR(): PairedPBRTextures {
+  return getOrBuildCachedPBR('explosive-barrel', () => {
   const size = 256;
   const cDiff = document.createElement('canvas');
   cDiff.width = size;
@@ -781,6 +826,7 @@ export function createExplosiveBarrelPBR(): PairedPBRTextures {
     true
   );
   return { map, bumpMap, normalMap, roughnessMap };
+  });
 }
 
 /**
@@ -842,10 +888,10 @@ export function bakeCavityOcclusionAttribute(
  * cooling fins, frame cradles, wheel hubs, and coat folds show deep grounded shadow without
  * darkening geometries that omit `aCavityOcc`.
  */
-export function applyEntityCavityAO(mat: THREE.MeshStandardMaterial, keyTag: string): void {
+export function applyEntityCavityAO(mat: THREE.MeshStandardMaterial, _keyTag?: string): void {
   const prevCompile = mat.onBeforeCompile;
   const prevKey = mat.customProgramCacheKey;
-  mat.customProgramCacheKey = () => `${prevKey ? prevKey.call(mat) : ''}|ent-cav-${keyTag}`;
+  mat.customProgramCacheKey = () => `${prevKey ? prevKey.call(mat) : ''}|ent-cav`;
   mat.onBeforeCompile = (shader, renderer) => {
     if (prevCompile) prevCompile.call(mat, shader, renderer);
     shader.vertexShader = shader.vertexShader
@@ -887,11 +933,11 @@ export function applyEntityCavityAO(mat: THREE.MeshStandardMaterial, keyTag: str
 export function applyDynamicMacroShadowProbe(
   mat: THREE.MeshStandardMaterial,
   uniforms: CanyonShaderUniforms,
-  keyTag: string
+  _keyTag?: string
 ): void {
   const prevCompile = mat.onBeforeCompile;
   const prevKey = mat.customProgramCacheKey;
-  mat.customProgramCacheKey = () => `${prevKey ? prevKey.call(mat) : ''}|dyn-mp-${keyTag}`;
+  mat.customProgramCacheKey = () => `${prevKey ? prevKey.call(mat) : ''}|dyn-mp`;
   mat.onBeforeCompile = (shader, renderer) => {
     if (prevCompile) prevCompile.call(mat, shader, renderer);
     if (uniforms.uMacroLightTex) shader.uniforms.uMacroLightTex = uniforms.uMacroLightTex;
@@ -934,6 +980,7 @@ export function applyDynamicMacroShadowProbe(
  * Generates weathered frontier pine supply/ammo crate diffuse + Sobel normal + roughness PBR maps.
  */
 export function createWoodenCratePBR(): PairedPBRTextures {
+  return getOrBuildCachedPBR('wooden-crate', () => {
   const size = 256;
   const cDiff = document.createElement('canvas');
   cDiff.width = size;
@@ -1031,4 +1078,5 @@ export function createWoodenCratePBR(): PairedPBRTextures {
     (h01) => (h01 > 0.88 ? 0.54 : 0.84 + (0.5 - h01) * 0.16)
   );
   return { map, bumpMap, normalMap, roughnessMap };
+  });
 }

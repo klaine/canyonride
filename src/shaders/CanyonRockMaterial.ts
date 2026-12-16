@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { PlankTextureSet, ProceduralRockTextureSet } from './ProceduralRockTextures';
 import { CLOUD_SHADOW_GLSL } from '../world/CloudShadows';
 import { CANYON_STRATA_COORD_GLSL } from '../world/StrataProfile';
+import { IS_MOBILE_LITE } from '../core/DeviceProfile';
 
 export interface CanyonShaderUniforms {
   uStrataLUT: { value: THREE.DataTexture };
@@ -209,9 +210,10 @@ float sampleCanyonFarShadow(vec3 biasedWorldPos, float camDist) {
 export function applyCanyonAerialHaze(
   material: THREE.MeshStandardMaterial,
   uniforms: CanyonShaderUniforms,
-  cacheKeySuffix = 'canyon-haze'
+  _cacheKeySuffix = 'canyon-haze'
 ): void {
-  material.customProgramCacheKey = () => `${cacheKeySuffix}-mp1`;
+  // Constant GLSL program cache key lets bridges, props, targets, barrels & bandits share compiled PBR programs!
+  material.customProgramCacheKey = () => 'canyon-haze-mp1';
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uSunDir = uniforms.uSunDir;
     shader.uniforms.uHazeCoolColor = uniforms.uHazeCoolColor;
@@ -467,7 +469,8 @@ const mat2 CANYON_TOP_ROT = mat2(0.7986, 0.6018, -0.6018, 0.7986);
 // Coprime secondary UV rotation for anti-tiling blend
 const mat2 CANYON_ANTI_ROT = mat2(0.9397, -0.3420, 0.3420, 0.9397);
 
-// --- SEAMLESS HEX-TRIANGLE STOCHASTIC ANTI-TILING (Heitz & Deliot) ---
+#ifndef CANYON_MOBILE_LITE
+// --- SEAMLESS HEX-TRIANGLE STOCHASTIC ANTI-TILING (Heitz & Deliot — Desktop Tier) ---
 // Breaks all repeating wallpaper grids across 100m+ canyon walls while keeping horizontal strata level
 // and rock cracks razor-sharp via gradient-preserving textureGrad() + power-sharpened barycentric weights.
 void hexTileCoords(vec2 uv, out vec2 v1, out vec2 v2, out vec2 v3, out vec3 w) {
@@ -796,6 +799,7 @@ vec3 sampleTriplanarHexWorldNormalOffset(sampler2D norSide, sampler2D norTop, ve
   }
   return res;
 }
+#endif
 
 vec3 sampleTriplanarAlbedo(sampler2D texSide, sampler2D texTop, vec3 wPos, vec3 triW, float scale) {
   vec3 sx = texture2D(texSide, wPos.zy * scale).rgb;
@@ -847,6 +851,7 @@ export function createCanyonRockMaterial(
   const hasTrailInfo = options.hasTrailInfo ?? true;
   const isPropRock = options.isPropRock ?? false;
   const isFarHorizon = options.isFarHorizon ?? false;
+  const mobileLite = IS_MOBILE_LITE;
   const suffix = options.keySuffix ?? (isPropRock ? 'prop-rock' : hasTrailInfo ? 'trail' : 'rock');
 
   const mat = new THREE.MeshStandardMaterial({
@@ -856,7 +861,8 @@ export function createCanyonRockMaterial(
     envMapIntensity: 0.30,
   });
 
-  mat.customProgramCacheKey = () => `canyon-geology-v5-${suffix}-${isFarHorizon ? 'far' : 'near'}`;
+  mat.customProgramCacheKey = () =>
+    `canyon-geology-v5-${suffix}-${isFarHorizon ? 'far' : 'near'}-${mobileLite ? 'mob' : 'dsk'}`;
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uStrataLUT = uniforms.uStrataLUT;
@@ -961,6 +967,7 @@ export function createCanyonRockMaterial(
       .replace(
         '#include <common>',
         `#include <common>
+        ${mobileLite ? '#define CANYON_MOBILE_LITE 1' : ''}
         ${isPropRock ? '#define CANYON_PROP_ROCK 1' : ''}
         ${hasTrailInfo && !isPropRock ? '#define CANYON_HAS_TRAIL 1' : ''}
         ${isFarHorizon ? '#define CANYON_FAR_MESA 1' : ''}
@@ -1077,9 +1084,35 @@ export function createCanyonRockMaterial(
         if (rockMask > 0.02) {
           // Pure 3D world-locked coordinates (zero camera-perspective UV sliding or dFdx/dFdy mip swimming on close gorge walls!)
           vec3 rockSamplePos = wPos;
-
-          // Unified single-pass stochastic hex-tile cliff & caprock sampling (~13.5m base scale — ZERO wallpaper repeat!)
           float scA = 0.074;
+
+          #ifdef CANYON_MOBILE_LITE
+            // Fast-compiling mobile triplanar rock path (~10x fewer texture instructions for instant iOS Metal PSO compile!)
+            rockPhotoCol = sampleTriplanarAlbedo(uCliffDiff, uCaprockDiff, rockSamplePos, triW, scA);
+            rockArm = sampleTriplanarAoRough(uCliffArm, uCaprockArm, rockSamplePos, triW, scA);
+            macroOffW = sampleTriplanarWorldNormalOffset(uCliffNor, uCaprockNor, rockSamplePos, triW, scA);
+            #ifndef CANYON_FAR_MESA
+              if (camDist < 135.0) {
+                float microFade = 1.0 - smoothstep(65.0, 135.0, camDist);
+                vec3 mPos = rockSamplePos + vec3(19.3, 7.1, -13.7);
+                vec3 mCol = sampleTriplanarAlbedo(uCliffDiff, uCaprockDiff, mPos, triW, 0.235);
+                vec3 mOff = sampleTriplanarWorldNormalOffset(uCliffNor, uCaprockNor, mPos, triW, 0.235);
+                rockPhotoCol = mix(rockPhotoCol, rockPhotoCol * 0.54 + mCol * 0.46, microFade * 0.70);
+                microOffW = mOff * microFade;
+              }
+            #endif
+            #ifdef CANYON_PROP_ROCK
+              if (camDist < 36.0) {
+                float propDetFade = 1.0 - smoothstep(14.0, 36.0, camDist);
+                vec3 pPos = wPos + vec3(vInstSeed * 9.7, 0.0, vInstSeed * 5.3);
+                vec3 pCol = sampleTriplanarAlbedo(uCaprockDiff, uCaprockDiff, pPos, triW, 0.88);
+                vec3 pOff = sampleTriplanarWorldNormalOffset(uCaprockNor, uCaprockNor, pPos, triW, 0.88);
+                rockPhotoCol = mix(rockPhotoCol, rockPhotoCol * 0.44 + pCol * 0.56, propDetFade * 0.80);
+                microOffW += pOff * (0.85 * propDetFade);
+              }
+            #endif
+          #else
+          // Unified single-pass stochastic hex-tile cliff & caprock sampling (~13.5m base scale — ZERO wallpaper repeat!)
           sampleTriplanarHexPBR(
             uCliffDiff, uCaprockDiff,
             uCliffArm, uCaprockArm,
@@ -1220,6 +1253,7 @@ export function createCanyonRockMaterial(
               }
             }
           #endif
+          #endif
         }
 
         // Normalize photoscan diffuse around 1.0 using mostly luminance so red formations stay natural & crisp
@@ -1248,8 +1282,13 @@ export function createCanyonRockMaterial(
         vec3 rubbleOffW = vec3(0.0);
         float rillAO = 1.0;
         if (rubbleMask > 0.02) {
-          // Unified stochastic anti-tiled fallen talus boulders handing off smoothly into fine scree up close (<75m)
           float closePebbleW = 1.0 - smoothstep(25.0, 75.0, camDist);
+          #ifdef CANYON_MOBILE_LITE
+            vec3 gravCol = sampleTriplanarAlbedo(uGravelDiff, uCaprockDiff, wPos + vec3(11.4, 3.7, -8.9), triW, 0.14);
+            rubbleOffW = sampleTriplanarWorldNormalOffset(uGravelNor, uCaprockNor, wPos + vec3(11.4, 3.7, -8.9), triW, 0.14) * 0.90;
+            float gullyCrease = 0.0;
+          #else
+          // Unified stochastic anti-tiled fallen talus boulders handing off smoothly into fine scree up close (<75m)
           vec3 boulderCol;
           vec3 boulderOff;
           sampleTriplanarHexAlbedoNormal(
@@ -1296,6 +1335,7 @@ export function createCanyonRockMaterial(
           float rillSideTilt = (sign(rillRaw1) * (1.0 - rill1) * 0.58 + sign(rillRaw2) * (1.0 - rill2) * 0.32);
           rubbleOffW += vec3(acrossSlope.x * rillSideTilt, -gullyCrease * 0.20, acrossSlope.y * rillSideTilt);
           rillAO = 1.0 - gullyCrease * 0.40;
+          #endif
 
           float gravLum = clamp(dot(gravCol, vec3(0.3, 0.59, 0.11)) / mix(0.26, 0.22, closePebbleW), 0.42, 1.58);
           // Keep talus/bench rubble tightly anchored to the local geological formation color (works across all 6 biomes!)
@@ -1357,6 +1397,7 @@ export function createCanyonRockMaterial(
         // --- FAR-WALL & BENCH PINYON-JUNIPER / BLACKBRUSH DESERT SHRUB SPECKLE ---
         float shrubShadowAO = 1.0;
         vec3 shrubNormOff = vec3(0.0);
+        #ifndef CANYON_MOBILE_LITE
         // Only fade in beyond 95m on gentler benches/plateaus (slopeUp > 0.60) with jagged FBM edges so they read as fine distant scrub, never mid-range spots
         float shrubDistFade = smoothstep(95.0, 210.0, camDist) * (1.0 - smoothstep(700.0, 1200.0, camDist));
         if (shrubDistFade > 0.01 && trailPresence < 0.05 && slopeUp > 0.60 && (isRiverBank < 0.5 || hAboveRiver > 1.8)) {
@@ -1394,6 +1435,7 @@ export function createCanyonRockMaterial(
             }
           }
         }
+        #endif
 
         // --- 5-ZONE ROCKY GRAVEL ENDURO TRAIL & RIVERBAR SURFACE (WITH 3-STEP POM + SUN MICRO-SHADOWS) ---
         vec3 sandWorldOff = vec3(0.0);
@@ -1434,6 +1476,11 @@ export function createCanyonRockMaterial(
           vec2 coarseNor = coarseNorH.xy * 2.0 - 1.0;
           float hCoarse = coarseNorH.a;
 
+          vec2 fineNor = vec2(0.0);
+          float fineCav = 1.0;
+          float fineStone = 0.0;
+          float fineTint = 0.5;
+          #ifndef CANYON_MOBILE_LITE
           // Raking golden-hour sun horizon self-shadowing across raised cobbles & gravel mounds (<48m)
           float sunShadowFade = (1.0 - smoothstep(26.0, 48.0, camDist));
           if (sunShadowFade > 0.01) {
@@ -1447,10 +1494,6 @@ export function createCanyonRockMaterial(
           // Second rotated high-frequency crushed pebble & sharp grit octave (<28m) prevents close-up softness
           float closeGritFade = 1.0 - smoothstep(12.0, 28.0, camDist);
           vec2 fineUv = (CANYON_ANTI_ROT * wPos.xz) * 1.46 + vec2(0.31, 0.77);
-          vec2 fineNor = vec2(0.0);
-          float fineCav = 1.0;
-          float fineStone = 0.0;
-          float fineTint = 0.5;
           if (closeGritFade > 0.01) {
             vec4 fNorH = texture2D(uTrailGravelNor, fineUv);
             vec4 fDat = texture2D(uTrailGravelData, fineUv);
@@ -1459,6 +1502,7 @@ export function createCanyonRockMaterial(
             fineStone = fDat.g * closeGritFade;
             fineTint = fDat.b;
           }
+          #endif
 
           // 3. Dusty Canyon Dirt Matrix (dual-scale anti-tiled photoscanned sandy_gravel_02 — saves 1 fragment sampler!)
           vec2 sUv1 = wPos.xz * 0.42;
@@ -1685,7 +1729,7 @@ export function createCanyonRockMaterial(
         {
           float macroShadowWeight = smoothstep(28.0, 46.0, camDist);
           float demSunVis = 1.0 - clamp(vGeoMeta.y, 0.0, 0.86) * macroShadowWeight;
-          #ifdef CANYON_FAR_MESA
+          #if defined(CANYON_FAR_MESA) || defined(CANYON_MOBILE_LITE)
             float macroSunVis = demSunVis;
           #else
             float farCascadeVis = sampleCanyonFarShadow(vCanyonWorldPos + finalWorldNormal * 0.36, camDist);

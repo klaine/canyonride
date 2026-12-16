@@ -5,6 +5,7 @@ import {
   applyEntityCavityAO,
   bakeCavityOcclusionAttribute,
   createBrushedSteelPBR,
+  createEntitySurfaceMaterial,
   createFabricWeavePBR,
   createKnobbyTirePBR,
   createLeatherPBR,
@@ -345,19 +346,23 @@ export class DirtBike {
 
     // Satin rally motocross fairings with factory graphics + matte mud/dust splatter roughness
     const plasticOrange = this.addMat(
-      new THREE.MeshPhysicalMaterial({
-        map: motoPbr.map,
-        normalMap: motoPbr.normalMap,
-        normalScale: new THREE.Vector2(0.55, 0.55),
-        roughnessMap: motoPbr.roughnessMap,
-        color: 0xffffff,
-        roughness: 0.92,
-        metalness: 0.02,
-        clearcoat: 0.16,
-        clearcoatRoughnessMap: motoPbr.roughnessMap,
-        clearcoatRoughness: 0.62,
-        envMapIntensity: 0.52,
-      })
+      createEntitySurfaceMaterial(
+        {
+          map: motoPbr.map,
+          normalMap: motoPbr.normalMap,
+          normalScale: new THREE.Vector2(0.55, 0.55),
+          roughnessMap: motoPbr.roughnessMap,
+          color: 0xffffff,
+          roughness: 0.92,
+          metalness: 0.02,
+          envMapIntensity: 0.52,
+        },
+        {
+          clearcoat: 0.16,
+          clearcoatRoughnessMap: motoPbr.roughnessMap,
+          clearcoatRoughness: 0.62,
+        }
+      )
     );
     const plasticAccent = this.addMat(
       new THREE.MeshStandardMaterial({
@@ -1074,19 +1079,23 @@ export class DirtBike {
     });
 
     const jacketLeather = this.addMat(
-      new THREE.MeshPhysicalMaterial({
-        map: leatherPbr.map,
-        normalMap: leatherPbr.normalMap,
-        normalScale: new THREE.Vector2(0.70, 0.70),
-        roughnessMap: leatherPbr.roughnessMap,
-        color: 0xffffff,
-        roughness: 0.92,
-        metalness: 0.03,
-        sheen: 0.18,
-        sheenRoughness: 0.86,
-        sheenColor: new THREE.Color(0xc89e76),
-        envMapIntensity: 0.42,
-      })
+      createEntitySurfaceMaterial(
+        {
+          map: leatherPbr.map,
+          normalMap: leatherPbr.normalMap,
+          normalScale: new THREE.Vector2(0.70, 0.70),
+          roughnessMap: leatherPbr.roughnessMap,
+          color: 0xffffff,
+          roughness: 0.92,
+          metalness: 0.03,
+          envMapIntensity: 0.42,
+        },
+        {
+          sheen: 0.18,
+          sheenRoughness: 0.86,
+          sheenColor: new THREE.Color(0xc89e76),
+        }
+      )
     );
     const darkLeather = this.addMat(
       new THREE.MeshStandardMaterial({
@@ -1100,31 +1109,39 @@ export class DirtBike {
       })
     );
     const packCanvas = this.addMat(
-      new THREE.MeshPhysicalMaterial({
-        map: canvasPbr.map,
-        normalMap: canvasPbr.normalMap,
-        normalScale: new THREE.Vector2(0.55, 0.55),
-        roughnessMap: canvasPbr.roughnessMap,
-        color: 0xffffff,
-        roughness: 0.96,
-        metalness: 0.0,
-        sheen: 0.22,
-        sheenRoughness: 0.88,
-        sheenColor: new THREE.Color(0xd2b894),
-        envMapIntensity: 0.38,
-      })
+      createEntitySurfaceMaterial(
+        {
+          map: canvasPbr.map,
+          normalMap: canvasPbr.normalMap,
+          normalScale: new THREE.Vector2(0.55, 0.55),
+          roughnessMap: canvasPbr.roughnessMap,
+          color: 0xffffff,
+          roughness: 0.96,
+          metalness: 0.0,
+          envMapIntensity: 0.38,
+        },
+        {
+          sheen: 0.22,
+          sheenRoughness: 0.88,
+          sheenColor: new THREE.Color(0xd2b894),
+        }
+      )
     );
     const bedrollCanvas = this.addMat(
-      new THREE.MeshPhysicalMaterial({
-        normalMap: canvasPbr.normalMap,
-        normalScale: new THREE.Vector2(0.50, 0.50),
-        color: 0x5c664a,
-        roughness: 0.94,
-        sheen: 0.20,
-        sheenRoughness: 0.86,
-        sheenColor: new THREE.Color(0xb6bc9a),
-        envMapIntensity: 0.38,
-      })
+      createEntitySurfaceMaterial(
+        {
+          normalMap: canvasPbr.normalMap,
+          normalScale: new THREE.Vector2(0.50, 0.50),
+          color: 0x5c664a,
+          roughness: 0.94,
+          envMapIntensity: 0.38,
+        },
+        {
+          sheen: 0.20,
+          sheenRoughness: 0.86,
+          sheenColor: new THREE.Color(0xb6bc9a),
+        }
+      )
     );
     const brassMetal = this.addMat(
       new THREE.MeshStandardMaterial({
@@ -1135,19 +1152,23 @@ export class DirtBike {
       })
     );
     const denimPants = this.addMat(
-      new THREE.MeshPhysicalMaterial({
-        map: denimPbr.map,
-        normalMap: denimPbr.normalMap,
-        normalScale: new THREE.Vector2(0.55, 0.55),
-        roughnessMap: denimPbr.roughnessMap,
-        color: 0xffffff,
-        roughness: 0.96,
-        metalness: 0.01,
-        sheen: 0.22,
-        sheenRoughness: 0.86,
-        sheenColor: new THREE.Color(0xaea08e),
-        envMapIntensity: 0.38,
-      })
+      createEntitySurfaceMaterial(
+        {
+          map: denimPbr.map,
+          normalMap: denimPbr.normalMap,
+          normalScale: new THREE.Vector2(0.55, 0.55),
+          roughnessMap: denimPbr.roughnessMap,
+          color: 0xffffff,
+          roughness: 0.96,
+          metalness: 0.01,
+          envMapIntensity: 0.38,
+        },
+        {
+          sheen: 0.22,
+          sheenRoughness: 0.86,
+          sheenColor: new THREE.Color(0xaea08e),
+        }
+      )
     );
     const armorPolymer = this.addMat(
       new THREE.MeshStandardMaterial({
@@ -1177,49 +1198,65 @@ export class DirtBike {
       })
     );
     const scarfCrimson = this.addMat(
-      new THREE.MeshPhysicalMaterial({
-        map: scarfPbr.map,
-        normalMap: scarfPbr.normalMap,
-        normalScale: new THREE.Vector2(0.45, 0.45),
-        color: 0xffffff,
-        roughness: 0.88,
-        sheen: 0.26,
-        sheenRoughness: 0.82,
-        sheenColor: new THREE.Color(0xe2907a),
-        envMapIntensity: 0.40,
-        side: THREE.DoubleSide,
-      })
+      createEntitySurfaceMaterial(
+        {
+          map: scarfPbr.map,
+          normalMap: scarfPbr.normalMap,
+          normalScale: new THREE.Vector2(0.45, 0.45),
+          color: 0xffffff,
+          roughness: 0.88,
+          envMapIntensity: 0.40,
+          side: THREE.DoubleSide,
+        },
+        {
+          sheen: 0.26,
+          sheenRoughness: 0.82,
+          sheenColor: new THREE.Color(0xe2907a),
+        }
+      )
     );
     const helmetShell = this.addMat(
-      new THREE.MeshPhysicalMaterial({
-        color: 0xeee5d5,
-        roughness: 0.38,
-        metalness: 0.04,
-        clearcoat: 0.22,
-        clearcoatRoughness: 0.36,
-        envMapIntensity: 0.52,
-      })
+      createEntitySurfaceMaterial(
+        {
+          color: 0xeee5d5,
+          roughness: 0.38,
+          metalness: 0.04,
+          envMapIntensity: 0.52,
+        },
+        {
+          clearcoat: 0.22,
+          clearcoatRoughness: 0.36,
+        }
+      )
     );
     const helmetStripe = this.addMat(
-      new THREE.MeshPhysicalMaterial({
-        color: 0xdc501c,
-        roughness: 0.42,
-        metalness: 0.04,
-        clearcoat: 0.18,
-        clearcoatRoughness: 0.38,
-        envMapIntensity: 0.52,
-      })
+      createEntitySurfaceMaterial(
+        {
+          color: 0xdc501c,
+          roughness: 0.42,
+          metalness: 0.04,
+          envMapIntensity: 0.52,
+        },
+        {
+          clearcoat: 0.18,
+          clearcoatRoughness: 0.38,
+        }
+      )
     );
     const goggleIridium = this.addMat(
-      new THREE.MeshPhysicalMaterial({
-        color: 0xe89424,
-        emissive: 0x261201,
-        roughness: 0.24,
-        metalness: 0.80,
-        clearcoat: 0.24,
-        clearcoatRoughness: 0.22,
-        envMapIntensity: 0.56,
-      })
+      createEntitySurfaceMaterial(
+        {
+          color: 0xe89424,
+          emissive: 0x261201,
+          roughness: 0.24,
+          metalness: 0.80,
+          envMapIntensity: 0.56,
+        },
+        {
+          clearcoat: 0.24,
+          clearcoatRoughness: 0.22,
+        }
+      )
     );
     const gunBluedSteel = this.addMat(
       new THREE.MeshStandardMaterial({

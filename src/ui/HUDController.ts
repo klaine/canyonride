@@ -28,6 +28,7 @@ export interface HudSnapshot {
   muted: boolean;
   dropAhead: boolean;
   isRespawning: boolean;
+  damageFlash?: number;
   reticleX: number;
   reticleY: number;
 }
@@ -44,6 +45,7 @@ export interface FinishSummary {
 
 export class HUDController {
   private readonly reticle = document.getElementById('reticle')!;
+  private readonly damageVignette = document.getElementById('damage-vignette');
   private readonly reticleReloadArc = document.getElementById('reticle-reload-arc') as unknown as SVGCircleElement;
   private readonly hitMarker = document.getElementById('hit-marker')!;
 
@@ -151,6 +153,7 @@ export class HUDController {
   private prevReloadDash = '';
   private prevHitActive: boolean | null = null;
   private prevHitCritical: boolean | null = null;
+  private prevDamageOpacity = '0';
 
   constructor() {
     this.buildAmmoPips(8);
@@ -240,6 +243,10 @@ export class HUDController {
     }
   }
 
+  setStartButtonLoading(loading: boolean): void {
+    this.startBtn.textContent = loading ? 'PREPARING CANYON...' : 'DROP INTO CANYON';
+  }
+
   setPhase(phase: GamePhase): void {
     const isPlaying = phase === 'playing';
     const hideMouseCursor = isPlaying && !document.body.classList.contains('touch-active');
@@ -255,6 +262,10 @@ export class HUDController {
     if (phase !== 'playing') {
       this.dropAlert.classList.add('hidden');
       this.respawnBanner.classList.add('hidden');
+      if (this.damageVignette && this.prevDamageOpacity !== '0') {
+        this.prevDamageOpacity = '0';
+        this.damageVignette.style.opacity = '0';
+      }
     }
   }
 
@@ -428,6 +439,15 @@ export class HUDController {
     if (snap.hitMarkerCritical !== this.prevHitCritical) {
       this.prevHitCritical = snap.hitMarkerCritical;
       this.hitMarker.classList.toggle('critical', snap.hitMarkerCritical);
+    }
+
+    if (this.damageVignette) {
+      const df = snap.damageFlash ?? 0;
+      const opStr = df > 0.01 ? Math.min(0.85, df * 0.78).toFixed(2) : '0';
+      if (opStr !== this.prevDamageOpacity) {
+        this.prevDamageOpacity = opStr;
+        this.damageVignette.style.opacity = opStr;
+      }
     }
   }
 

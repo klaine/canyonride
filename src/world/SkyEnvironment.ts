@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { CanyonTheme } from './CanyonTheme';
 import type { CanyonShaderUniforms } from '../shaders/CanyonRockMaterial';
+import { IS_MOBILE_LITE } from '../core/DeviceProfile';
 
 export interface SkyEnvironmentRig {
   skyMesh: THREE.Mesh;
@@ -221,7 +222,7 @@ export function createSkyEnvironment(
 
   const sunLight = new THREE.DirectionalLight(0xffe7c6, 4.1);
   sunLight.castShadow = true;
-  const shadowSize = isSoftwareRenderer ? 512 : 2048;
+  const shadowSize = isSoftwareRenderer ? 512 : IS_MOBILE_LITE ? 1024 : 2048;
   sunLight.shadow.mapSize.set(shadowSize, shadowSize);
   sunLight.shadow.camera.near = 60;
   sunLight.shadow.camera.far = 2600;
@@ -230,8 +231,8 @@ export function createSkyEnvironment(
   sunLight.shadow.camera.right = sCam;
   sunLight.shadow.camera.top = sCam;
   sunLight.shadow.camera.bottom = -sCam;
-  sunLight.shadow.bias = isSoftwareRenderer ? -0.00045 : -0.00018;
-  sunLight.shadow.normalBias = isSoftwareRenderer ? 0.24 : 0.075;
+  sunLight.shadow.bias = isSoftwareRenderer ? -0.00045 : IS_MOBILE_LITE ? -0.00028 : -0.00018;
+  sunLight.shadow.normalBias = isSoftwareRenderer ? 0.24 : IS_MOBILE_LITE ? 0.11 : 0.075;
   scene.add(sunLight);
   scene.add(sunLight.target);
 
@@ -239,7 +240,7 @@ export function createSkyEnvironment(
   scene.add(hemiLight);
 
   // --- 2ND-CASCADE MID/FAR (+-225m) REAL-TIME SHADOW MAP (bridges, arches & cliff slabs 42..225m) ---
-  // Positioned 1550m sunward so even at river level (y=10m) the ortho camera stays well above the 535m canyon rim!
+  // Skipped on mobile (terrain already has baked DEM shadows and entities sample uMacroLightTex!)
   const farCascadeHalf = 225;
   const farCascadeRes = 1024;
   let farShadowTarget: THREE.WebGLRenderTarget | null = null;
@@ -258,7 +259,7 @@ export function createSkyEnvironment(
   const hiddenTopChildren: THREE.Object3D[] = [];
   let farCascadeFrame = 0;
 
-  if (!isSoftwareRenderer) {
+  if (!isSoftwareRenderer && !IS_MOBILE_LITE) {
     const depthTex = new THREE.DepthTexture(farCascadeRes, farCascadeRes);
     depthTex.type = THREE.UnsignedIntType;
     depthTex.minFilter = THREE.NearestFilter;
@@ -273,9 +274,10 @@ export function createSkyEnvironment(
   }
 
   // --- PERSISTENT POOLED WARM (2200 K) CAMP / BRIDGE / SIGN LANTERN ACCENT LIGHTS ---
-  // Pre-added permanently to scene so dynamic light count never changes mid-run (zero shader recompiles!)
+  // Omitted on mobile so NUM_POINT_LIGHTS === 0 across every material shader (corona glow sprites remain active!)
   const lanternLights: THREE.PointLight[] = [];
-  for (let i = 0; i < 2; i++) {
+  const lanternLightPoolCount = IS_MOBILE_LITE ? 0 : 2;
+  for (let i = 0; i < lanternLightPoolCount; i++) {
     const pl = new THREE.PointLight(0xff9436, 0, 26, 1.65);
     pl.position.set(0, -9999, 0);
     scene.add(pl);
@@ -476,8 +478,8 @@ export function createSkyEnvironment(
       sunLight.target.position.copy(shadowFocus);
       sunLight.target.updateMatrixWorld();
 
-      // Assign the 2 pooled warm PointLights to the 2 closest camp/bridge/sign lanterns within 68m
-      if (lanternBaseIntensity > 0.1 && registeredLanterns.length > 0) {
+      // Assign the pooled warm PointLights to the closest camp/bridge/sign lanterns within 68m (desktop)
+      if (lanternLights.length > 0 && lanternBaseIntensity > 0.1 && registeredLanterns.length > 0) {
         let bestIdx0 = -1;
         let bestIdx1 = -1;
         let bestD0 = 68 * 68;
@@ -496,16 +498,16 @@ export function createSkyEnvironment(
         }
         const picks = [bestIdx0, bestIdx1];
         const dists = [bestD0, bestD1];
-        for (let k = 0; k < 2; k++) {
+        for (let k = 0; k < lanternLights.length; k++) {
           const idx = picks[k];
           const pl = lanternLights[k];
-          if (idx >= 0) {
+          if (pl && idx >= 0) {
             pl.position.copy(registeredLanterns[idx]);
             const rangeFade = 1.0 - THREE.MathUtils.smoothstep(Math.sqrt(dists[k]), 38, 68);
             const flicker =
               0.86 + 0.14 * Math.sin(time * 12.8 + idx * 3.7) * Math.cos(time * 7.9 + idx * 1.9);
             pl.intensity = lanternBaseIntensity * rangeFade * flicker;
-          } else {
+          } else if (pl) {
             pl.intensity = 0;
           }
         }

@@ -451,11 +451,12 @@ export function createPostProcessing(
   scene: THREE.Scene,
   camera: THREE.PerspectiveCamera,
   isSoftware: boolean,
-  sunDirection?: THREE.Vector3
+  sunDirection?: THREE.Vector3,
+  isMobileLite = false
 ): PostPipeline {
-  if (isSoftware) {
+  if (isSoftware || isMobileLite) {
     return {
-      isSoftware: true,
+      isSoftware,
       setLighting() {},
       setBlurSettings() {},
       triggerShockwave() {},

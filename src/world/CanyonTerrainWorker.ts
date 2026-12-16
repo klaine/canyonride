@@ -6,6 +6,7 @@ export interface TerrainWorkerRequest {
   reqId: number;
   seed: string;
   customOptions: CanyonCustomOptions;
+  mobileLite?: boolean;
 }
 
 export interface TerrainWorkerResponse {
@@ -16,8 +17,8 @@ export interface TerrainWorkerResponse {
 const workerScope = self as unknown as DedicatedWorkerGlobalScope;
 
 workerScope.onmessage = (ev: MessageEvent<TerrainWorkerRequest>) => {
-  const { reqId, seed, customOptions } = ev.data;
-  const payload = computeCanyonTerrainPayload(seed, customOptions);
+  const { reqId, seed, customOptions, mobileLite } = ev.data;
+  const payload = computeCanyonTerrainPayload(seed, customOptions, undefined, Boolean(mobileLite));
 
   const transfers: Transferable[] = [
     payload.demGrid.dem.buffer,

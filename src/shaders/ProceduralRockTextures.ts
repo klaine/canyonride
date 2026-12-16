@@ -159,11 +159,13 @@ function makeSolidDataTexture(
  */
 export function createProceduralRockTextures(
   maxAnisotropy = 8,
-  renderer?: THREE.WebGLRenderer
+  renderer?: THREE.WebGLRenderer,
+  isMobileLite = false
 ): ProceduralRockTextureSet {
-  const aniso = Math.min(16, Math.max(1, maxAnisotropy));
+  const aniso = isMobileLite ? Math.min(2, Math.max(1, maxAnisotropy)) : Math.min(16, Math.max(1, maxAnisotropy));
   const allManaged: THREE.Texture[] = [];
   let fastMode = false;
+  const mobileMaxTexDim = isMobileLite ? 512 : undefined;
 
   const hasS3tc = renderer ? renderer.extensions.has('WEBGL_compressed_texture_s3tc') : false;
   const hasS3tcSrgb = renderer ? renderer.extensions.has('WEBGL_compressed_texture_s3tc_srgb') : false;
@@ -192,8 +194,8 @@ export function createProceduralRockTextures(
     return tex;
   };
 
-  // --- 1. Procedural Wind-Blown Sand Ripple Normal + Micro-Roughness Overlay (256x256) ---
-  const rSize = 256;
+  // --- 1. Procedural Wind-Blown Sand Ripple Normal + Micro-Roughness Overlay (256x256 desktop / 128x128 mobile) ---
+  const rSize = isMobileLite ? 128 : 256;
   const rTotal = rSize * rSize;
   const sandHeight = new Float32Array(rTotal);
   const sandRough = new Float32Array(rTotal);
@@ -219,8 +221,9 @@ export function createProceduralRockTextures(
   const sandRippleNormalRough = new THREE.DataTexture(sandNormalData, rSize, rSize, THREE.RGBAFormat);
   configureTex(sandRippleNormalRough, false);
 
-  // --- 1b. High-Res 512x512 Angular Faceted Rocky Gravel & Embedded Cobble Height / Normal / AO Maps ---
-  const gSize = 512;
+  // --- 1b. Angular Faceted Rocky Gravel & Embedded Cobble Height / Normal / AO Maps (512x512 desktop / 256x256 mobile) ---
+  const gSize = isMobileLite ? 256 : 512;
+  const gScale = gSize / 512;
   const gMask = gSize - 1;
   const gTotal = gSize * gSize;
   const gHeight = new Float32Array(gTotal);
@@ -340,32 +343,35 @@ export function createProceduralRockTextures(
   };
 
   // Tier 1: Fine angular crushed grit & tiny pebbles (carpet the dirt matrix)
-  for (let i = 0; i < 1500; i++) {
+  const tier1Count = isMobileLite ? 360 : 1500;
+  for (let i = 0; i < tier1Count; i++) {
     const cx = nextRand() * gSize;
     const cy = nextRand() * gSize;
-    const rx = randRange(2.6, 6.8);
+    const rx = randRange(2.6, 6.8) * gScale;
     const ry = rx * randRange(0.54, 0.94);
-    stampAngularStone(cx, cy, rx, ry, nextRand() * TWO_PI, randRange(0.14, 0.30), 0.72, nextRand(), randRange(0.78, 0.94));
+    stampAngularStone(cx, cy, Math.max(1.4, rx), Math.max(1.2, ry), nextRand() * TWO_PI, randRange(0.14, 0.30), 0.72, nextRand(), randRange(0.78, 0.94));
   }
 
   // Tier 2: Medium chunky crushed canyon gravel (organically clustered into rocky pockets)
-  for (let i = 0; i < 380; i++) {
+  const tier2Count = isMobileLite ? 110 : 380;
+  for (let i = 0; i < tier2Count; i++) {
     const cx = nextRand() * gSize;
     const cy = nextRand() * gSize;
     const cluster = periodicFbm2(cx / gSize, cy / gSize, 3, 2, 1301);
     if (cluster < 0.34 && nextRand() > 0.35) continue;
-    const rx = randRange(7.5, 16.5);
+    const rx = randRange(7.5, 16.5) * gScale;
     const ry = rx * randRange(0.52, 0.90);
-    stampAngularStone(cx, cy, rx, ry, nextRand() * TWO_PI, randRange(0.28, 0.52), 0.92, nextRand(), randRange(0.74, 0.90));
+    stampAngularStone(cx, cy, Math.max(2.5, rx), Math.max(2.0, ry), nextRand() * TWO_PI, randRange(0.28, 0.52), 0.92, nextRand(), randRange(0.74, 0.90));
   }
 
   // Tier 3: Large embedded flat sandstone cobbles & fractured rock chunks
-  for (let i = 0; i < 58; i++) {
+  const tier3Count = isMobileLite ? 20 : 58;
+  for (let i = 0; i < tier3Count; i++) {
     const cx = nextRand() * gSize;
     const cy = nextRand() * gSize;
-    const rx = randRange(17.0, 34.0);
+    const rx = randRange(17.0, 34.0) * gScale;
     const ry = rx * randRange(0.50, 0.86);
-    stampAngularStone(cx, cy, rx, ry, nextRand() * TWO_PI, randRange(0.44, 0.72), 1.0, nextRand(), randRange(0.72, 0.88));
+    stampAngularStone(cx, cy, Math.max(5.0, rx), Math.max(4.0, ry), nextRand() * TWO_PI, randRange(0.44, 0.72), 1.0, nextRand(), randRange(0.72, 0.88));
   }
 
   // Normalize height to [0..1]
@@ -379,7 +385,7 @@ export function createProceduralRockTextures(
   // Compute true multi-pixel local cavity AO from (height - localAverage) * contactCrevice
   const blurTmp = new Float32Array(gTotal);
   const blurMean = new Float32Array(gTotal);
-  const bRad = 5;
+  const bRad = isMobileLite ? 3 : 5;
   const invSpan = 1 / (bRad * 2 + 1);
   for (let y = 0; y < gSize; y++) {
     const row = y * gSize;
@@ -415,7 +421,7 @@ export function createProceduralRockTextures(
   configureTex(trailGravelData, false);
 
   // --- 2. Lightweight Procedural Fallbacks (active for ~30ms until photoscans decode, or if offline) ---
-  const pSize = 128;
+  const pSize = isMobileLite ? 64 : 128;
   const pTotal = pSize * pSize;
   const fbCliffDiffData = new Uint8Array(pTotal * 4);
   const fbCliffH = new Float32Array(pTotal);
@@ -623,6 +629,7 @@ export function createProceduralRockTextures(
         url: resolveTexUrl(file),
         packBlueChannelUrl: packBlueFile ? resolveTexUrl(packBlueFile) : undefined,
         compressBc1: canBc1,
+        maxDimension: mobileMaxTexDim,
       };
       texWorker.postMessage(req);
       return;
@@ -647,8 +654,10 @@ export function createProceduralRockTextures(
   streamInto(caprockNor, 'rock_boulder_dry_nor_gl_1k.jpg', false, undefined, false);
   streamInto(caprockArm, 'rock_boulder_dry_arm_1k.jpg', false, undefined, false);
 
-  streamInto(sandDiff, 'dense_sand_diff_1k.jpg', true, undefined, true);
-  streamInto(sandNor, 'dense_sand_nor_gl_1k.jpg', false, undefined, false);
+  if (!isMobileLite) {
+    streamInto(sandDiff, 'dense_sand_diff_1k.jpg', true, undefined, true);
+    streamInto(sandNor, 'dense_sand_nor_gl_1k.jpg', false, undefined, false);
+  }
 
   streamInto(gravelDiff, 'sandy_gravel_02_diff_1k.jpg', true, undefined, true);
   streamInto(gravelNor, 'sandy_gravel_02_nor_gl_1k.jpg', false, undefined, false);
@@ -696,6 +705,7 @@ export function createProceduralRockTextures(
         id,
         url: resolveTexUrl(file),
         compressBc1: false,
+        maxDimension: mobileMaxTexDim,
       };
       texWorker.postMessage(req);
       return tex;

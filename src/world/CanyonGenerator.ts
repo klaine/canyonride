@@ -26,6 +26,7 @@ import {
   createFabricWeavePBR,
   createWoodenCratePBR,
 } from '../entities/EntityMaterials';
+import { IS_MOBILE_LITE } from '../core/DeviceProfile';
 
 interface CanyonChunk {
   sStart: number;
@@ -70,11 +71,17 @@ export function buildCanyonWorld(
   path: CanyonPath,
   uniforms: CanyonShaderUniforms,
   theme?: CanyonTheme,
-  strataColumn?: StrataColumn
+  strataColumn?: StrataColumn,
+  mobileLite = IS_MOBILE_LITE
 ): CanyonWorldGeometry {
   const effTheme = theme ?? path.theme;
   const strataCol = strataColumn ?? createStrataColumn(effTheme.formations, path.seed);
-  const payload = computeCanyonTerrainPayload(path.seed, {}, { path, theme: effTheme, strataCol });
+  const payload = computeCanyonTerrainPayload(
+    path.seed,
+    {},
+    { path, theme: effTheme, strataCol },
+    mobileLite
+  );
   return assembleCanyonWorldFromPayload(payload, path, uniforms, effTheme, strataCol);
 }
 

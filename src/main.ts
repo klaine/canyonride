@@ -39,6 +39,7 @@ import { EncounterManager } from './entities/EncounterManager';
 import { CameraMode, CameraRig } from './camera/CameraRig';
 import { HUDController, GamePhase } from './ui/HUDController';
 import { TouchControls } from './ui/TouchControls';
+import { IS_MOBILE_LITE } from './core/DeviceProfile';
 
 interface WorldBundle {
   path: CanyonPath;
@@ -60,6 +61,7 @@ class CanyonRideApp {
   private readonly touchControls: TouchControls;
 
   private readonly isSoftware: boolean;
+  private readonly isMobileLite = IS_MOBILE_LITE;
   private strataLUT: THREE.DataTexture;
   private readonly rockTextures: ProceduralRockTextureSet;
   private readonly shaderUniforms: CanyonShaderUniforms;
@@ -94,6 +96,7 @@ class CanyonRideApp {
   private slowFrameStreak = 0;
   private adaptiveFastMode = false;
   private devShotFreezeAt = -1;
+  private worldReady = false;
   private loadedWorldKey = '';
   private terrainWorker: Worker | null = null;
   private terrainReqCounter = 0;
@@ -127,6 +130,12 @@ class CanyonRideApp {
       this.enemiesEnabled = false;
     }
 
+    document.body.classList.toggle('mobile-lite', this.isMobileLite);
+    if (this.isMobileLite) {
+      this.motionBlurPct = 0;
+      this.depthBlurPct = 0;
+    }
+
     // Load saved visual blur preferences (overridable via ?motionBlur=0..200&depthBlur=0..200)
     try {
       const saved = window.localStorage.getItem('canyonride_graphics_v1');
@@ -158,11 +167,13 @@ class CanyonRideApp {
 
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
-      antialias: false, // handled via MSAA render target on hardware GPU
+      // On mobile TBDR GPUs (iPhone/iPad/Android), native tile-memory MSAA is virtually free while avoiding HalfFloat post-FX targets!
+      antialias: this.isMobileLite,
       powerPreference: 'high-performance',
     });
     this.isSoftware = detectSoftwareWebGL(this.renderer);
-    const pr = this.isSoftware ? 1.0 : Math.min(window.devicePixelRatio || 1, 1.5);
+    const maxPr = this.isMobileLite ? 1.35 : 1.5;
+    const pr = this.isSoftware ? 1.0 : Math.min(window.devicePixelRatio || 1, maxPr);
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
@@ -173,7 +184,7 @@ class CanyonRideApp {
 
     this.strataLUT = createStrataLUTTexture();
     const maxAniso = this.isSoftware ? 1 : this.renderer.capabilities.getMaxAnisotropy();
-    this.rockTextures = createProceduralRockTextures(maxAniso, this.renderer);
+    this.rockTextures = createProceduralRockTextures(maxAniso, this.renderer, this.isMobileLite);
     if (this.isSoftware) this.rockTextures.setFastFilterMode();
     this.shaderUniforms = createCanyonShaderUniforms(this.strataLUT, this.rockTextures);
     this.skyRig = createSkyEnvironment(
@@ -197,7 +208,8 @@ class CanyonRideApp {
       this.scene,
       this.cameraRig.camera,
       this.isSoftware,
-      this.shaderUniforms.uSunDir.value
+      this.shaderUniforms.uSunDir.value,
+      this.isMobileLite
     );
     this.post.setBlurSettings(this.motionBlurPct / 100, this.depthBlurPct / 100);
 
@@ -209,14 +221,39 @@ class CanyonRideApp {
       this.hud.pushCallout(item);
     });
 
-    this.loadSeedWorld(this.seed);
+    // Apply initial desert sky & title preview immediately so the first frame paints an interactive menu + sky in <50ms!
+    this.currentTheme = createCanyonTheme(this.seed, this.customOptions);
+    this.renderer.toneMappingExposure = this.currentTheme.exposure;
+    this.skyRig.applyTheme(this.currentTheme, this.renderer, this.scene);
+    this.hud.setBiomePreview(
+      this.currentTheme.displayName,
+      this.currentTheme.timeLabel,
+      this.currentTheme.weatherLabel
+    );
+
     this.initTerrainWorker();
     this.bindUI();
     this.hud.setPhase('title');
 
     window.addEventListener('resize', () => this.handleResize());
     this.exposeTelemetry();
-    if (import.meta.env.DEV) this.setupDevShotMode();
+
+    const isDevShot = import.meta.env.DEV && params.has('shot');
+    if (isDevShot) {
+      this.loadSeedWorld(this.seed);
+      this.setupDevShotMode();
+    } else {
+      // Yield 1 animation frame so the browser paints the interactive, scrollable Title Screen immediately,
+      // then sculpt the canyon terrain off-thread in CanyonTerrainWorker!
+      this.hud.setStartButtonLoading(true);
+      requestAnimationFrame(() => {
+        if (!this.worldReady && this.activeTerrainReqId === 0) {
+          this.requestSeedWorldAsync(this.seed, () => {
+            this.hud.setStartButtonLoading(false);
+          });
+        }
+      });
+    }
 
     requestAnimationFrame((t) => this.loop(t));
   }
@@ -281,6 +318,7 @@ class CanyonRideApp {
         if (reqId !== this.activeTerrainReqId) return;
         this.activeTerrainReqId = 0;
         this.loadSeedWorld(payload.seed, payload);
+        this.hud.setStartButtonLoading(false);
         const cb = this.pendingTerrainDoneCb;
         this.pendingTerrainDoneCb = null;
         if (cb) cb();
@@ -328,6 +366,7 @@ class CanyonRideApp {
       reqId,
       seed: cleanSeed,
       customOptions: { ...this.customOptions },
+      mobileLite: this.isMobileLite,
     };
     this.terrainWorker.postMessage(msg);
   }
@@ -388,9 +427,16 @@ class CanyonRideApp {
     const path = new CanyonPath(cleanSeed, theme);
     const worldGeo = workerPayload
       ? assembleCanyonWorldFromPayload(workerPayload, path, this.shaderUniforms, theme, strataColumn)
-      : buildCanyonWorld(path, this.shaderUniforms, theme, strataColumn);
+      : buildCanyonWorld(path, this.shaderUniforms, theme, strataColumn, this.isMobileLite);
     const riverMesh = createRiverMesh(path, this.shaderUniforms, worldGeo, theme);
-    const props = buildCanyonProps(path, this.shaderUniforms, this.isSoftware, worldGeo, theme);
+    const props = buildCanyonProps(
+      path,
+      this.shaderUniforms,
+      this.isSoftware,
+      worldGeo,
+      theme,
+      this.isMobileLite
+    );
     const atmosphere = buildCanyonAtmosphere(path, this.shaderUniforms, theme);
     const encounters = new EncounterManager(path, this.shaderUniforms, this.tricks, this.enemiesEnabled);
 
@@ -434,7 +480,9 @@ class CanyonRideApp {
       true
     );
     this.cameraRig.reset(this.physics, path);
-    // Pre-compile all explosion shaders & scene programs with persistent PointLights so detonations never stutter
+    this.worldReady = true;
+    this.hud.setStartButtonLoading(false);
+    // Pre-compile explosion shaders asynchronously on desktop (skipped on mobile where NUM_POINT_LIGHTS is 0!)
     encounters.prewarm(this.renderer, this.cameraRig.camera, this.scene);
   }
 
@@ -444,12 +492,27 @@ class CanyonRideApp {
       this.hud.startBtn.blur();
       const inputSeed = this.hud.seedInput.value.trim().toUpperCase() || this.seed;
       const expectedKey = this.computeWorldKey(inputSeed);
-      if (this.activeTerrainReqId !== 0 && inputSeed === this.seed) {
-        this.pendingTerrainDoneCb = () => this.startPlaying();
+      if (!this.worldReady || (this.activeTerrainReqId !== 0 && inputSeed === this.seed)) {
+        this.hud.setStartButtonLoading(true);
+        if (this.activeTerrainReqId !== 0 && inputSeed === this.seed) {
+          this.pendingTerrainDoneCb = () => {
+            this.hud.setStartButtonLoading(false);
+            this.startPlaying();
+          };
+        } else {
+          this.requestSeedWorldAsync(inputSeed, () => {
+            this.hud.setStartButtonLoading(false);
+            this.startPlaying();
+          });
+        }
         return;
       }
       if (this.loadedWorldKey !== expectedKey) {
-        this.requestSeedWorldAsync(inputSeed, () => this.startPlaying());
+        this.hud.setStartButtonLoading(true);
+        this.requestSeedWorldAsync(inputSeed, () => {
+          this.hud.setStartButtonLoading(false);
+          this.startPlaying();
+        });
       } else {
         this.restartCurrentSeed();
         this.startPlaying();
@@ -662,7 +725,8 @@ class CanyonRideApp {
   private handleResize(): void {
     const w = window.innerWidth;
     const h = Math.max(1, window.innerHeight);
-    const pr = this.isSoftware ? 1.0 : Math.min(window.devicePixelRatio || 1, 1.5);
+    const maxPr = this.isMobileLite ? 1.35 : 1.5;
+    const pr = this.isSoftware ? 1.0 : Math.min(window.devicePixelRatio || 1, maxPr);
     this.cameraRig.camera.aspect = w / h;
     this.cameraRig.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(pr);
@@ -706,7 +770,7 @@ class CanyonRideApp {
 
     this.shaderUniforms.uTime.value = this.elapsed;
 
-    if (this.phase === 'playing') {
+    if (this.phase === 'playing' && this.worldReady) {
       this.stepPlaying(rawDt);
       if (this.devShotFreezeAt > 0 && this.runTime >= this.devShotFreezeAt) {
         this.devShotFreezeAt = -1;
@@ -715,25 +779,36 @@ class CanyonRideApp {
       }
     } else if (this.phase === 'title') {
       this.bike.setFirstPersonView(false);
-      this.tmpTitleAim.set(
-        this.physics.worldPos.x,
-        this.physics.worldPos.y + 1.4,
-        this.physics.worldPos.z - 20
-      );
-      this.bike.updateVisuals(rawDt, 0, 0, 0.12, 0.12, 'none', this.tmpTitleAim);
-      this.cameraRig.update(rawDt, this.elapsed, this.physics, this.bike, this.world.path, true);
-      this.skyRig.update(this.physics.worldPos, this.physics.forwardDir, this.elapsed);
-      this.skyRig.renderFarCascade(
-        this.renderer,
-        this.scene,
-        this.world.worldGeo.group,
-        this.physics.worldPos,
-        this.physics.forwardDir,
-        this.shaderUniforms
-      );
-      this.world.atmosphere.update(this.cameraRig.camera.position, this.elapsed, 0);
-      this.updateCloudLighting();
-      this.post.setEffects(0, 0, this.physics.worldPos, false, rawDt);
+      if (this.worldReady) {
+        this.tmpTitleAim.set(
+          this.physics.worldPos.x,
+          this.physics.worldPos.y + 1.4,
+          this.physics.worldPos.z - 20
+        );
+        this.bike.updateVisuals(rawDt, 0, 0, 0.12, 0.12, 'none', this.tmpTitleAim);
+        this.cameraRig.update(rawDt, this.elapsed, this.physics, this.bike, this.world.path, true);
+        this.skyRig.update(this.physics.worldPos, this.physics.forwardDir, this.elapsed);
+        this.skyRig.renderFarCascade(
+          this.renderer,
+          this.scene,
+          this.world.worldGeo.group,
+          this.physics.worldPos,
+          this.physics.forwardDir,
+          this.shaderUniforms
+        );
+        this.world.atmosphere.update(this.cameraRig.camera.position, this.elapsed, 0);
+        this.updateCloudLighting();
+        this.post.setEffects(0, 0, this.physics.worldPos, false, rawDt);
+      } else {
+        // Render sunlit desert sky dome immediately behind Title Menu while CanyonTerrainWorker finishes sculpting!
+        this.bike.root.visible = false;
+        this.cameraRig.camera.position.set(0, 540, 0);
+        this.cameraRig.camera.lookAt(18, 535, -60);
+      }
+    }
+
+    if (this.worldReady && !this.bike.root.visible) {
+      this.bike.root.visible = true;
     }
 
     if (this.world?.riverMesh) {
@@ -1026,6 +1101,7 @@ class CanyonRideApp {
       muted: this.audio.isMuted,
       dropAhead,
       isRespawning: this.physics.isRespawning,
+      damageFlash: this.damageFlash,
       reticleX: this.input.mouseScreen.x,
       reticleY: this.input.mouseScreen.y,
     });
@@ -1071,6 +1147,8 @@ class CanyonRideApp {
     (window as unknown as Record<string, unknown>).__CANYON_RIDE__ = {
       getState: () => ({
         phase: this.phase,
+        worldReady: this.worldReady,
+        mobileLite: this.isMobileLite,
         seed: this.seed,
         biome: this.currentTheme.biomeId,
         biomeName: this.currentTheme.displayName,
@@ -1079,37 +1157,46 @@ class CanyonRideApp {
         weather: this.currentTheme.weatherId,
         weatherLabel: this.currentTheme.weatherLabel,
         enemiesEnabled: this.enemiesEnabled,
-        s: Math.round(this.physics.s * 10) / 10,
-        d: Math.round(this.physics.d * 100) / 100,
-        y: Math.round(this.physics.y * 10) / 10,
-        branch: this.physics.branch,
-        bridges: this.world.path.bridges.map((b) => ({
-          role: b.role,
-          style: b.style,
-          branch: b.branch,
-          sStart: b.sStart,
-          sEnd: b.sEnd,
-        })),
-        speedKmh: Math.round(this.physics.speed * 3.6),
-        grounded: this.physics.grounded,
-        airTime: Math.round(this.physics.airTime * 100) / 100,
-        hp: this.physics.hp,
+        s: this.worldReady ? Math.round(this.physics.s * 10) / 10 : 0,
+        d: this.worldReady ? Math.round(this.physics.d * 100) / 100 : 0,
+        y: this.worldReady ? Math.round(this.physics.y * 10) / 10 : 535,
+        branch: this.worldReady ? this.physics.branch : 'main',
+        bridges: this.worldReady
+          ? this.world.path.bridges.map((b) => ({
+              role: b.role,
+              style: b.style,
+              branch: b.branch,
+              sStart: b.sStart,
+              sEnd: b.sEnd,
+            }))
+          : [],
+        speedKmh: this.worldReady ? Math.round(this.physics.speed * 3.6) : 0,
+        grounded: this.worldReady ? this.physics.grounded : true,
+        airTime: this.worldReady ? Math.round(this.physics.airTime * 100) / 100 : 0,
+        hp: this.worldReady ? this.physics.hp : 100,
         score: this.tricks.score,
         multiplier: this.tricks.multiplier,
         tricksLanded: this.tricks.tricksLanded,
         ammo: this.combat.ammo,
         shotsFired: this.combat.shotsFired,
         shotsHit: this.combat.shotsHit,
-        banditsEliminated: this.world.encounters.banditsEliminated,
-        targetsHit: this.world.encounters.targetsHit,
+        banditsEliminated: this.worldReady ? this.world.encounters.banditsEliminated : 0,
+        targetsHit: this.worldReady ? this.world.encounters.targetsHit : 0,
         cameraMode: this.cameraRig.mode,
         topCameraDistance: Math.round(this.cameraRig.topDistance * 10) / 10,
         touchActive: this.input.isTouchActive,
+        shaderProgramCount: this.renderer.info.programs?.length ?? 0,
         fps: Math.round(this.fpsAvg),
       }),
       startRun: () => {
         this.audio.unlock();
-        this.restartCurrentSeed();
+        if (!this.worldReady) {
+          this.activeTerrainReqId = 0;
+          this.pendingTerrainDoneCb = null;
+          this.loadSeedWorld(this.seed);
+        } else {
+          this.restartCurrentSeed();
+        }
         this.startPlaying();
       },
       toggleCamera: () => {
