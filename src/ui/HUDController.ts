@@ -26,7 +26,8 @@ export interface HudSnapshot {
   hitMarkerCritical: boolean;
   cameraMode: CameraMode;
   muted: boolean;
-  dropAhead: boolean;
+  /** What's coming up on the trail; a warning when the bike is too fast for it. */
+  trailNote: { text: string; warning: boolean } | null;
   isRespawning: boolean;
   damageFlash?: number;
   reticleX: number;
@@ -41,6 +42,9 @@ export interface FinishSummary {
   tricksLanded: number;
   eliminations: number;
   accuracyPct: number;
+  /** A good time for this canyon's length (s), and that length relative to a 2.3 km run. */
+  parTime: number;
+  lengthScale: number;
 }
 
 export class HUDController {
@@ -98,7 +102,8 @@ export class HUDController {
   readonly timeSelect = document.getElementById('time-select') as HTMLSelectElement;
   readonly weatherSelect = document.getElementById('weather-select') as HTMLSelectElement;
   readonly camPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.cam-pill'));
-  readonly enemyPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.enemy-pill'));
+  readonly enemyPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.enemy-pill[data-enemies]'));
+  readonly assistPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.assist-pill'));
   readonly motionBlurInputs = Array.from(
     document.querySelectorAll<HTMLInputElement>('input[data-blur-input="motion"]')
   );
@@ -145,7 +150,7 @@ export class HUDController {
   private prevAmmoCount = -1;
   private prevCamLabel = '';
   private prevMuteLabel = '';
-  private prevDropHidden: boolean | null = null;
+  private prevTrailNote: string | null = null;
   private prevRespawnHidden: boolean | null = null;
   private prevReticleX = -9999;
   private prevReticleY = -9999;
@@ -210,6 +215,13 @@ export class HUDController {
     const val = enabled ? 'on' : 'off';
     for (const btn of this.enemyPills) {
       btn.classList.toggle('active', btn.dataset.enemies === val);
+    }
+  }
+
+  setAssistUI(enabled: boolean): void {
+    const val = enabled ? 'on' : 'off';
+    for (const btn of this.assistPills) {
+      btn.classList.toggle('active', btn.dataset.assist === val);
     }
   }
 
@@ -402,10 +414,15 @@ export class HUDController {
       this.hudMuteLabel.textContent = muteLabel;
     }
 
-    const dropHidden = !snap.dropAhead || snap.isRespawning;
-    if (dropHidden !== this.prevDropHidden) {
-      this.prevDropHidden = dropHidden;
-      this.dropAlert.classList.toggle('hidden', dropHidden);
+    const note = snap.isRespawning ? null : snap.trailNote;
+    const noteKey = note ? `${note.warning ? '!' : ''}${note.text}` : '';
+    if (noteKey !== this.prevTrailNote) {
+      this.prevTrailNote = noteKey;
+      this.dropAlert.classList.toggle('hidden', !note);
+      if (note) {
+        this.dropAlert.textContent = note.warning ? `BRAKE · ${note.text}` : note.text;
+        this.dropAlert.classList.toggle('warning', note.warning);
+      }
     }
 
     const respawnHidden = !snap.isRespawning;
@@ -458,9 +475,9 @@ export class HUDController {
 
     let rank = 'C';
     if (!summary.won) rank = 'D';
-    else if (summary.score >= 16000 && summary.runTime <= 125) rank = 'S';
-    else if (summary.score >= 10000) rank = 'A';
-    else if (summary.score >= 5000) rank = 'B';
+    else if (summary.score >= 16000 * summary.lengthScale && summary.runTime <= summary.parTime * 1.2) rank = 'S';
+    else if (summary.score >= 10000 * summary.lengthScale) rank = 'A';
+    else if (summary.score >= 5000 * summary.lengthScale) rank = 'B';
 
     this.finishRank.textContent = rank;
     this.statScore.textContent = Math.round(summary.score).toLocaleString();

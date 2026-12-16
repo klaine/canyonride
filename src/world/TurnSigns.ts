@@ -1,0 +1,117 @@
+import * as THREE from 'three';
+import type { CanyonPath } from './CanyonPath';
+
+/** Radius (m) below which a bend gets chevron boards. */
+const SIGNED_RADIUS = 58;
+const BOARDS_PER_TURN = 3;
+
+/** Black arrow on sun-faded yellow, pointing right; mirrored for left-handers. */
+function createChevronTexture(dir: -1 | 1): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#d8a133';
+  ctx.fillRect(0, 0, 128, 128);
+  ctx.translate(64, 64);
+  ctx.scale(dir, 1);
+  ctx.strokeStyle = '#1d1812';
+  ctx.lineWidth = 24;
+  ctx.lineJoin = 'miter';
+  for (const x of [-26, 14]) {
+    ctx.beginPath();
+    ctx.moveTo(x - 8, -44);
+    ctx.lineTo(x + 22, 0);
+    ctx.lineTo(x - 8, 44);
+    ctx.stroke();
+  }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  // Scuffs & grime
+  for (let i = 0; i < 260; i++) {
+    const a = Math.sin(i * 12.9898) * 43758.5453;
+    const b = Math.sin(i * 78.233) * 24634.6345;
+    const x = (a - Math.floor(a)) * 128;
+    const y = (b - Math.floor(b)) * 128;
+    ctx.fillStyle = i % 3 ? 'rgba(92,62,34,0.16)' : 'rgba(246,222,170,0.14)';
+    ctx.fillRect(x, y, 2 + (i % 9), 1 + (i % 3));
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  return texture;
+}
+
+export interface TurnSignRig {
+  group: THREE.Group;
+  dispose: () => void;
+}
+
+/** Chevron boards along the outside of every tight bend, facing the oncoming rider. */
+export function buildTurnSigns(
+  path: CanyonPath,
+  postGeo: THREE.BufferGeometry,
+  postMat: THREE.Material,
+  haze: (material: THREE.MeshStandardMaterial, key: string) => void
+): TurnSignRig {
+  const group = new THREE.Group();
+  const disposables: { dispose: () => void }[] = [];
+  const posts: THREE.Matrix4[] = [];
+  const boards: Record<-1 | 1, THREE.Matrix4[]> = { [-1]: [], [1]: [] };
+  const up = new THREE.Vector3(0, 1, 0);
+  const one = new THREE.Vector3(1, 1, 1);
+
+  for (const turn of path.turns) {
+    if (turn.radius > SIGNED_RADIUS) continue;
+    const spacing = Math.max(5, (turn.sApex - turn.sStart + 8) / BOARDS_PER_TURN);
+    for (let i = 0; i < BOARDS_PER_TURN; i++) {
+      const s = turn.sStart + 4 + i * spacing;
+      const ps = path.samplePath(s, 'main');
+      const nearFeature =
+        path.drops.some((dr) => s > dr.sLipStart - 4 && s < dr.sLipEnd + 8) ||
+        path.kickers.some((k) => k.branch === 'main' && s > k.sStart - 2 && s < k.sEnd + 6) ||
+        path.layout.hazards.some((h) => h.kind === 'washout' && Math.abs(s - h.s) < h.length / 2 + 3);
+      if (ps.onBridge || nearFeature) continue;
+      const outside = -turn.dir;
+      const atWall = ps.wallSide === outside;
+      const d = outside * (ps.halfWidth + (atWall ? 0.6 : 0.1));
+      const x = ps.trailPos.x + ps.right2D.x * d;
+      const z = ps.trailPos.z + ps.right2D.z * d;
+      // Turned toward where the rider is coming from
+      const from = path.samplePath(s - 26, 'main').trailPos;
+      const facing = new THREE.Quaternion().setFromAxisAngle(up, Math.atan2(from.x - x, from.z - z));
+      const toward = new THREE.Vector3(0, 0, 0.09).applyQuaternion(facing);
+      posts.push(new THREE.Matrix4().compose(new THREE.Vector3(x, ps.ledgeY + 0.35, z), facing, one));
+      boards[turn.dir].push(
+        new THREE.Matrix4().compose(new THREE.Vector3(x + toward.x, ps.ledgeY + 1.12, z + toward.z), facing, one)
+      );
+    }
+  }
+
+  const addInstances = (geo: THREE.BufferGeometry, mat: THREE.Material, matrices: THREE.Matrix4[]) => {
+    if (matrices.length === 0) return;
+    const mesh = new THREE.InstancedMesh(geo, mat, matrices.length);
+    matrices.forEach((m, i) => mesh.setMatrixAt(i, m));
+    mesh.computeBoundingSphere();
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+    disposables.push(mesh);
+  };
+
+  const boardGeo = new THREE.BoxGeometry(0.78, 0.78, 0.05);
+  disposables.push(boardGeo);
+  addInstances(postGeo, postMat, posts);
+  for (const dir of [-1, 1] as const) {
+    if (boards[dir].length === 0) continue;
+    const map = createChevronTexture(dir);
+    const mat = new THREE.MeshStandardMaterial({ map, roughness: 0.78 });
+    haze(mat, 'prop-chevron');
+    disposables.push(map, mat);
+    addInstances(boardGeo, mat, boards[dir]);
+  }
+
+  return {
+    group,
+    dispose: () => disposables.forEach((item) => item.dispose()),
+  };
+}

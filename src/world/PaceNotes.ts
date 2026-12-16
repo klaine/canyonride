@@ -1,0 +1,60 @@
+import type { CanyonPath } from './CanyonPath';
+import type { SectionType } from './RunLayout';
+
+/** Something coming up that the rider should know about, like a rally co-driver would call it. */
+export interface PaceNote {
+  /** Shown from a couple of seconds before sStart until sEnd. */
+  sStart: number;
+  sEnd: number;
+  text: string;
+  /** Bend radius (m): the call turns into a warning when the bike is too fast for it. */
+  turnRadius?: number;
+}
+
+const SECTION_CALLS: Partial<Record<SectionType, string>> = {
+  narrows: 'NARROW LEDGE',
+  boulders: 'FALLEN ROCK',
+  logs: 'LOGS DOWN · STEER OR HOP',
+  sand: 'DEEP SAND · STAY IN THE RUT',
+};
+
+/** Bends gentler than this aren't worth a call (m). */
+const CALLED_RADIUS = 58;
+const TIGHT_RADIUS = 38;
+
+export function buildPaceNotes(path: CanyonPath): PaceNote[] {
+  const notes: PaceNote[] = [];
+  for (const dr of path.drops) notes.push({ sStart: dr.sLipStart, sEnd: dr.sLipStart + 1, text: 'LEDGE DROP AHEAD' });
+  for (const h of path.layout.hazards) {
+    if (h.kind !== 'washout') continue;
+    // The gap is on the gorge side, and so is its ramp
+    const text = h.d > 0 ? 'TRAIL GONE · JUMP RIGHT OR EDGE LEFT' : 'TRAIL GONE · JUMP LEFT OR EDGE RIGHT';
+    notes.push({ sStart: h.s - h.length / 2 - 8, sEnd: h.s - h.length / 2, text });
+  }
+  for (const sec of path.layout.sections) {
+    const text = SECTION_CALLS[sec.type];
+    if (text) notes.push({ sStart: sec.sStart + 8, sEnd: sec.sStart + 12, text });
+  }
+  for (const turn of path.turns) {
+    if (turn.radius > CALLED_RADIUS) continue;
+    const side = turn.dir > 0 ? 'RIGHT' : 'LEFT';
+    const call = turn.radius < TIGHT_RADIUS ? `TIGHT ${side}` : side;
+    notes.push({
+      sStart: turn.sStart,
+      sEnd: turn.sApex,
+      text: turn.dir > 0 ? `${call} ▶` : `◀ ${call}`,
+      turnRadius: turn.radius,
+    });
+  }
+  return notes.sort((a, b) => a.sStart - b.sStart);
+}
+
+/** The next call to show at s, or null when the trail ahead is clear. */
+export function currentPaceNote(notes: readonly PaceNote[], s: number, speed: number): PaceNote | null {
+  const lead = Math.max(24, Math.min(66, speed * 2));
+  for (const note of notes) {
+    if (note.sEnd < s) continue;
+    return note.sStart - lead <= s ? note : null;
+  }
+  return null;
+}

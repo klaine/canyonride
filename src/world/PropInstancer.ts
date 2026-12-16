@@ -7,6 +7,8 @@ import type {
   SolidStructureColliderData,
 } from './WorldObstacles';
 import { SeededRandom } from '../core/SeededRandom';
+import { createFallenTrunkGeometry, placeHazards } from './HazardProps';
+import { buildTurnSigns } from './TurnSigns';
 import {
   applyCanyonAerialHaze,
   applyCanyonFoliageShader,
@@ -1372,6 +1374,7 @@ export function buildCanyonProps(
   const sageFarFoliageGeo = createFarLodShrubFoliageGeometry('sage_juniper');
   const willowFarFoliageGeo = createFarLodShrubFoliageGeometry('river_willow');
   const driftwoodGeo = createGnarledDriftwoodGeometry();
+  const trunkGeo = createFallenTrunkGeometry();
 
   const shrubWoodMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
@@ -1386,6 +1389,14 @@ export function buildCanyonProps(
     'prop-shrub-wood',
     { normalUpBlend: 0.08, useInstLit: true, tintVariance: 0.12 }
   );
+
+  // Same wood, but a trunk this size doesn't sway
+  const trunkMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0.0 });
+  applyCanyonFoliageShader(trunkMat, uniforms, 0, new THREE.Color(0, 0, 0), 'prop-trunk', {
+    normalUpBlend: 0,
+    useInstLit: true,
+    tintVariance: 0.1,
+  });
 
   const sageFoliageMat = new THREE.MeshStandardMaterial({
     map: sageSprigTex.map,
@@ -1425,8 +1436,14 @@ export function buildCanyonProps(
     { normalUpBlend: 0.58, useInstLit: true, tintVariance: 0.16 }
   );
 
-  const chunkCount = 17;
+  const rockExtents = rockVariants.map((geo) => {
+    geo.computeBoundingBox();
+    const { min, max } = geo.boundingBox!;
+    return { radius: (max.x - min.x + max.z - min.z) / 4, minY: min.y, maxY: max.y };
+  });
+
   const propMaxS = path.totalLength + 260;
+  const chunkCount = Math.round(propMaxS / 150);
   const chunkSpan = propMaxS / chunkCount;
   const propChunks: PropChunk[] = [];
   const boulderChunks: BoulderChunkColliderData[] = [];
@@ -1459,6 +1476,7 @@ export function buildCanyonProps(
     const sageEntries: PlantInstanceEntry[] = [];
     const willowEntries: PlantInstanceEntry[] = [];
     const driftwoodEntries: PlantInstanceEntry[] = [];
+    const trunkEntries: PlantInstanceEntry[] = [];
 
     const pushPlant = (list: PlantInstanceEntry[], wx: number, wy: number, wz: number) => {
       const lit = sampleRockLit(wx, wy + 0.35, wz);
@@ -1499,6 +1517,10 @@ export function buildCanyonProps(
         }
         if (Math.abs(s - path.forkZone.sSplitDecision) < 14) return true;
         if (Math.abs(s - path.forkZone.sMergeEnd) < 12) return true;
+        // Nothing is left standing where the ledge fell away
+        if (branch === 'main' && path.layout.hazards.some((h) => h.kind === 'washout' && Math.abs(s - h.s) < h.length / 2 + 2)) {
+          return true;
+        }
         return false;
       };
 
@@ -1606,6 +1628,8 @@ export function buildCanyonProps(
           path.drops.some((dr) => dr.branch === branch && s > dr.sLipStart - 5 && s < dr.sLipEnd + 6) ||
           path.kickers.some((k) => k.branch === branch && s > k.sStart - 2 && s < k.sEnd + 2);
         if (nearDropOrKicker) continue;
+        // Deep sand has swallowed most of the stones
+        if (path.surfaceBlend(s, branch) > 0.5) continue;
 
         const ps = path.samplePath(s, branch);
         const wallSign = ps.wallSide === 1 ? -1 : 1;
@@ -1673,6 +1697,7 @@ export function buildCanyonProps(
       const stoneRng = new SeededRandom(`${path.seed}-stones-${branch}-${ci}`);
       for (let s = lo; s < hi; s += stoneRng.range(0.45, 0.95) * mobileStepMult) {
         if (isBlockedBridgeOrFork(s)) continue;
+        if (path.surfaceBlend(s, branch) > 0.5 && !stoneRng.chance(0.15)) continue;
         const ps = path.samplePath(s, branch);
         const toeSide = ps.wallSide === 1 ? 1 : -1;
         const lit = sampleRockLit(ps.trailPos.x, ps.ledgeY + 0.3, ps.trailPos.z);
@@ -1744,7 +1769,7 @@ export function buildCanyonProps(
         if (isBlockedBridgeOrFork(s)) continue;
         const ps = path.samplePath(s, branch);
         const wallSign = ps.wallSide === 1 ? -1 : 1;
-        const onWallSide = propRng.chance(0.62);
+        const onWallSide = propRng.chance(0.62) || ps.halfWidth < 3;
         const side = onWallSide ? -wallSign : wallSign;
         const d = onWallSide
           ? side * ps.halfWidth * propRng.range(0.90, 1.06)
@@ -1764,7 +1789,7 @@ export function buildCanyonProps(
         if (isBlockedBridgeOrFork(s)) continue;
         const ps = path.samplePath(s, branch);
         const wallSign = ps.wallSide === 1 ? -1 : 1;
-        const onWallSide = propRng.chance(0.80);
+        const onWallSide = propRng.chance(0.80) || ps.halfWidth < 3;
         const d = onWallSide
           ? -wallSign * (ps.halfWidth + propRng.range(0.15, 0.92))
           : wallSign * (ps.halfWidth - propRng.range(0.05, 0.25));
@@ -1785,7 +1810,7 @@ export function buildCanyonProps(
         if (isBlockedBridgeOrFork(s)) continue;
         const ps = path.samplePath(s, branch);
         const wallSign = ps.wallSide === 1 ? -1 : 1;
-        const onWallSide = propRng.chance(0.76);
+        const onWallSide = propRng.chance(0.76) || ps.halfWidth < 3;
         const d = onWallSide
           ? -wallSign * (ps.halfWidth + propRng.range(0.40, 1.15))
           : wallSign * (ps.halfWidth - propRng.range(0.02, 0.28));
@@ -1830,6 +1855,27 @@ export function buildCanyonProps(
     populateTrailSegment('alt', path.bridges[0].sEnd + 4, path.forkZone.sMergeEnd - 6);
 
     // 6. Grounded Riverbank Boulder Clusters, Half-Submerged Waterline Schist Rocks & Riparian Scrub
+    placeHazards(path, sStart, sEnd, {
+      rockExtent: (v) => rockExtents[v],
+      rock: (v, position, rotation, scale, groundY) => {
+        dummy.position.copy(position);
+        dummy.rotation.copy(rotation);
+        dummy.scale.copy(scale);
+        dummy.updateMatrix();
+        // Freshly broken rock: a little more skylight than its surroundings, so it stands out in deep shade
+        const lit = sampleRockLit(position.x, groundY + 0.5, position.z);
+        pushRock(v, lit.shadowDeficit * 0.7, Math.max(-0.5, lit.skyDeficit - 0.55), -999, groundY);
+      },
+      log: (position, rotation, scale) => {
+        dummy.position.copy(position);
+        dummy.rotation.copy(rotation);
+        dummy.scale.copy(scale);
+        dummy.updateMatrix();
+        dummy.rotation.order = 'XYZ';
+        pushPlant(trunkEntries, position.x, position.y, position.z);
+      },
+    });
+
     const placeRiverRock = (
       sPos: number,
       signedDist: number,
@@ -2083,6 +2129,7 @@ export function buildCanyonProps(
     addPlantInstances(agaveGeo, agaveMat, agaveEntries, !isSoftware, 'both');
     addPlantInstances(cactusGeo, cactusMat, cactusEntries, !isSoftware, 'both');
     addPlantInstances(driftwoodGeo, shrubWoodMat, driftwoodEntries, !isSoftware, 'both');
+    addPlantInstances(trunkGeo, trunkMat, trunkEntries, true, 'both');
     addPlantInstances(sageRig.woodGeo, shrubWoodMat, sageEntries, !isSoftware, 'near');
     addPlantInstances(sageRig.foliageGeo, sageFoliageMat, sageEntries, !isSoftware, 'near');
     addPlantInstances(sageFarFoliageGeo, sageFoliageMat, sageEntries, false, 'far');
@@ -2099,6 +2146,8 @@ export function buildCanyonProps(
 
   const postGeo = new THREE.CylinderGeometry(0.08, 0.1, 2.15, 6);
   const signGeo = new THREE.BoxGeometry(0.78, 0.52, 0.1);
+  const turnSigns = buildTurnSigns(path, postGeo, postMat, (mat, key) => applyCanyonAerialHaze(mat, uniforms, key));
+  rootGroup.add(turnSigns.group);
   const lanternCageGeo = new THREE.ConeGeometry(0.12, 0.08, 7);
   const lanternGlassGeo = new THREE.CylinderGeometry(0.074, 0.064, 0.18, 8);
   const lanternIronMat = new THREE.MeshStandardMaterial({ color: 0x26211e, roughness: 0.55, metalness: 0.78 });
@@ -2249,6 +2298,9 @@ export function buildCanyonProps(
       cactusGeo.dispose();
       cactusMat.dispose();
       driftwoodGeo.dispose();
+      trunkGeo.dispose();
+      trunkMat.dispose();
+      turnSigns.dispose();
       sageRig.woodGeo.dispose();
       sageRig.foliageGeo.dispose();
       sageFarFoliageGeo.dispose();

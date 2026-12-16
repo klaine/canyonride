@@ -204,7 +204,7 @@
       </div>
     </div>
 
-    <div id="drop-alert" class="drop-alert hidden">STRATA DROP AHEAD</div>
+    <div id="drop-alert" class="drop-alert hidden"></div>
     <div id="respawn-banner" class="respawn-banner hidden">RECOVERING ON LEDGE...</div>
 
     <!-- Title / Start Overlay -->
@@ -279,6 +279,13 @@
                 <button type="button" class="cam-pill" data-cam="first">HELMET CAM</button>
               </div>
             </div>
+            <div class="enemies-toggle-row" title="Holds corners and steers around hazards for you">
+              <span class="param-label">ASSIST</span>
+              <div class="enemies-pills" role="group" aria-label="Toggle riding assist">
+                <button type="button" class="enemy-pill assist-pill" data-assist="on">ON</button>
+                <button type="button" class="enemy-pill assist-pill active" data-assist="off">OFF</button>
+              </div>
+            </div>
             <div class="enemies-toggle-row">
               <span class="param-label">ENEMIES</span>
               <div class="enemies-pills" role="group" aria-label="Toggle enemies">
@@ -325,7 +332,7 @@
 
         <div class="controls-grid controls-grid-desktop">
           <div class="ctrl-item"><strong>W / S</strong><span>Throttle / Brake (Front &amp; Backflip in Air)</span></div>
-          <div class="ctrl-item"><strong>A / D</strong><span>Carve Ledge (360 Spin in Air)</span></div>
+          <div class="ctrl-item"><strong>A / D</strong><span>Steer · Add Brake to Slide (360 Spin in Air)</span></div>
           <div class="ctrl-item"><strong>SHIFT + A/D</strong><span>Motocross Tailwhip in Air</span></div>
           <div class="ctrl-item"><strong>SPACE</strong><span>Hold Preload · Release to Pop</span></div>
           <div class="ctrl-item"><strong>Q / E</strong><span>One-Handed Nac-Nac / Superman Grab</span></div>
@@ -384,6 +391,13 @@
             />
           </label>
         </div>
+        <div class="assist-inline">
+          <span class="param-label">ASSIST · HOLDS CORNERS, DODGES HAZARDS</span>
+          <div class="enemies-pills" role="group" aria-label="Toggle riding assist">
+            <button type="button" class="enemy-pill assist-pill" data-assist="on">ON</button>
+            <button type="button" class="enemy-pill assist-pill active" data-assist="off">OFF</button>
+          </div>
+        </div>
         <div class="modal-buttons">
           <button type="button" id="resume-btn" class="primary-btn">RESUME RIDE</button>
           <button type="button" id="pause-restart-btn" class="secondary-btn">RESTART SEED</button>
@@ -417,6 +431,13 @@
           <div class="stat-box"><span>ACCURACY</span><strong id="stat-acc">0%</strong></div>
         </div>
 
+        <div class="assist-inline">
+          <span class="param-label">ASSIST · HOLDS CORNERS, DODGES HAZARDS</span>
+          <div class="enemies-pills" role="group" aria-label="Toggle riding assist">
+            <button type="button" class="enemy-pill assist-pill" data-assist="on">ON</button>
+            <button type="button" class="enemy-pill assist-pill active" data-assist="off">OFF</button>
+          </div>
+        </div>
         <div class="modal-buttons">
           <button type="button" id="retry-seed-btn" class="primary-btn">REPLAY THIS CANYON</button>
           <button type="button" id="new-canyon-btn" class="secondary-btn">NEW RANDOM CANYON</button>

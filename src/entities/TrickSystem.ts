@@ -22,9 +22,10 @@ const REAL_JUMP_AIR_TIME = 0.75;
 /** On smaller hops a flip key already held at take-off waits this long, so throttling over bumps never nose-dives. */
 const SMALL_HOP_FLIP_DELAY = 0.3;
 
-/** Normal flip speed (rad/s), used whenever the jump is long enough for a full rotation. */
+/** Normal flip & 360 speeds (rad/s), used whenever the jump is long enough for a full rotation. */
 const FLIP_SPEED = 5.45;
-/** Fastest a flip may spin up to on a short ledge (rad/s). */
+const SPIN_SPEED = 4.95;
+/** Fastest either may spin up to on a short ledge (rad/s). */
 const MAX_FLIP_SPEED = 8.4;
 /** Rotation a held key should finish before touchdown (rad), and the time kept spare to level out (s). */
 const FULL_FLIP = 6.15;
@@ -56,6 +57,9 @@ export class TrickSystem {
   private expectedAirTime = 0;
   private frontflipCarried = false;
   private backflipCarried = false;
+  /** Still steering the corner the bike took off from; spins need a fresh press. */
+  private steerCarried = false;
+  private spinSpeed = SPIN_SPEED;
   private flipRate = 0;
   private airPitchAccum = 0;
   private airSpinAccum = 0;
@@ -149,7 +153,14 @@ export class TrickSystem {
     this.flipSpeed = FLIP_SPEED;
     this.frontflipCarried = input.airFrontflip;
     this.backflipCarried = input.airBackflip;
+    this.steerCarried = Math.abs(input.steerAxis) > 0.12;
     this.flipRate = 0;
+  }
+
+  /** Just fast enough to get all the way round in the air that's left. */
+  private rotationSpeed(normal: number, airTime: number): number {
+    const timeLeft = Math.max(0.1, this.expectedAirTime - airTime - LANDING_MARGIN);
+    return Math.min(MAX_FLIP_SPEED, Math.max(normal, FULL_FLIP / timeLeft));
   }
 
   /**
@@ -170,7 +181,6 @@ export class TrickSystem {
     }
 
     let dPitch = 0;
-    const spinSpeed = 4.95;
 
     // Frontflip (W / Up Stick) / Backflip (S / Down Stick): starts right at the lip on real jumps, or as soon as the
     // key is pressed in the air. Only a key carried over from the ground into a small hop has to wait (see beginAir).
@@ -186,8 +196,7 @@ export class TrickSystem {
     if (flipDir !== 0) {
       if (this.flipRate === 0 && Math.abs(this.airPitchAccum) < 0.2 && this.expectedAirTime >= REAL_JUMP_AIR_TIME) {
         // With little air left (short ledge or late press), spin just fast enough to get all the way round
-        const timeLeft = Math.max(0.1, this.expectedAirTime - airTime - LANDING_MARGIN);
-        this.flipSpeed = Math.min(MAX_FLIP_SPEED, Math.max(FLIP_SPEED, FULL_FLIP / timeLeft));
+        this.flipSpeed = this.rotationSpeed(FLIP_SPEED, airTime);
       }
       // Short ease-in so the rotation rolls off the lip instead of snapping
       this.flipRate += (flipDir * this.flipSpeed - this.flipRate) * Math.min(1, dt * 24);
@@ -241,8 +250,13 @@ export class TrickSystem {
       this.whipYaw *= Math.exp(-9.0 * dt);
       this.airRoll *= Math.exp(-9.0 * dt);
 
-      if (Math.abs(steerDir) > 0.12 && airTime > 0.14) {
-        const dSpin = -steerDir * spinSpeed * dt;
+      if (Math.abs(steerDir) <= 0.12) this.steerCarried = false;
+      if (Math.abs(steerDir) > 0.12 && airTime > 0.14 && !this.steerCarried) {
+        if (this.airSpinAccum === 0) {
+          this.spinSpeed =
+            this.expectedAirTime >= REAL_JUMP_AIR_TIME ? this.rotationSpeed(SPIN_SPEED, airTime) : SPIN_SPEED;
+        }
+        const dSpin = -steerDir * this.spinSpeed * dt;
         this.spinYaw += dSpin;
         this.airSpinAccum += Math.abs(dSpin);
         if (this.airSpinAccum > Math.PI * 1.68 * (this.spinsDone + 1)) {

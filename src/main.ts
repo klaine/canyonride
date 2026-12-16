@@ -12,6 +12,7 @@ import {
   createCanyonTheme,
 } from './world/CanyonTheme';
 import { CanyonPath } from './world/CanyonPath';
+import { buildPaceNotes, currentPaceNote, PaceNote } from './world/PaceNotes';
 import { createProceduralRockTextures, ProceduralRockTextureSet } from './shaders/ProceduralRockTextures';
 import { createCanyonShaderUniforms, CanyonShaderUniforms } from './shaders/CanyonRockMaterial';
 import { createSkyEnvironment, SkyEnvironmentRig } from './world/SkyEnvironment';
@@ -41,6 +42,10 @@ import { HUDController, GamePhase } from './ui/HUDController';
 import { TouchControls } from './ui/TouchControls';
 import { IS_MOBILE_LITE } from './core/DeviceProfile';
 import { DynamicResolution } from './core/DynamicResolution';
+
+const ASSIST_KEY = 'canyonride_assist_v1';
+/** Average speed (m/s) of a clean, quick run; sets the time bonus & ranks. */
+const PAR_SPEED = 27;
 
 interface WorldBundle {
   path: CanyonPath;
@@ -89,6 +94,9 @@ class CanyonRideApp {
   private motionBlurPct = 100;
   private depthBlurPct = 100;
   private runTime = 0;
+  /** Easy riding: holds corners and steers around hazards. */
+  private assist = false;
+  private paceNotes: PaceNote[] = [];
   private damageFlash = 0;
   private elapsed = 0;
   private lastFrameMs = performance.now();
@@ -129,6 +137,7 @@ class CanyonRideApp {
     if (urlBiome && validBiomes.includes(urlBiome)) this.customOptions.biome = urlBiome as CanyonBiomeId;
     if (urlTime && validTimes.includes(urlTime)) this.customOptions.timeOfDay = urlTime as TimeOfDayId;
     if (urlWeather && validWeathers.includes(urlWeather)) this.customOptions.weather = urlWeather as WeatherId;
+    this.assist = this.loadAssistPreference(params.get('assist')?.toLowerCase());
     if (urlEnemies === 'off' || urlEnemies === 'false' || urlEnemies === '0') {
       this.enemiesEnabled = false;
     }
@@ -165,6 +174,7 @@ class CanyonRideApp {
 
     this.hud.setCustomOptions(this.customOptions);
     this.hud.setEnemiesUI(this.enemiesEnabled);
+    this.hud.setAssistUI(this.assist);
     this.hud.setBlurSettingsUI(this.motionBlurPct, this.depthBlurPct);
     this.touchControls = new TouchControls(this.input, this.canvas);
 
@@ -459,6 +469,8 @@ class CanyonRideApp {
     this.world = { path, worldGeo, riverMesh, props, atmosphere, encounters, obstacles };
 
     this.physics = new BikePhysics(path, this.tricks, worldGeo.sampleTerrainY);
+    this.physics.assist = this.assist;
+    this.paceNotes = buildPaceNotes(path);
     this.applyDevStartOffset();
     this.tricks.resetRun();
     this.combat.reset();
@@ -575,6 +587,13 @@ class CanyonRideApp {
       });
     }
 
+    for (const pill of this.hud.assistPills) {
+      pill.addEventListener('click', () => {
+        pill.blur();
+        this.setAssist(pill.dataset.assist === 'on');
+      });
+    }
+
     for (const slider of this.hud.motionBlurInputs) {
       slider.addEventListener('input', () => {
         this.applyBlurSettings(parseFloat(slider.value) || 0, this.depthBlurPct);
@@ -658,6 +677,26 @@ class CanyonRideApp {
       } catch {
         // ignore storage errors
       }
+    }
+  }
+
+  private loadAssistPreference(fromUrl: string | undefined): boolean {
+    if (fromUrl) return fromUrl === 'on' || fromUrl === 'true' || fromUrl === '1';
+    try {
+      return window.localStorage.getItem(ASSIST_KEY) === 'on';
+    } catch {
+      return false;
+    }
+  }
+
+  private setAssist(enabled: boolean): void {
+    this.assist = enabled;
+    this.hud.setAssistUI(enabled);
+    if (this.physics) this.physics.assist = enabled;
+    try {
+      window.localStorage.setItem(ASSIST_KEY, enabled ? 'on' : 'off');
+    } catch {
+      // ignore storage errors
     }
   }
 
@@ -924,6 +963,17 @@ class CanyonRideApp {
         this.audio.playHitDamage();
       }
 
+      if (pEvents.hitHazard) {
+        const { crashed } = pEvents.hitHazard;
+        this.damageFlash = crashed ? 0.95 : 0.5;
+        this.cameraRig.addShake(crashed ? 0.8 : 0.4);
+        this.audio.playHitDamage();
+        this.audio.playLandingThud(1);
+        this.world.encounters.spawnLandingDust(this.physics.worldPos, crashed ? 2 : 1.2);
+      }
+
+      if (pEvents.cleanSection) this.audio.playTrickChime(this.tricks.multiplier);
+
       if (pEvents.fellOffCliff) {
         this.damageFlash = 0.95;
         this.cameraRig.addShake(0.8);
@@ -1046,8 +1096,12 @@ class CanyonRideApp {
       this.physics.grounded,
       onWoodBridge,
       this.world.obstacles,
-      this.input.brake,
-      this.input.throttle
+      {
+        braking: this.input.brake,
+        throttle: this.input.throttle,
+        sliding: this.physics.sliding,
+        surface: this.physics.surface,
+      }
     );
     if (encRes.barrelExploded) {
       this.audio.playExplosion();
@@ -1085,7 +1139,8 @@ class CanyonRideApp {
     );
     this.updateCloudLighting();
 
-    const slip = Math.abs(this.physics.headingOffset) * 1.4 + (this.input.brake ? 0.8 : 0);
+    const slip =
+      Math.abs(this.physics.headingOffset) * 1.4 + Math.max(this.input.brake ? 0.8 : 0, this.physics.sliding * 1.3);
     this.audio.updateContinuous(
       !this.physics.isRespawning,
       this.physics.speed,
@@ -1104,21 +1159,6 @@ class CanyonRideApp {
       dt,
       radialStreak
     );
-
-    // Check upcoming drop for HUD alert (zero per-frame closure allocation)
-    let dropAhead = false;
-    const drops = this.world.path.drops;
-    for (let i = 0; i < drops.length; i++) {
-      const dr = drops[i];
-      if (
-        dr.branch === this.physics.branch &&
-        this.physics.s >= dr.sLipStart - 34 &&
-        this.physics.s <= dr.sLipStart + 1
-      ) {
-        dropAhead = true;
-        break;
-      }
-    }
 
     const progress = (this.physics.s - 16) / (this.world.path.totalLength - 58);
     this.touchControls.update(
@@ -1150,12 +1190,25 @@ class CanyonRideApp {
       hitMarkerCritical: this.combat.hitMarkerCritical,
       cameraMode: this.cameraRig.mode,
       muted: this.audio.isMuted,
-      dropAhead,
+      trailNote: this.currentTrailNote(),
       isRespawning: this.physics.isRespawning,
       damageFlash: this.damageFlash,
       reticleX: this.input.mouseScreen.x,
       reticleY: this.input.mouseScreen.y,
     });
+  }
+
+  private currentTrailNote(): { text: string; warning: boolean } | null {
+    const { s, speed, branch, assist, grip } = this.physics;
+    if (branch !== 'main') return null;
+    const note = currentPaceNote(this.paceNotes, s, speed);
+    if (!note) return null;
+    const guided = assist || this.cameraRig.mode === 'side';
+    const tooFast =
+      !guided &&
+      note.turnRadius !== undefined &&
+      speed > grip.safeSpeed(this.world.path.surfaceAt(note.sStart + 5, 'main'), note.turnRadius);
+    return { text: note.text, warning: tooFast };
   }
 
   /**
@@ -1175,7 +1228,9 @@ class CanyonRideApp {
   }
 
   private finishRun(won: boolean): void {
-    const timeBonus = won ? Math.max(0, Math.round((130 - this.runTime) * 45)) : 0;
+    const { totalLength } = this.world.path;
+    const parTime = totalLength / PAR_SPEED;
+    const timeBonus = won ? Math.max(0, Math.round((parTime * 1.4 - this.runTime) * 45)) : 0;
     const finalScore = this.tricks.score + timeBonus;
     const acc =
       this.combat.shotsFired > 0
@@ -1191,6 +1246,8 @@ class CanyonRideApp {
       tricksLanded: this.tricks.tricksLanded,
       eliminations: this.world.encounters.banditsEliminated + this.world.encounters.targetsHit,
       accuracyPct: acc,
+      parTime,
+      lengthScale: totalLength / 2300,
     });
   }
 

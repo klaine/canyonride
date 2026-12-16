@@ -1,3 +1,4 @@
+import type { SurfaceId } from '../world/RunLayout';
 import * as THREE from 'three';
 import { CanyonPath, PathBranch } from '../world/CanyonPath';
 import type { WorldObstacleIndex } from '../world/WorldObstacles';
@@ -310,6 +311,18 @@ void main() {
   gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.76));
 }
 `;
+
+/** What the tyres are doing, for dust, clods & skid marks. */
+export interface RidingState {
+  braking: boolean;
+  throttle: boolean;
+  /** 0..1 */
+  sliding: number;
+  surface: SurfaceId;
+}
+
+const RIDING_IDLE: RidingState = { braking: false, throttle: false, sliding: 0, surface: 'dirt' };
+const SURFACE_DUST: Record<SurfaceId, number> = { dirt: 1, sand: 1.6, slickrock: 0.3 };
 
 export interface EncounterUpdateResult {
   playerHitDamage: number;
@@ -1031,7 +1044,7 @@ export class EncounterManager {
     for (const enc of this.path.encounters) {
       // 1. Aerial Hanging Target for mid-jump / mid-drop / bridge shooting
       if (enc.hasAerialTarget) {
-        const sTarget = enc.sCenter - this.path.rng.range(2, 8);
+        const sTarget = this.path.clearOfHazards(enc.sCenter - this.path.rng.range(2, 8), enc.branch);
         const ps = this.path.samplePath(sTarget, enc.branch);
         const sideD = ps.onBridge
           ? this.path.rng.range(-0.9, 0.9)
@@ -1044,7 +1057,7 @@ export class EncounterManager {
 
       // 2. Roadside Bullseye Targets
       for (let t = 0; t < enc.targetCount; t++) {
-        const st = enc.sCenter + this.path.rng.range(-10, 14);
+        const st = this.path.clearOfHazards(enc.sCenter + this.path.rng.range(-10, 14), enc.branch);
         const ps = this.path.samplePath(st, enc.branch);
         if (ps.onBridge) continue;
         const side = t % 2 === 0 ? -1 : 1;
@@ -1054,7 +1067,7 @@ export class EncounterManager {
 
       // 3. Explosive Corrugated Steel Fuel Drums
       for (let b = 0; b < enc.barrelCount; b++) {
-        const sb = enc.sCenter + this.path.rng.range(-5, 9);
+        const sb = this.path.clearOfHazards(enc.sCenter + this.path.rng.range(-5, 9), enc.branch);
         const ps = this.path.samplePath(sb, enc.branch);
         if (ps.onBridge) continue;
         const d = this.path.rng.range(-ps.halfWidth * 0.65, ps.halfWidth * 0.65);
@@ -1064,7 +1077,7 @@ export class EncounterManager {
       // 4. Armed Canyon Bandits (respects user's Enemies ON/OFF customization toggle!)
       if (this.enemiesEnabled) {
         for (let i = 0; i < enc.banditCount; i++) {
-          const sb = enc.sCenter + (i - 0.5) * this.path.rng.range(5, 11);
+          const sb = this.path.clearOfHazards(enc.sCenter + (i - 0.5) * this.path.rng.range(5, 11), enc.branch);
           const ps = this.path.samplePath(sb, enc.branch);
           if (ps.onBridge) continue;
           const onLeftPerch = this.path.rng.chance(0.55);
@@ -1727,8 +1740,7 @@ export class EncounterManager {
     grounded = true,
     onWoodBridge = false,
     obstacles?: WorldObstacleIndex,
-    braking = false,
-    throttle = false
+    { braking, throttle, sliding, surface }: RidingState = RIDING_IDLE
   ): EncounterUpdateResult {
     const res: EncounterUpdateResult = {
       playerHitDamage: 0,
@@ -1960,7 +1972,7 @@ export class EncounterManager {
         const fwdZ = playerVel.z / Math.max(0.1, speed);
         const rightX = -fwdZ;
         const rightZ = fwdX;
-        const skid = (braking ? 0.48 : 0) + this.landingSkidBoost;
+        const skid = Math.max(braking ? 0.48 : 0, sliding * 0.8) + this.landingSkidBoost;
         const halfW = 0.095 + skid * 0.032;
 
         const vBase = this.trackCursor * 2;
@@ -2009,11 +2021,13 @@ export class EncounterManager {
     this.tmpRearTyre.copy(playerPos);
     this.tmpRearTyre.x -= (playerVel.x / Math.max(0.1, speed)) * 0.78;
     this.tmpRearTyre.z -= (playerVel.z / Math.max(0.1, speed)) * 0.78;
-    this.roost.update(dt, time, digging * (throttle ? 1 : braking ? 0.8 : 0.22), this.tmpRearTyre, playerVel);
+    const loose = SURFACE_DUST[surface];
+    const spin = Math.max(throttle ? 1 : braking ? 0.8 : 0.22, sliding * 1.4);
+    this.roost.update(dt, time, Math.min(1.6, digging * spin * loose), this.tmpRearTyre, playerVel);
 
     if (grounded && speed > 7.5) {
       const bridgeScale = onWoodBridge ? (isWetSpray ? 0.65 : 0.46) : 1.0;
-      const brakeRoost = braking ? 1.45 : 1.0;
+      const brakeRoost = Math.max(braking ? 1.45 : 1.0, 1 + sliding) * loose;
       const wetRateBoost = isWetSpray ? 1.45 : 1.0;
       const rate =
         THREE.MathUtils.clamp((speed - 7.0) * (isWetSpray ? 1.55 : 3.6), 6, isWetSpray ? 42 : 85) * bridgeScale * brakeRoost * wetRateBoost;

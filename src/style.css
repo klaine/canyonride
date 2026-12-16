@@ -510,6 +510,12 @@ body.touch-active.playing-cursor {
   border: 1px solid rgba(244, 185, 66, 0.45);
 }
 
+.drop-alert.warning {
+  color: var(--bone-cream);
+  background: rgba(168, 36, 22, 0.88);
+  border-color: rgba(255, 190, 170, 0.55);
+}
+
 .respawn-banner {
   top: 44%;
   font-size: 2rem;
@@ -699,9 +705,18 @@ body.mobile-lite .blur-params-grid {
   color: #f5efe6;
 }
 
+/* Same switch, tucked into the pause & finish cards */
+.assist-inline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 14px;
+}
+
 .toggle-params-row {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: 1fr auto auto;
   gap: 8px;
   align-items: end;
   margin-top: 10px;

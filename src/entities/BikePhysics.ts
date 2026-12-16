@@ -1,5 +1,7 @@
 import * as THREE from 'three';
-import { CanyonPath, PathBranch } from '../world/CanyonPath';
+import { CanyonPath, PathBranch, PathSample, SurfaceQuery } from '../world/CanyonPath';
+import type { HazardDef, SurfaceId, TrailSection } from '../world/RunLayout';
+import { TyreGrip } from './TyreGrip';
 import { InputManager } from '../core/InputManager';
 import { TrickSystem, LandingReport } from './TrickSystem';
 
@@ -10,12 +12,24 @@ export interface PhysicsEvents {
   crashed?: boolean;
   finished?: boolean;
   switchedBranch?: PathBranch;
+  /** Rode into something on the trail. Glancing a boulder or bumping over a log doesn't put you down. */
+  hitHazard?: { kind: HazardDef['kind']; crashed: boolean };
+  /** Rode a whole section without taking any damage. */
+  cleanSection?: boolean;
 }
 
 /** Wheel contact points ahead of & behind the bike's origin (m). */
 const WHEEL_OFFSET = 0.7;
 /** Metres of bump to suspension compression units (DirtBike maps 1.0 to 0.16 m of fork travel). */
 const BUMP_TO_TRAVEL = 1 / 0.16;
+const MIN_SPEED = 6;
+const MAX_SPEED = 32.5;
+/** Half the bike's width, for hitting things (m). */
+const BIKE_HALF_WIDTH = 0.4;
+/** After a knock, hazards are ignored for this long (s) so one rock can't hit twice. */
+const HAZARD_GRACE = 0.6;
+/** Sideways speed into the cliff (m/s) that counts as a scrape rather than leaning on it. */
+const SCRAPE_SPEED = 2.4;
 
 export class BikePhysics {
   s = 18;
@@ -42,6 +56,19 @@ export class BikePhysics {
   respawnTimer = 0;
   finished = false;
   offCliff = false;
+
+  /** Easy mode: holds every corner and steers around hazards whenever the rider isn't steering. */
+  assist = false;
+  /** Sideways speed (m/s, + to the rider's right) from running wide in a bend. */
+  slideVel = 0;
+  surface: SurfaceId = 'dirt';
+  readonly grip: TyreGrip;
+  private slideYaw = 0;
+  private hazardGrace = 0;
+  private section: TrailSection | null = null;
+  private enteredSectionAtStart = false;
+  /** Sections the rider has been hurt in this run. */
+  private readonly spoiledSections = new Set<number>();
 
   readonly worldPos = new THREE.Vector3();
   readonly worldQuat = new THREE.Quaternion();
@@ -85,6 +112,7 @@ export class BikePhysics {
   ) {
     this.path = path;
     this.tricks = tricks;
+    this.grip = new TyreGrip(path.theme);
     this.sampleVisualTerrainY = sampleVisualTerrainY;
     this.resetToStart();
   }
@@ -112,6 +140,12 @@ export class BikePhysics {
     this.finished = false;
     this.offCliff = false;
     this.wallScrapeCooldown = 0;
+    this.hazardGrace = 0;
+    this.slideVel = 0;
+    this.slideYaw = 0;
+    this.surface = 'dirt';
+    this.section = null;
+    this.spoiledSections.clear();
     this.syncWorldTransform();
     this.snapInterpolationToCurrent();
   }
@@ -126,6 +160,7 @@ export class BikePhysics {
     this.vy = surf.slopeTan * 18;
     this.speed = 18;
     this.headingOffset = 0;
+    this.slideVel = 0;
     this.pitch = Math.atan(surf.slopeTan);
     this.roll = 0;
     this.grounded = true;
@@ -161,6 +196,7 @@ export class BikePhysics {
   applyDamage(amount: number): void {
     if (this.finished || this.isRespawning) return;
     this.hp = Math.max(0, this.hp - amount);
+    if (this.section) this.spoiledSections.add(this.section.id);
   }
 
   heal(amount: number): void {
@@ -202,6 +238,7 @@ export class BikePhysics {
     const wasGrounded = this.grounded;
 
     if (this.wallScrapeCooldown > 0) this.wallScrapeCooldown -= dt;
+    if (this.hazardGrace > 0) this.hazardGrace -= dt;
 
     if (this.isRespawning) {
       this.respawnTimer -= dt;
@@ -217,6 +254,9 @@ export class BikePhysics {
     }
 
     const ps = this.path.samplePath(this.s, this.branch);
+    const guided = this.assist || sideScrollerMode;
+    this.surface = ps.onBridge ? 'dirt' : this.path.surfaceAt(this.s, this.branch);
+    const rut = this.path.relief.rutAmount(this.s, this.d, ps.halfWidth, this.branch);
 
     // 1. Speed, Throttle, Slope Gravity & Braking
     if (this.grounded) {
@@ -224,17 +264,19 @@ export class BikePhysics {
       const drag = 0.012 * this.speed * this.speed + 1.4;
       let drive = 0;
       if (input.throttle) {
-        drive = 22.5;
+        // Pulls hard out of corners, then tails off toward top speed
+        drive = 22.5 * (1 - 0.55 * (this.speed / MAX_SPEED) ** 2);
       } else if (input.brake) {
         drive = -26.0;
       } else {
         drive = this.speed < 19.5 ? 7.5 : 0;
       }
 
-      this.speed += (drive + slopeAccel - drag * 0.25) * dt;
-      this.speed = THREE.MathUtils.clamp(this.speed, 6.0, 32.5);
+      const scrub = this.grip.drag(this.surface, this.speed, rut) + Math.min(6, Math.abs(this.slideVel) * 0.8);
+      this.speed += (drive + slopeAccel - drag * 0.25 - scrub) * dt;
+      this.speed = THREE.MathUtils.clamp(this.speed, MIN_SPEED, MAX_SPEED);
     } else {
-      this.speed = Math.max(6.0, this.speed * (1 - 0.03 * dt));
+      this.speed = Math.max(MIN_SPEED, this.speed * (1 - 0.03 * dt));
     }
 
     // 2. Spline-Assisted Ledge & Bridge Steering (grounded — supports smooth analog [-1..1] touch stick)
@@ -262,29 +304,34 @@ export class BikePhysics {
               : THREE.MathUtils.clamp((this.d - minSafeD) / cushion, -0.32, 1.0);
           targetOffset = Math.abs(steerCmd) * 0.36 * (steerCmd > 0 ? avail : -avail);
         } else {
-          targetOffset = THREE.MathUtils.clamp(-this.d * 0.24, -0.34, 0.34);
+          targetOffset = this.headingToSafeLine();
         }
-        const steerRate = hasSteer ? 7.5 : 6.0;
+        const steerRate = hasSteer ? 7.5 : 10;
         this.headingOffset += (targetOffset - this.headingOffset) * (1 - Math.exp(-steerRate * dt));
       } else if (hasSteer) {
-        const targetOffset = steerCmd * 0.48;
+        // Finer control at speed, where every degree moves the bike sideways faster
+        const targetOffset = steerCmd * THREE.MathUtils.mapLinear(Math.max(18, this.speed), 18, MAX_SPEED, 0.48, 0.34);
         this.headingOffset += (targetOffset - this.headingOffset) * Math.min(1, dt * 6.0);
+      } else if (this.assist && this.hazardWithin(70)) {
+        this.headingOffset += (this.headingToSafeLine() - this.headingOffset) * (1 - Math.exp(-10 * dt));
       } else {
         // Slightly stronger spline centering on narrow gorge bridges so crossings feel confident & fluid
         const centerRate = ps.onBridge ? 8.2 : 6.2;
         this.headingOffset *= Math.exp(-centerRate * dt);
       }
       this.steerVisual += (steerCmd - this.steerVisual) * Math.min(1, dt * 10.0);
-      const targetRoll = -this.steerVisual * 0.34 - ps.curvature * this.speed * 0.22;
-      this.roll += (THREE.MathUtils.clamp(targetRoll, -0.52, 0.52) - this.roll) * Math.min(1, dt * 9.0);
+      this.updateSlide(dt, ps, steerCmd, input.brake, rut, guided);
+      const targetRoll = -this.steerVisual * 0.34 - ps.curvature * this.speed * this.speed * 0.016;
+      this.roll += (THREE.MathUtils.clamp(targetRoll, -0.6, 0.6) - this.roll) * Math.min(1, dt * 9.0);
     } else {
       this.steerVisual *= Math.exp(-5 * dt);
+      this.slideYaw *= Math.exp(-5 * dt);
     }
 
     // 3. Advance along path coordinates (s, d) + Check Y-Fork Split & Merge
     const prevS = this.s;
     const ds = this.speed * Math.cos(this.headingOffset) * dt;
-    const dd = this.speed * Math.sin(this.headingOffset) * dt;
+    const dd = (this.speed * Math.sin(this.headingOffset) + this.slideVel) * dt;
     this.s += ds;
     this.d += dd;
 
@@ -323,6 +370,8 @@ export class BikePhysics {
       this.prevD = this.d;
       events.switchedBranch = 'main';
     }
+
+    this.trackSection(events);
 
     // Check Finish Line at river sandbar camp
     if (this.s >= this.path.totalLength - 42) {
@@ -383,7 +432,7 @@ export class BikePhysics {
       if (this.d < minWallD) {
         this.d = minWallD;
         dClamped = true;
-        if (this.headingOffset < -0.14) {
+        if (this.headingOffset < -0.14 || this.slideVel < -SCRAPE_SPEED) {
           this.headingOffset = 0.14;
           this.speed *= 0.84;
           if (this.wallScrapeCooldown <= 0) {
@@ -394,6 +443,7 @@ export class BikePhysics {
         } else {
           this.headingOffset = Math.max(0.05, this.headingOffset);
         }
+        this.slideVel = Math.max(0, this.slideVel);
       }
     } else if (surf.leftBound === 'railing' && this.y < surf.ledgeY + 6.0 && this.y > surf.ledgeY - 2.5) {
       const minRailD = -surf.halfWidth + 0.72;
@@ -411,7 +461,7 @@ export class BikePhysics {
       if (this.d > maxWallD) {
         this.d = maxWallD;
         dClamped = true;
-        if (this.headingOffset > 0.14) {
+        if (this.headingOffset > 0.14 || this.slideVel > SCRAPE_SPEED) {
           this.headingOffset = -0.14;
           this.speed *= 0.84;
           if (this.wallScrapeCooldown <= 0) {
@@ -422,6 +472,7 @@ export class BikePhysics {
         } else {
           this.headingOffset = Math.min(-0.05, this.headingOffset);
         }
+        this.slideVel = Math.min(0, this.slideVel);
       }
     } else if (surf.rightBound === 'railing' && this.y < surf.ledgeY + 6.0 && this.y > surf.ledgeY - 2.5) {
       const maxRailD = surf.halfWidth - 0.72;
@@ -436,6 +487,11 @@ export class BikePhysics {
     // CRITICAL: Re-query surface after wall/railing clamping so groundY & isOnLedge never use stale unclamped `d`!
     if (dClamped) {
       surf = this.path.getSurfaceInfo(this.s, this.d, this.y, this.branch);
+    }
+
+    if (this.branch === 'main' && this.meetHazards(prevS, surf, events)) {
+      this.syncWorldTransform();
+      return events;
     }
 
     // 6. Vertical Motion, Launch Detection, Real-Mesh Shoulder Grounding & Gorge Plunge
@@ -544,6 +600,11 @@ export class BikePhysics {
       this.pitch += dPitch;
 
       const landSurf = this.path.getSurfaceInfo(this.s, this.d, this.y, this.branch);
+      if (landSurf.isPit && this.y < landSurf.ledgeY - 0.9) {
+        this.crashInto('washout', 'CAME UP SHORT!', 20, events);
+        this.syncWorldTransform();
+        return events;
+      }
       const fellLeft = landSurf.leftBound === 'drop' && this.d < landSurf.minLedgeD;
       const fellRight = landSurf.rightBound === 'drop' && this.d > landSurf.maxLedgeD;
       let effectiveGroundY = landSurf.groundY;
@@ -618,6 +679,139 @@ export class BikePhysics {
     return events;
   }
 
+  /** Runs the bike wide when a bend asks for more than the tyres can give, and lets it hook back up after. */
+  private updateSlide(
+    dt: number,
+    ps: PathSample,
+    steerCmd: number,
+    braking: boolean,
+    rut: number,
+    guided: boolean
+  ): void {
+    const bend = Math.sign(ps.curvature);
+    const steerIn = THREE.MathUtils.clamp(steerCmd * bend, 0, 1);
+    const needed = this.speed * this.speed * Math.abs(ps.curvature);
+    // Bridges meet the cliff at an angle; nobody should be thrown off for that
+    const bridgeNear = this.path.bridges.some(
+      (br) => br.branch === this.branch && this.s > br.sStart - 18 && this.s < br.sEnd + 18
+    );
+    const excess =
+      guided || bridgeNear ? 0 : needed - this.grip.cornering(this.surface, steerIn, braking, rut);
+
+    if (excess > 0) {
+      this.slideVel -= bend * excess * dt;
+      // Overloaded front tyre: turning the bars does less and less
+      this.headingOffset *= 1 - Math.min(0.5, excess * 0.03) * Math.min(1, dt * 6);
+    } else {
+      const hookUp = (3 + Math.abs(this.slideVel) * 2.6) * this.grip.on(this.surface) * dt;
+      this.slideVel -= Math.sign(this.slideVel) * Math.min(Math.abs(this.slideVel), hookUp);
+    }
+
+    // The rear steps out: nose into the bend
+    const brakeSlide = braking && this.speed > 10 ? steerCmd * 0.26 : 0;
+    const targetYaw = THREE.MathUtils.clamp(brakeSlide - this.slideVel * 0.06, -0.45, 0.45);
+    this.slideYaw += (targetYaw - this.slideYaw) * Math.min(1, dt * 7);
+  }
+
+  /** 0..1 how much the tyres are sliding, for dust & sound. */
+  get sliding(): number {
+    return this.grounded ? Math.min(1, Math.abs(this.slideYaw) * 2.2 + Math.abs(this.slideVel) * 0.12) : 0;
+  }
+
+  /** Riding a section start to end without a scratch pays points and patches you up a little. */
+  private trackSection(events: PhysicsEvents): void {
+    const now = this.branch === 'main' ? this.path.sectionAt(this.s) : null;
+    if (now === this.section) return;
+    if (this.section && this.s >= this.section.sEnd && this.enteredSectionAtStart && !this.spoiledSections.has(this.section.id)) {
+      this.tricks.pushCallout(`${this.section.name} CLEAN`, 150, 'bonus', true);
+      this.heal(6);
+      events.cleanSection = true;
+    }
+    this.section = now;
+    // Dropping in halfway through doesn't count
+    this.enteredSectionAtStart = now !== null && this.s < now.sStart + 8;
+  }
+
+  private hazardWithin(ahead: number): boolean {
+    return (
+      this.branch === 'main' &&
+      this.path.layout.hazards.some((h) => h.s + h.length / 2 > this.s - 4 && h.s - h.length / 2 < this.s + ahead)
+    );
+  }
+
+  /** Heading that follows the safe line: its own direction, plus a correction for being off it. */
+  private headingToSafeLine(): number {
+    if (this.branch !== 'main') return THREE.MathUtils.clamp(-this.d * 0.24, -0.34, 0.34);
+    const ahead = this.s + this.speed * 0.12;
+    const slope = (this.path.safeLine(ahead + 3) - this.path.safeLine(ahead - 3)) / 6;
+    const error = this.path.safeLine(this.s) - this.d;
+    return THREE.MathUtils.clamp(Math.atan(slope) + error * 0.22, -0.4, 0.4);
+  }
+
+  /** Boulders, logs & gaps on the main line. Returns true when the bike went down. */
+  private meetHazards(prevS: number, surf: SurfaceQuery, events: PhysicsEvents): boolean {
+    const height = this.y - surf.ledgeY;
+    for (const h of this.path.layout.hazards) {
+      const along = this.s - h.s;
+      if (Math.abs(along) > h.length / 2 + 3) continue;
+      const side = this.d - h.d;
+      const overlap = h.halfSpan + BIKE_HALF_WIDTH - Math.abs(side);
+      const passed = (at: number) => prevS < at && this.s >= at;
+
+      if (h.kind === 'washout') {
+        if (passed(h.s + h.length / 2) && !this.grounded && overlap > 0.6) {
+          this.tricks.pushCallout('GAP CLEARED', 250, 'bonus', true);
+        }
+        continue;
+      }
+      if (this.hazardGrace > 0) continue;
+
+      if (h.kind === 'log') {
+        if (!passed(h.s) || overlap <= 0) continue;
+        if (height >= h.height) {
+          if (!this.grounded) this.tricks.pushCallout('LOG HOP', 100, 'bonus', true);
+          continue;
+        }
+        // The front wheel kicks up and over: costly, but you stay on
+        this.hazardGrace = HAZARD_GRACE;
+        this.applyDamage(8);
+        this.speed = Math.max(MIN_SPEED, this.speed * 0.55);
+        this.vy = this.speed * surf.slopeTan + 4.2;
+        this.y = Math.max(this.y, surf.ledgeY + h.height);
+        this.grounded = false;
+        this.airTime = 0.02;
+        events.hitHazard = { kind: 'log', crashed: false };
+        continue;
+      }
+
+      const reach = h.halfSpan + BIKE_HALF_WIDTH;
+      if (height < h.height * 0.8 && along * along + side * side < reach * reach) {
+        if (overlap > 0.5) {
+          this.crashInto('boulder', 'ROCK SOLID!', 16, events);
+          return true;
+        }
+        this.hazardGrace = HAZARD_GRACE;
+        this.applyDamage(5);
+        this.speed = Math.max(MIN_SPEED, this.speed * 0.74);
+        this.d += Math.sign(side) * overlap;
+        this.headingOffset = Math.sign(side) * 0.1;
+        this.slideVel = 0;
+        events.hitHazard = { kind: 'boulder', crashed: false };
+      } else if (passed(h.s) && overlap > -0.7 && this.speed > 17) {
+        this.tricks.pushCallout('CLOSE CALL', 75, 'bonus', true);
+      }
+    }
+    return false;
+  }
+
+  private crashInto(kind: HazardDef['kind'], label: string, damage: number, events: PhysicsEvents): void {
+    this.tricks.breakCombo();
+    this.tricks.pushCallout(label, 0, 'crash', false);
+    this.applyDamage(damage);
+    this.triggerWipeoutRespawn(0.95);
+    events.hitHazard = { kind, crashed: true };
+  }
+
   private triggerWipeoutRespawn(duration: number): void {
     this.isRespawning = true;
     this.respawnTimer = duration;
@@ -634,8 +828,17 @@ export class BikePhysics {
         this.s = Math.max(16, dr.sLipStart - 16);
       }
     }
+    if (this.branch === 'main') {
+      // Back far enough to see what's coming: a run-up for gaps, a bike length or two for the rest
+      for (const h of [...this.path.layout.hazards].sort((a, b) => b.s - a.s)) {
+        const runUp = h.kind === 'washout' ? h.length / 2 + 30 : 11;
+        if (this.s > h.s - runUp && this.s < h.s + h.length / 2 + 3) this.s = Math.max(16, h.s - runUp);
+      }
+    }
     const ps = this.path.samplePath(this.s, this.branch);
-    this.d = 0;
+    this.d = this.branch === 'main' ? this.path.safeLine(this.s) : 0;
+    this.slideVel = 0;
+    this.slideYaw = 0;
     this.y = ps.ledgeY;
     this.vy = ps.slopeTan * 15;
     this.speed = 15;
@@ -657,7 +860,7 @@ export class BikePhysics {
     );
 
     const baseYaw = Math.atan2(-ps.tangent2D.x, -ps.tangent2D.z);
-    const totalYaw = baseYaw - this.headingOffset + this.tricks.spinYaw + this.tricks.whipYaw;
+    const totalYaw = baseYaw - this.headingOffset - this.slideYaw + this.tricks.spinYaw + this.tricks.whipYaw;
     const totalRoll = this.roll + this.tricks.airRoll;
 
     this.euler.set(this.pitch, totalYaw, totalRoll, 'YXZ');

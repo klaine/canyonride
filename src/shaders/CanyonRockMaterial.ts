@@ -902,11 +902,13 @@ export function createCanyonRockMaterial(
          varying vec4 vRockExtra;
          varying float vInstSeed;`
       : hasTrailInfo
-        ? `attribute vec3 aTrailInfo; // (lateral -1..1, trail mask, wheel-rut amount; kickers & arches leave .z at 0)
+        ? `// (lateral -1..1, trail mask, wheel-rut amount, 1 + surface); kickers & arches leave .zw at WebGL's default 0, 1
+           attribute vec4 aTrailInfo;
            attribute vec3 aGeoMeta;
            attribute vec4 aBounce;
            varying vec4 vBounce;
            varying float vRut;
+           varying float vSurface;
            varying vec2 vTrailInfo;
            varying vec3 vGeoMeta;
            varying vec4 vRockExtra;
@@ -930,6 +932,7 @@ export function createCanyonRockMaterial(
       : hasTrailInfo
         ? `vTrailInfo = aTrailInfo.xy;
            vRut = aTrailInfo.z;
+           vSurface = aTrailInfo.w - 1.0;
            vBounce = aBounce;
            vGeoMeta = aGeoMeta;
            vRockExtra = vec4(1.0, -999.0, -999.0, 0.0);
@@ -993,6 +996,7 @@ export function createCanyonRockMaterial(
           uniform sampler2D uTrailGravelNor;
           uniform sampler2D uTrailGravelData;
           varying float vRut;
+          varying float vSurface;
           varying vec4 vBounce;
         #endif
         uniform float uWetness;
@@ -1079,6 +1083,8 @@ export function createCanyonRockMaterial(
 
           // Exposed fractured sandstone bedrock / slickrock accent slabs (~20% of trail — ONLY evaluated on trail!)
           float slickrockMask = 0.0;
+          // Trail sections of deep sand (+1) or bare bedrock (-1), with ragged edges
+          float sandSection = 0.0;
           if (trailPresence > 0.05) {
             float slickNoise =
               canyonFbm2(wPos.xz * 0.056 + vec2(4.7, 9.1)) * 0.72 +
@@ -1089,6 +1095,10 @@ export function createCanyonRockMaterial(
               smoothstep(0.55, 0.92, trailCenterLat) * 0.04;
             float edgeBreak = (canyonNoise2(wPos.xz * 0.55) - 0.5) * 0.065;
             slickrockMask = trailPresence * smoothstep(0.575 - slickBias, 0.695 - slickBias, slickNoise + edgeBreak);
+            float raggedSurface = vSurface + (canyonNoise2(wPos.xz * 0.42) - 0.5) * 0.7 * (1.0 - abs(vSurface) * 0.6);
+            sandSection = trailPresence * smoothstep(0.32, 0.68, raggedSurface);
+            float bareRock = smoothstep(0.32, 0.68, -raggedSurface) * (0.80 + 0.20 * smoothstep(0.42, 0.50, slickNoise));
+            slickrockMask = max(slickrockMask * (1.0 - sandSection), trailPresence * bareRock);
           }
 
           float farTrailSoften = (1.0 - isRiverBank) * smoothstep(70.0, 185.0, camDist) * smoothstep(0.52, 0.96, abs(vTrailInfo.x));
@@ -1502,6 +1512,7 @@ export function createCanyonRockMaterial(
           );
           // Riverbanks keep slightly sandier fine gravel mixed with river cobbles
           gravelDensity = mix(gravelDensity, 0.52 + midNoise * 0.32, isRiverBank);
+          gravelDensity *= 1.0 - sandSection * 0.9;
 
           // 2. Pure world-locked angular faceted cobble/gravel sampling (eliminates grazing-angle POM swimming on lower sandbars!)
           vec2 gUvCoarse = wPos.xz * 0.50;
@@ -1568,6 +1579,10 @@ export function createCanyonRockMaterial(
 
           // 4. Multi-Mineral Angular Canyon Gravel & Embedded Cobble Tinting (inherits biome rock clasts!)
           float stoneCov = clamp(max(coarseData.g * gravelDensity, fineStone * (0.42 + 0.40 * gravelDensity)), 0.0, 1.0);
+          stoneCov *= 1.0 - sandSection * 0.82;
+          // Blown sand is paler than the dirt around it and hides its grain
+          vec3 looseSand = (localGeologyDirt * 1.12 + vec3(0.085, 0.066, 0.040)) * mix(0.94, 1.05, patchTone) * mix(1.0, sLum, 0.25);
+          dirtBase = mix(dirtBase, looseSand, sandSection * 0.86);
           float tintKey = mix(fineTint, coarseData.b, step(0.25, coarseData.g));
           vec3 stoneDark = mix(vec3(0.18, 0.115, 0.085), localGeologyDirt * 0.55, 0.55);
           vec3 stoneRed = mix(vec3(0.35, 0.165, 0.090), localGeologyDirt * 0.92, 0.55);
@@ -1583,7 +1598,7 @@ export function createCanyonRockMaterial(
 
           // Wheel-packed dirt in the rut is darker & finer
           if (rawOnTrail > 0.05) {
-            sandAlbedo *= 1.0 - trackMask * 0.15;
+            sandAlbedo *= 1.0 - trackMask * (0.15 + 0.13 * sandSection);
           }
 
           // Deep contact crevice AO tucked between stones & gravel pockets (gives crisp 3D depth even inside canyon shadow!)
@@ -1596,6 +1611,18 @@ export function createCanyonRockMaterial(
             coarseNor * coarseStr +
             fineNor * (0.52 + 0.26 * gravelDensity) +
             gPhotoNor * (0.50 - 0.32 * smoothstep(20.0, 70.0, camDist));
+
+          if (sandSection > 0.02) {
+            // Wind ripples & churned-up tyre marks, smoothed away where the wheels have packed the rut
+            float warp = canyonNoise2(wPos.xz * 0.35) * 5.0 + canyonNoise2(wPos.xz * 1.1) * 1.6;
+            float ripplePhase = dot(wPos.xz, vec2(5.2, 8.6)) + warp;
+            float rippleFade = (1.0 - smoothstep(14.0, 44.0, camDist)) * (1.0 - trackMask) * smoothstep(0.28, 0.62, canyonNoise2(wPos.xz * 0.21 + vec2(7.7, 2.2)));
+            combSandXY = mix(combSandXY, combSandXY * 0.45 + vec2(0.52, 0.86) * cos(ripplePhase) * 0.42 * rippleFade, sandSection);
+            // Coarser, darker grains gather in the troughs, and the wind leaves broad paler drifts
+            float drift = canyonFbm2(wPos.xz * 0.16 + vec2(3.1, 12.4));
+            sandAlbedo *= mix(1.0, (0.80 + 0.40 * drift) * (1.0 + 0.11 * sin(ripplePhase) * rippleFade), sandSection);
+            sandCavityAO = mix(sandCavityAO, 1.0, sandSection * 0.6);
+          }
 
           // Keep gentle wind-blown ripples strictly on sandy riverbars (NOT smoothing over the rocky bike trail)
           if (isRiverBank > 0.5) {

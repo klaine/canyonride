@@ -115,7 +115,7 @@ export function assembleCanyonWorldFromPayload(
     inShadow: boolean;
   }[] = [];
 
-  // Upload 140x240 RGBA16F GPU Macro Shadow-Ceiling & Horizon-Elevation Probe Texture
+  // Upload RGBA16F GPU Macro Shadow-Ceiling & Horizon-Elevation Probe Texture
   if (uniforms.uMacroLightTex && uniforms.uMacroLightBounds) {
     const pd = payload.probeData;
     const prevTex = uniforms.uMacroLightTex.value;
@@ -150,7 +150,7 @@ export function assembleCanyonWorldFromPayload(
     geo.setAttribute('position', new THREE.BufferAttribute(ch.positions, 3));
     geo.setAttribute('normal', new THREE.BufferAttribute(ch.normals, 3));
     geo.setAttribute('uv', new THREE.BufferAttribute(ch.uvs, 2));
-    geo.setAttribute('aTrailInfo', new THREE.BufferAttribute(ch.trailInfos, 3));
+    geo.setAttribute('aTrailInfo', new THREE.BufferAttribute(ch.trailInfos, 4));
     geo.setAttribute('aGeoMeta', new THREE.BufferAttribute(ch.geoMetas, 3));
     geo.setAttribute('aBounce', new THREE.BufferAttribute(ch.bounce, 4, true));
     geo.setIndex(new THREE.BufferAttribute(ch.indices, 1));
@@ -1091,7 +1091,7 @@ function buildHorizonMesas(
     const flankCount = mesaRng.int(3, 4);
     const startSide = mesaRng.chance(0.5) ? -1 : 1;
     for (let i = 0; i < flankCount; i++) {
-      const sPos = 540 + (i + 0.5) * (1580 / flankCount) + mesaRng.range(-130, 130);
+      const sPos = 540 + (i + 0.5) * ((path.totalLength - 720) / flankCount) + mesaRng.range(-130, 130);
       const side = (i % 2 === 0 ? startSide : -startSide);
       const rc = path.samplePath(Math.max(200, Math.min(path.totalLength - 80, sPos)), 'main').riverCenter;
       const dims = pickStyleDims(false);
