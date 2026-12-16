@@ -17,6 +17,11 @@ export interface LandingReport {
   summaryLabel: string;
 }
 
+/** Predicted air time (s) from which a take-off counts as a real jump (kickers & ledges give 0.8+), so flips respond from the lip. */
+const REAL_JUMP_AIR_TIME = 0.75;
+/** On smaller hops a flip key already held at take-off waits this long, so throttling over bumps never nose-dives. */
+const SMALL_HOP_FLIP_DELAY = 0.3;
+
 function wrapAngle(a: number): number {
   let x = (a + Math.PI) % (Math.PI * 2);
   if (x < 0) x += Math.PI * 2;
@@ -38,6 +43,10 @@ export class TrickSystem {
   whipYaw = 0;
   airRoll = 0;
 
+  private flipDelay = 0;
+  private frontflipCarried = false;
+  private backflipCarried = false;
+  private flipRate = 0;
   private airPitchAccum = 0;
   private airSpinAccum = 0;
   private backflipsDone = 0;
@@ -88,6 +97,10 @@ export class TrickSystem {
   }
 
   resetAirState(): void {
+    this.flipDelay = 0;
+    this.frontflipCarried = false;
+    this.backflipCarried = false;
+    this.flipRate = 0;
     this.airPitchAccum = 0;
     this.airSpinAccum = 0;
     this.spinYaw = 0;
@@ -117,6 +130,14 @@ export class TrickSystem {
     this.currentStuntPose = 'none';
   }
 
+  /** Call at take-off with the predicted time until touchdown. */
+  beginAir(expectedAirTime: number, input: InputManager): void {
+    this.flipDelay = expectedAirTime >= REAL_JUMP_AIR_TIME ? 0 : SMALL_HOP_FLIP_DELAY;
+    this.frontflipCarried = input.airFrontflip;
+    this.backflipCarried = input.airBackflip;
+    this.flipRate = 0;
+  }
+
   /**
    * Updates mid-air flips, spins, whips, and rider pose tricks.
    * Returns pitch delta to apply to physics pitch.
@@ -138,14 +159,26 @@ export class TrickSystem {
     const flipSpeed = 5.45;
     const spinSpeed = 4.95;
 
-    // Frontflip (W / Up Stick) / Backflip (S / Down Stick) — wait 0.30s after takeoff so holding throttle over small bumps doesn't nose-dive
-    if (airTime > 0.30 && input.airFrontflip) {
-      dPitch = -flipSpeed * dt;
-      this.airPitchAccum -= dPitch;
-    } else if (airTime > 0.30 && input.airBackflip) {
-      dPitch = flipSpeed * dt;
+    // Frontflip (W / Up Stick) / Backflip (S / Down Stick): starts right at the lip on real jumps, or as soon as the
+    // key is pressed in the air. Only a key carried over from the ground into a small hop has to wait (see beginAir).
+    if (!input.airFrontflip) this.frontflipCarried = false;
+    if (!input.airBackflip) this.backflipCarried = false;
+    const pastDelay = airTime > this.flipDelay;
+    const flipDir =
+      input.airFrontflip && (pastDelay || !this.frontflipCarried)
+        ? -1
+        : input.airBackflip && (pastDelay || !this.backflipCarried)
+          ? 1
+          : 0;
+    if (flipDir !== 0) {
+      // Short ease-in so the rotation rolls off the lip instead of snapping
+      this.flipRate += (flipDir * flipSpeed - this.flipRate) * Math.min(1, dt * 24);
+      dPitch = this.flipRate * dt;
       this.airPitchAccum += dPitch;
-    } else if (isDescending && airTime > 0.22) {
+    } else {
+      this.flipRate = 0;
+    }
+    if (flipDir === 0 && isDescending && airTime > 0.22) {
       // Gentle upright pitch assist toward landing slope when sticks released near level
       const err = wrapAngle(targetSlopePitch - currentPitch);
       if (Math.abs(err) < 0.85) {

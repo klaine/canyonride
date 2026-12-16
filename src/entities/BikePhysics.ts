@@ -158,11 +158,29 @@ export class BikePhysics {
     this.hp = Math.min(this.maxHp, this.hp + amount);
   }
 
+  /** Seconds until touchdown if the bike left the ground right now (capped at 2.5). */
+  private predictAirTime(gravity: number): number {
+    const stepDt = 1 / 30;
+    let s = this.s;
+    let y = this.y;
+    let vy = this.vy;
+    let t = 0;
+    while (t < 2.5) {
+      t += stepDt;
+      vy -= gravity * stepDt;
+      y += vy * stepDt;
+      s = Math.min(this.path.totalLength, s + this.speed * stepDt);
+      if (vy < 0 && y <= this.path.getSurfaceInfo(s, this.d, y, this.branch).groundY) break;
+    }
+    return t;
+  }
+
   step(dt: number, input: InputManager, sideScrollerMode = false): PhysicsEvents {
     const events: PhysicsEvents = {};
     if (this.finished) return events;
 
     this.capturePrevState();
+    const wasGrounded = this.grounded;
 
     if (this.wallScrapeCooldown > 0) this.wallScrapeCooldown -= dt;
 
@@ -465,6 +483,10 @@ export class BikePhysics {
     }
 
     if (!this.grounded) {
+      if (wasGrounded) {
+        // Slipping off the side into the gorge is a fall, not a jump
+        this.tricks.beginAir(this.offCliff ? 0 : this.predictAirTime(GRAVITY), input);
+      }
       this.airTime += dt;
       this.vy -= GRAVITY * dt;
       this.y += this.vy * dt;
