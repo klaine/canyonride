@@ -414,6 +414,27 @@ export function buildCanyonProps(
         dummy.updateMatrix();
         variantMatrices[propRng.int(0, 2)].push(dummy.matrix.clone());
 
+        // Protruding 3D sandstone cliff-face ledges deeply embedded into the lower hero cliff wall (2..12m up)
+        if (propRng.chance(0.58)) {
+          const cliffH = propRng.range(2.2, 11.5);
+          const retreatEst = Math.pow(cliffH / 38.0, 1.12) * 12.5;
+          // Embed center 3.6..5.2m inside the cliff slope so outcrops jut naturally from rock and NEVER float!
+          const cragD = -wallSign * (ps.halfWidth + 1.2 + retreatEst + propRng.range(3.2, 5.0));
+          dummy.position.set(
+            ps.trailPos.x + ps.right2D.x * cragD,
+            ps.ledgeY + cliffH,
+            ps.trailPos.z + ps.right2D.z * cragD
+          );
+          dummy.rotation.set(
+            propRng.range(-0.08, 0.08),
+            propRng.range(0, Math.PI * 2),
+            propRng.range(-0.08, 0.08)
+          );
+          dummy.scale.set(propRng.range(3.8, 6.2), propRng.range(1.6, 3.2), propRng.range(3.8, 6.2));
+          dummy.updateMatrix();
+          variantMatrices[propRng.int(0, 2)].push(dummy.matrix.clone());
+        }
+
         // Intermittent outer-gorge framing sandstone parapets (skip fork widen zone so bridge approach is wide open!)
         const inForkApproach =
           branch === 'main' && s > path.forkZone.sWidenStart - 6 && s < path.forkZone.sSplitDecision + 14;

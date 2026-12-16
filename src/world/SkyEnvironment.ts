@@ -61,14 +61,16 @@ void main() {
   float elev = clamp(dir.y, -0.35, 1.0);
   float sunDot = max(dot(dir, sunDir), 0.0);
 
-  // Clear desert sky gradient
-  vec3 zenithCol = vec3(0.18, 0.38, 0.64);
-  vec3 midSkyCol = vec3(0.43, 0.63, 0.83);
-  vec3 horizonPale = vec3(0.82, 0.87, 0.89);
+  // Golden-hour desert sky gradient: deep cobalt zenith -> warm sunlit horizon haze
+  vec3 zenithCol = vec3(0.14, 0.32, 0.58);
+  vec3 midSkyCol = vec3(0.39, 0.59, 0.80);
+  vec3 horizonCool = vec3(0.76, 0.82, 0.88);
+  vec3 horizonWarm = vec3(0.95, 0.81, 0.65);
+  vec3 horizonPale = mix(horizonCool, horizonWarm, pow(sunDot, 2.2) * 0.78 + 0.14);
 
   vec3 skyCol = mix(midSkyCol, zenithCol, smoothstep(0.06, 0.62, elev));
-  float horizonBand = exp(-max(elev, 0.0) * 5.2);
-  skyCol = mix(skyCol, horizonPale, horizonBand * 0.90);
+  float horizonBand = exp(-max(elev, 0.0) * 4.6);
+  skyCol = mix(skyCol, horizonPale, horizonBand * 0.92);
 
   // Subtle wispy high-altitude desert cirrus streaks
   if (dir.y > 0.04) {
@@ -88,10 +90,10 @@ void main() {
     skyCol = mix(skyCol, cumCol, cumMask * 0.92);
   }
 
-  // Natural bright desert sun disc + soft Mie atmospheric glare
-  float mieGlow = pow(sunDot, 10.0) * 0.32 + pow(sunDot, 80.0) * 0.95;
-  float sunDisc = smoothstep(0.9982, 0.9994, sunDot) * 4.5;
-  skyCol += vec3(1.0, 0.95, 0.84) * (mieGlow + sunDisc);
+  // Natural bright golden-hour desert sun disc + controlled warm Mie atmospheric glare
+  float mieGlow = pow(sunDot, 9.0) * 0.24 + pow(sunDot, 64.0) * 0.74;
+  float sunDisc = smoothstep(0.9982, 0.9994, sunDot) * 4.4;
+  skyCol += vec3(1.0, 0.89, 0.72) * (mieGlow + sunDisc);
 
   // Warm canyon sandstone ground bounce below horizon (used by PMREM environment map)
   if (dir.y < 0.0) {
@@ -139,26 +141,26 @@ export function createSkyEnvironment(
   bakeSky.geometry.dispose();
   pmrem.dispose();
 
-  // Crisp raking desert sunlight + clear blue sky / warm sandstone hemisphere bounce
-  const sunLight = new THREE.DirectionalLight(0xfff2de, 3.75);
+  // Crisp raking golden-hour desert sunlight + cool blue sky / warm sandstone hemisphere bounce
+  const sunLight = new THREE.DirectionalLight(0xffe7c6, 4.1);
   sunLight.castShadow = true;
   const shadowSize = isSoftwareRenderer ? 512 : 2048;
   sunLight.shadow.mapSize.set(shadowSize, shadowSize);
-  sunLight.shadow.camera.near = 30;
-  sunLight.shadow.camera.far = 290;
-  const sCam = 44;
+  sunLight.shadow.camera.near = 25;
+  sunLight.shadow.camera.far = 310;
+  const sCam = 48;
   sunLight.shadow.camera.left = -sCam;
   sunLight.shadow.camera.right = sCam;
   sunLight.shadow.camera.top = sCam;
   sunLight.shadow.camera.bottom = -sCam;
-  sunLight.shadow.bias = isSoftwareRenderer ? -0.0024 : -0.0012;
-  sunLight.shadow.normalBias = isSoftwareRenderer ? 0.24 : 0.08;
+  sunLight.shadow.bias = isSoftwareRenderer ? -0.0024 : -0.0010;
+  sunLight.shadow.normalBias = isSoftwareRenderer ? 0.24 : 0.075;
   scene.add(sunLight);
   scene.add(sunLight.target);
 
   // Sky IBL (scene.environment) already supplies the sky/ground ambient; keep the hemisphere light as a
-  // small fill only, so shadowed rock retains form instead of being flattened by double-counted ambient.
-  const hemiLight = new THREE.HemisphereLight(0x82aee0, 0xb86e3e, 0.32);
+  // cool-sky / warm-sandstone fill so shadowed rock retains sculpted form and cool-vs-warm contrast.
+  const hemiLight = new THREE.HemisphereLight(0x7caae6, 0xb0663b, 0.36);
   scene.add(hemiLight);
 
   const sunOffset = sunDirection.clone().normalize().multiplyScalar(175);

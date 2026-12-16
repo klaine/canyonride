@@ -11,6 +11,7 @@ import { createRiverMesh } from './world/RiverMesh';
 import { sunScaleAt } from './world/CloudShadows';
 import { buildCanyonWorld, CanyonWorldGeometry } from './world/CanyonGenerator';
 import { buildCanyonProps, PropInstancerRig } from './world/PropInstancer';
+import { buildCanyonAtmosphere, CanyonAtmosphereRig } from './world/CanyonAtmosphere';
 import { createPostProcessing, detectSoftwareWebGL, PostPipeline } from './shaders/PostProcessing';
 import { DirtBike } from './entities/DirtBike';
 import { TrickSystem } from './entities/TrickSystem';
@@ -25,6 +26,7 @@ interface WorldBundle {
   worldGeo: CanyonWorldGeometry;
   riverMesh: THREE.Mesh;
   props: PropInstancerRig;
+  atmosphere: CanyonAtmosphereRig;
   encounters: EncounterManager;
 }
 
@@ -98,7 +100,13 @@ class CanyonRideApp {
       this.isSoftware
     );
     this.cameraRig = new CameraRig(window.innerWidth / Math.max(1, window.innerHeight));
-    this.post = createPostProcessing(this.renderer, this.scene, this.cameraRig.camera, this.isSoftware);
+    this.post = createPostProcessing(
+      this.renderer,
+      this.scene,
+      this.cameraRig.camera,
+      this.isSoftware,
+      this.shaderUniforms.uSunDir.value
+    );
 
     this.scene.add(this.bike.root);
     this.combat = new PistolCombat(this.scene);
@@ -164,11 +172,13 @@ class CanyonRideApp {
       this.scene.remove(this.world.worldGeo.group);
       this.scene.remove(this.world.riverMesh);
       this.scene.remove(this.world.props.group);
+      this.scene.remove(this.world.atmosphere.group);
       this.scene.remove(this.world.encounters.group);
       this.world.worldGeo.dispose();
       this.world.riverMesh.geometry.dispose();
       (this.world.riverMesh.material as THREE.Material).dispose();
       this.world.props.dispose();
+      this.world.atmosphere.dispose();
       this.world.encounters.dispose();
     }
 
@@ -176,10 +186,11 @@ class CanyonRideApp {
     const worldGeo = buildCanyonWorld(path, this.shaderUniforms);
     const riverMesh = createRiverMesh(path, this.shaderUniforms);
     const props = buildCanyonProps(path, this.shaderUniforms, this.isSoftware);
+    const atmosphere = buildCanyonAtmosphere(path, this.shaderUniforms);
     const encounters = new EncounterManager(path, this.shaderUniforms, this.tricks);
 
-    this.scene.add(worldGeo.group, riverMesh, props.group, encounters.group);
-    this.world = { path, worldGeo, riverMesh, props, encounters };
+    this.scene.add(worldGeo.group, riverMesh, props.group, atmosphere.group, encounters.group);
+    this.world = { path, worldGeo, riverMesh, props, atmosphere, encounters };
 
     this.physics = new BikePhysics(path, this.tricks);
     this.tricks.resetRun();
@@ -326,8 +337,9 @@ class CanyonRideApp {
       );
       this.cameraRig.update(rawDt, this.elapsed, this.physics, this.bike, this.world.path, true);
       this.skyRig.update(this.physics.worldPos, this.physics.forwardDir, this.elapsed);
+      this.world.atmosphere.update(this.cameraRig.camera.position, this.elapsed, 0);
       this.updateCloudLighting();
-      this.post.setEffects(0, 0);
+      this.post.setEffects(0, 0, this.physics.worldPos, false);
     }
 
     this.post.render();
@@ -413,6 +425,8 @@ class CanyonRideApp {
     }
 
     // Sync Bike Visual Transform
+    const curSample = this.world.path.samplePath(this.physics.s, this.physics.branch);
+    const onWoodBridge = curSample.onBridge?.style === 'rope_suspension';
     this.bike.root.position.copy(this.physics.worldPos);
     this.bike.root.quaternion.copy(this.physics.worldQuat);
     this.bike.setFirstPersonView(this.cameraRig.mode === 'first');
@@ -423,7 +437,10 @@ class CanyonRideApp {
       this.physics.frontComp,
       this.physics.rearComp,
       this.tricks.currentStuntPose,
-      this.combat.aimWorldPoint
+      this.combat.aimWorldPoint,
+      this.physics.grounded,
+      this.input.brake,
+      onWoodBridge
     );
 
     // Update Camera BEFORE aiming/shooting so raycaster uses current view matrix
@@ -461,8 +478,6 @@ class CanyonRideApp {
     );
 
     // Update Bandits, Targets, Projectiles & Soft Volumetric Dust Particles
-    const curSample = this.world.path.samplePath(this.physics.s, this.physics.branch);
-    const onWoodBridge = curSample.onBridge?.style === 'rope_suspension';
     const playerVel = this.physics.forwardDir.clone().multiplyScalar(this.physics.speed);
     const encRes = this.world.encounters.update(
       dt,
@@ -484,9 +499,11 @@ class CanyonRideApp {
       }
     }
 
-    // Update World Chunks, Props, Sky Shadows, Audio & Post
+    // Update World Chunks, Props, Atmosphere, Sky Shadows, Audio & Post
+    const speedNorm = Math.min(1, this.physics.speed / 31);
     this.world.worldGeo.updateVisibility(this.physics.s);
     this.world.props.updateVisibility(this.physics.s);
+    this.world.atmosphere.update(this.cameraRig.camera.position, this.elapsed, speedNorm);
     this.skyRig.update(this.physics.worldPos, this.physics.forwardDir, this.elapsed);
     this.updateCloudLighting();
 
@@ -499,7 +516,12 @@ class CanyonRideApp {
       slip
     );
 
-    this.post.setEffects(Math.min(1, this.physics.speed / 31), this.damageFlash);
+    this.post.setEffects(
+      speedNorm,
+      this.damageFlash,
+      this.physics.worldPos,
+      this.cameraRig.mode === 'first'
+    );
 
     // Check upcoming drop for HUD alert
     const dropAhead = this.world.path.drops.some(
@@ -545,7 +567,7 @@ class CanyonRideApp {
   private updateCloudLighting(): void {
     const scale = sunScaleAt(this.physics.worldPos, this.shaderUniforms.uSunDir.value, this.elapsed);
     this.shaderUniforms.uCloudSunScale.value = scale;
-    this.skyRig.sunLight.intensity = 3.75 * scale;
+    this.skyRig.sunLight.intensity = 4.1 * scale;
   }
 
   private finishRun(won: boolean): void {

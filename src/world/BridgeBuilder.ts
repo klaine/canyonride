@@ -18,6 +18,174 @@ function buildTubeAlongPoints(
 }
 
 /**
+ * Generates a tileable twisted 3-strand weathered hemp rope diffuse + normal + roughness texture set
+ * so foreground bridge handrails and catenary cables read as tactile woven rope instead of flat tubes.
+ */
+function createTwistedRopeTextures(): {
+  map: THREE.DataTexture;
+  normalMap: THREE.DataTexture;
+  roughnessMap: THREE.DataTexture;
+} {
+  const size = 128;
+  const diff = new Uint8Array(size * size * 4);
+  const norm = new Uint8Array(size * size * 4);
+  const rough = new Uint8Array(size * size * 4);
+  const height = new Float32Array(size * size);
+  const TWO_PI = Math.PI * 2;
+
+  const hash = (x: number, y: number) => {
+    const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
+    return s - Math.floor(s);
+  };
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size; // circumference
+    for (let x = 0; x < size; x++) {
+      const u = x / size; // length along rope
+      // 3-strand helical twist + fine twisted hemp fibers
+      const strandPhase = (u * 4.0 + v * 3.0) * TWO_PI;
+      const strand = Math.pow(0.5 + 0.5 * Math.sin(strandPhase), 0.72);
+      const groove = Math.pow(0.5 + 0.5 * Math.sin(strandPhase + Math.PI), 2.4);
+      const fiber = 0.5 + 0.5 * Math.sin((u * 18.0 - v * 12.0) * TWO_PI + hash(x & 31, y & 31) * 1.4);
+      const fray = hash(x, y) * 0.14;
+
+      const h = strand * 0.78 + fiber * 0.16 + fray * 0.06;
+      height[y * size + x] = h;
+
+      // Sun-bleached coarse desert hemp tan with deep twisted shadows
+      const shade = 0.32 + strand * 0.56 + fiber * 0.12 - groove * 0.28;
+      const r = Math.min(255, Math.max(0, Math.round(186 * shade)));
+      const g = Math.min(255, Math.max(0, Math.round(150 * shade)));
+      const b = Math.min(255, Math.max(0, Math.round(104 * shade)));
+      const idx = (y * size + x) * 4;
+      diff[idx] = r;
+      diff[idx + 1] = g;
+      diff[idx + 2] = b;
+      diff[idx + 3] = 255;
+
+      const rVal = Math.min(255, Math.max(0, Math.round((0.86 + groove * 0.12 - fiber * 0.06) * 255)));
+      rough[idx] = rVal;
+      rough[idx + 1] = rVal;
+      rough[idx + 2] = rVal;
+      rough[idx + 3] = 255;
+    }
+  }
+
+  const mask = size - 1;
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1) & mask;
+    const yp = (y + 1) & mask;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1) & mask;
+      const xp = (x + 1) & mask;
+      const dx = (height[y * size + xp] - height[y * size + xm]) * 3.2;
+      const dy = (height[yp * size + x] - height[ym * size + x]) * 3.2;
+      const inv = 1 / Math.hypot(-dx, -dy, 1.0);
+      const idx = (y * size + x) * 4;
+      norm[idx] = Math.round(((-dx * inv) * 0.5 + 0.5) * 255);
+      norm[idx + 1] = Math.round(((-dy * inv) * 0.5 + 0.5) * 255);
+      norm[idx + 2] = Math.round((inv * 0.5 + 0.5) * 255);
+      norm[idx + 3] = 255;
+    }
+  }
+
+  const setup = (data: Uint8Array, srgb: boolean) => {
+    const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(68, 2);
+    tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.needsUpdate = true;
+    return tex;
+  };
+
+  return {
+    map: setup(diff, true),
+    normalMap: setup(norm, false),
+    roughnessMap: setup(rough, false),
+  };
+}
+
+/**
+ * Injects gentle canyon wind flutter + cloud shadows + aerial perspective into bridge pennant flags.
+ */
+function applyPennantWindShader(
+  material: THREE.MeshStandardMaterial,
+  uniforms: CanyonShaderUniforms
+): void {
+  material.customProgramCacheKey = () => 'bridge-pennant-wind';
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uSunDir = uniforms.uSunDir;
+    shader.uniforms.uHazeCoolColor = uniforms.uHazeCoolColor;
+    shader.uniforms.uHazeWarmColor = uniforms.uHazeWarmColor;
+    shader.uniforms.uHazeDensity = uniforms.uHazeDensity;
+    shader.uniforms.uTime = uniforms.uTime;
+    shader.uniforms.uCloudSunScale = uniforms.uCloudSunScale;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uTime;
+        varying vec3 vCanyonWorldPos;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        {
+          // Flag hangs down from y=0 to y=-0.52; flutter grows toward free tip
+          float tip = clamp(-position.y * 2.0, 0.0, 1.0);
+          vec4 instOrigin = vec4(0.0, 0.0, 0.0, 1.0);
+          #ifdef USE_INSTANCING
+            instOrigin = instanceMatrix * instOrigin;
+          #endif
+          instOrigin = modelMatrix * instOrigin;
+          float phase = uTime * 6.5 + instOrigin.x * 0.45 + instOrigin.z * 0.38;
+          float wave = sin(phase + position.y * 9.0) * 0.14 + sin(phase * 1.7 + position.x * 6.0) * 0.06;
+          transformed.z += wave * tip * tip;
+          transformed.x += (0.09 + 0.05 * sin(phase * 0.6)) * tip;
+        }`
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        vec4 canyonWp = vec4( transformed, 1.0 );
+        #ifdef USE_INSTANCING
+          canyonWp = instanceMatrix * canyonWp;
+        #endif
+        canyonWp = modelMatrix * canyonWp;
+        vCanyonWorldPos = canyonWp.xyz;`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform vec3 uSunDir;
+        uniform vec3 uHazeCoolColor;
+        uniform vec3 uHazeWarmColor;
+        uniform float uHazeDensity;
+        varying vec3 vCanyonWorldPos;`
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        `{
+          vec3 toFrag = vCanyonWorldPos - cameraPosition;
+          float dist = length(toFrag);
+          float distMask = smoothstep(26.0, 175.0, dist);
+          float optD = dist * uHazeDensity * (0.08 + 0.92 * distMask);
+          vec3 trans = max(exp(-optD * vec3(0.58, 0.84, 1.24)), vec3(0.18));
+          outgoingLight = outgoingLight * trans + uHazeCoolColor * (1.0 - trans);
+        }
+        #include <opaque_fragment>`
+      );
+  };
+}
+
+/**
  * Builds all gorge crossings (Swinging Timber & Rope Suspension Bridges + Natural Sandstone Arches)
  * plus the Y-junction fork cairn & directional trailhead signpost.
  */
@@ -46,32 +214,83 @@ export function buildCanyonBridges(
   disposables.push(plankMat);
 
   const heavyTimberMat = new THREE.MeshStandardMaterial({
-    color: 0x4b301d,
-    roughness: 0.90,
-    metalness: 0.03,
+    map: uniforms.planks.map,
+    normalMap: uniforms.planks.normalMap,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    roughnessMap: uniforms.planks.armMap,
+    color: 0xa68668,
+    roughness: 0.92,
+    metalness: 0.02,
   });
   applyCanyonAerialHaze(heavyTimberMat, uniforms, 'bridge-heavy-timber');
   disposables.push(heavyTimberMat);
 
+  const ropeTex = createTwistedRopeTextures();
+  disposables.push(ropeTex.map, ropeTex.normalMap, ropeTex.roughnessMap);
+
   const ropeMat = new THREE.MeshStandardMaterial({
-    color: 0x9b7b52,
-    roughness: 0.94,
+    map: ropeTex.map,
+    normalMap: ropeTex.normalMap,
+    normalScale: new THREE.Vector2(1.45, 1.45),
+    roughnessMap: ropeTex.roughnessMap,
+    color: 0xd4bea0,
+    roughness: 0.98,
     metalness: 0.0,
+    envMapIntensity: 0.22,
   });
   applyCanyonAerialHaze(ropeMat, uniforms, 'bridge-hemp-rope');
   disposables.push(ropeMat);
 
+  // Shorter-repeat rope material for vertical hangers so hemp spiral stays proportional to length
+  const hangerMap = ropeTex.map.clone();
+  hangerMap.repeat.set(2, 6);
+  hangerMap.needsUpdate = true;
+  const hangerNor = ropeTex.normalMap.clone();
+  hangerNor.repeat.set(2, 6);
+  hangerNor.needsUpdate = true;
+  disposables.push(hangerMap, hangerNor);
+  const hangerRopeMat = new THREE.MeshStandardMaterial({
+    map: hangerMap,
+    normalMap: hangerNor,
+    normalScale: new THREE.Vector2(1.0, 1.0),
+    color: 0xcab494,
+    roughness: 0.96,
+    metalness: 0.0,
+  });
+  applyCanyonAerialHaze(hangerRopeMat, uniforms, 'bridge-hanger-rope');
+  disposables.push(hangerRopeMat);
+
   const ironMat = new THREE.MeshStandardMaterial({
-    color: 0x2b2724,
-    roughness: 0.55,
-    metalness: 0.75,
+    color: 0x3a2f2a,
+    roughness: 0.62,
+    metalness: 0.72,
   });
   applyCanyonAerialHaze(ironMat, uniforms, 'bridge-iron');
   disposables.push(ironMat);
 
+  const pennantMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.88,
+    metalness: 0.0,
+    side: THREE.DoubleSide,
+  });
+  applyPennantWindShader(pennantMat, uniforms);
+  disposables.push(pennantMat);
+
   for (const br of path.bridges) {
     if (br.style === 'rope_suspension') {
-      buildRopeSuspensionBridge(path, br, plankMat, heavyTimberMat, ropeMat, ironMat, group, disposables);
+      buildRopeSuspensionBridge(
+        path,
+        br,
+        plankMat,
+        heavyTimberMat,
+        ropeMat,
+        hangerRopeMat,
+        ironMat,
+        pennantMat,
+        group,
+        disposables
+      );
     } else {
       buildNaturalSandstoneArch(path, br, rockMaterial, group, disposables);
     }
@@ -101,12 +320,12 @@ const PLANK_BOARD_STRIPS: readonly [number, number][] = [
 ];
 
 const PLANK_WOOD_TINTS: readonly [number, number, number][] = [
-  [0.94, 0.87, 0.78], // sun-bleached driftwood tan
-  [0.98, 0.83, 0.67], // warm dry canyon pine
-  [0.76, 0.65, 0.54], // dark aged creosote timber
-  [0.86, 0.76, 0.64], // weathered dusty oak
-  [1.03, 0.89, 0.72], // newer replacement cedar plank
-  [0.81, 0.73, 0.65], // silvered desert sun-baked board
+  [1.14, 1.02, 0.88], // sun-bleached desert driftwood tan
+  [1.18, 0.96, 0.76], // warm dry canyon pine
+  [0.92, 0.78, 0.64], // dark aged creosote timber
+  [1.04, 0.90, 0.74], // weathered dusty oak
+  [1.22, 1.02, 0.81], // newer replacement cedar plank
+  [0.98, 0.86, 0.75], // silvered desert sun-baked board
 ];
 
 function buildRopeSuspensionBridge(
@@ -115,7 +334,9 @@ function buildRopeSuspensionBridge(
   plankMat: THREE.MeshStandardMaterial,
   timberMat: THREE.MeshStandardMaterial,
   ropeMat: THREE.MeshStandardMaterial,
+  hangerRopeMat: THREE.MeshStandardMaterial,
   ironMat: THREE.MeshStandardMaterial,
+  pennantMat: THREE.MeshStandardMaterial,
   parent: THREE.Group,
   disposables: { dispose: () => void }[]
 ): void {
@@ -133,7 +354,15 @@ function buildRopeSuspensionBridge(
   const leftCurbPts: THREE.Vector3[] = [];
   const rightCurbPts: THREE.Vector3[] = [];
 
-  const hangerPositions: { x: number; yBottom: number; yTop: number; z: number }[] = [];
+  const hangerPositions: {
+    x: number;
+    yBottom: number;
+    yRail: number;
+    yTop: number;
+    z: number;
+    yaw: number;
+    idx: number;
+  }[] = [];
 
   const towerHeightAboveDeck = 5.6;
   const cableMidHeight = 1.35;
@@ -237,9 +466,26 @@ function buildRopeSuspensionBridge(
     );
 
     if (i > 0 && i < cableSteps) {
+      const hYaw = Math.atan2(-sample.tan3D.x, -sample.tan3D.z);
       hangerPositions.push(
-        { x: lx, yBottom: sample.pos.y - 0.10, yTop: sample.pos.y + catenaryH, z: lz },
-        { x: rx, yBottom: sample.pos.y - 0.10, yTop: sample.pos.y + catenaryH, z: rz }
+        {
+          x: lx,
+          yBottom: sample.pos.y - 0.10,
+          yRail: sample.pos.y + railHeight,
+          yTop: sample.pos.y + catenaryH,
+          z: lz,
+          yaw: hYaw,
+          idx: i,
+        },
+        {
+          x: rx,
+          yBottom: sample.pos.y - 0.10,
+          yRail: sample.pos.y + railHeight,
+          yTop: sample.pos.y + catenaryH,
+          z: rz,
+          yaw: hYaw,
+          idx: i,
+        }
       );
     }
   }
@@ -342,11 +588,14 @@ function buildRopeSuspensionBridge(
     for (let sx = 0; sx < 3; sx++) {
       const lx = xStations[sx];
       const vCoord = vAtX(lx);
-      // Subtle dusty tire/boot wear along the center track (sx === 1) vs sun-bleached outer ends
-      const trackWear = sx === 1 ? 0.86 : 1.03;
+      // Warm dusty red-sand accumulation along outer shoulders vs weathered tire line down the middle
+      const trackWear = sx === 1 ? 0.91 : 1.04;
+      const dustR = sx === 1 ? 1.0 : 1.07;
+      const dustG = sx === 1 ? 1.0 : 0.99;
+      const dustB = sx === 1 ? 1.0 : 0.90;
       for (let p = 0; p < 6; p++) {
         const sh = profShade[p] * trackWear;
-        pushLocalVert(lx, profY[p], profZ[p], profU[p], vCoord, tr * sh, tg * sh, tb * sh);
+        pushLocalVert(lx, profY[p], profZ[p], profU[p], vCoord, tr * sh * dustR, tg * sh * dustG, tb * sh * dustB);
       }
     }
 
@@ -435,11 +684,40 @@ function buildRopeSuspensionBridge(
     bridgeGroup.add(m);
   }
 
-  // Vertical rope hangers (1 instanced cylinder draw call)
+  // Vertical twisted-hemp hangers + wrought-iron cable clamps, handrail shackles & wind-fluttering trail pennants
   if (hangerPositions.length > 0) {
-    const hangerGeo = new THREE.CylinderGeometry(0.026, 0.026, 1.0, 5);
-    disposables.push(hangerGeo);
-    const hangerInst = new THREE.InstancedMesh(hangerGeo, ropeMat, hangerPositions.length);
+    const hangerGeo = new THREE.CylinderGeometry(0.028, 0.028, 1.0, 6);
+    const clampGeo = new THREE.CylinderGeometry(0.088, 0.088, 0.16, 7);
+    clampGeo.rotateX(Math.PI * 0.5);
+    const boltGeo = new THREE.BoxGeometry(0.14, 0.11, 0.16);
+    // Triangular weathered cloth trail pennant (hangs downward from y=0 to y=-0.46)
+    const pennantGeo = new THREE.BufferGeometry();
+    pennantGeo.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute(
+        [
+          0, 0.0, -0.17,
+          0, 0.0, 0.17,
+          0, -0.24, -0.09,
+          0, -0.24, 0.09,
+          0, -0.46, 0.0,
+        ],
+        3
+      )
+    );
+    pennantGeo.setIndex([0, 1, 2, 1, 3, 2, 2, 3, 4]);
+    pennantGeo.computeVertexNormals();
+    disposables.push(hangerGeo, clampGeo, boltGeo, pennantGeo);
+
+    const hangerInst = new THREE.InstancedMesh(hangerGeo, hangerRopeMat, hangerPositions.length);
+    hangerInst.castShadow = true;
+    const clampInst = new THREE.InstancedMesh(clampGeo, ironMat, hangerPositions.length * 2);
+    clampInst.castShadow = true;
+    const boltInst = new THREE.InstancedMesh(boltGeo, ironMat, hangerPositions.length);
+
+    const pennantEntries: { x: number; y: number; z: number; yaw: number; color: number }[] = [];
+    const pennantPalette = [0xb94524, 0xd49b3b, 0xceb896, 0x8d3a24];
+
     for (let i = 0; i < hangerPositions.length; i++) {
       const h = hangerPositions[i];
       const len = Math.max(0.2, h.yTop - h.yBottom);
@@ -448,9 +726,62 @@ function buildRopeSuspensionBridge(
       dummy.scale.set(1, len, 1);
       dummy.updateMatrix();
       hangerInst.setMatrixAt(i, dummy.matrix);
+
+      // Upper cable iron clamp collar (aligned along cable tangent)
+      dummy.position.set(h.x, h.yTop, h.z);
+      dummy.rotation.set(0, h.yaw, 0);
+      dummy.scale.set(1.0, 1.0, 1.0);
+      dummy.updateMatrix();
+      clampInst.setMatrixAt(i * 2, dummy.matrix);
+
+      // Lower handrail iron shackle collar
+      dummy.position.set(h.x, h.yRail, h.z);
+      dummy.rotation.set(0, h.yaw, 0);
+      dummy.scale.set(0.80, 0.80, 0.88);
+      dummy.updateMatrix();
+      clampInst.setMatrixAt(i * 2 + 1, dummy.matrix);
+
+      // Deck-edge iron bolt bracket
+      dummy.position.set(h.x, h.yBottom + 0.14, h.z);
+      dummy.rotation.set(0, h.yaw, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      boltInst.setMatrixAt(i, dummy.matrix);
+
+      // Weathered frontier pennant every 3rd hanger pair
+      if (h.idx % 3 === 1) {
+        pennantEntries.push({
+          x: h.x,
+          y: h.yTop - 0.06,
+          z: h.z,
+          yaw: h.yaw,
+          color: pennantPalette[(h.idx + i) % pennantPalette.length],
+        });
+      }
     }
+
     hangerInst.instanceMatrix.needsUpdate = true;
-    bridgeGroup.add(hangerInst);
+    clampInst.instanceMatrix.needsUpdate = true;
+    boltInst.instanceMatrix.needsUpdate = true;
+    bridgeGroup.add(hangerInst, clampInst, boltInst);
+
+    if (pennantEntries.length > 0) {
+      const pennantInst = new THREE.InstancedMesh(pennantGeo, pennantMat, pennantEntries.length);
+      const tmpCol = new THREE.Color();
+      for (let i = 0; i < pennantEntries.length; i++) {
+        const pe = pennantEntries[i];
+        dummy.position.set(pe.x, pe.y, pe.z);
+        dummy.rotation.set(0, pe.yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        pennantInst.setMatrixAt(i, dummy.matrix);
+        tmpCol.setHex(pe.color);
+        pennantInst.setColorAt(i, tmpCol);
+      }
+      pennantInst.instanceMatrix.needsUpdate = true;
+      if (pennantInst.instanceColor) pennantInst.instanceColor.needsUpdate = true;
+      bridgeGroup.add(pennantInst);
+    }
   }
 
   // Twin A-frame Timber Suspension Towers + Backstay Rock Anchor Cables at both abutments

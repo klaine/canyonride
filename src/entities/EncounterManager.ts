@@ -73,7 +73,75 @@ interface SoftDustPuff {
   alpha: number;
 }
 
-const MAX_DUST_PUFFS = 220;
+const MAX_DUST_PUFFS = 240;
+
+/**
+ * Generates a distressed frontier painted-wood bullseye target texture (wood grain + weathered red/cream rings + scratches)
+ * so shootable targets integrate naturally into the sunlit canyon instead of looking like flat UI stickers.
+ */
+function createWeatheredBullseyeTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const cx = size * 0.5;
+  const cy = size * 0.5;
+  const maxR = size * 0.49;
+
+  // Base weathered timber board background
+  ctx.fillStyle = '#6c513a';
+  ctx.fillRect(0, 0, size, size);
+
+  // Concentric painted frontier target rings (faded crimson & sun-bleached cream)
+  const rings: [number, string][] = [
+    [maxR, '#b83223'],
+    [maxR * 0.66, '#e3d5ba'],
+    [maxR * 0.34, '#b83223'],
+    [maxR * 0.13, '#efe5ce'],
+  ];
+  for (const [rad, col] of rings) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+    ctx.fillStyle = col;
+    ctx.fill();
+  }
+
+  // Plank board seams & lengthwise wood grain scratches overlaid semi-transparently
+  ctx.strokeStyle = 'rgba(34, 22, 14, 0.42)';
+  ctx.lineWidth = 2;
+  for (let y = 32; y < size; y += 54) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(size, y);
+    ctx.stroke();
+  }
+  for (let i = 0; i < 140; i++) {
+    const y = (i * 19.7) % size;
+    const x0 = ((i * 53.3) % size) - 30;
+    const len = 35 + ((i * 29.1) % 70);
+    ctx.strokeStyle = i % 3 === 0 ? 'rgba(235, 218, 185, 0.14)' : 'rgba(42, 26, 15, 0.16)';
+    ctx.lineWidth = 1 + (i % 2);
+    ctx.beginPath();
+    ctx.moveTo(x0, y);
+    ctx.lineTo(x0 + len, y + ((i % 3) - 1) * 1.2);
+    ctx.stroke();
+  }
+
+  // Subtle dusty edge vignette & rusted rim wear
+  const grad = ctx.createRadialGradient(cx, cy, maxR * 0.65, cx, cy, maxR);
+  grad.addColorStop(0, 'rgba(0,0,0,0)');
+  grad.addColorStop(1, 'rgba(45, 25, 14, 0.34)');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(cx, cy, maxR, 0, Math.PI * 2);
+  ctx.fill();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
 
 const SOFT_DUST_VERT = /* glsl */ `
 attribute float aSize;
@@ -177,16 +245,20 @@ export class EncounterManager {
   private readonly tricks: TrickSystem;
 
   // Shared Geometries & Materials
-  private readonly bullseyeGeo = new THREE.CylinderGeometry(0.85, 0.85, 0.14, 16);
+  private readonly bullseyeGeo = new THREE.CylinderGeometry(0.85, 0.85, 0.14, 18);
+  private readonly bullseyeRimGeo = new THREE.TorusGeometry(0.86, 0.055, 7, 22);
   private readonly postGeo = new THREE.CylinderGeometry(0.08, 0.1, 2.8, 6);
   private readonly barrelGeo = new THREE.CylinderGeometry(0.52, 0.54, 1.38, 12);
   private readonly bulletGeo = new THREE.SphereGeometry(0.16, 6, 6);
   private readonly particleGeo = new THREE.DodecahedronGeometry(0.24, 0);
 
+  private readonly bullseyeTex: THREE.CanvasTexture;
   private readonly bullseyeMat: THREE.MeshStandardMaterial;
-  private readonly bullseyeCenterMat: THREE.MeshStandardMaterial;
+  private readonly bullseyeSideMat: THREE.MeshStandardMaterial;
+  private readonly bullseyeIronMat: THREE.MeshStandardMaterial;
   private readonly barrelMat: THREE.MeshStandardMaterial;
   private readonly postMat: THREE.MeshStandardMaterial;
+  private readonly ropeMat: THREE.MeshStandardMaterial;
   private readonly bulletMat = new THREE.MeshBasicMaterial({ color: 0xff4c24 });
 
   constructor(path: CanyonPath, uniforms: CanyonShaderUniforms, tricks: TrickSystem) {
@@ -194,34 +266,57 @@ export class EncounterManager {
     this.tricks = tricks;
 
     this.bullseyeGeo.rotateX(Math.PI * 0.5);
+    this.bullseyeTex = createWeatheredBullseyeTexture();
 
     this.bullseyeMat = new THREE.MeshStandardMaterial({
-      color: 0xe63928,
-      emissive: 0x3b0803,
-      roughness: 0.45,
+      map: this.bullseyeTex,
+      normalMap: uniforms.planks.normalMap,
+      normalScale: new THREE.Vector2(0.42, 0.42),
+      color: 0xffffff,
+      emissive: 0x1a0603,
+      roughness: 0.78,
+      metalness: 0.04,
     });
-    applyCanyonAerialHaze(this.bullseyeMat, uniforms, 'target-bullseye');
+    applyCanyonAerialHaze(this.bullseyeMat, uniforms, 'target-bullseye-v2');
 
-    this.bullseyeCenterMat = new THREE.MeshStandardMaterial({
-      color: 0xf7eedc,
-      emissive: 0x453b22,
-      roughness: 0.4,
+    this.bullseyeSideMat = new THREE.MeshStandardMaterial({
+      map: uniforms.planks.map,
+      color: 0x8b6a4e,
+      roughness: 0.90,
+      metalness: 0.02,
     });
-    applyCanyonAerialHaze(this.bullseyeCenterMat, uniforms, 'target-center');
+    applyCanyonAerialHaze(this.bullseyeSideMat, uniforms, 'target-side');
+
+    this.bullseyeIronMat = new THREE.MeshStandardMaterial({
+      color: 0x352c27,
+      roughness: 0.58,
+      metalness: 0.76,
+    });
+    applyCanyonAerialHaze(this.bullseyeIronMat, uniforms, 'target-iron');
 
     this.barrelMat = new THREE.MeshStandardMaterial({
-      color: 0xd9291c,
-      emissive: 0x440802,
-      roughness: 0.42,
-      metalness: 0.35,
+      color: 0xc22b1d,
+      emissive: 0x260602,
+      roughness: 0.52,
+      metalness: 0.42,
     });
     applyCanyonAerialHaze(this.barrelMat, uniforms, 'prop-barrel');
 
     this.postMat = new THREE.MeshStandardMaterial({
-      color: 0x52341f,
-      roughness: 0.88,
+      map: uniforms.planks.map,
+      normalMap: uniforms.planks.normalMap,
+      color: 0xb69574,
+      roughness: 0.92,
+      envMapIntensity: 0.45,
     });
     applyCanyonAerialHaze(this.postMat, uniforms, 'enc-post');
+
+    this.ropeMat = new THREE.MeshStandardMaterial({
+      color: 0x9b7e58,
+      roughness: 0.95,
+      metalness: 0.0,
+    });
+    applyCanyonAerialHaze(this.ropeMat, uniforms, 'enc-rope');
 
     for (let i = 0; i < MAX_DUST_PUFFS; i++) {
       this.dustPuffs.push({
@@ -333,13 +428,17 @@ export class EncounterManager {
     g.position.set(wx, y, wz);
     g.rotation.y = Math.atan2(-ps.tangent2D.x, -ps.tangent2D.z);
 
-    const plate = new THREE.Mesh(this.bullseyeGeo, this.bullseyeMat);
+    const plate = new THREE.Mesh(this.bullseyeGeo, [
+      this.bullseyeSideMat,
+      this.bullseyeMat,
+      this.bullseyeMat,
+    ]);
     plate.castShadow = true;
-    const inner = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.17, 14), this.bullseyeCenterMat);
-    inner.rotation.x = Math.PI * 0.5;
-    const bull = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.19, 0.20, 12), this.bullseyeMat);
-    bull.rotation.x = Math.PI * 0.5;
-    plate.add(inner, bull);
+    plate.receiveShadow = true;
+
+    const rim = new THREE.Mesh(this.bullseyeRimGeo, this.bullseyeIronMat);
+    rim.castShadow = true;
+    plate.add(rim);
     g.add(plate);
 
     if (!isAerial) {
@@ -347,11 +446,63 @@ export class EncounterManager {
       post.position.set(0, -1.25, 0);
       post.castShadow = true;
       g.add(post);
+    } else if (ps.onBridge && ps.onBridge.style === 'rope_suspension') {
+      // Physically anchor bridge aerial bullseye with timber stanchions bolted right down into the bridge deck
+      // + gently sagging hemp cross-span line so it feels built into the bridge rather than floating!
+      const railSpan = ps.onBridge.deckHalfWidth + 0.14;
+      const uNorm = THREE.MathUtils.clamp((s - ps.onBridge.sStart) / Math.max(1, ps.onBridge.sEnd - ps.onBridge.sStart), 0, 1);
+      const cableHAtS = ps.ledgeY + 1.35 + (5.6 - 1.35) * Math.pow(2 * uNorm - 1, 2);
+      const topAnchorY = Math.max(y + 1.12, cableHAtS);
+      const relAnchorY = topAnchorY - y;
+      const deckRelY = ps.ledgeY - 0.18 - y;
+
+      // Twin weathered timber stanchions extending all the way down to the bridge deck stringers
+      for (const side of [-1, 1]) {
+        const localX = side * railSpan - d;
+        const postH = Math.max(1.2, relAnchorY - deckRelY);
+        const stMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.088, postH, 7), this.postMat);
+        stMesh.position.set(localX, deckRelY + postH * 0.5, 0);
+        stMesh.castShadow = true;
+        stMesh.receiveShadow = true;
+        g.add(stMesh);
+
+        // Iron lashing bracket where stanchion meets handrail
+        const clamp = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 0.18), this.bullseyeIronMat);
+        clamp.position.set(localX, ps.ledgeY + 1.05 - y, 0);
+        g.add(clamp);
+      }
+
+      // Gently sagging cross-span hemp rope tied between stanchion tops
+      const wirePts = [
+        new THREE.Vector3(-railSpan - d, relAnchorY - 0.05, 0),
+        new THREE.Vector3(0, 0.94, 0),
+        new THREE.Vector3(railSpan - d, relAnchorY - 0.05, 0),
+      ];
+      const wireGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(wirePts), 16, 0.022, 5, false);
+      const wire = new THREE.Mesh(wireGeo, this.ropeMat);
+      g.add(wire);
+
+      const hook = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.18, 5), this.bullseyeIronMat);
+      hook.position.set(0, 0.90, 0);
+      g.add(hook);
     } else {
-      // Overhead timber cable beam anchor visual
-      const cable = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 4.0, 5), this.postMat);
-      cable.position.set(0, 2.2, 0);
-      g.add(cable);
+      // Trailside aerial target: rustic wooden timber gallows pole anchored to the trail shoulder + crossbeam + rope
+      const poleSide = d >= 0 ? 1 : -1;
+      const poleOffX = poleSide * 2.1;
+      const heightAboveGround = Math.max(2.6, y - ps.ledgeY);
+      const mastH = heightAboveGround + 1.65;
+      const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.12, mastH, 6), this.postMat);
+      mast.position.set(poleOffX, 1.45 - mastH * 0.5, 0);
+      mast.castShadow = true;
+
+      const jib = new THREE.Mesh(new THREE.BoxGeometry(Math.abs(poleOffX) + 0.55, 0.14, 0.14), this.postMat);
+      jib.position.set(poleOffX * 0.5, 1.35, 0);
+      jib.castShadow = true;
+
+      const hangRope = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.55, 5), this.ropeMat);
+      hangRope.position.set(0, 1.08, 0);
+
+      g.add(mast, jib, hangRope);
     }
 
     this.group.add(g);
@@ -822,10 +973,11 @@ export class EncounterManager {
       }
     }
 
-    // Continuous soft desert tire-roost dust plume behind rear wheel on sandy trail
+    // Continuous soft desert tire-roost dust plume behind rear wheel (lighter fine plank-dust on wooden bridges!)
     const speed = playerVel.length();
-    if (grounded && !onWoodBridge && speed > 8.5) {
-      const rate = THREE.MathUtils.clamp((speed - 8.0) * 1.5, 4, 34);
+    if (grounded && speed > 8.5) {
+      const bridgeScale = onWoodBridge ? 0.46 : 1.0;
+      const rate = THREE.MathUtils.clamp((speed - 8.0) * 1.5, 4, 34) * bridgeScale;
       this.tireDustAccum += dt * rate;
       const fwdX = playerVel.x / Math.max(0.1, speed);
       const fwdZ = playerVel.z / Math.max(0.1, speed);
@@ -833,16 +985,16 @@ export class EncounterManager {
         this.tireDustAccum -= 1.0;
         const speedNorm = Math.min(1, speed / 30);
         this.emitSoftDustPuff(
-          playerPos.x - fwdX * 0.95 + (Math.random() - 0.5) * 0.22,
-          playerPos.y + 0.52 + Math.random() * 0.16,
-          playerPos.z - fwdZ * 0.95 + (Math.random() - 0.5) * 0.22,
+          playerPos.x - fwdX * 0.95 + (Math.random() - 0.5) * 0.24,
+          playerPos.y + (onWoodBridge ? 0.26 : 0.52) + Math.random() * 0.16,
+          playerPos.z - fwdZ * 0.95 + (Math.random() - 0.5) * 0.24,
           -fwdX * (1.0 + Math.random() * 1.2) + (Math.random() - 0.5) * 0.85 + 0.45,
-          0.75 + Math.random() * 0.85,
+          (onWoodBridge ? 0.45 : 0.75) + Math.random() * 0.75,
           -fwdZ * (1.0 + Math.random() * 1.2) + (Math.random() - 0.5) * 0.85 + 0.25,
-          0.26 + speedNorm * 0.16,
-          0.82 + speedNorm * 0.48,
-          0.48 + Math.random() * 0.28,
-          0.11 + speedNorm * 0.10
+          (0.22 + speedNorm * 0.14) * (onWoodBridge ? 0.78 : 1.0),
+          (0.76 + speedNorm * 0.46) * (onWoodBridge ? 0.75 : 1.0),
+          (0.45 + Math.random() * 0.26) * (onWoodBridge ? 0.85 : 1.0),
+          (0.11 + speedNorm * 0.10) * (onWoodBridge ? 0.62 : 1.0)
         );
       }
     }
@@ -908,14 +1060,18 @@ export class EncounterManager {
 
   dispose(): void {
     this.bullseyeGeo.dispose();
+    this.bullseyeRimGeo.dispose();
     this.postGeo.dispose();
     this.barrelGeo.dispose();
     this.bulletGeo.dispose();
     this.particleGeo.dispose();
+    this.bullseyeTex.dispose();
     this.bullseyeMat.dispose();
-    this.bullseyeCenterMat.dispose();
+    this.bullseyeSideMat.dispose();
+    this.bullseyeIronMat.dispose();
     this.barrelMat.dispose();
     this.postMat.dispose();
+    this.ropeMat.dispose();
     this.bulletMat.dispose();
     this.dustGeo.dispose();
     this.dustMat.dispose();
