@@ -8,6 +8,7 @@ import { createProceduralRockTextures, ProceduralRockTextureSet } from './shader
 import { createCanyonShaderUniforms, CanyonShaderUniforms } from './shaders/CanyonRockMaterial';
 import { createSkyEnvironment, SkyEnvironmentRig } from './world/SkyEnvironment';
 import { createRiverMesh } from './world/RiverMesh';
+import { sunScaleAt } from './world/CloudShadows';
 import { buildCanyonWorld, CanyonWorldGeometry } from './world/CanyonGenerator';
 import { buildCanyonProps, PropInstancerRig } from './world/PropInstancer';
 import { createPostProcessing, detectSoftwareWebGL, PostPipeline } from './shaders/PostProcessing';
@@ -60,6 +61,7 @@ class CanyonRideApp {
   private fpsAvg = 60;
   private slowFrameStreak = 0;
   private adaptiveFastMode = false;
+  private devShotFreezeAt = -1;
 
   constructor() {
     // Allow sharing canyon seeds via URL query parameter (?seed=...)
@@ -80,8 +82,9 @@ class CanyonRideApp {
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = this.isSoftware ? THREE.BasicShadowMap : THREE.PCFShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
+    // Khronos PBR Neutral keeps sandstone hue/saturation faithful (ACES pushes oranges toward neon, AgX greys them out)
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
+    this.renderer.toneMappingExposure = 0.92;
 
     this.strataLUT = createStrataLUTTexture();
     const maxAniso = this.isSoftware ? 1 : this.renderer.capabilities.getMaxAnisotropy();
@@ -110,8 +113,46 @@ class CanyonRideApp {
 
     window.addEventListener('resize', () => this.handleResize());
     this.exposeTelemetry();
+    if (import.meta.env.DEV) this.setupDevShotMode();
 
     requestAnimationFrame((t) => this.loop(t));
+  }
+
+  /**
+   * Dev-only deterministic capture mode for visual regression screenshots:
+   *   ?shot=title                 -> title orbit with all UI hidden
+   *   ?shot=ride&t=4              -> auto-throttle for t seconds of run time, then freeze
+   *   &s=680&branch=alt&d=0       -> optional teleport to specific arc-length / branch before riding
+   *   &cam=first                  -> use helmet camera
+   */
+  private setupDevShotMode(): void {
+    const params = new URLSearchParams(window.location.search);
+    const shot = params.get('shot');
+    if (!shot) return;
+    const style = document.createElement('style');
+    style.textContent = 'body > *:not(#game-canvas) { display: none !important; }';
+    document.head.appendChild(style);
+    if (shot === 'ride') {
+      this.devShotFreezeAt = Math.max(0.1, parseFloat(params.get('t') ?? '8') || 8);
+      if (params.get('cam') === 'first') this.toggleCameraMode();
+      this.restartCurrentSeed();
+      const sParam = params.get('s');
+      if (sParam !== null) {
+        const sVal = parseFloat(sParam);
+        const brParam = params.get('branch') === 'alt' ? 'alt' : 'main';
+        const dVal = parseFloat(params.get('d') ?? '0') || 0;
+        if (!Number.isNaN(sVal)) {
+          this.physics.teleportTo(sVal, brParam, dVal);
+          this.bike.root.position.copy(this.physics.worldPos);
+          this.bike.root.quaternion.copy(this.physics.worldQuat);
+          this.world.worldGeo.updateVisibility(this.physics.s);
+          this.world.props.updateVisibility(this.physics.s);
+          this.cameraRig.reset(this.physics, this.world.path);
+        }
+      }
+      this.startPlaying();
+      this.input.forceThrottle = true;
+    }
   }
 
   private loadSeedWorld(seedStr: string): void {
@@ -267,6 +308,11 @@ class CanyonRideApp {
 
     if (this.phase === 'playing') {
       this.stepPlaying(rawDt);
+      if (this.devShotFreezeAt > 0 && this.runTime >= this.devShotFreezeAt) {
+        this.devShotFreezeAt = -1;
+        this.input.forceThrottle = false;
+        this.setPhase('paused');
+      }
     } else if (this.phase === 'title') {
       this.bike.setFirstPersonView(false);
       this.bike.updateVisuals(
@@ -280,6 +326,7 @@ class CanyonRideApp {
       );
       this.cameraRig.update(rawDt, this.elapsed, this.physics, this.bike, this.world.path, true);
       this.skyRig.update(this.physics.worldPos, this.physics.forwardDir, this.elapsed);
+      this.updateCloudLighting();
       this.post.setEffects(0, 0);
     }
 
@@ -413,14 +460,18 @@ class CanyonRideApp {
       }
     );
 
-    // Update Bandits, Targets, Projectiles & Particles
+    // Update Bandits, Targets, Projectiles & Soft Volumetric Dust Particles
+    const curSample = this.world.path.samplePath(this.physics.s, this.physics.branch);
+    const onWoodBridge = curSample.onBridge?.style === 'rope_suspension';
     const playerVel = this.physics.forwardDir.clone().multiplyScalar(this.physics.speed);
     const encRes = this.world.encounters.update(
       dt,
       this.elapsed,
       this.physics.s,
       this.physics.worldPos,
-      playerVel
+      playerVel,
+      this.physics.grounded,
+      onWoodBridge
     );
     if (encRes.playerHitDamage > 0) {
       this.physics.applyDamage(encRes.playerHitDamage);
@@ -437,6 +488,7 @@ class CanyonRideApp {
     this.world.worldGeo.updateVisibility(this.physics.s);
     this.world.props.updateVisibility(this.physics.s);
     this.skyRig.update(this.physics.worldPos, this.physics.forwardDir, this.elapsed);
+    this.updateCloudLighting();
 
     const slip = Math.abs(this.physics.headingOffset) * 1.4 + (this.input.brake ? 0.8 : 0);
     this.audio.updateContinuous(
@@ -451,7 +503,10 @@ class CanyonRideApp {
 
     // Check upcoming drop for HUD alert
     const dropAhead = this.world.path.drops.some(
-      (dr) => this.physics.s >= dr.sLipStart - 34 && this.physics.s <= dr.sLipStart + 1
+      (dr) =>
+        dr.branch === this.physics.branch &&
+        this.physics.s >= dr.sLipStart - 34 &&
+        this.physics.s <= dr.sLipStart + 1
     );
 
     const progress = (this.physics.s - 16) / (this.world.path.totalLength - 58);
@@ -483,6 +538,16 @@ class CanyonRideApp {
     });
   }
 
+  /**
+   * Dims the real sun light by the cloud shadow at the rider so bike/rider/enemies fall into the same
+   * drifting cloud shadow as the terrain (terrain shaders compensate via uCloudSunScale).
+   */
+  private updateCloudLighting(): void {
+    const scale = sunScaleAt(this.physics.worldPos, this.shaderUniforms.uSunDir.value, this.elapsed);
+    this.shaderUniforms.uCloudSunScale.value = scale;
+    this.skyRig.sunLight.intensity = 3.75 * scale;
+  }
+
   private finishRun(won: boolean): void {
     const timeBonus = won ? Math.max(0, Math.round((130 - this.runTime) * 45)) : 0;
     const finalScore = this.tricks.score + timeBonus;
@@ -511,6 +576,14 @@ class CanyonRideApp {
         s: Math.round(this.physics.s * 10) / 10,
         d: Math.round(this.physics.d * 100) / 100,
         y: Math.round(this.physics.y * 10) / 10,
+        branch: this.physics.branch,
+        bridges: this.world.path.bridges.map((b) => ({
+          role: b.role,
+          style: b.style,
+          branch: b.branch,
+          sStart: b.sStart,
+          sEnd: b.sEnd,
+        })),
         speedKmh: Math.round(this.physics.speed * 3.6),
         grounded: this.physics.grounded,
         airTime: Math.round(this.physics.airTime * 100) / 100,

@@ -26,7 +26,7 @@ function strataFbm1D(t: number): number {
   let sum = 0;
   let amp = 0.5;
   let norm = 0;
-  let freq = 26.0;
+  let freq = 34.0;
   for (let o = 0; o < 4; o++) {
     sum += amp * noise1D(t * freq + o * 19.7);
     norm += amp;
@@ -36,123 +36,240 @@ function strataFbm1D(t: number): number {
   return sum / norm;
 }
 
+export const STRATA_MAX_ELEVATION = 595.0;
+
 /**
- * Two-tier Grand Canyon / Colorado Plateau profile matching reference imagery:
- * - Lower zone (0.0 -> talusTop): sweeping ~34 deg conical talus debris apron
- * - Upper zone (talusTop -> 1.0): sheer crenellated vertical caprock cliff wall with stepped benches
- * Allows spatially varying talusTop so talus cones rise high into chutes and drop low on headlands.
+ * Deterministic gentle regional dip + broad anticlinal roll shared identically between
+ * CPU mesh generation and GLSL fragment shading (`CANYON_STRATA_COORD_GLSL`), so 3D cliff/bench
+ * breaks and stratigraphic color/hardness bands match 1:1 everywhere in the canyon.
+ */
+export function computeStrataDipOffset(wx: number, wz: number): number {
+  const regionalDip = Math.sin(wx * 0.0019 + wz * 0.0013 + 0.7) * 10.5;
+  const broadRoll = Math.sin(wx * 0.0058 - wz * 0.0047 + 2.3) * 4.2;
+  const localBed = Math.sin(wx * 0.019 + wz * 0.016 + 1.1) * 1.35;
+  return regionalDip + broadRoll + localBed;
+}
+
+export function computeStrataCoord(wx: number, wy: number, wz: number): number {
+  return clamp01((wy + computeStrataDipOffset(wx, wz)) / STRATA_MAX_ELEVATION);
+}
+
+export const CANYON_STRATA_COORD_GLSL = /* glsl */ `
+float canyonStrataDipOffset(vec2 xz) {
+  float regionalDip = sin(xz.x * 0.0019 + xz.y * 0.0013 + 0.7) * 10.5;
+  float broadRoll = sin(xz.x * 0.0058 - xz.y * 0.0047 + 2.3) * 4.2;
+  float localBed = sin(xz.x * 0.019 + xz.y * 0.016 + 1.1) * 1.35;
+  return regionalDip + broadRoll + localBed;
+}
+float canyonStrataCoord(vec3 wp) {
+  return clamp((wp.y + canyonStrataDipOffset(wp.xz)) / ${STRATA_MAX_ELEVATION.toFixed(1)}, 0.0, 1.0);
+}
+`;
+
+interface FormationUnit {
+  name: string;
+  t0: number;
+  t1: number;
+  r0: number;
+  g0: number;
+  b0: number;
+  r1: number;
+  g1: number;
+  b1: number;
+  /** 0 = soft erodible shale slope/bench, 1 = massive sheer vertical cliff */
+  hardness: number;
+}
+
+/**
+ * Authentic Grand Canyon / Colorado Plateau stratigraphic column:
+ * - Hard units (Tapeats, Muav, Redwall, Supai ledges, Coconino, Kaibab) stand as sheer cliffs.
+ * - Soft units (Bright Angel grey-green shale, Hermit maroon shale, Toroweap bench) erode into
+ *   recessed, rubble-covered slopes — coupling 3D geometry directly to rock lithology and color.
+ */
+const FORMATIONS: FormationUnit[] = [
+  // Vishnu Schist / Zoroaster Inner Gorge basement
+  { name: 'Vishnu', t0: 0.00, t1: 0.10, r0: 84, g0: 75, b0: 73, r1: 106, g1: 88, b1: 79, hardness: 0.86 },
+  // Tapeats Sandstone cliff
+  { name: 'Tapeats', t0: 0.10, t1: 0.17, r0: 150, g0: 110, b0: 76, r1: 164, g1: 120, b1: 84, hardness: 0.89 },
+  // Bright Angel Shale — signature muted sage-olive / grey-green recessed slope
+  { name: 'BrightAngel', t0: 0.17, t1: 0.29, r0: 132, g0: 133, b0: 105, r1: 148, g1: 139, b1: 110, hardness: 0.20 },
+  // Muav Limestone — mottled warm ash-grey dolomitic cliff
+  { name: 'Muav', t0: 0.29, t1: 0.36, r0: 166, g0: 158, b0: 142, r1: 156, g1: 146, b1: 132, hardness: 0.80 },
+  // Redwall Limestone — massive sheer cliff: blue-grey limestone stained dusty iron-terracotta
+  { name: 'Redwall', t0: 0.36, t1: 0.53, r0: 158, g0: 98, b0: 72, r1: 168, g1: 106, b1: 77, hardness: 0.96 },
+  // Supai Group — alternating recessed siltstone benches & warm ochre-terracotta sandstone cliffs
+  { name: 'SupaiA', t0: 0.53, t1: 0.57, r0: 134, g0: 84, b0: 63, r1: 142, g1: 90, b1: 67, hardness: 0.24 },
+  { name: 'SupaiB', t0: 0.57, t1: 0.62, r0: 178, g0: 118, b0: 82, r1: 184, g1: 124, b1: 86, hardness: 0.85 },
+  { name: 'SupaiC', t0: 0.62, t1: 0.65, r0: 128, g0: 78, b0: 58, r1: 136, g1: 84, b1: 63, hardness: 0.24 },
+  { name: 'SupaiD', t0: 0.65, t1: 0.70, r0: 184, g0: 126, b0: 86, r1: 174, g1: 115, b1: 78, hardness: 0.86 },
+  // Hermit Shale — weathered maroon-umber soft erodible slope right below Coconino
+  { name: 'Hermit', t0: 0.70, t1: 0.78, r0: 126, g0: 74, b0: 57, r1: 136, g1: 82, b1: 63, hardness: 0.17 },
+  // Coconino Sandstone — iconic bright golden-cream / pale buff sheer cliff
+  { name: 'Coconino', t0: 0.78, t1: 0.88, r0: 218, g0: 193, b0: 151, r1: 210, g1: 184, b1: 142, hardness: 0.95 },
+  // Toroweap Formation — dusty tan-grey recessed bench
+  { name: 'Toroweap', t0: 0.88, t1: 0.93, r0: 170, g0: 150, b0: 124, r1: 162, g1: 142, b1: 117, hardness: 0.30 },
+  // Kaibab Limestone — pale cream-grey plateau rim caprock
+  { name: 'Kaibab', t0: 0.93, t1: 1.00, r0: 202, g0: 186, b0: 158, r1: 188, g1: 170, b1: 142, hardness: 0.92 },
+];
+
+const LUT_SIZE = 512;
+const HARDNESS_LUT = new Float32Array(LUT_SIZE);
+const RETREAT_LUT = new Float32Array(LUT_SIZE);
+
+function evalFormationRaw(t: number): { r: number; g: number; b: number; hardness: number } {
+  const ct = clamp01(t);
+  let unit = FORMATIONS[FORMATIONS.length - 1];
+  let idx = FORMATIONS.length - 1;
+  for (let i = 0; i < FORMATIONS.length; i++) {
+    if (ct <= FORMATIONS[i].t1 || i === FORMATIONS.length - 1) {
+      unit = FORMATIONS[i];
+      idx = i;
+      break;
+    }
+  }
+
+  const span = Math.max(1e-4, unit.t1 - unit.t0);
+  const u = clamp01((ct - unit.t0) / span);
+  let r = unit.r0 + (unit.r1 - unit.r0) * u;
+  let g = unit.g0 + (unit.g1 - unit.g0) * u;
+  let b = unit.b0 + (unit.b1 - unit.b0) * u;
+  let hardness = unit.hardness;
+
+  // Smooth contact transition (~0.7% of column = ~4m) across formation boundaries
+  const blendZone = 0.007;
+  if (ct - unit.t0 < blendZone && idx > 0) {
+    const prev = FORMATIONS[idx - 1];
+    const w = smoothstep(0, 1, 0.5 + (ct - unit.t0) / (2 * blendZone));
+    r = prev.r1 * (1 - w) + r * w;
+    g = prev.g1 * (1 - w) + g * w;
+    b = prev.b1 * (1 - w) + b * w;
+    hardness = prev.hardness * (1 - w) + hardness * w;
+  } else if (unit.t1 - ct < blendZone && idx < FORMATIONS.length - 1) {
+    const next = FORMATIONS[idx + 1];
+    const w = smoothstep(0, 1, 0.5 - (unit.t1 - ct) / (2 * blendZone));
+    r = r * (1 - w) + next.r0 * w;
+    g = g * (1 - w) + next.g0 * w;
+    b = b * (1 - w) + next.b0 * w;
+    hardness = hardness * (1 - w) + next.hardness * w;
+  }
+
+  return { r, g, b, hardness };
+}
+
+// Build integrated lithological retreat LUT once at module load so soft shales form broad benches
+// and hard limestones/sandstones form sheer vertical cliffs at matching elevations.
+{
+  let accum = 0;
+  for (let i = 0; i < LUT_SIZE; i++) {
+    const t = i / (LUT_SIZE - 1);
+    const { hardness } = evalFormationRaw(t);
+    HARDNESS_LUT[i] = hardness;
+    // Soft shale (hardness ~0.2) retreats ~13x faster horizontally per meter of rise than Redwall (0.96)
+    const slopeRate = Math.pow(1.0 - hardness, 1.45) * 0.92 + 0.055;
+    if (i > 0) accum += slopeRate;
+    RETREAT_LUT[i] = accum;
+  }
+  const invTotal = 1.0 / Math.max(1e-5, accum);
+  for (let i = 0; i < LUT_SIZE; i++) {
+    RETREAT_LUT[i] *= invTotal;
+  }
+}
+
+export function sampleFormationHardness(strataT: number): number {
+  const f = clamp01(strataT) * (LUT_SIZE - 1);
+  const i0 = Math.floor(f);
+  const i1 = Math.min(LUT_SIZE - 1, i0 + 1);
+  return HARDNESS_LUT[i0] + (HARDNESS_LUT[i1] - HARDNESS_LUT[i0]) * (f - i0);
+}
+
+export function sampleFormationRetreat(strataT: number): number {
+  const f = clamp01(strataT) * (LUT_SIZE - 1);
+  const i0 = Math.floor(f);
+  const i1 = Math.min(LUT_SIZE - 1, i0 + 1);
+  return RETREAT_LUT[i0] + (RETREAT_LUT[i1] - RETREAT_LUT[i0]) * (f - i0);
+}
+
+/**
+ * Geology-coupled Grand Canyon cliff & talus profile:
+ * - Lower zone (0 -> talusTop): sweeping concave ~34 deg conical talus debris apron
+ * - Upper zone (talusTop -> 1): horizontal retreat driven directly by integrated formation softness
+ *   at the vertex's actual stratigraphic elevation `strataT`, so hard formations (Redwall, Coconino,
+ *   Kaibab) stand as sheer cliffs and soft shales (Bright Angel, Hermit, Toroweap) form benches.
  */
 export function canyonCliffAndTalusProfile(
   heightNorm: number,
   warp = 0,
-  talusTop = 0.48
+  talusTop = 0.44,
+  strataT?: number
 ): number {
-  const h = clamp01(heightNorm + warp * 0.035);
-  const split = Math.max(0.26, Math.min(0.72, talusTop));
+  const h = clamp01(heightNorm + warp * 0.014);
+  const split = Math.max(0.22, Math.min(0.68, talusTop));
 
   if (h <= split) {
     const t = h / split;
-    const concave = Math.pow(t, 0.88);
-    return concave * 0.66;
+    return Math.pow(t, 0.88) * 0.58;
   }
 
-  // Sheer vertical crenellated caprock cliff with irregular stepped benches
-  const c = (h - split) / (1.0 - split);
-  const cliffBands = 4.0;
-  const scaled = c * cliffBands;
-  const idx = Math.floor(scaled);
-  const f = scaled - idx;
-  const riser = smoothstep(0.68, 0.96, f) * 0.72 + smoothstep(0.0, 0.68, f) * 0.28;
-  const cliffRetreat = (idx + riser) / cliffBands;
-  return 0.66 + cliffRetreat * 0.34;
+  const sLow = strataT !== undefined ? clamp01(strataT - (h - split) * 0.85) : split;
+  const sCur = strataT !== undefined ? clamp01(strataT) : h;
+  const r0 = sampleFormationRetreat(Math.min(sLow, sCur));
+  const r1 = sampleFormationRetreat(1.0);
+  const rCur = sampleFormationRetreat(sCur);
+  const cliffProgress = (rCur - r0) / Math.max(0.08, r1 - r0);
+  return 0.58 + clamp01(cliffProgress) * 0.42;
 }
 
 /**
- * Stepped profile for isolated sandstone spires and mesa monoliths.
+ * Geology-coupled profile for isolated sandstone buttes and mesa monoliths,
+ * stepping inward on soft shale formations and holding vertical faces on caprock units.
  */
-export function strataWallProfile(heightNorm: number, warp = 0): number {
-  const h = clamp01(heightNorm + warp * 0.04);
-  const steps = 6.0;
-  const scaled = h * steps;
-  const idx = Math.floor(scaled);
-  const f = scaled - idx;
-  const bench = smoothstep(0.62, 0.95, f) * 0.70 + smoothstep(0.0, 0.62, f) * 0.30;
-  return ((idx + bench) / steps) * (0.34 + 0.66 * smoothstep(0.0, 0.32, h));
+export function strataWallProfile(heightNorm: number, warp = 0, strataT?: number): number {
+  const h = clamp01(heightNorm + warp * 0.018);
+  const st = strataT !== undefined ? clamp01(strataT) : h;
+  const litho = sampleFormationRetreat(st);
+  const talusSkirt = Math.pow(smoothstep(0.0, 0.34, h), 0.85) * 0.42;
+  return clamp01(talusSkirt + litho * 0.58);
 }
 
-interface PaletteStop {
-  t: number;
-  r: number;
-  g: number;
-  b: number;
-  rough: number;
-}
-
-// Aperiodic Colorado Plateau geological units with unequal formation thicknesses:
-// thick massive sandstone cliffs, thin dark recessed shale seams, and weathered slope units.
-const STRATA_STOPS: PaletteStop[] = [
-  { t: 0.00, r: 194, g: 147, b: 101, rough: 0.92 }, // Riverbank sandy wash
-  { t: 0.07, r: 152, g: 103, b: 69,  rough: 0.90 }, // Lower Vishnu / Tapeats outcrop
-  { t: 0.21, r: 142, g: 88,  b: 56,  rough: 0.88 }, // Thick Bright Angel slope shale
-  { t: 0.25, r: 96,  g: 54,  b: 34,  rough: 0.84 }, // Thin dark ironstone marker seam
-  { t: 0.29, r: 168, g: 94,  b: 56,  rough: 0.78 }, // Massive Redwall cliff base
-  { t: 0.51, r: 160, g: 84,  b: 49,  rough: 0.79 }, // Massive Redwall cliff top (22% span!)
-  { t: 0.56, r: 132, g: 73,  b: 46,  rough: 0.85 }, // Recessed Supai shale bench
-  { t: 0.63, r: 184, g: 114, b: 71,  rough: 0.80 }, // Mid Supai sandstone ledge
-  { t: 0.71, r: 150, g: 82,  b: 49,  rough: 0.83 }, // Upper Supai stepped cliff
-  { t: 0.74, r: 110, g: 61,  b: 38,  rough: 0.87 }, // Thin dark Hermit shale recess
-  { t: 0.77, r: 196, g: 144, b: 98,  rough: 0.80 }, // Massive Coconino buff sandstone cliff
-  { t: 0.94, r: 188, g: 138, b: 92,  rough: 0.82 }, // Massive Kaibab caprock unit (17% span!)
-  { t: 1.00, r: 174, g: 126, b: 86,  rough: 0.89 }, // Plateau desert rim crust
-];
-
+/**
+ * 512x1 Stratigraphic Lookup Texture:
+ * - RGB (sRGB): formation base color + subtle aperiodic sedimentary bed modulation
+ * - Alpha (0..1): formation lithological HARDNESS (1 = massive cliff sandstone/limestone, 0 = soft shale slope)
+ */
 export function createStrataLUTTexture(): THREE.DataTexture {
-  const width = 512;
-  const data = new Uint8Array(width * 4);
+  const data = new Uint8Array(LUT_SIZE * 4);
+  const seamPositions = [0.102, 0.171, 0.291, 0.361, 0.531, 0.621, 0.701, 0.781, 0.881, 0.931];
 
-  // Sparse aperiodic dark bedding seam positions
-  const seamPositions = [0.142, 0.365, 0.448, 0.588, 0.672, 0.835, 0.892];
+  for (let i = 0; i < LUT_SIZE; i++) {
+    const t = i / (LUT_SIZE - 1);
+    const base = evalFormationRaw(t);
 
-  for (let i = 0; i < width; i++) {
-    const t = i / (width - 1);
+    // Subtle sedimentary bed variation (gentler inside massive cliffs, stronger in interbedded units)
+    const bedVarAmp = 0.10 + (1.0 - base.hardness) * 0.12;
+    const fbmMod = 1.0 + (strataFbm1D(t) - 0.5) * bedVarAmp * 2.0;
 
-    let s0 = STRATA_STOPS[0];
-    let s1 = STRATA_STOPS[STRATA_STOPS.length - 1];
-    for (let k = 0; k < STRATA_STOPS.length - 1; k++) {
-      if (t >= STRATA_STOPS[k].t && t <= STRATA_STOPS[k + 1].t) {
-        s0 = STRATA_STOPS[k];
-        s1 = STRATA_STOPS[k + 1];
-        break;
-      }
-    }
-
-    const span = Math.max(0.0001, s1.t - s0.t);
-    const localT = smoothstep(0, 1, (t - s0.t) / span);
-
-    // Aperiodic 1D FBM sedimentary bed modulation (no periodic sine striping)
-    const fbmMod = 0.86 + strataFbm1D(t) * 0.26;
     let seamDarken = 1.0;
     for (let s = 0; s < seamPositions.length; s++) {
       const d = Math.abs(t - seamPositions[s]);
-      if (d < 0.011) {
-        seamDarken *= 0.72 + (d / 0.011) * 0.28;
+      if (d < 0.0065) {
+        seamDarken *= 0.78 + (d / 0.0065) * 0.22;
       }
     }
 
     const mod = fbmMod * seamDarken;
-    const r = clamp01(((s0.r + (s1.r - s0.r) * localT) / 255) * mod);
-    const g = clamp01(((s0.g + (s1.g - s0.g) * localT) / 255) * (mod * 0.99));
-    const b = clamp01(((s0.b + (s1.b - s0.b) * localT) / 255) * (mod * 0.97));
-    const rough = clamp01(s0.rough + (s1.rough - s0.rough) * localT + (1.0 - seamDarken) * 0.25);
+    const r = clamp01((base.r / 255) * mod);
+    const g = clamp01((base.g / 255) * (mod * 0.995));
+    const b = clamp01((base.b / 255) * (mod * 0.985));
+    const hardnessOut = clamp01(base.hardness * (0.85 + 0.15 * seamDarken));
 
     const idx = i * 4;
     data[idx] = Math.round(r * 255);
     data[idx + 1] = Math.round(g * 255);
     data[idx + 2] = Math.round(b * 255);
-    data[idx + 3] = Math.round(rough * 255);
+    data[idx + 3] = Math.round(hardnessOut * 255);
   }
 
-  const tex = new THREE.DataTexture(data, width, 1, THREE.RGBAFormat);
+  const tex = new THREE.DataTexture(data, LUT_SIZE, 1, THREE.RGBAFormat);
   tex.minFilter = THREE.LinearFilter;
   tex.magFilter = THREE.LinearFilter;
   tex.wrapS = THREE.ClampToEdgeWrapping;

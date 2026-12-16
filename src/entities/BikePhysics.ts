@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CanyonPath } from '../world/CanyonPath';
+import { CanyonPath, PathBranch } from '../world/CanyonPath';
 import { InputManager } from '../core/InputManager';
 import { TrickSystem, LandingReport } from './TrickSystem';
 
@@ -9,6 +9,7 @@ export interface PhysicsEvents {
   fellOffCliff?: boolean;
   crashed?: boolean;
   finished?: boolean;
+  switchedBranch?: PathBranch;
 }
 
 export class BikePhysics {
@@ -21,6 +22,7 @@ export class BikePhysics {
   pitch = 0;
   roll = 0;
   steerVisual = 0;
+  branch: PathBranch = 'main';
 
   grounded = true;
   airTime = 0;
@@ -54,7 +56,8 @@ export class BikePhysics {
   resetToStart(): void {
     this.s = 16;
     this.d = 0;
-    const ps = this.path.samplePath(this.s);
+    this.branch = 'main';
+    const ps = this.path.samplePath(this.s, this.branch);
     this.y = ps.ledgeY;
     this.vy = 0;
     this.speed = 11;
@@ -76,6 +79,47 @@ export class BikePhysics {
     this.syncWorldTransform();
   }
 
+  /** Dev helper for jumping directly to any arc-length / branch for visual verification */
+  teleportTo(s: number, branch: PathBranch = 'main', d = 0): void {
+    this.s = THREE.MathUtils.clamp(s, 16, this.path.totalLength - 60);
+    this.branch = branch;
+    this.d = d;
+    const surf = this.path.getSurfaceInfo(this.s, this.d, undefined, this.branch);
+    this.y = surf.groundY;
+    this.vy = surf.slopeTan * 18;
+    this.speed = 18;
+    this.headingOffset = 0;
+    this.pitch = Math.atan(surf.slopeTan);
+    this.roll = 0;
+    this.grounded = true;
+    this.airTime = 0;
+    this.offCliff = false;
+    this.isRespawning = false;
+    this.syncWorldTransform();
+  }
+
+  /**
+   * Re-projects (d, headingOffset) onto a new spline branch so worldPos and worldYaw remain C0-continuous.
+   */
+  private switchBranchSeamless(nextBranch: PathBranch): void {
+    if (this.branch === nextBranch) return;
+    const psOld = this.path.samplePath(this.s, this.branch);
+    const wx = psOld.trailPos.x + psOld.right2D.x * this.d;
+    const wz = psOld.trailPos.z + psOld.right2D.z * this.d;
+
+    const sinOld = Math.sin(this.headingOffset);
+    const cosOld = Math.cos(this.headingOffset);
+    const fwdX = psOld.tangent2D.x * cosOld + psOld.right2D.x * sinOld;
+    const fwdZ = psOld.tangent2D.z * cosOld + psOld.right2D.z * sinOld;
+
+    this.branch = nextBranch;
+    const psNew = this.path.samplePath(this.s, nextBranch);
+    this.d = (wx - psNew.trailPos.x) * psNew.right2D.x + (wz - psNew.trailPos.z) * psNew.right2D.z;
+    const sinNew = fwdX * psNew.right2D.x + fwdZ * psNew.right2D.z;
+    const cosNew = fwdX * psNew.tangent2D.x + fwdZ * psNew.tangent2D.z;
+    this.headingOffset = Math.atan2(sinNew, cosNew);
+  }
+
   applyDamage(amount: number): void {
     if (this.finished || this.isRespawning) return;
     this.hp = Math.max(0, this.hp - amount);
@@ -92,7 +136,6 @@ export class BikePhysics {
 
     if (this.wallScrapeCooldown > 0) this.wallScrapeCooldown -= dt;
 
-    // Handle respawn delay after cliff plunge or fatal flip crash
     if (this.isRespawning) {
       this.respawnTimer -= dt;
       if (this.respawnTimer <= 0) {
@@ -102,11 +145,11 @@ export class BikePhysics {
       return events;
     }
 
-    const ps = this.path.samplePath(this.s);
+    const ps = this.path.samplePath(this.s, this.branch);
 
     // 1. Speed, Throttle, Slope Gravity & Braking
     if (this.grounded) {
-      const slopeAccel = -ps.slopeTan * 22.0; // downhill gravity keeps ride flowing naturally
+      const slopeAccel = -ps.slopeTan * 22.0;
       const drag = 0.012 * this.speed * this.speed + 1.4;
       let drive = 0;
       if (input.throttle) {
@@ -114,26 +157,25 @@ export class BikePhysics {
       } else if (input.brake) {
         drive = -26.0;
       } else {
-        // Gentle cruise assist so player can focus on aiming without stalling
         drive = this.speed < 19.5 ? 7.5 : 0;
       }
 
       this.speed += (drive + slopeAccel - drag * 0.25) * dt;
       this.speed = THREE.MathUtils.clamp(this.speed, 6.0, 32.5);
     } else {
-      // Minimal air drag
       this.speed = Math.max(6.0, this.speed * (1 - 0.03 * dt));
     }
 
-    // 2. Spline-Assisted Ledge Steering (grounded)
+    // 2. Spline-Assisted Ledge & Bridge Steering (grounded)
     const steerCmd = (input.steerRight ? 1 : 0) - (input.steerLeft ? 1 : 0);
     if (this.grounded) {
       if (steerCmd !== 0) {
-        const targetOffset = steerCmd * 0.48; // +/- ~27.5 degrees relative to ledge spline
+        const targetOffset = steerCmd * 0.48;
         this.headingOffset += (targetOffset - this.headingOffset) * Math.min(1, dt * 6.0);
       } else {
-        // Gentle spline centering assist tracks canyon curves effortlessly
-        this.headingOffset *= Math.exp(-6.2 * dt);
+        // Slightly stronger spline centering on narrow gorge bridges so crossings feel confident & fluid
+        const centerRate = ps.onBridge ? 8.2 : 6.2;
+        this.headingOffset *= Math.exp(-centerRate * dt);
       }
       this.steerVisual += (steerCmd - this.steerVisual) * Math.min(1, dt * 10.0);
       const targetRoll = -this.steerVisual * 0.34 - ps.curvature * this.speed * 0.22;
@@ -142,11 +184,30 @@ export class BikePhysics {
       this.steerVisual *= Math.exp(-5 * dt);
     }
 
-    // 3. Advance along path coordinates (s, d)
+    // 3. Advance along path coordinates (s, d) + Check Y-Fork Split & Merge
+    const prevS = this.s;
     const ds = this.speed * Math.cos(this.headingOffset) * dt;
     const dd = this.speed * Math.sin(this.headingOffset) * dt;
     this.s += ds;
     this.d += dd;
+
+    const fz = this.path.forkZone;
+    if (this.branch === 'main' && prevS < fz.sSplitDecision && this.s >= fz.sSplitDecision) {
+      const psM = this.path.samplePath(this.s, 'main');
+      const psA = this.path.samplePath(this.s, 'alt');
+      const wx = psM.trailPos.x + psM.right2D.x * this.d;
+      const wz = psM.trailPos.z + psM.right2D.z * this.d;
+      const distMainSq = (wx - psM.trailPos.x) ** 2 + (wz - psM.trailPos.z) ** 2;
+      const distAltSq = (wx - psA.trailPos.x) ** 2 + (wz - psA.trailPos.z) ** 2;
+      if (distAltSq < distMainSq) {
+        this.switchBranchSeamless('alt');
+        this.tricks.pushCallout('GORGE BRIDGE HIGH LINE!', 200, 'bonus', true);
+        events.switchedBranch = 'alt';
+      }
+    } else if (this.branch === 'alt' && prevS < fz.sMergeEnd && this.s >= fz.sMergeEnd) {
+      this.switchBranchSeamless('main');
+      events.switchedBranch = 'main';
+    }
 
     // Check Finish Line at river sandbar camp
     if (this.s >= this.path.totalLength - 42) {
@@ -162,9 +223,8 @@ export class BikePhysics {
       this.preload = Math.min(1, this.preload + dt / 0.42);
     }
 
-    const surf = this.path.getSurfaceInfo(this.s, this.d, this.y);
+    const surf = this.path.getSurfaceInfo(this.s, this.d, this.y, this.branch);
 
-    // Trigger manual pop on Space release while grounded
     let poppedNow = false;
     if (this.grounded && input.jumpJustReleased && this.preload > 0.05) {
       const popVel = 4.6 + this.preload * 4.0;
@@ -175,24 +235,59 @@ export class BikePhysics {
       poppedNow = true;
     }
 
-    // 5. Inner Cliff Wall Collision (-d)
-    const minD = -surf.halfWidth + 0.65;
-    if (this.d < minD) {
-      this.d = minD;
-      if (this.headingOffset < -0.14) {
-        this.headingOffset = 0.14;
-        this.speed *= 0.84;
-        if (this.wallScrapeCooldown <= 0) {
-          this.wallScrapeCooldown = 0.55;
-          this.applyDamage(5);
-          events.scrapedWall = true;
+    // 5. Generalized Left & Right Boundary Collision (Cliff Wall vs Rope Railing vs Sheer Gorge Drop!)
+    if (surf.leftBound === 'wall') {
+      const minWallD = surf.minLedgeD + 0.65;
+      if (this.d < minWallD) {
+        this.d = minWallD;
+        if (this.headingOffset < -0.14) {
+          this.headingOffset = 0.14;
+          this.speed *= 0.84;
+          if (this.wallScrapeCooldown <= 0) {
+            this.wallScrapeCooldown = 0.55;
+            this.applyDamage(5);
+            events.scrapedWall = true;
+          }
+        } else {
+          this.headingOffset = Math.max(0.05, this.headingOffset);
         }
-      } else {
-        this.headingOffset = Math.max(0.05, this.headingOffset);
+      }
+    } else if (surf.leftBound === 'railing' && this.y < surf.ledgeY + 1.15) {
+      const minRailD = -surf.halfWidth + 0.35;
+      if (this.d < minRailD) {
+        this.d = minRailD;
+        this.headingOffset = Math.max(0.07, -this.headingOffset * 0.4);
+        this.speed *= 0.96;
       }
     }
 
-    // 6. Vertical Motion, Launch Detection, and Cliff Plunge
+    if (surf.rightBound === 'wall') {
+      // Right Canyon Wall: cliff rises on rider's right (+d)!
+      const maxWallD = surf.maxLedgeD - 0.65;
+      if (this.d > maxWallD) {
+        this.d = maxWallD;
+        if (this.headingOffset > 0.14) {
+          this.headingOffset = -0.14;
+          this.speed *= 0.84;
+          if (this.wallScrapeCooldown <= 0) {
+            this.wallScrapeCooldown = 0.55;
+            this.applyDamage(5);
+            events.scrapedWall = true;
+          }
+        } else {
+          this.headingOffset = Math.min(-0.05, this.headingOffset);
+        }
+      }
+    } else if (surf.rightBound === 'railing' && this.y < surf.ledgeY + 1.15) {
+      const maxRailD = surf.halfWidth - 0.35;
+      if (this.d > maxRailD) {
+        this.d = maxRailD;
+        this.headingOffset = Math.min(-0.07, -this.headingOffset * 0.4);
+        this.speed *= 0.96;
+      }
+    }
+
+    // 6. Vertical Motion, Launch Detection, and Gorge Plunge
     const GRAVITY = 23.5;
 
     if (this.grounded && !poppedNow) {
@@ -200,11 +295,9 @@ export class BikePhysics {
       const targetGroundY = surf.groundY;
       const verticalGap = this.y - targetGroundY;
 
-      // Launch airborne if terrain drops away quickly (kicker lip or strata step drop)
       if (verticalGap > 0.36 && this.y + prevSlopeVel * dt > targetGroundY + 0.25) {
         this.grounded = false;
         this.airTime = 0.02;
-        // Kicker + preload boost
         const popBoost = this.preload > 0.05 ? 2.5 + this.preload * 3.5 : 0;
         this.vy = Math.max(prevSlopeVel, this.speed * surf.slopeTan * 0.95) + popBoost;
         this.preload = 0;
@@ -213,15 +306,18 @@ export class BikePhysics {
         const slopeVel = this.speed * surf.slopeTan;
         this.vy = slopeVel;
 
-        // Smooth pitch to terrain slope + slight wheelie under throttle
         const wheelie = input.throttle ? 0.055 : 0;
         const targetPitch = Math.atan(surf.slopeTan) + wheelie;
         this.pitch += (targetPitch - this.pitch) * Math.min(1, dt * 13.0);
 
-        // Suspension bounce & preload compression
-        const targetComp = 0.12 + this.preload * 0.55 + (input.brake ? 0.18 : 0);
+        // Subtle plank vibration feedback when riding across rope suspension bridges
+        const plankJitter =
+          surf.onBridgeStyle === 'rope_suspension' ? Math.sin(this.s * 19.5) * 0.045 : 0;
+        const targetComp = 0.12 + this.preload * 0.55 + (input.brake ? 0.18 : 0) + plankJitter;
         this.frontComp += (targetComp - this.frontComp) * Math.min(1, dt * 12);
-        this.rearComp += (0.14 + this.preload * 0.55 + (input.throttle ? 0.15 : 0) - this.rearComp) * Math.min(1, dt * 12);
+        this.rearComp +=
+          (0.14 + this.preload * 0.55 + (input.throttle ? 0.15 : 0) - plankJitter - this.rearComp) *
+          Math.min(1, dt * 12);
 
         this.tricks.updateGrounded(dt);
       }
@@ -232,12 +328,15 @@ export class BikePhysics {
       this.vy -= GRAVITY * dt;
       this.y += this.vy * dt;
 
-      // Relax suspension in mid-air
       this.frontComp += (-0.12 - this.frontComp) * Math.min(1, dt * 8);
       this.rearComp += (-0.12 - this.rearComp) * Math.min(1, dt * 8);
 
-      // Update airborne tricks
-      const aheadSurf = this.path.getSurfaceInfo(Math.min(this.path.totalLength, this.s + 3), this.d);
+      const aheadSurf = this.path.getSurfaceInfo(
+        Math.min(this.path.totalLength, this.s + 3),
+        this.d,
+        undefined,
+        this.branch
+      );
       const targetSlopePitch = Math.atan(aheadSurf.slopeTan);
       const dPitch = this.tricks.updateAirborne(
         dt,
@@ -249,11 +348,11 @@ export class BikePhysics {
       );
       this.pitch += dPitch;
 
-      // Check landing against terrain (using rider's current y for drop lip clearance)
-      const landSurf = this.path.getSurfaceInfo(this.s, this.d, this.y);
+      const landSurf = this.path.getSurfaceInfo(this.s, this.d, this.y, this.branch);
       if (this.y <= landSurf.groundY && this.vy < 4.0) {
-        if (!landSurf.isOnLedge && this.d > landSurf.halfWidth + 0.35) {
-          // Bike fell off the sheer outer cliff edge!
+        const fellLeft = landSurf.leftBound !== 'wall' && this.d < landSurf.minLedgeD;
+        const fellRight = landSurf.rightBound !== 'wall' && this.d > landSurf.maxLedgeD;
+        if (!landSurf.isOnLedge && (fellLeft || fellRight)) {
           this.offCliff = true;
         } else {
           this.y = landSurf.groundY;
@@ -282,8 +381,10 @@ export class BikePhysics {
       }
     }
 
-    // Detect plunging off the outer cliff into the gorge
-    if (this.d > surf.halfWidth + 1.1 || this.y < surf.ledgeY - 19.5) {
+    // Detect plunging off an open cliff or bridge edge into the gorge
+    const overDropLeft = surf.leftBound !== 'wall' && this.d < surf.minLedgeD - 0.75;
+    const overDropRight = surf.rightBound !== 'wall' && this.d > surf.maxLedgeD + 0.75;
+    if (overDropLeft || overDropRight || this.y < surf.ledgeY - 19.5) {
       if (!this.isRespawning && !this.offCliff) {
         this.offCliff = true;
       }
@@ -311,13 +412,12 @@ export class BikePhysics {
     this.isRespawning = false;
     this.offCliff = false;
     this.s = Math.max(16, this.s - 12);
-    // Avoid respawning directly on top of a drop lip edge
     for (const dr of this.path.drops) {
-      if (this.s >= dr.sLipStart - 3 && this.s <= dr.sLipEnd + 5) {
+      if (dr.branch === this.branch && this.s >= dr.sLipStart - 3 && this.s <= dr.sLipEnd + 5) {
         this.s = Math.max(16, dr.sLipStart - 16);
       }
     }
-    const ps = this.path.samplePath(this.s);
+    const ps = this.path.samplePath(this.s, this.branch);
     this.d = 0;
     this.y = ps.ledgeY;
     this.vy = ps.slopeTan * 15;
@@ -332,7 +432,7 @@ export class BikePhysics {
   }
 
   syncWorldTransform(): void {
-    const ps = this.path.samplePath(this.s);
+    const ps = this.path.samplePath(this.s, this.branch);
     this.worldPos.set(
       ps.trailPos.x + ps.right2D.x * this.d,
       this.y,

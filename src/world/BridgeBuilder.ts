@@ -1,0 +1,704 @@
+import * as THREE from 'three';
+import { BridgeDef, CanyonPath } from './CanyonPath';
+import { SeededRandom } from '../core/SeededRandom';
+import { applyCanyonAerialHaze, CanyonShaderUniforms } from '../shaders/CanyonRockMaterial';
+
+export interface CanyonBridgesRig {
+  group: THREE.Group;
+  dispose: () => void;
+}
+
+function buildTubeAlongPoints(
+  points: THREE.Vector3[],
+  radius: number,
+  radialSegments = 6
+): THREE.BufferGeometry {
+  const curve = new THREE.CatmullRomCurve3(points);
+  return new THREE.TubeGeometry(curve, Math.max(12, points.length * 2), radius, radialSegments, false);
+}
+
+/**
+ * Builds all gorge crossings (Swinging Timber & Rope Suspension Bridges + Natural Sandstone Arches)
+ * plus the Y-junction fork cairn & directional trailhead signpost.
+ */
+export function buildCanyonBridges(
+  path: CanyonPath,
+  rockMaterial: THREE.MeshStandardMaterial,
+  uniforms: CanyonShaderUniforms
+): CanyonBridgesRig {
+  const group = new THREE.Group();
+  const disposables: { dispose: () => void }[] = [];
+
+  // Photoscanned weathered wooden plank material (per-plank individual board UV cutouts + vertex-color weathering)
+  const plankMat = new THREE.MeshStandardMaterial({
+    map: uniforms.planks.map,
+    normalMap: uniforms.planks.normalMap,
+    normalScale: new THREE.Vector2(0.95, 0.95),
+    roughnessMap: uniforms.planks.armMap,
+    aoMap: uniforms.planks.armMap,
+    aoMapIntensity: 0.70,
+    roughness: 0.90,
+    metalness: 0.02,
+    color: 0xffffff,
+    vertexColors: true,
+  });
+  applyCanyonAerialHaze(plankMat, uniforms, 'bridge-planks');
+  disposables.push(plankMat);
+
+  const heavyTimberMat = new THREE.MeshStandardMaterial({
+    color: 0x4b301d,
+    roughness: 0.90,
+    metalness: 0.03,
+  });
+  applyCanyonAerialHaze(heavyTimberMat, uniforms, 'bridge-heavy-timber');
+  disposables.push(heavyTimberMat);
+
+  const ropeMat = new THREE.MeshStandardMaterial({
+    color: 0x9b7b52,
+    roughness: 0.94,
+    metalness: 0.0,
+  });
+  applyCanyonAerialHaze(ropeMat, uniforms, 'bridge-hemp-rope');
+  disposables.push(ropeMat);
+
+  const ironMat = new THREE.MeshStandardMaterial({
+    color: 0x2b2724,
+    roughness: 0.55,
+    metalness: 0.75,
+  });
+  applyCanyonAerialHaze(ironMat, uniforms, 'bridge-iron');
+  disposables.push(ironMat);
+
+  for (const br of path.bridges) {
+    if (br.style === 'rope_suspension') {
+      buildRopeSuspensionBridge(path, br, plankMat, heavyTimberMat, ropeMat, ironMat, group, disposables);
+    } else {
+      buildNaturalSandstoneArch(path, br, rockMaterial, group, disposables);
+    }
+  }
+
+  buildForkJunctionSignpost(path, rockMaterial, heavyTimberMat, uniforms, group, disposables);
+
+  return {
+    group,
+    dispose() {
+      for (const d of disposables) d.dispose();
+    },
+  };
+}
+
+// Exact U-coordinate bounds of the 8 individual vertical wooden boards in `weathered_planks_diff_1k.jpg`,
+// inset cleanly from the dark inter-board seams so each 3D plank cuts out one genuine board with lengthwise grain!
+const PLANK_BOARD_STRIPS: readonly [number, number][] = [
+  [0.072, 0.155],
+  [0.180, 0.267],
+  [0.293, 0.381],
+  [0.407, 0.492],
+  [0.517, 0.603],
+  [0.629, 0.715],
+  [0.741, 0.828],
+  [0.854, 0.938],
+];
+
+const PLANK_WOOD_TINTS: readonly [number, number, number][] = [
+  [0.94, 0.87, 0.78], // sun-bleached driftwood tan
+  [0.98, 0.83, 0.67], // warm dry canyon pine
+  [0.76, 0.65, 0.54], // dark aged creosote timber
+  [0.86, 0.76, 0.64], // weathered dusty oak
+  [1.03, 0.89, 0.72], // newer replacement cedar plank
+  [0.81, 0.73, 0.65], // silvered desert sun-baked board
+];
+
+function buildRopeSuspensionBridge(
+  path: CanyonPath,
+  br: BridgeDef,
+  plankMat: THREE.MeshStandardMaterial,
+  timberMat: THREE.MeshStandardMaterial,
+  ropeMat: THREE.MeshStandardMaterial,
+  ironMat: THREE.MeshStandardMaterial,
+  parent: THREE.Group,
+  disposables: { dispose: () => void }[]
+): void {
+  const bridgeGroup = new THREE.Group();
+  const rng = new SeededRandom(`${path.seed}-rope-br-${br.id}`);
+
+  const sSpan = br.sEnd - br.sStart;
+  const dummy = new THREE.Object3D();
+  const leftRailPts: THREE.Vector3[] = [];
+  const rightRailPts: THREE.Vector3[] = [];
+  const leftMainCablePts: THREE.Vector3[] = [];
+  const rightMainCablePts: THREE.Vector3[] = [];
+  const leftStringerPts: THREE.Vector3[] = [];
+  const rightStringerPts: THREE.Vector3[] = [];
+  const leftCurbPts: THREE.Vector3[] = [];
+  const rightCurbPts: THREE.Vector3[] = [];
+
+  const hangerPositions: { x: number; yBottom: number; yTop: number; z: number }[] = [];
+
+  const towerHeightAboveDeck = 5.6;
+  const cableMidHeight = 1.35;
+  const railHeight = 1.05;
+  const railOffset = br.deckHalfWidth + 0.14;
+
+  // 1. Build a dense true-3D arc-length table along the bridge spline so plank spacing is uniform in real meters
+  //    (eliminating the mid-span stretching caused by diagonal gorge S-curves!)
+  const arcSamples = 260;
+  const sArcStart = br.sStart - 0.45;
+  const sArcEnd = br.sEnd + 0.45;
+  const arcPts: THREE.Vector3[] = new Array(arcSamples + 1);
+  const arcS: number[] = new Array(arcSamples + 1);
+  const cumLen: number[] = new Array(arcSamples + 1);
+  cumLen[0] = 0;
+
+  for (let i = 0; i <= arcSamples; i++) {
+    const f = i / arcSamples;
+    const s = sArcStart + f * (sArcEnd - sArcStart);
+    const ps = path.samplePath(s, br.branch);
+    arcS[i] = s;
+    arcPts[i] = new THREE.Vector3(ps.trailPos.x, ps.ledgeY, ps.trailPos.z);
+    if (i > 0) {
+      cumLen[i] = cumLen[i - 1] + arcPts[i].distanceTo(arcPts[i - 1]);
+    }
+  }
+  const totalBridgeLen3D = cumLen[arcSamples];
+
+  const sampleBridgeAtArcDist = (dist3D: number) => {
+    const clamped = Math.max(0, Math.min(totalBridgeLen3D, dist3D));
+    let lo = 0;
+    let hi = arcSamples;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (cumLen[mid] <= clamped) lo = mid;
+      else hi = mid;
+    }
+    const segLen = Math.max(1e-5, cumLen[hi] - cumLen[lo]);
+    const t = (clamped - cumLen[lo]) / segLen;
+    const pos = new THREE.Vector3().lerpVectors(arcPts[lo], arcPts[hi], t);
+    const s = arcS[lo] + (arcS[hi] - arcS[lo]) * t;
+
+    const i0 = Math.max(0, lo - 2);
+    const i1 = Math.min(arcSamples, hi + 2);
+    const tan3D = new THREE.Vector3().subVectors(arcPts[i1], arcPts[i0]).normalize();
+    const horizLen = Math.hypot(tan3D.x, tan3D.z) || 1;
+    const right2D = new THREE.Vector3(-tan3D.z / horizLen, 0, tan3D.x / horizLen);
+    return { pos, s, tan3D, right2D };
+  };
+
+  // 2. Sample cable, handrail, under-deck stringer, and wheel-guard curb points uniformly along 3D length
+  const cableSteps = 32;
+  for (let i = 0; i <= cableSteps; i++) {
+    const u = i / cableSteps;
+    const sample = sampleBridgeAtArcDist(u * totalBridgeLen3D);
+    const uNorm = Math.max(0, Math.min(1, (sample.s - br.sStart) / sSpan));
+    const catenaryH =
+      cableMidHeight + (towerHeightAboveDeck - cableMidHeight) * Math.pow(2.0 * uNorm - 1.0, 2.0);
+
+    const lx = sample.pos.x - sample.right2D.x * railOffset;
+    const lz = sample.pos.z - sample.right2D.z * railOffset;
+    const rx = sample.pos.x + sample.right2D.x * railOffset;
+    const rz = sample.pos.z + sample.right2D.z * railOffset;
+
+    leftMainCablePts.push(new THREE.Vector3(lx, sample.pos.y + catenaryH, lz));
+    rightMainCablePts.push(new THREE.Vector3(rx, sample.pos.y + catenaryH, rz));
+    leftRailPts.push(new THREE.Vector3(lx, sample.pos.y + railHeight, lz));
+    rightRailPts.push(new THREE.Vector3(rx, sample.pos.y + railHeight, rz));
+
+    const stOff = br.deckHalfWidth * 0.72;
+    leftStringerPts.push(
+      new THREE.Vector3(
+        sample.pos.x - sample.right2D.x * stOff,
+        sample.pos.y - 0.19,
+        sample.pos.z - sample.right2D.z * stOff
+      )
+    );
+    rightStringerPts.push(
+      new THREE.Vector3(
+        sample.pos.x + sample.right2D.x * stOff,
+        sample.pos.y - 0.19,
+        sample.pos.z + sample.right2D.z * stOff
+      )
+    );
+
+    // Bolted timber wheel-guard curb rails clamping down the outer shoulders of the planks
+    const curbOff = br.deckHalfWidth - 0.22;
+    leftCurbPts.push(
+      new THREE.Vector3(
+        sample.pos.x - sample.right2D.x * curbOff,
+        sample.pos.y + 0.055,
+        sample.pos.z - sample.right2D.z * curbOff
+      )
+    );
+    rightCurbPts.push(
+      new THREE.Vector3(
+        sample.pos.x + sample.right2D.x * curbOff,
+        sample.pos.y + 0.055,
+        sample.pos.z + sample.right2D.z * curbOff
+      )
+    );
+
+    if (i > 0 && i < cableSteps) {
+      hangerPositions.push(
+        { x: lx, yBottom: sample.pos.y - 0.10, yTop: sample.pos.y + catenaryH, z: lz },
+        { x: rx, yBottom: sample.pos.y - 0.10, yTop: sample.pos.y + catenaryH, z: rz }
+      );
+    }
+  }
+
+  // 3. Build tightly spaced, beveled individual wooden planks in 1 merged BufferGeometry:
+  //    - Each plank cuts out ONE random individual board strip from `PLANK_BOARD_STRIPS` with wood grain
+  //      oriented lengthwise along the plank (V along plank X, U across plank Z) -> zero cross-seams!
+  //    - Varying board widths (22..37 cm), ragged hand-sawn outer ends (+-11 cm), tight 2.5..6.5 cm gaps,
+  //      chamfered top edges that catch sun highlights, and per-plank weathering + center tire-track patina.
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+
+  const baseHalfW = br.deckHalfWidth * 1.02;
+  const localRight = new THREE.Vector3();
+  const localUp = new THREE.Vector3();
+  const localFwd = new THREE.Vector3();
+  const worldUp = new THREE.Vector3(0, 1, 0);
+
+  let cursorDist = 0.16;
+  while (cursorDist < totalBridgeLen3D - 0.16) {
+    // Mix narrow slats (22-26cm), standard boards (27-32cm), and occasional wide heavy timbers (33-38cm)
+    const plankDepth = rng.chance(0.22)
+      ? rng.range(0.33, 0.38)
+      : rng.chance(0.25)
+        ? rng.range(0.22, 0.26)
+        : rng.range(0.265, 0.325);
+    const centerDist = cursorDist + plankDepth * 0.5;
+    if (centerDist > totalBridgeLen3D - 0.12) break;
+
+    const sample = sampleBridgeAtArcDist(centerDist);
+
+    // Build orthonormal local plank frame with slight rustic twist/jitter
+    const yawJitter = rng.range(-0.014, 0.014);
+    const rollJitter = rng.range(-0.010, 0.010);
+    const yJitter = rng.range(-0.009, 0.009);
+
+    localFwd.copy(sample.tan3D);
+    localFwd.x += sample.right2D.x * yawJitter;
+    localFwd.z += sample.right2D.z * yawJitter;
+    localFwd.normalize();
+
+    localRight.crossVectors(localFwd, worldUp).normalize();
+    localRight.y += rollJitter;
+    localRight.normalize();
+    localUp.crossVectors(localRight, localFwd).normalize();
+
+    const cx = sample.pos.x + localRight.x * rng.range(-0.045, 0.045);
+    const cy = sample.pos.y + yJitter;
+    const cz = sample.pos.z + localRight.z * rng.range(-0.045, 0.045);
+
+    // Ragged hand-sawn left & right plank ends
+    const xLeft = -(baseHalfW + rng.range(-0.09, 0.11));
+    const xRight = baseHalfW + rng.range(-0.09, 0.11);
+    const xStations = [xLeft, 0.0, xRight];
+
+    const hd = plankDepth * 0.5;
+    const thick = rng.range(0.115, 0.148);
+    const bevel = Math.min(0.020, hd * 0.14);
+
+    // Pick ONE clean individual board cutout from the photoscan + random lengthwise V-window & flips
+    const strip = PLANK_BOARD_STRIPS[rng.int(0, PLANK_BOARD_STRIPS.length - 1)];
+    const flipU = rng.chance(0.5);
+    const u0 = flipU ? strip[1] : strip[0];
+    const u1 = flipU ? strip[0] : strip[1];
+    const uEdge0 = u0 + (u1 - u0) * 0.12;
+    const uEdge1 = u1 - (u1 - u0) * 0.12;
+
+    const vStart = rng.range(0.0, 1.0);
+    const vSpan = rng.range(0.58, 0.96) * (rng.chance(0.5) ? 1 : -1);
+    const vAtX = (x: number) => vStart + ((x - xLeft) / Math.max(0.1, xRight - xLeft)) * vSpan;
+
+    // Pick per-plank wood weathering tint
+    const tint = PLANK_WOOD_TINTS[rng.int(0, PLANK_WOOD_TINTS.length - 1)];
+    const brightJitter = rng.range(0.90, 1.08);
+    const tr = tint[0] * brightJitter;
+    const tg = tint[1] * brightJitter;
+    const tb = tint[2] * brightJitter;
+
+    // 6-point beveled cross-section in local (y, z) around top surface y = 0:
+    // 0: bottom-back, 1: upper-back, 2: top-back-bevel, 3: top-front-bevel, 4: upper-front, 5: bottom-front
+    const profY = [-thick, -bevel, 0.0, 0.0, -bevel, -thick];
+    const profZ = [-hd, -hd, -hd + bevel, hd - bevel, hd, hd];
+    const profU = [u0, uEdge0, uEdge0, uEdge1, uEdge1, u1];
+    const profShade = [0.58, 0.88, 1.0, 1.0, 0.88, 0.58];
+
+    const baseVert = positions.length / 3;
+
+    const pushLocalVert = (lx: number, ly: number, lz: number, u: number, v: number, cr: number, cg: number, cb: number) => {
+      positions.push(
+        cx + localRight.x * lx + localUp.x * ly + localFwd.x * lz,
+        cy + localRight.y * lx + localUp.y * ly + localFwd.y * lz,
+        cz + localRight.z * lx + localUp.z * ly + localFwd.z * lz
+      );
+      uvs.push(u, v);
+      colors.push(cr, cg, cb);
+    };
+
+    for (let sx = 0; sx < 3; sx++) {
+      const lx = xStations[sx];
+      const vCoord = vAtX(lx);
+      // Subtle dusty tire/boot wear along the center track (sx === 1) vs sun-bleached outer ends
+      const trackWear = sx === 1 ? 0.86 : 1.03;
+      for (let p = 0; p < 6; p++) {
+        const sh = profShade[p] * trackWear;
+        pushLocalVert(lx, profY[p], profZ[p], profU[p], vCoord, tr * sh, tg * sh, tb * sh);
+      }
+    }
+
+    // Connect the 3 length stations across the 5 wrap faces (bottom is open/unseen or closed cleanly!)
+    for (let sx = 0; sx < 2; sx++) {
+      const r0 = baseVert + sx * 6;
+      const r1 = baseVert + (sx + 1) * 6;
+      // 5 wrapped faces + bottom face (6 quads around ring)
+      for (let p = 0; p < 6; p++) {
+        const pNext = (p + 1) % 6;
+        const a = r0 + p;
+        const b = r0 + pNext;
+        const d = r1 + p;
+        const e = r1 + pNext;
+        indices.push(a, d, b, b, d, e);
+      }
+    }
+
+    // Left & Right rough-sawn end caps
+    for (const isRightCap of [false, true]) {
+      const capBase = positions.length / 3;
+      const lx = isRightCap ? xRight : xLeft;
+      const vCap = vAtX(lx);
+      const endShade = 0.70;
+      pushLocalVert(lx, -thick, -hd, u0, vCap, tr * endShade, tg * endShade, tb * endShade);
+      pushLocalVert(lx, 0.0, -hd + bevel, u0, vCap + 0.04, tr * endShade, tg * endShade, tb * endShade);
+      pushLocalVert(lx, 0.0, hd - bevel, u1, vCap + 0.04, tr * endShade, tg * endShade, tb * endShade);
+      pushLocalVert(lx, -thick, hd, u1, vCap, tr * endShade, tg * endShade, tb * endShade);
+      if (isRightCap) {
+        indices.push(capBase, capBase + 2, capBase + 1, capBase, capBase + 3, capBase + 2);
+      } else {
+        indices.push(capBase, capBase + 1, capBase + 2, capBase, capBase + 2, capBase + 3);
+      }
+    }
+
+    // Advance by plank width + realistic tight suspension-bridge gap (2.4..5.8 cm, occasional 6.5..9.2 cm weathered gap)
+    const gap = rng.chance(0.14) ? rng.range(0.065, 0.092) : rng.range(0.024, 0.056);
+    cursorDist += plankDepth + gap;
+  }
+
+  const deckGeo = new THREE.BufferGeometry();
+  deckGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  const uvAttr = new THREE.Float32BufferAttribute(uvs, 2);
+  deckGeo.setAttribute('uv', uvAttr);
+  deckGeo.setAttribute('uv1', uvAttr);
+  deckGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  deckGeo.setIndex(indices);
+  deckGeo.computeVertexNormals();
+  disposables.push(deckGeo);
+
+  const deckMesh = new THREE.Mesh(deckGeo, plankMat);
+  deckMesh.castShadow = true;
+  deckMesh.receiveShadow = true;
+  bridgeGroup.add(deckMesh);
+
+  // Bolted longitudinal timber curb rails along outer plank shoulders
+  for (const pts of [leftCurbPts, rightCurbPts]) {
+    const geo = buildTubeAlongPoints(pts, 0.062, 4);
+    disposables.push(geo);
+    const m = new THREE.Mesh(geo, timberMat);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    bridgeGroup.add(m);
+  }
+
+  // Build catenary main cables, handrails, and under-deck timber stringers
+  for (const pts of [leftMainCablePts, rightMainCablePts]) {
+    const geo = buildTubeAlongPoints(pts, 0.075, 6);
+    disposables.push(geo);
+    const m = new THREE.Mesh(geo, ropeMat);
+    m.castShadow = true;
+    bridgeGroup.add(m);
+  }
+  for (const pts of [leftRailPts, rightRailPts]) {
+    const geo = buildTubeAlongPoints(pts, 0.048, 5);
+    disposables.push(geo);
+    const m = new THREE.Mesh(geo, ropeMat);
+    m.castShadow = true;
+    bridgeGroup.add(m);
+  }
+  for (const pts of [leftStringerPts, rightStringerPts]) {
+    const geo = buildTubeAlongPoints(pts, 0.11, 5);
+    disposables.push(geo);
+    const m = new THREE.Mesh(geo, timberMat);
+    m.castShadow = true;
+    bridgeGroup.add(m);
+  }
+
+  // Vertical rope hangers (1 instanced cylinder draw call)
+  if (hangerPositions.length > 0) {
+    const hangerGeo = new THREE.CylinderGeometry(0.026, 0.026, 1.0, 5);
+    disposables.push(hangerGeo);
+    const hangerInst = new THREE.InstancedMesh(hangerGeo, ropeMat, hangerPositions.length);
+    for (let i = 0; i < hangerPositions.length; i++) {
+      const h = hangerPositions[i];
+      const len = Math.max(0.2, h.yTop - h.yBottom);
+      dummy.position.set(h.x, (h.yBottom + h.yTop) * 0.5, h.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, len, 1);
+      dummy.updateMatrix();
+      hangerInst.setMatrixAt(i, dummy.matrix);
+    }
+    hangerInst.instanceMatrix.needsUpdate = true;
+    bridgeGroup.add(hangerInst);
+  }
+
+  // Twin A-frame Timber Suspension Towers + Backstay Rock Anchor Cables at both abutments
+  const postGeo = new THREE.CylinderGeometry(0.22, 0.30, towerHeightAboveDeck + 2.6, 8);
+  const beamGeo = new THREE.BoxGeometry(railOffset * 2.45, 0.42, 0.46);
+  const sillGeo = new THREE.BoxGeometry(railOffset * 2.35, 0.55, 1.45);
+  const bollardGeo = new THREE.CylinderGeometry(0.28, 0.36, 1.3, 7);
+  disposables.push(postGeo, beamGeo, sillGeo, bollardGeo);
+
+  for (const isEnd of [false, true]) {
+    const sTower = isEnd ? br.sEnd : br.sStart;
+    const ps = path.samplePath(sTower, br.branch);
+    const yaw = Math.atan2(-ps.tangent2D.x, -ps.tangent2D.z);
+
+    const tower = new THREE.Group();
+    tower.position.set(ps.trailPos.x, ps.ledgeY, ps.trailPos.z);
+    tower.rotation.y = yaw;
+
+    const postL = new THREE.Mesh(postGeo, timberMat);
+    postL.position.set(-railOffset, (towerHeightAboveDeck - 2.0) * 0.5 + 0.9, 0);
+    postL.castShadow = true;
+
+    const postR = new THREE.Mesh(postGeo, timberMat);
+    postR.position.set(railOffset, (towerHeightAboveDeck - 2.0) * 0.5 + 0.9, 0);
+    postR.castShadow = true;
+
+    const header = new THREE.Mesh(beamGeo, timberMat);
+    header.position.set(0, towerHeightAboveDeck + 0.15, 0);
+    header.castShadow = true;
+
+    const sill = new THREE.Mesh(sillGeo, timberMat);
+    sill.position.set(0, -0.32, 0);
+    sill.receiveShadow = true;
+
+    // Iron cable saddles atop tower posts
+    const saddleGeo = new THREE.BoxGeometry(0.56, 0.28, 0.56);
+    disposables.push(saddleGeo);
+    const sadL = new THREE.Mesh(saddleGeo, ironMat);
+    sadL.position.set(-railOffset, towerHeightAboveDeck + 0.42, 0);
+    const sadR = new THREE.Mesh(saddleGeo, ironMat);
+    sadR.position.set(railOffset, towerHeightAboveDeck + 0.42, 0);
+
+    // Backstay anchor bollards & tensioned anchor cables behind the tower
+    const backZ = isEnd ? -4.8 : 4.8;
+    for (const side of [-1, 1]) {
+      const bollard = new THREE.Mesh(bollardGeo, timberMat);
+      bollard.position.set(side * (railOffset + 0.35), -0.1, backZ);
+      bollard.castShadow = true;
+      tower.add(bollard);
+
+      const backCableGeo = buildTubeAlongPoints(
+        [
+          new THREE.Vector3(side * railOffset, towerHeightAboveDeck, 0),
+          new THREE.Vector3(side * (railOffset + 0.35), 0.25, backZ),
+        ],
+        0.065,
+        5
+      );
+      disposables.push(backCableGeo);
+      const backCable = new THREE.Mesh(backCableGeo, ropeMat);
+      backCable.castShadow = true;
+      tower.add(backCable);
+    }
+
+    tower.add(postL, postR, header, sill, sadL, sadR);
+    bridgeGroup.add(tower);
+  }
+
+  parent.add(bridgeGroup);
+}
+
+/**
+ * Builds a monumental wind-carved Natural Sandstone Arch Bridge (like Devil's Bridge / Landscape Arch):
+ * - Smoothly rideable weathered slickrock + dusty trail top surface matching `getSurfaceInfo`
+ * - Deep flared cliff-root buttresses at both abutments opening into a soaring vaulted stone arch window
+ */
+function buildNaturalSandstoneArch(
+  path: CanyonPath,
+  br: BridgeDef,
+  rockMaterial: THREE.MeshStandardMaterial,
+  parent: THREE.Group,
+  disposables: { dispose: () => void }[]
+): void {
+  const rings = 56;
+  // Closed cross-section loop of 14 vertices around the wind-carved sandstone arch rib:
+  // organic stepped rocky ledges along both outer shoulders + bare weathered slickrock top with only a faint sandy center track!
+  const profileCols = 14;
+  const positions = new Float32Array((rings + 1) * profileCols * 3);
+  const trailInfos = new Float32Array((rings + 1) * profileCols * 2);
+  const geoMetas = new Float32Array((rings + 1) * profileCols * 3);
+  const indices: number[] = [];
+
+  const sPadStart = br.sStart - 3.5;
+  const sPadEnd = br.sEnd + 3.5;
+
+  for (let r = 0; r <= rings; r++) {
+    const u = r / rings;
+    const s = sPadStart + u * (sPadEnd - sPadStart);
+    const ps = path.samplePath(s, br.branch);
+    const archU = Math.max(0, Math.min(1, (s - br.sStart) / (br.sEnd - br.sStart)));
+
+    const hw = ps.halfWidth;
+    const windowOpen = Math.pow(Math.sin(Math.PI * archU), 0.72);
+    const ribDepth = 25.0 - windowOpen * 21.0;
+    const lowerWidthScale = 1.52 - windowOpen * 0.38;
+
+    // Organic craggy rock shoulder & flank relief so arch silhouette looks wind-sculpted, never straight-edged!
+    const lipCragL = path.noise.fbm2D(s * 0.22, 8.1, 2) * 0.62;
+    const lipCragR = path.noise.fbm2D(s * 0.22, 24.5, 2) * 0.62;
+    const curbL = Math.max(-0.22, path.noise.noise2D(s * 0.28, 3.3) * 0.26);
+    const curbR = Math.max(-0.22, path.noise.noise2D(s * 0.28, 17.9) * 0.26);
+    const flankCragL = path.noise.noise2D(s * 0.16, 4.2) * 0.95;
+    const flankCragR = path.noise.noise2D(s * 0.16, 19.7) * 0.95;
+    const bellyCrag = path.noise.noise2D(s * 0.12, 31.4) * 1.05 * windowOpen;
+
+    const ptsLocal: { d: number; dy: number; lat: number; onTop: number }[] = [
+      // Craggy left sandstone shoulder shelf outside the tire line
+      { d: -(hw + 0.42 + Math.max(0, lipCragL)), dy: -0.24 + curbL, lat: -1.1, onTop: 0.0 },
+      { d: -hw * 0.78 + lipCragL * 0.18, dy: -0.08 + curbL * 0.35, lat: -0.82, onTop: 0.05 },
+      // Rideable slickrock + faint dusty center track (matches getSurfaceInfo height!)
+      { d: -hw * 0.30, dy: -0.015, lat: -0.28, onTop: 0.38 },
+      { d: hw * 0.30, dy: -0.015, lat: 0.28, onTop: 0.38 },
+      // Craggy right sandstone shoulder shelf
+      { d: hw * 0.78 + lipCragR * 0.18, dy: -0.08 + curbR * 0.35, lat: 0.82, onTop: 0.05 },
+      { d: hw + 0.42 + Math.max(0, lipCragR), dy: -0.24 + curbR, lat: 1.1, onTop: 0.0 },
+      // Right fractured rock face of arch
+      { d: hw + 0.85 + flankCragR * 0.55, dy: -1.35, lat: 1.2, onTop: 0.0 },
+      { d: hw * lowerWidthScale + 1.05 + flankCragR, dy: -ribDepth * 0.48, lat: 1.2, onTop: 0.0 },
+      { d: hw * lowerWidthScale * 0.72 + flankCragR * 0.65, dy: -ribDepth * 0.88 + bellyCrag, lat: 1.2, onTop: 0.0 },
+      // Vaulted arch underside soffit
+      { d: hw * 0.25, dy: -ribDepth + bellyCrag, lat: 1.2, onTop: 0.0 },
+      { d: -hw * 0.25, dy: -ribDepth + bellyCrag, lat: -1.2, onTop: 0.0 },
+      // Left fractured rock face of arch
+      { d: -hw * lowerWidthScale * 0.72 + flankCragL * 0.65, dy: -ribDepth * 0.88 + bellyCrag, lat: -1.2, onTop: 0.0 },
+      { d: -hw * lowerWidthScale - 1.05 + flankCragL, dy: -ribDepth * 0.48, lat: -1.2, onTop: 0.0 },
+      { d: -(hw + 0.85) + flankCragL * 0.55, dy: -1.35, lat: -1.2, onTop: 0.0 },
+    ];
+
+    for (let c = 0; c < profileCols; c++) {
+      const lp = ptsLocal[c];
+      const idx = r * profileCols + c;
+      positions[idx * 3] = ps.trailPos.x + ps.right2D.x * lp.d;
+      positions[idx * 3 + 1] = ps.ledgeY + lp.dy;
+      positions[idx * 3 + 2] = ps.trailPos.z + ps.right2D.z * lp.d;
+
+      trailInfos[idx * 2] = lp.lat;
+      trailInfos[idx * 2 + 1] = lp.onTop;
+      // Underside vault gets subtle alcove ambient occlusion
+      geoMetas[idx * 3] = 0.0;
+      geoMetas[idx * 3 + 1] = 0.0;
+      geoMetas[idx * 3 + 2] = lp.dy < -ribDepth * 0.6 ? 0.34 : 0.0;
+    }
+  }
+
+  for (let r = 0; r < rings; r++) {
+    for (let c = 0; c < profileCols; c++) {
+      const cNext = (c + 1) % profileCols;
+      const a = r * profileCols + c;
+      const b = r * profileCols + cNext;
+      const d = (r + 1) * profileCols + c;
+      const e = (r + 1) * profileCols + cNext;
+      indices.push(a, b, d, b, e, d);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('aTrailInfo', new THREE.BufferAttribute(trailInfos, 2));
+  geo.setAttribute('aGeoMeta', new THREE.BufferAttribute(geoMetas, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  disposables.push(geo);
+
+  const archMesh = new THREE.Mesh(geo, rockMaterial);
+  archMesh.castShadow = true;
+  archMesh.receiveShadow = true;
+  parent.add(archMesh);
+}
+
+/**
+ * Places a rustic Y-junction trailhead signpost & stacked sandstone cairn at `forkZone.sSplitDecision`
+ * so riders clearly see the main cliff-ledge route on the left and the bridge shortcut peeling right.
+ */
+function buildForkJunctionSignpost(
+  path: CanyonPath,
+  rockMaterial: THREE.MeshStandardMaterial,
+  timberMat: THREE.MeshStandardMaterial,
+  uniforms: CanyonShaderUniforms,
+  parent: THREE.Group,
+  disposables: { dispose: () => void }[]
+): void {
+  const sSign = path.forkZone.sSplitDecision - 2.0;
+  const psMain = path.samplePath(sSign, 'main');
+  const psAlt = path.samplePath(sSign, 'alt');
+
+  const midX = (psMain.trailPos.x + psAlt.trailPos.x) * 0.5 + psMain.right2D.x * 0.4;
+  const midZ = (psMain.trailPos.z + psAlt.trailPos.z) * 0.5 + psMain.right2D.z * 0.4;
+  const baseY = psMain.ledgeY;
+  const yaw = Math.atan2(-psMain.tangent2D.x, -psMain.tangent2D.z);
+
+  const forkGroup = new THREE.Group();
+  forkGroup.position.set(midX, baseY, midZ);
+  forkGroup.rotation.y = yaw;
+
+  const boardMainMat = new THREE.MeshStandardMaterial({ color: 0xc88a32, roughness: 0.72 });
+  const boardAltMat = new THREE.MeshStandardMaterial({ color: 0xc44522, roughness: 0.72 });
+  applyCanyonAerialHaze(boardMainMat, uniforms, 'fork-sign-main');
+  applyCanyonAerialHaze(boardAltMat, uniforms, 'fork-sign-alt');
+  disposables.push(boardMainMat, boardAltMat);
+
+  // Stacked sandstone cairn base
+  for (let k = 0; k < 3; k++) {
+    const r = 0.72 - k * 0.16;
+    const h = 0.36 - k * 0.04;
+    const cGeo = new THREE.CylinderGeometry(r * 0.85, r, h, 7);
+    const cnt = cGeo.attributes.position.count;
+    cGeo.setAttribute('aTrailInfo', new THREE.BufferAttribute(new Float32Array(cnt * 2), 2));
+    cGeo.setAttribute('aGeoMeta', new THREE.BufferAttribute(new Float32Array(cnt * 3), 3));
+    disposables.push(cGeo);
+    const stone = new THREE.Mesh(cGeo, rockMaterial);
+    stone.position.y = 0.16 + k * 0.31;
+    stone.rotation.y = k * 0.9;
+    stone.castShadow = true;
+    stone.receiveShadow = true;
+    forkGroup.add(stone);
+  }
+
+  // Tall weathered timber signpost mast + two directional arrow boards
+  const mastGeo = new THREE.CylinderGeometry(0.11, 0.14, 3.3, 7);
+  const arrowGeo = new THREE.BoxGeometry(1.45, 0.42, 0.10);
+  disposables.push(mastGeo, arrowGeo);
+
+  const mast = new THREE.Mesh(mastGeo, timberMat);
+  mast.position.y = 1.65;
+  mast.castShadow = true;
+
+  // Upper board pointing right toward the diverging gorge bridge!
+  const signAlt = new THREE.Mesh(arrowGeo, boardAltMat);
+  signAlt.position.set(0.42, 2.82, 0);
+  signAlt.rotation.y = -0.24;
+  signAlt.castShadow = true;
+
+  // Lower board pointing left along the canyon cliff ledge
+  const signMain = new THREE.Mesh(arrowGeo, boardMainMat);
+  signMain.position.set(-0.42, 2.26, 0);
+  signMain.rotation.y = 0.18;
+  signMain.castShadow = true;
+
+  forkGroup.add(mast, signAlt, signMain);
+  parent.add(forkGroup);
+}

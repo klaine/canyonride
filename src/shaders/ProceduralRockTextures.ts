@@ -1,9 +1,33 @@
 import * as THREE from 'three';
 
+export interface PlankTextureSet {
+  map: THREE.Texture;
+  normalMap: THREE.Texture;
+  armMap: THREE.Texture;
+}
+
 export interface ProceduralRockTextureSet {
-  cliffNormalAO: THREE.DataTexture;
-  cliffAlbedoRough: THREE.DataTexture;
+  // Sandstone cliff wall (Poly Haven CC0: cliff_side)
+  cliffDiff: { value: THREE.Texture };
+  cliffNor: { value: THREE.Texture };
+  cliffArm: { value: THREE.Texture };
+  cliffDisp: { value: THREE.Texture };
+  // Isotropic caprock / slickrock (Poly Haven CC0: rock_boulder_dry)
+  caprockDiff: { value: THREE.Texture };
+  caprockNor: { value: THREE.Texture };
+  caprockArm: { value: THREE.Texture };
+  // Desert hardpan & fine sand (Poly Haven CC0: dense_sand)
+  sandDiff: { value: THREE.Texture };
+  sandNor: { value: THREE.Texture };
+  // Desert scree / colluvium pebbles & gravel (Poly Haven CC0: sandy_gravel_02)
+  gravelDiff: { value: THREE.Texture };
+  gravelNor: { value: THREE.Texture };
+  // Procedural transverse wind-ripple normal + micro-roughness overlay
   sandRippleNormalRough: THREE.DataTexture;
+  // Photoscanned weathered timber planks for suspension bridges & ramps
+  planks: PlankTextureSet;
+  /** 0 while using instant procedural fallback, 1 once cliff photoscan diffuse is resident */
+  photoscanMix: { value: number };
   setFastFilterMode: () => void;
   dispose: () => void;
 }
@@ -62,95 +86,6 @@ function periodicFbm2(u: number, v: number, baseFreq: number, octaves: number, s
   return sum / norm;
 }
 
-interface VoronoiSample {
-  f1: number;
-  edge: number;
-  planeVal: number;
-  cellTone: number;
-}
-
-interface VoronoiGrid {
-  countX: number;
-  countY: number;
-  ptsX: Float32Array;
-  ptsY: Float32Array;
-  tiltX: Float32Array;
-  tiltY: Float32Array;
-  tone: Float32Array;
-}
-
-function buildVoronoiGrid(
-  countX: number,
-  countY: number,
-  jitterX: number,
-  jitterY: number,
-  seed: number
-): VoronoiGrid {
-  const total = countX * countY;
-  const ptsX = new Float32Array(total);
-  const ptsY = new Float32Array(total);
-  const tiltX = new Float32Array(total);
-  const tiltY = new Float32Array(total);
-  const tone = new Float32Array(total);
-
-  for (let cy = 0; cy < countY; cy++) {
-    for (let cx = 0; cx < countX; cx++) {
-      const idx = cy * countX + cx;
-      const rx = hash2i(cx, cy, seed + 1);
-      const ry = hash2i(cx, cy, seed + 2);
-      ptsX[idx] = cx + 0.5 + (rx - 0.5) * jitterX;
-      ptsY[idx] = cy + 0.5 + (ry - 0.5) * jitterY;
-      tiltX[idx] = (hash2i(cx, cy, seed + 3) - 0.5) * 0.48;
-      tiltY[idx] = (hash2i(cx, cy, seed + 4) - 0.5) * 0.42;
-      tone[idx] = hash2i(cx, cy, seed + 5);
-    }
-  }
-  return { countX, countY, ptsX, ptsY, tiltX, tiltY, tone };
-}
-
-function evalVoronoiGrid(grid: VoronoiGrid, u: number, v: number, out: VoronoiSample): void {
-  const { countX, countY, ptsX, ptsY, tiltX, tiltY, tone } = grid;
-  const px = u * countX;
-  const py = v * countY;
-  const baseX = Math.floor(px);
-  const baseY = Math.floor(py);
-
-  let d1 = 99.0;
-  let d2 = 99.0;
-  let bestIdx = 0;
-  let bestRx = 0;
-  let bestRy = 0;
-
-  for (let dy = -1; dy <= 1; dy++) {
-    const wy = (((baseY + dy) % countY) + countY) % countY;
-    const offsetY = Math.floor((baseY + dy - wy) / countY) * countY;
-    for (let dx = -1; dx <= 1; dx++) {
-      const wx = (((baseX + dx) % countX) + countX) % countX;
-      const offsetX = Math.floor((baseX + dx - wx) / countX) * countX;
-      const idx = wy * countX + wx;
-      const rx = ptsX[idx] + offsetX - px;
-      const ry = ptsY[idx] + offsetY - py;
-      const distSq = rx * rx + ry * ry;
-      if (distSq < d1) {
-        d2 = d1;
-        d1 = distSq;
-        bestIdx = idx;
-        bestRx = rx;
-        bestRy = ry;
-      } else if (distSq < d2) {
-        d2 = distSq;
-      }
-    }
-  }
-
-  const sd1 = Math.sqrt(d1);
-  const sd2 = Math.sqrt(d2);
-  out.f1 = sd1;
-  out.edge = sd2 - sd1;
-  out.planeVal = 0.5 + bestRx * tiltX[bestIdx] + bestRy * tiltY[bestIdx];
-  out.cellTone = tone[bestIdx];
-}
-
 function buildNormalDataFromHeight(
   height: Float32Array,
   size: number,
@@ -197,167 +132,218 @@ function buildNormalDataFromHeight(
   return rgba;
 }
 
+function makeSolidDataTexture(
+  r: number,
+  g: number,
+  b: number,
+  a: number,
+  colorSpace: THREE.ColorSpace
+): THREE.DataTexture {
+  const tex = new THREE.DataTexture(new Uint8Array([r, g, b, a]), 1, 1, THREE.RGBAFormat);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = colorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 /**
- * Synthesizes 3 seamlessly tileable 512x512 procedural PBR maps:
- * - cliffNormalAO: horizontal sedimentary sandstone beds & stepped ledges + subtle vertical joints
- * - cliffAlbedoRough: natural horizontal stratification tint & sandstone roughness (zero mud-crack outlines)
- * - sandRippleNormalRough: soft wind-blown desert sand ripples angled transversely + sand grain
+ * Builds instant procedural fallback textures + asynchronously streams 1K CC0 photoscanned PBR
+ * rock, slickrock, sand, scree gravel, and weathered timber maps from `./textures/`.
  */
-export function createProceduralRockTextures(maxAnisotropy = 4): ProceduralRockTextureSet {
-  const size = 512;
-  const total = size * size;
-  const aniso = Math.min(8, Math.max(1, maxAnisotropy));
+export function createProceduralRockTextures(maxAnisotropy = 8): ProceduralRockTextureSet {
+  const aniso = Math.min(16, Math.max(1, maxAnisotropy));
+  const allManaged: THREE.Texture[] = [];
+  let fastMode = false;
 
-  // --- 1 & 2. HORIZONTAL SEDIMENTARY SANDSTONE NORMAL + AO + ALBEDO ---
-  const cliffHeight = new Float32Array(total);
-  const cliffAO = new Float32Array(total);
-  const cliffAlbedoData = new Uint8Array(total * 4);
-
-  // Horizontally elongated sedimentary rock beds (wide along u, stacked tightly along v)
-  const slabGrid = buildVoronoiGrid(3, 22, 0.85, 0.24, 101);
-  const subSlabGrid = buildVoronoiGrid(8, 44, 0.88, 0.28, 207);
-  const vSlab: VoronoiSample = { f1: 0, edge: 0, planeVal: 0, cellTone: 0 };
-  const vSub: VoronoiSample = { f1: 0, edge: 0, planeVal: 0, cellTone: 0 };
-
-  for (let y = 0; y < size; y++) {
-    const v = y / size;
-    for (let x = 0; x < size; x++) {
-      const u = x / size;
-      const idx = y * size + x;
-
-      const fbmWarp = periodicFbm2(u, v, 4, 3, 41);
-      const fbmRock = periodicFbm2(u, v, 16, 3, 83);
-      const fbmFine = periodicFbm2(u, v, 32, 3, 149);
-      const grain = periodicNoise2(u, v, 128, 127);
-
-      // Gentle bedding undulation in v while preserving horizontal sedimentary continuity
-      const wu = (u + (fbmRock - 0.5) * 0.035 + 1.0) % 1.0;
-      const wv = (v + (fbmWarp - 0.5) * 0.025 + 1.0) % 1.0;
-
-      evalVoronoiGrid(slabGrid, wu, wv, vSlab);
-      evalVoronoiGrid(subSlabGrid, (wu + 0.23) % 1.0, (wv + 0.11) % 1.0, vSub);
-
-      // Multi-scale horizontal sedimentary bedding shelves & sharp overhang recesses
-      const bedV1 = v * 10.0 + (fbmWarp - 0.5) * 0.45;
-      const f1 = bedV1 - Math.floor(bedV1);
-      const shelf1 = smoothstep(0.06, 0.22, f1) * (1.0 - smoothstep(0.84, 0.98, f1) * 0.45);
-
-      const bedV2 = v * 28.0 + (fbmRock - 0.5) * 0.38;
-      const f2 = bedV2 - Math.floor(bedV2);
-      const shelf2 = smoothstep(0.08, 0.28, f2) * (1.0 - smoothstep(0.82, 0.98, f2) * 0.35);
-
-      // Subtle vertical joint notches (not dark polygon outlines)
-      const jointCrack = smoothstep(0.015, 0.11, vSlab.edge);
-      const subCrack = smoothstep(0.02, 0.12, vSub.edge);
-
-      // Combine horizontal stepped rock strata + tilted sandstone slab faces + chiseled spall noise
-      const combinedH =
-        shelf1 * 0.46 +
-        shelf2 * 0.22 +
-        vSlab.planeVal * 0.24 * jointCrack +
-        vSub.planeVal * 0.12 +
-        fbmFine * 0.24 +
-        grain * 0.05 -
-        (1.0 - jointCrack) * 0.16 -
-        (1.0 - subCrack) * 0.06;
-
-      cliffHeight[idx] = combinedH;
-
-      // Subtle cavity AO tucked into recessed bedding seams & occasional vertical cleavage
-      const ao =
-        (0.56 + 0.44 * shelf1) *
-        (0.76 + 0.24 * shelf2) *
-        (0.72 + 0.28 * jointCrack);
-      cliffAO[idx] = clamp01(ao);
-
-      // Subtle horizontal sedimentary banding + mild slab tone (no dark mud-crack outlines!)
-      const sedShade = 0.86 + 0.20 * shelf1 + 0.08 * shelf2;
-      const slabTone = 0.90 + vSlab.cellTone * 0.18;
-      const crackShade = 0.76 + 0.24 * jointCrack * (0.85 + 0.15 * subCrack);
-      const grainMod = 0.90 + fbmFine * 0.16 + grain * 0.06;
-
-      const lum = clamp01(sedShade * slabTone * crackShade * grainMod * 0.95);
-      const warmShift = (vSlab.cellTone - 0.5) * 0.06 + (shelf1 - 0.5) * 0.04;
-      const r = clamp01(lum * (1.0 + warmShift));
-      const g = clamp01(lum * (0.96 - warmShift * 0.2));
-      const b = clamp01(lum * (0.92 - warmShift * 0.5));
-      const rough = clamp01(0.72 + (1.0 - shelf1) * 0.18 + (1.0 - grain) * 0.09);
-
-      const p4 = idx * 4;
-      cliffAlbedoData[p4] = Math.round(r * 255);
-      cliffAlbedoData[p4 + 1] = Math.round(g * 255);
-      cliffAlbedoData[p4 + 2] = Math.round(b * 255);
-      cliffAlbedoData[p4 + 3] = Math.round(rough * 255);
-    }
-  }
-
-  const cliffNormalData = buildNormalDataFromHeight(cliffHeight, size, 3.0, cliffAO);
-
-  // --- 3. WIND-BLOWN DESERT SAND RIPPLES + FINE GRAIN ---
-  const sandHeight = new Float32Array(total);
-  const sandRough = new Float32Array(total);
-  const pebbleGrid = buildVoronoiGrid(14, 14, 0.85, 0.85, 313);
-  const vPebble: VoronoiSample = { f1: 0, edge: 0, planeVal: 0, cellTone: 0 };
-  const TWO_PI = Math.PI * 2;
-
-  for (let y = 0; y < size; y++) {
-    const v = y / size;
-    for (let x = 0; x < size; x++) {
-      const u = x / size;
-      const idx = y * size + x;
-
-      const warp = periodicFbm2(u, v, 4, 3, 503);
-      const fine = periodicNoise2(u, v, 96, 611);
-      const micro = periodicNoise2(u, v, 192, 719);
-
-      // Transverse/diagonal gentle wind ripples (not parallel corduroy lines!)
-      const phase = (u * 7.0 + v * 22.0 + (warp - 0.5) * 1.8) * TWO_PI;
-      const baseWave = 0.5 + 0.5 * Math.sin(phase);
-      const gentleRipple = Math.pow(baseWave, 1.35) + 0.08 * Math.sin(phase * 2.0 + 0.45);
-
-      evalVoronoiGrid(pebbleGrid, u, v, vPebble);
-      const pebbleBump =
-        vPebble.cellTone > 0.78 ? (1.0 - smoothstep(0.08, 0.22, vPebble.f1)) * 0.28 : 0.0;
-
-      sandHeight[idx] = gentleRipple * 0.34 + warp * 0.24 + fine * 0.14 + micro * 0.08 + pebbleBump;
-      sandRough[idx] = clamp01(0.86 + micro * 0.10 - pebbleBump * 0.15);
-    }
-  }
-
-  const sandNormalData = buildNormalDataFromHeight(sandHeight, size, 1.45, sandRough);
-
-  const makeRepeatTexture = (data: Uint8Array): THREE.DataTexture => {
-    const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  const configureTex = (tex: THREE.Texture, isSrgb: boolean) => {
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
-    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.minFilter = fastMode ? THREE.LinearMipmapNearestFilter : THREE.LinearMipmapLinearFilter;
     tex.magFilter = THREE.LinearFilter;
     tex.generateMipmaps = true;
-    tex.anisotropy = aniso;
-    tex.colorSpace = THREE.NoColorSpace;
+    tex.anisotropy = fastMode ? 1 : aniso;
+    tex.colorSpace = isSrgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     tex.needsUpdate = true;
+    allManaged.push(tex);
     return tex;
   };
 
-  const cliffNormalAO = makeRepeatTexture(cliffNormalData);
-  const cliffAlbedoRough = makeRepeatTexture(cliffAlbedoData);
-  const sandRippleNormalRough = makeRepeatTexture(sandNormalData);
+  // --- 1. Procedural Wind-Blown Sand Ripple Normal + Micro-Roughness Overlay (256x256) ---
+  const rSize = 256;
+  const rTotal = rSize * rSize;
+  const sandHeight = new Float32Array(rTotal);
+  const sandRough = new Float32Array(rTotal);
+  const TWO_PI = Math.PI * 2;
+
+  for (let y = 0; y < rSize; y++) {
+    const v = y / rSize;
+    for (let x = 0; x < rSize; x++) {
+      const u = x / rSize;
+      const idx = y * rSize + x;
+      const warp = periodicFbm2(u, v, 4, 3, 503);
+      const fine = periodicNoise2(u, v, 64, 611);
+      const micro = periodicNoise2(u, v, 128, 719);
+      const phase = (u * 6.0 + v * 19.0 + (warp - 0.5) * 2.1) * TWO_PI;
+      const baseWave = 0.5 + 0.5 * Math.sin(phase);
+      const gentleRipple = Math.pow(baseWave, 1.4) + 0.08 * Math.sin(phase * 2.0 + 0.45);
+
+      sandHeight[idx] = gentleRipple * 0.34 + warp * 0.22 + fine * 0.12 + micro * 0.08;
+      sandRough[idx] = clamp01(0.84 + micro * 0.12 - smoothstep(0.65, 0.95, gentleRipple) * 0.06);
+    }
+  }
+  const sandNormalData = buildNormalDataFromHeight(sandHeight, rSize, 1.35, sandRough);
+  const sandRippleNormalRough = new THREE.DataTexture(sandNormalData, rSize, rSize, THREE.RGBAFormat);
+  configureTex(sandRippleNormalRough, false);
+
+  // --- 2. Lightweight Procedural Fallbacks (active for ~30ms until photoscans decode, or if offline) ---
+  const pSize = 128;
+  const pTotal = pSize * pSize;
+  const fbCliffDiffData = new Uint8Array(pTotal * 4);
+  const fbCliffH = new Float32Array(pTotal);
+  const fbCliffArmData = new Uint8Array(pTotal * 4);
+  const fbCliffDispData = new Uint8Array(pTotal * 4);
+  const fbOnes = new Float32Array(pTotal).fill(1);
+
+  for (let y = 0; y < pSize; y++) {
+    const v = y / pSize;
+    for (let x = 0; x < pSize; x++) {
+      const u = x / pSize;
+      const idx = y * pSize + x;
+      const n1 = periodicFbm2(u, v, 6, 3, 101);
+      const n2 = periodicFbm2(u, v, 18, 3, 211);
+      const bed = smoothstep(0.08, 0.26, (v * 6 + (n1 - 0.5) * 0.35 + 10) % 1);
+      const h = bed * 0.5 + n2 * 0.35 + n1 * 0.15;
+      fbCliffH[idx] = h;
+      const ao = clamp01(0.55 + 0.45 * bed);
+      const lum = clamp01(0.45 + 0.35 * h);
+      const p4 = idx * 4;
+      fbCliffDiffData[p4] = Math.round(lum * 165);
+      fbCliffDiffData[p4 + 1] = Math.round(lum * 124);
+      fbCliffDiffData[p4 + 2] = Math.round(lum * 88);
+      fbCliffDiffData[p4 + 3] = 255;
+      fbCliffArmData[p4] = Math.round(ao * 255);
+      fbCliffArmData[p4 + 1] = Math.round((0.88 - bed * 0.12) * 255);
+      fbCliffArmData[p4 + 2] = 0;
+      fbCliffArmData[p4 + 3] = 255;
+      const dByte = Math.round(clamp01(h) * 255);
+      fbCliffDispData[p4] = dByte;
+      fbCliffDispData[p4 + 1] = dByte;
+      fbCliffDispData[p4 + 2] = dByte;
+      fbCliffDispData[p4 + 3] = 255;
+    }
+  }
+  const fbCliffNorData = buildNormalDataFromHeight(fbCliffH, pSize, 2.4, fbOnes);
+
+  const makeProcTex = (arr: Uint8Array, isSrgb: boolean) => {
+    const t = new THREE.DataTexture(arr, pSize, pSize, THREE.RGBAFormat);
+    return configureTex(t, isSrgb);
+  };
+
+  const fbCliffDiff = makeProcTex(fbCliffDiffData, true);
+  const fbCliffNor = makeProcTex(fbCliffNorData, false);
+  const fbCliffArm = makeProcTex(fbCliffArmData, false);
+  const fbCliffDisp = makeProcTex(fbCliffDispData, false);
+  const neutralDiff = makeSolidDataTexture(148, 136, 118, 255, THREE.SRGBColorSpace);
+  const sandFbDiff = makeSolidDataTexture(166, 134, 98, 255, THREE.SRGBColorSpace);
+  const neutralNor = makeSolidDataTexture(128, 128, 255, 255, THREE.NoColorSpace);
+  const neutralArm = makeSolidDataTexture(235, 215, 0, 255, THREE.NoColorSpace);
+  allManaged.push(neutralDiff, sandFbDiff, neutralNor, neutralArm);
+
+  const cliffDiff = { value: fbCliffDiff as THREE.Texture };
+  const cliffNor = { value: fbCliffNor as THREE.Texture };
+  const cliffArm = { value: fbCliffArm as THREE.Texture };
+  const cliffDisp = { value: fbCliffDisp as THREE.Texture };
+  const caprockDiff = { value: neutralDiff as THREE.Texture };
+  const caprockNor = { value: fbCliffNor as THREE.Texture };
+  const caprockArm = { value: fbCliffArm as THREE.Texture };
+  const sandDiff = { value: sandFbDiff as THREE.Texture };
+  const sandNor = { value: neutralNor as THREE.Texture };
+  const gravelDiff = { value: sandFbDiff as THREE.Texture };
+  const gravelNor = { value: fbCliffNor as THREE.Texture };
+  const photoscanMix = { value: 0.0 };
+
+  // --- 3. Stream Real 1K CC0 Photoscans from ./textures/ ---
+  const loader = new THREE.TextureLoader();
+  const streamInto = (
+    holder: { value: THREE.Texture },
+    file: string,
+    isSrgb: boolean,
+    onReady?: () => void
+  ) => {
+    loader.load(
+      `./textures/${file}`,
+      (tex) => {
+        configureTex(tex, isSrgb);
+        holder.value = tex;
+        if (onReady) onReady();
+      },
+      undefined,
+      () => {
+        // Keep procedural fallback silently if offline
+      }
+    );
+  };
+
+  let cliffLoadedCount = 0;
+  const markCliffLoaded = () => {
+    cliffLoadedCount++;
+    if (cliffLoadedCount >= 3) photoscanMix.value = 1.0;
+  };
+
+  streamInto(cliffDiff, 'cliff_side_diff_1k.jpg', true, markCliffLoaded);
+  streamInto(cliffNor, 'cliff_side_nor_gl_1k.jpg', false, markCliffLoaded);
+  streamInto(cliffArm, 'cliff_side_arm_1k.jpg', false, markCliffLoaded);
+  streamInto(cliffDisp, 'cliff_side_disp_1k.jpg', false);
+
+  streamInto(caprockDiff, 'rock_boulder_dry_diff_1k.jpg', true);
+  streamInto(caprockNor, 'rock_boulder_dry_nor_gl_1k.jpg', false);
+  streamInto(caprockArm, 'rock_boulder_dry_arm_1k.jpg', false);
+
+  streamInto(sandDiff, 'dense_sand_diff_1k.jpg', true);
+  streamInto(sandNor, 'dense_sand_nor_gl_1k.jpg', false);
+
+  streamInto(gravelDiff, 'sandy_gravel_02_diff_1k.jpg', true);
+  streamInto(gravelNor, 'sandy_gravel_02_nor_gl_1k.jpg', false);
+
+  // Weathered timber planks for suspension bridges & kicker lips (standard MeshStandardMaterial slots)
+  const loadStandardTex = (file: string, isSrgb: boolean, repeatX: number, repeatY: number) => {
+    const tex = loader.load(`./textures/${file}`);
+    configureTex(tex, isSrgb);
+    tex.repeat.set(repeatX, repeatY);
+    return tex;
+  };
+  const planks: PlankTextureSet = {
+    map: loadStandardTex('weathered_planks_diff_1k.jpg', true, 1, 1),
+    normalMap: loadStandardTex('weathered_planks_nor_gl_1k.jpg', false, 1, 1),
+    armMap: loadStandardTex('weathered_planks_arm_1k.jpg', false, 1, 1),
+  };
 
   return {
-    cliffNormalAO,
-    cliffAlbedoRough,
+    cliffDiff,
+    cliffNor,
+    cliffArm,
+    cliffDisp,
+    caprockDiff,
+    caprockNor,
+    caprockArm,
+    sandDiff,
+    sandNor,
+    gravelDiff,
+    gravelNor,
     sandRippleNormalRough,
+    planks,
+    photoscanMix,
     setFastFilterMode() {
-      for (const tex of [cliffNormalAO, cliffAlbedoRough, sandRippleNormalRough]) {
+      fastMode = true;
+      for (const tex of allManaged) {
         tex.anisotropy = 1;
         tex.minFilter = THREE.LinearMipmapNearestFilter;
         tex.needsUpdate = true;
       }
     },
     dispose() {
-      cliffNormalAO.dispose();
-      cliffAlbedoRough.dispose();
-      sandRippleNormalRough.dispose();
+      for (const tex of allManaged) tex.dispose();
     },
   };
 }

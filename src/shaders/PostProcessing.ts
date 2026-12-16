@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
@@ -10,6 +11,7 @@ const VignetteSpeedShader = {
     tDiffuse: { value: null },
     uSpeedNorm: { value: 0 },
     uDamageFlash: { value: 0 },
+    uGrainSeed: { value: 0 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -22,15 +24,26 @@ const VignetteSpeedShader = {
     uniform sampler2D tDiffuse;
     uniform float uSpeedNorm;
     uniform float uDamageFlash;
+    uniform float uGrainSeed;
     varying vec2 vUv;
+
+    float filmHash(vec2 p) {
+      vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+      p3 += dot(p3, p3.yzx + 33.33);
+      return fract((p3.x + p3.y) * p3.z);
+    }
 
     void main() {
       vec4 col = texture2D(tDiffuse, vUv);
       vec2 centered = vUv - 0.5;
       float r = length(centered);
 
-      float vig = smoothstep(0.45, 0.94, r) * (0.20 + uSpeedNorm * 0.22);
+      float vig = smoothstep(0.46, 0.95, r) * (0.18 + uSpeedNorm * 0.22);
       col.rgb *= (1.0 - vig);
+
+      // Subtle natural optical film grain breaks 8-bit sky/haze banding
+      float grain = (filmHash(gl_FragCoord.xy + vec2(uGrainSeed * 17.3, uGrainSeed * 31.7)) - 0.5) * 0.011;
+      col.rgb = clamp(col.rgb + grain, 0.0, 1.0);
 
       if (uDamageFlash > 0.001) {
         float edge = smoothstep(0.28, 0.78, r);
@@ -71,7 +84,6 @@ export function createPostProcessing(
   isSoftware: boolean
 ): PostPipeline {
   if (isSoftware) {
-    // Fast direct ACES-tonemapped forward pass under software WebGL (SwiftShader / llvmpipe)
     return {
       isSoftware: true,
       setEffects() {},
@@ -93,7 +105,7 @@ export function createPostProcessing(
     Math.max(1, Math.floor(height * pixelRatio)),
     {
       type: THREE.HalfFloatType,
-      samples: 2,
+      samples: 4,
     }
   );
 
@@ -103,10 +115,32 @@ export function createPostProcessing(
 
   composer.addPass(new RenderPass(scene, camera));
 
+  // Near-field Ground-Truth Ambient Occlusion (grounds boulders on sand, cliff overhangs & bridge planks
+  // while clipped cleanly to +-68m around the camera so distant hazed canyon walls stay pristine)
+  const gtaoPass = new GTAOPass(scene, camera, width, height);
+  gtaoPass.blendIntensity = 0.62;
+  gtaoPass.updateGtaoMaterial({
+    radius: 1.15,
+    distanceExponent: 1.2,
+    thickness: 1.25,
+    scale: 1.0,
+    samples: 12,
+    distanceFallOff: 1.0,
+  });
+  gtaoPass.updatePdMaterial({
+    lumaPhi: 10,
+    depthPhi: 2,
+    normalPhi: 3,
+    radius: 6,
+    rings: 2,
+    samples: 12,
+  });
+  composer.addPass(gtaoPass);
+
   // Crisp subtle daylight bloom (sun highlights, muzzle flashes, explosions only)
   const bloomPass = new UnrealBloomPass(
     new THREE.Vector2(width, height),
-    0.18,
+    0.16,
     0.45,
     0.96
   );
@@ -117,6 +151,9 @@ export function createPostProcessing(
   const vignettePass = new ShaderPass(VignetteSpeedShader);
   composer.addPass(vignettePass);
 
+  const aoClipBox = new THREE.Box3();
+  const aoHalfExtent = new THREE.Vector3(68, 68, 68);
+  let frameCounter = 0;
   let directFallback = false;
 
   return {
@@ -141,11 +178,17 @@ export function createPostProcessing(
       if (directFallback) {
         renderer.render(scene, camera);
       } else {
+        aoClipBox.min.copy(camera.position).sub(aoHalfExtent);
+        aoClipBox.max.copy(camera.position).add(aoHalfExtent);
+        gtaoPass.setSceneClipBox(aoClipBox);
+        frameCounter = (frameCounter + 1) % 1024;
+        vignettePass.uniforms.uGrainSeed.value = frameCounter;
         composer.render();
       }
     },
     dispose() {
       renderTarget.dispose();
+      gtaoPass.dispose();
       bloomPass.dispose();
       composer.dispose();
     },

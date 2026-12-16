@@ -1,7 +1,16 @@
 import * as THREE from 'three';
-import { CanyonPath } from './CanyonPath';
-import { canyonCliffAndTalusProfile, strataWallProfile } from './StrataProfile';
-import { CanyonShaderUniforms, applyCanyonAerialHaze, createCanyonRockMaterial } from '../shaders/CanyonRockMaterial';
+import { CanyonPath, DualWallRowSample } from './CanyonPath';
+import {
+  canyonCliffAndTalusProfile,
+  computeStrataCoord,
+  strataWallProfile,
+} from './StrataProfile';
+import {
+  CanyonShaderUniforms,
+  applyCanyonAerialHaze,
+  createCanyonRockMaterial,
+} from '../shaders/CanyonRockMaterial';
+import { buildCanyonBridges, CanyonBridgesRig } from './BridgeBuilder';
 
 interface CanyonChunk {
   sStart: number;
@@ -12,6 +21,7 @@ interface CanyonChunk {
 export interface CanyonWorldGeometry {
   group: THREE.Group;
   chunks: CanyonChunk[];
+  bridges: CanyonBridgesRig;
   rockMaterial: THREE.MeshStandardMaterial;
   mesaMaterial: THREE.MeshStandardMaterial;
   updateVisibility: (playerS: number) => void;
@@ -34,41 +44,44 @@ function hash11(p: number): number {
 
 /**
  * Computes real 3D geometric overhang & blocky slab protrusion for the hero close-up cliff face
- * immediately to the left of the sandy riding trail.
+ * immediately flanking the riding trail (works identically on both Left and Right canyon walls).
  */
-function heroCliffSlabDisplacement(s: number, heightAboveTrail: number, path: CanyonPath): {
+function heroCliffSlabDisplacement(
+  s: number,
+  heightAboveTrail: number,
+  path: CanyonPath,
+  sideSeed = 0
+): {
   protrusion: number;
   yJitter: number;
 } {
-  // Fade out over lowest 1.15m so cliff toe blends cleanly into trail sand without blocking rider path
-  const toeFade = smoothstep(0.0, 1.25, heightAboveTrail);
+  const toeFade = smoothstep(0.0, 1.35, heightAboveTrail);
   if (toeFade <= 0.001) return { protrusion: 0, yJitter: 0 };
 
-  const bedWarp = path.noise.fbm2D(s * 0.018, heightAboveTrail * 0.035, 2) * 3.4;
+  const sOff = s + sideSeed * 137.4;
+  const bedWarp = path.noise.fbm2D(sOff * 0.016, heightAboveTrail * 0.032, 2) * 3.1;
   const hBed = heightAboveTrail + bedWarp;
-  const bedIndex = Math.floor(hBed / 3.1);
-  const bedPhase = fract(hBed / 3.1);
+  const bedIndex = Math.floor(hBed / 3.4);
+  const bedPhase = fract(hBed / 3.4);
 
-  // Bold overhanging upper rock slab (0.18..0.90) vs sharply recessed horizontal bedding seam (<0.18)
   const slabShelf =
     smoothstep(0.06, 0.22, bedPhase) * (1.0 - smoothstep(0.86, 0.99, bedPhase) * 0.42);
   const undercut = (1.0 - smoothstep(0.0, 0.18, bedPhase)) * -1.35;
 
-  // Wide terraced sandstone block segments (8-16m wide) separated by angular joints
-  const blockFreq = 0.095 + (bedIndex % 3) * 0.032;
-  const bs = s * blockFreq + bedIndex * 4.37;
+  const blockFreq = 0.088 + (Math.abs(bedIndex) % 3) * 0.029;
+  const bs = sOff * blockFreq + bedIndex * 4.37;
   const bIdx = Math.floor(bs);
   const bFrac = fract(bs);
   const jointNotch = smoothstep(0.0, 0.12, bFrac) * smoothstep(1.0, 0.88, bFrac);
-  const blockTone = hash11(bIdx + bedIndex * 19.1);
+  const blockTone = hash11(bIdx + bedIndex * 19.1 + sideSeed * 7.3);
   const blockProtrude = 1.05 + blockTone * 1.95;
 
-  // Larger rocky headland spurs jutting out along the cliff
   const buttress =
-    Math.pow(path.noise.ridgeNoise2D(s * 0.032, bedIndex * 0.6), 1.45) * 2.45;
+    Math.pow(path.noise.ridgeNoise2D(sOff * 0.030, bedIndex * 0.6 + sideSeed), 1.45) * 2.4;
 
-  const rawProtrusion = (slabShelf * blockProtrude * jointNotch + undercut + buttress * 0.55) * toeFade;
-  const yJitter = (blockTone - 0.5) * 0.55 * toeFade;
+  const rawProtrusion =
+    (slabShelf * blockProtrude * jointNotch + undercut + buttress * 0.55) * toeFade;
+  const yJitter = (blockTone - 0.5) * 0.52 * toeFade;
   return { protrusion: rawProtrusion, yJitter };
 }
 
@@ -77,8 +90,14 @@ export function buildCanyonWorld(
   uniforms: CanyonShaderUniforms
 ): CanyonWorldGeometry {
   const group = new THREE.Group();
-  const rockMaterial = createCanyonRockMaterial(uniforms, { hasTrailInfo: true, keySuffix: 'canyon-trail' });
-  const mesaMaterial = createCanyonRockMaterial(uniforms, { hasTrailInfo: false, keySuffix: 'canyon-mesa' });
+  const rockMaterial = createCanyonRockMaterial(uniforms, {
+    hasTrailInfo: true,
+    keySuffix: 'canyon-trail',
+  });
+  const mesaMaterial = createCanyonRockMaterial(uniforms, {
+    hasTrailInfo: false,
+    keySuffix: 'canyon-mesa',
+  });
 
   const chunks: CanyonChunk[] = [];
   const totalGenStart = -56;
@@ -87,36 +106,46 @@ export function buildCanyonWorld(
   const chunkSpan = (totalGenEnd - totalGenStart) / chunkCount;
   const sStep = 2.1;
 
-  // 68-column canyon cross-section: rich 22-col far canyon wall for side-canyons & talus cones
-  const leftPlateauCols = 4;
-  const leftUpperCols = 9;
-  const heroCliffCols = 13;
-  const trailCols = 6;
-  const outerDropTalusCols = 12;
-  const riverCols = 2;
-  const rightWallCols = 22;
+  // Symmetric 111-column dual-wall cross-section with 22 upper-wall rings per side so mid-distance
+  // cliffs (40..580m elevation) hold crisp formation bench creases & angular buttresses without smoothing!
+  const leftPlateauCols = 3;
+  const leftUpperCols = 22;
+  const leftHeroCols = 12;
+  const leftTrailCols = 6;
+  const leftDropCols = 13;
+  const riverCols = 3;
+  const rightDropCols = 13;
+  const rightTrailCols = 6;
+  const rightHeroCols = 12;
+  const rightUpperCols = 22;
+  const rightPlateauCols = 3;
   const totalCols =
     leftPlateauCols +
     leftUpperCols +
-    heroCliffCols +
-    trailCols +
-    outerDropTalusCols +
+    leftHeroCols +
+    leftTrailCols +
+    leftDropCols +
     riverCols +
-    rightWallCols; // 68
+    rightDropCols +
+    rightTrailCols +
+    rightHeroCols +
+    rightUpperCols +
+    rightPlateauCols; // 115
 
-  const samplePathClamped = (s: number) => {
-    if (s >= 0 && s <= path.totalLength) return path.samplePath(s);
+  const sampleDualClamped = (s: number): DualWallRowSample => {
+    if (s >= 0 && s <= path.totalLength) return path.sampleDualWall(s);
     const clamped = s < 0 ? 0 : path.totalLength;
-    const base = path.samplePath(clamped);
+    const base = path.sampleDualWall(clamped);
+    const ps = path.samplePath(clamped, 'main');
     const ds = s - clamped;
-    const pos = base.trailPos.clone().addScaledVector(base.tangent2D, ds);
-    const river = base.riverCenter.clone().addScaledVector(base.tangent2D, ds);
     return {
       ...base,
       s,
-      trailPos: pos,
-      riverCenter: river,
-      ledgeY: s < 0 ? base.ledgeY : Math.max(8.5, base.ledgeY - ds * 0.02),
+      riverCenter: base.riverCenter.clone().addScaledVector(ps.tangent2D, ds),
+      leftPos: base.leftPos.clone().addScaledVector(ps.tangent2D, ds),
+      rightPos: base.rightPos.clone().addScaledVector(ps.tangent2D, ds),
+      leftY: s < 0 ? base.leftY : Math.max(8.5, base.leftY - ds * 0.02),
+      rightY: s < 0 ? base.rightY : Math.max(8.5, base.rightY - ds * 0.02),
       riverY: s < 0 ? base.riverY : Math.max(5.5, base.riverY - ds * 0.005),
     };
   };
@@ -138,204 +167,214 @@ export function buildCanyonWorld(
     const sEnd = sStart + chunkSpan;
     const numRows = Math.max(2, Math.ceil((sEnd - sStart) / sStep) + 1);
     const actualStep = (sEnd - sStart) / (numRows - 1);
+    const numRowsExt = numRows + 2;
 
-    const positions = new Float32Array(numRows * totalCols * 3);
-    const trailInfos = new Float32Array(numRows * totalCols * 2);
-    const geoMetas = new Float32Array(numRows * totalCols * 3);
-    const uvs = new Float32Array(numRows * totalCols * 2);
+    const positions = new Float32Array(numRowsExt * totalCols * 3);
+    const trailInfos = new Float32Array(numRowsExt * totalCols * 2);
+    const geoMetas = new Float32Array(numRowsExt * totalCols * 3);
+    const uvs = new Float32Array(numRowsExt * totalCols * 2);
     const indices: number[] = [];
 
-    for (let r = 0; r < numRows; r++) {
-      const s = sStart + r * actualStep;
-      const ps = samplePathClamped(s);
+    for (let r = 0; r < numRowsExt; r++) {
+      const s = sStart + (r - 1) * actualStep;
+      const dw = sampleDualClamped(s);
+      const rRight = dw.riverRight2D;
 
-      // Broad Colorado Plateau rim height (flattens naturally into wide desert tablelands)
-      const leftRimY = 588 + path.noise.noise2D(s * 0.0035, 1.7) * 24;
-      const rightRimY = 582 + path.noise.noise2D(s * 0.0032, 44.2) * 32;
+      const leftRimY = 588 + path.noise.noise2D(s * 0.0035, 1.7) * 22;
+      const rightRimY = 584 + path.noise.noise2D(s * 0.0032, 44.2) * 26;
 
-      const trailInnerX = ps.trailPos.x - ps.right2D.x * (ps.halfWidth + 0.85);
-      const trailInnerZ = ps.trailPos.z - ps.right2D.z * (ps.halfWidth + 0.85);
-      const trailOuterX = ps.trailPos.x + ps.right2D.x * (ps.halfWidth + 0.65);
-      const trailOuterZ = ps.trailPos.z + ps.right2D.z * (ps.halfWidth + 0.65);
+      // River channel & flanking sandy point bars
+      const riverLeftX = dw.riverCenter.x - rRight.x * dw.riverHalfWidth;
+      const riverLeftZ = dw.riverCenter.z - rRight.z * dw.riverHalfWidth;
+      const riverRightX = dw.riverCenter.x + rRight.x * dw.riverHalfWidth;
+      const riverRightZ = dw.riverCenter.z + rRight.z * dw.riverHalfWidth;
 
-      const riverLeftX = ps.riverCenter.x - ps.riverRight2D.x * ps.riverHalfWidth;
-      const riverLeftZ = ps.riverCenter.z - ps.riverRight2D.z * ps.riverHalfWidth;
-      const riverRightX = ps.riverCenter.x + ps.riverRight2D.x * ps.riverHalfWidth;
-      const riverRightZ = ps.riverCenter.z + ps.riverRight2D.z * ps.riverHalfWidth;
+      const leftBarWidth = 9.5 + Math.max(0, path.noise.noise2D(s * 0.012, 8.2)) * 11.0;
+      const rightBarWidth = 10.0 + Math.max(0, path.noise.noise2D(s * 0.011, 29.5)) * 12.0;
+      const leftBarEdgeX = riverLeftX - rRight.x * leftBarWidth;
+      const leftBarEdgeZ = riverLeftZ - rRight.z * leftBarWidth;
+      const rightBarEdgeX = riverRightX + rRight.x * rightBarWidth;
+      const rightBarEdgeZ = riverRightZ + rRight.z * rightBarWidth;
 
-      // Sandy river point bars flanking the river channel
-      const leftBarWidth = 10.0 + Math.max(0, path.noise.noise2D(s * 0.012, 8.2)) * 12.0;
-      const rightBarWidth = 11.0 + Math.max(0, path.noise.noise2D(s * 0.011, 29.5)) * 15.0;
-      const leftBarEdgeX = riverLeftX - ps.riverRight2D.x * leftBarWidth;
-      const leftBarEdgeZ = riverLeftZ - ps.riverRight2D.z * leftBarWidth;
-      const rightBarEdgeX = riverRightX + ps.riverRight2D.x * rightBarWidth;
-      const rightBarEdgeZ = riverRightZ + ps.riverRight2D.z * rightBarWidth;
+      // Active shelf geometry on Left Wall (collapses smoothly into natural cliff/talus when inactive)
+      const wL = dw.leftShelfWeight;
+      const effLeftHW = dw.leftHalfWidth * wL;
+      const effLeftFlare = dw.leftExtraOuterWidth * wL;
+      const leftPadIn = 0.85 * wL;
+      const leftPadOut = 0.65 * wL;
+      const leftInnerX = dw.leftPos.x - rRight.x * (effLeftHW + leftPadIn);
+      const leftInnerZ = dw.leftPos.z - rRight.z * (effLeftHW + leftPadIn);
+      const leftOuterX = dw.leftPos.x + rRight.x * (effLeftHW + effLeftFlare + leftPadOut);
+      const leftOuterZ = dw.leftPos.z + rRight.z * (effLeftHW + effLeftFlare + leftPadOut);
 
-      // Left canyon crenellated buttresses & tributary coves
-      const leftFluting =
-        Math.pow(path.noise.ridgeNoise2D(s * 0.028, 3.1), 1.55) * 16.0 +
-        Math.pow(path.noise.ridgeNoise2D(s * 0.006, 9.8), 1.3) * 46.0;
+      // Active shelf geometry on Right Wall (river/gorge edge is -rRight, cliff wall toe is +rRight!)
+      const wR = dw.rightShelfWeight;
+      const effRightHW = dw.rightHalfWidth * wR;
+      const effRightFlare = dw.rightExtraInnerWidth * wR;
+      const rightPadIn = 0.65 * wR;
+      const rightPadOut = 0.85 * wR;
+      const rightInnerX = dw.rightPos.x - rRight.x * (effRightHW + effRightFlare + rightPadIn);
+      const rightInnerZ = dw.rightPos.z - rRight.z * (effRightHW + effRightFlare + rightPadIn);
+      const rightOuterX = dw.rightPos.x + rRight.x * (effRightHW + rightPadOut);
+      const rightOuterZ = dw.rightPos.z + rRight.z * (effRightHW + rightPadOut);
 
-      // Far canyon tributary side-canyon drainages & variable talus cone height
-      const sideDrainage = Math.max(0, path.noise.fbm2D(s * 0.0034, 17.3, 3) + 0.08);
-      const sideCanyonCut = Math.pow(sideDrainage, 1.45) * 240.0;
-      const talusTopLocal = Math.max(
-        0.34,
-        Math.min(0.64, 0.42 + Math.min(0.22, sideDrainage * 0.30) + path.noise.noise2D(s * 0.014, 5.5) * 0.07)
-      );
+      // Tributary side-canyon alcoves & talus cone tops on BOTH walls (stronger where wall is vista-only)
+      const leftSideDrain = Math.max(0, path.noise.fbm2D(s * 0.0036, 61.7, 3) + 0.06);
+      const leftSideCut = Math.pow(leftSideDrain, 1.45) * (95.0 + (1.0 - wL) * 125.0);
+      const leftTalusTop = Math.max(0.28, Math.min(0.58, 0.38 + leftSideDrain * 0.22));
 
-      // Hero close-up cliff zone spans 26m above trail (or up to rim when near start overlook)
-      const totalLeftWallH = Math.max(26, leftRimY - ps.ledgeY);
-      const heroTopH = Math.min(totalLeftWallH * 0.85, 26.0);
-      const heroBaseRetreat = 9.5;
+      const rightSideDrain = Math.max(0, path.noise.fbm2D(s * 0.0034, 17.3, 3) + 0.08);
+      const rightSideCut = Math.pow(rightSideDrain, 1.45) * (105.0 + (1.0 - wR) * 135.0);
+      const rightTalusTop = Math.max(0.28, Math.min(0.60, 0.40 + rightSideDrain * 0.24));
 
-      const upperSpan = Math.max(28, (totalLeftWallH - heroTopH) * 0.34 + leftFluting);
-      const plateauDistances = [380, 185, 72, 16];
+      const totalLeftWallH = Math.max(38, leftRimY - dw.leftY);
+      const leftHeroTopH = Math.min(totalLeftWallH * 0.78, 38.0);
+      const heroBaseRetreat = 12.5;
+      const leftUpperSpan = Math.max(42, (totalLeftWallH - leftHeroTopH) * 0.38) + leftSideCut;
 
+      const totalRightWallH = Math.max(38, rightRimY - dw.rightY);
+      const rightHeroTopH = Math.min(totalRightWallH * 0.78, 38.0);
+      const rightUpperSpan = Math.max(44, (totalRightWallH - rightHeroTopH) * 0.40) + rightSideCut;
+
+      // Sharpened angular headland buttress helper (quantizes smooth noise into flat-faced sandstone prows & V-notches)
+      const angularButtress = (nVal: number) => {
+        const q = Math.round(nVal * 3.5) / 3.5;
+        return nVal * 0.42 + q * 0.58;
+      };
+
+      const plateauSteps = [340, 145, 22];
       let col = 0;
+
+      const writeVert = (
+        wx: number,
+        wy: number,
+        wz: number,
+        tLat: number,
+        tMask: number,
+        talus: number
+      ) => {
+        const idx = r * totalCols + col;
+        positions[idx * 3] = wx;
+        positions[idx * 3 + 1] = wy;
+        positions[idx * 3 + 2] = wz;
+        trailInfos[idx * 2] = tLat;
+        trailInfos[idx * 2 + 1] = tMask;
+        geoMetas[idx * 3] = talus;
+        uvs[idx * 2] = col / (totalCols - 1);
+        uvs[idx * 2 + 1] = s * 0.02;
+        col++;
+      };
 
       // --- 1. LEFT DESERT PLATEAU RIM ---
       for (let i = 0; i < leftPlateauCols; i++) {
-        const distOut = heroBaseRetreat + upperSpan + plateauDistances[i];
-        const tableRelief =
-          path.noise.fbm2D((trailInnerX - ps.right2D.x * distOut) * 0.006, (trailInnerZ - ps.right2D.z * distOut) * 0.006, 3) *
-          18.0;
-        const wx = trailInnerX - ps.right2D.x * distOut;
-        const wz = trailInnerZ - ps.right2D.z * distOut;
-        const wy = leftRimY + tableRelief * (1.0 - i / leftPlateauCols);
-
-        const idx = r * totalCols + col;
-        positions[idx * 3] = wx;
-        positions[idx * 3 + 1] = wy;
-        positions[idx * 3 + 2] = wz;
-        trailInfos[idx * 2] = -1.2;
-        trailInfos[idx * 2 + 1] = 0.0;
-        geoMetas[idx * 3] = 0.0;
-        uvs[idx * 2] = col / totalCols;
-        uvs[idx * 2 + 1] = s * 0.02;
-        col++;
+        const distOut = heroBaseRetreat + leftUpperSpan + plateauSteps[i];
+        const wx = leftInnerX - rRight.x * distOut;
+        const wz = leftInnerZ - rRight.z * distOut;
+        const relief = path.noise.fbm2D(wx * 0.0055, wz * 0.0055, 3) * 16.0;
+        const wy = leftRimY + relief * (1.0 - i / leftPlateauCols);
+        writeVert(wx, wy, wz, -1.2, 0.0, 0.0);
       }
 
-      // --- 2. UPPER LEFT CRENELLATED CAPROCK CLIFF & TALUS ---
+      // --- 2. LEFT UPPER GEOLOGY-COUPLED CLIFFS & SIDE-CANYON AMPHITHEATERS ---
       for (let i = 0; i < leftUpperCols; i++) {
-        const u = 1.0 - i / leftUpperCols;
-        const stepped = canyonCliffAndTalusProfile(u, path.noise.noise2D(s * 0.018, u * 3.5));
-        const buttress =
-          Math.pow(path.noise.ridgeNoise2D(s * 0.036, u * 1.4 + 2.2), 1.4) * 14.0 * Math.sin(u * Math.PI);
-        const distFromToe = heroBaseRetreat + stepped * upperSpan + buttress;
-
-        const wx = trailInnerX - ps.right2D.x * distFromToe;
-        const wz = trailInnerZ - ps.right2D.z * distFromToe;
-        const wy = ps.ledgeY + heroTopH + u * (totalLeftWallH - heroTopH);
-
-        const idx = r * totalCols + col;
-        positions[idx * 3] = wx;
-        positions[idx * 3 + 1] = wy;
-        positions[idx * 3 + 2] = wz;
-        trailInfos[idx * 2] = -1.2;
-        trailInfos[idx * 2 + 1] = 0.0;
-        geoMetas[idx * 3] = u < 0.42 ? (1.0 - smoothstep(0.28, 0.44, u)) * 0.55 : 0.0;
-        uvs[idx * 2] = col / totalCols;
-        uvs[idx * 2 + 1] = s * 0.02;
-        col++;
+        const rawU = 1.0 - i / leftUpperCols;
+        // Pack vertical rings tighter in the lower/mid cliff zone (u^1.22) so hero->upper transition is seamless
+        const u = Math.pow(rawU, 1.22);
+        const wy = dw.leftY + leftHeroTopH + u * (totalLeftWallH - leftHeroTopH);
+        const approxX = leftInnerX - rRight.x * (heroBaseRetreat + u * leftUpperSpan);
+        const approxZ = leftInnerZ - rRight.z * (heroBaseRetreat + u * leftUpperSpan);
+        const st = computeStrataCoord(approxX, wy, approxZ);
+        // Upper wall above the hero cliff sits on bedrock benches (no mid-wall talus cone smeared on top of a cliff!)
+        const upperTalusTop = (1.0 - wL) * leftTalusTop * 0.55;
+        const stepped = canyonCliffAndTalusProfile(
+          u,
+          path.noise.noise2D(s * 0.015, u * 3.2),
+          upperTalusTop,
+          st
+        );
+        const tierPhase = Math.floor(st * 6.0);
+        const rawSpur = path.noise.fbm2D(s * 0.014 + tierPhase * 9.7, u * 2.6 + 3.1, 2);
+        const cragRib = (path.noise.ridgeNoise2D(s * 0.042, st * 4.0 + 1.7) - 0.45) * 9.5;
+        const spurs = (angularButtress(rawSpur) * 24.0 + cragRib) * smoothstep(0.04, 0.28, u) * (1.0 - smoothstep(0.88, 1.0, u) * 0.6);
+        // Blend slab displacement across the lowest 14m of upperCols so hero->upper join has zero horizontal crease!
+        const joinFade = 1.0 - smoothstep(0.0, 14.0, u * (totalLeftWallH - leftHeroTopH));
+        const joinSlab = joinFade > 0.01 ? heroCliffSlabDisplacement(s, leftHeroTopH + u * 14.0, path, 0).protrusion * joinFade : 0;
+        const distFromToe = Math.max(
+          heroBaseRetreat * 0.75,
+          heroBaseRetreat + stepped * leftUpperSpan + spurs - joinSlab
+        );
+        const wx = leftInnerX - rRight.x * distFromToe;
+        const wz = leftInnerZ - rRight.z * distFromToe;
+        const talus = (1.0 - wL) * (u < 0.24 ? (1.0 - smoothstep(0.12, 0.26, u)) * 0.55 : 0.0);
+        writeVert(wx, wy, wz, -1.2, 0.0, talus);
       }
 
-      // --- 3. HERO 3D-DISPLACED TRAILSIDE SANDSTONE CLIFF (0..26m above trail!) ---
-      for (let i = 0; i < heroCliffCols; i++) {
-        const u = 1.0 - i / heroCliffCols;
-        const hAbove = u * heroTopH;
-        const baseStep = Math.pow(u, 1.15) * heroBaseRetreat;
-        const slab = heroCliffSlabDisplacement(s, hAbove, path);
-
-        const safeProtrude = Math.min(baseStep * 0.82, Math.max(-2.2, slab.protrusion));
+      // --- 3. LEFT HERO 3D-DISPLACED SANDSTONE CLIFF (0..38m above Left Shelf) ---
+      for (let i = 0; i < leftHeroCols; i++) {
+        const u = 1.0 - i / leftHeroCols;
+        const hAbove = u * leftHeroTopH;
+        const baseStep = Math.pow(u, 1.12) * heroBaseRetreat;
+        const slab = heroCliffSlabDisplacement(s, hAbove, path, 0);
+        const safeProtrude = Math.min(baseStep * 0.82, Math.max(-2.4, slab.protrusion * (0.55 + 0.45 * wL)));
         const distLeft = Math.max(0.15, baseStep - safeProtrude);
-
-        const wx = trailInnerX - ps.right2D.x * distLeft;
-        const wz = trailInnerZ - ps.right2D.z * distLeft;
-        const wy = ps.ledgeY + hAbove + slab.yJitter;
-
-        const idx = r * totalCols + col;
-        positions[idx * 3] = wx;
-        positions[idx * 3 + 1] = wy;
-        positions[idx * 3 + 2] = wz;
-        trailInfos[idx * 2] = -1.1;
-        trailInfos[idx * 2 + 1] = hAbove < 1.3 ? (1.0 - hAbove / 1.3) * 0.45 : 0.0;
-        geoMetas[idx * 3] = 0.0;
-        uvs[idx * 2] = col / totalCols;
-        uvs[idx * 2 + 1] = s * 0.02;
-        col++;
+        const wx = leftInnerX - rRight.x * distLeft;
+        const wz = leftInnerZ - rRight.z * distLeft;
+        const wy = dw.leftY + hAbove + slab.yJitter * (0.4 + 0.6 * wL);
+        const skirtSand = wL * (hAbove < 1.3 ? (1.0 - hAbove / 1.3) * 0.45 : 0.0);
+        writeVert(wx, wy, wz, -1.1, skirtSand, 0.0);
       }
 
-      // --- 4. WIND-RIPPLED SANDY TRAIL LEDGE ---
-      for (let i = 0; i < trailCols; i++) {
-        const frac = i / (trailCols - 1);
+      // --- 4. LEFT TRAIL LEDGE SHELF ---
+      for (let i = 0; i < leftTrailCols; i++) {
+        const frac = i / (leftTrailCols - 1);
         const latNorm = frac * 2.0 - 1.0;
-        const d = latNorm * (ps.halfWidth + (latNorm < 0 ? 0.85 : 0.65));
-
-        const innerBerm = latNorm < -0.78 ? Math.pow((-latNorm - 0.78) / 0.22, 1.6) * 0.42 : 0.0;
-        const edgeJitter =
-          Math.abs(latNorm) > 0.72
-            ? path.noise.noise2D(s * 0.28, d * 0.5) * 0.08
-            : path.noise.noise2D(s * 0.35, d * 0.4) * 0.03;
-        const wy = ps.ledgeY + innerBerm + edgeJitter;
-
-        const idx = r * totalCols + col;
-        positions[idx * 3] = ps.trailPos.x + ps.right2D.x * d;
-        positions[idx * 3 + 1] = wy;
-        positions[idx * 3 + 2] = ps.trailPos.z + ps.right2D.z * d;
-        trailInfos[idx * 2] = latNorm;
-        trailInfos[idx * 2 + 1] = 1.0;
-        geoMetas[idx * 3] = 0.0;
-        uvs[idx * 2] = col / totalCols;
-        uvs[idx * 2 + 1] = s * 0.02;
-        col++;
+        const wx = leftInnerX + (leftOuterX - leftInnerX) * frac;
+        const wz = leftInnerZ + (leftOuterZ - leftInnerZ) * frac;
+        const innerBerm = latNorm < -0.78 ? Math.pow((-latNorm - 0.78) / 0.22, 1.6) * 0.38 * wL : 0.0;
+        // Craggy fractured caprock outer lip relief outside the tire zone
+        const outerLipCrag =
+          i === leftTrailCols - 1
+            ? path.noise.noise2D(s * 0.38, 12.4) * 0.14 * wL
+            : path.noise.noise2D(s * 0.32, frac * 3.0) * 0.03 * wL;
+        const wy = dw.leftY + innerBerm + outerLipCrag;
+        writeVert(wx, wy, wz, latNorm, wL, (1.0 - wL) * 0.55);
       }
 
-      // --- 5. OUTER CRENELLATED CLIFF DROP + GULLIED CONICAL TALUS APRON + LEFT RIVER BAR ---
-      const outerDropHeight = Math.max(0.5, ps.ledgeY - (ps.riverY + 0.3));
-      const dropDist = Math.hypot(leftBarEdgeX - trailOuterX, leftBarEdgeZ - trailOuterZ);
-      for (let i = 0; i < outerDropTalusCols; i++) {
-        let wx: number;
-        let wz: number;
-        let wy: number;
-        let sandMask = 0.0;
-        let talusVal = 0.0;
-
-        if (i >= outerDropTalusCols - 2) {
-          const barU = i === outerDropTalusCols - 2 ? 0.5 : 1.0;
-          wx = leftBarEdgeX + (riverLeftX - leftBarEdgeX) * barU;
-          wz = leftBarEdgeZ + (riverLeftZ - leftBarEdgeZ) * barU;
-          wy = ps.riverY + (1.0 - barU) * 0.45 - (barU === 1.0 ? 0.4 : 0.0);
-          sandMask = 0.85;
-          talusVal = 0.4;
+      // --- 5. LEFT OUTER CLIFF DROP + CONICAL TALUS APRON + LEFT RIVER POINT BAR ---
+      const leftDropH = Math.max(0.5, dw.leftY - (dw.riverY + 0.35));
+      const leftDropSpan = Math.hypot(leftBarEdgeX - leftOuterX, leftBarEdgeZ - leftOuterZ);
+      for (let i = 0; i < leftDropCols; i++) {
+        if (i >= leftDropCols - 2) {
+          const barU = i === leftDropCols - 2 ? 0.5 : 1.0;
+          const wx = leftBarEdgeX + (riverLeftX - leftBarEdgeX) * barU;
+          const wz = leftBarEdgeZ + (riverLeftZ - leftBarEdgeZ) * barU;
+          const hAboveRiver = (1.0 - barU) * 0.55 + (barU === 1.0 ? 0.04 : 0.12);
+          const wy = dw.riverY + (barU === 1.0 ? -0.25 : hAboveRiver);
+          writeVert(wx, wy, wz, 2.0 + Math.max(0, wy - dw.riverY), 0.92, 0.35);
         } else {
-          const wallFrac = (i + 1) / (outerDropTalusCols - 2);
+          const wallFrac = (i + 1) / (leftDropCols - 2);
           const hNorm = 1.0 - wallFrac;
-          const profile = canyonCliffAndTalusProfile(hNorm, path.noise.noise2D(s * 0.02, hNorm * 3.0 + 7.0));
+          const wy = dw.riverY + 0.45 + hNorm * leftDropH;
+          const approxX = leftOuterX + (leftBarEdgeX - leftOuterX) * wallFrac;
+          const approxZ = leftOuterZ + (leftBarEdgeZ - leftOuterZ) * wallFrac;
+          const st = computeStrataCoord(approxX, wy, approxZ);
+          const profile = canyonCliffAndTalusProfile(
+            hNorm,
+            path.noise.noise2D(s * 0.018, hNorm * 3.0 + 7.0),
+            leftTalusTop,
+            st
+          );
           const horizProg = 1.0 - profile;
-
           const gullyRib =
-            path.noise.ridgeNoise2D(s * 0.048, wallFrac * 2.2 + 5.1) *
-            Math.min(7.5, dropDist * 0.14) *
+            path.noise.ridgeNoise2D(s * 0.045, wallFrac * 2.2 + 5.1) *
+            Math.min(8.0, leftDropSpan * 0.15) *
             Math.sin(wallFrac * Math.PI);
-
-          wx = trailOuterX + (leftBarEdgeX - trailOuterX) * horizProg + ps.riverRight2D.x * gullyRib;
-          wz = trailOuterZ + (leftBarEdgeZ - trailOuterZ) * horizProg + ps.riverRight2D.z * gullyRib;
-          wy = ps.riverY + 0.45 + hNorm * outerDropHeight;
-          sandMask = hNorm < 0.15 ? (1.0 - hNorm / 0.15) * 0.5 : 0.0;
-          talusVal = (1.0 - smoothstep(0.36, 0.52, hNorm)) * (ps.ledgeY > 120 ? 0.85 : 0.35);
+          const wx = leftOuterX + (leftBarEdgeX - leftOuterX) * horizProg + rRight.x * gullyRib;
+          const wz = leftOuterZ + (leftBarEdgeZ - leftOuterZ) * horizProg + rRight.z * gullyRib;
+          const talus = (1.0 - smoothstep(leftTalusTop - 0.06, leftTalusTop + 0.06, hNorm)) * (dw.leftY > 95 ? 0.90 : 0.40);
+          const toeSand = hNorm < 0.12 ? (1.0 - hNorm / 0.12) * 0.55 : 0.0;
+          writeVert(wx, wy, wz, toeSand > 0.05 ? 2.0 + Math.max(0, wy - dw.riverY) : 1.2, toeSand, talus);
         }
-
-        const idx = r * totalCols + col;
-        positions[idx * 3] = wx;
-        positions[idx * 3 + 1] = wy;
-        positions[idx * 3 + 2] = wz;
-        trailInfos[idx * 2] = 1.2;
-        trailInfos[idx * 2 + 1] = sandMask;
-        geoMetas[idx * 3] = talusVal;
-        uvs[idx * 2] = col / totalCols;
-        uvs[idx * 2 + 1] = s * 0.02;
-        col++;
       }
 
       // --- 6. RIVER CHANNEL BED ---
@@ -343,112 +382,123 @@ export function buildCanyonWorld(
         const frac = i / (riverCols - 1);
         const wx = riverLeftX + (riverRightX - riverLeftX) * frac;
         const wz = riverLeftZ + (riverRightZ - riverLeftZ) * frac;
-        const wy = ps.riverY - 2.4 - Math.sin(frac * Math.PI) * 1.4;
-
-        const idx = r * totalCols + col;
-        positions[idx * 3] = wx;
-        positions[idx * 3 + 1] = wy;
-        positions[idx * 3 + 2] = wz;
-        trailInfos[idx * 2] = 0.0;
-        trailInfos[idx * 2 + 1] = 0.0;
-        geoMetas[idx * 3] = 0.0;
-        uvs[idx * 2] = col / totalCols;
-        uvs[idx * 2 + 1] = s * 0.02;
-        col++;
+        const wy = dw.riverY - 2.2 - Math.sin(frac * Math.PI) * 1.6;
+        writeVert(wx, wy, wz, 2.0, 0.0, 0.0);
       }
 
-      // --- 7. OPPOSITE (FAR) WALL: SANDY BAR -> FANNING TALUS CONES -> SIDE-CANYON CAPROCK AMPHITHEATERS -> PLATEAU ---
-      const rightWallHeight = rightRimY - (ps.riverY + 0.4);
-      const rightSlopeSpan = 265.0;
-      const rightPlateauOffsets = [24, 140, 360];
-
-      for (let i = 0; i < rightWallCols; i++) {
-        let wx: number;
-        let wz: number;
-        let wy: number;
-        let sandMask = 0.0;
-        let talusVal = 0.0;
-
+      // --- 7. RIGHT RIVER POINT BAR + CONICAL TALUS APRON + RIGHT OUTER CLIFF DROP ---
+      const rightDropH = Math.max(0.5, dw.rightY - (dw.riverY + 0.35));
+      const rightDropSpan = Math.hypot(rightInnerX - rightBarEdgeX, rightInnerZ - rightBarEdgeZ);
+      for (let i = 0; i < rightDropCols; i++) {
         if (i < 2) {
-          // Flat ochre sandy river point bar
-          const barU = (i + 1) / 2;
-          wx = riverRightX + (rightBarEdgeX - riverRightX) * barU;
-          wz = riverRightZ + (rightBarEdgeZ - riverRightZ) * barU;
-          wy = ps.riverY + barU * 0.45;
-          sandMask = 0.85;
-          talusVal = 0.35;
-        } else if (i < rightWallCols - rightPlateauOffsets.length) {
-          const slopeIdx = i - 2;
-          const slopeCount = rightWallCols - 2 - rightPlateauOffsets.length; // 17 slope rings
-          const u = (slopeIdx + 1) / slopeCount; // 0 -> 1 up to rim
-
-          const profile = canyonCliffAndTalusProfile(
-            u,
-            path.noise.noise2D(s * 0.010, u * 3.2 + 21.0),
-            talusTopLocal
-          );
-
-          // Upper bedrock recesses into deep V-cut tributary side-canyons / box amphitheaters
-          const alcoveRecess = sideCanyonCut * smoothstep(0.20, 0.85, u);
-
-          // Tier-independent headland spurs (different noise offsets per geological tier so nothing lines up vertically!)
-          const tierPhase = Math.floor(u * 4.0);
-          const tierSpurs =
-            path.noise.fbm2D(s * 0.011 + tierPhase * 11.3, u * 3.2 + 7.1, 2) *
-            34.0 *
-            smoothstep(0.16, 0.85, u);
-
-          // Lower conical talus fans flare OUT toward the river below side-canyon chutes
-          const talusEnv = Math.sin(Math.min(1.0, u / Math.max(0.15, talusTopLocal)) * Math.PI);
-          const fanCone =
-            u <= talusTopLocal + 0.06
-              ? talusEnv * Math.min(44.0, sideCanyonCut * 0.28)
-              : 0.0;
-          const screeLobes =
-            path.noise.fbm2D(s * 0.022, u * 2.5 + 13.0, 2) *
-            14.0 *
-            (1.0 - smoothstep(0.32, 0.68, u));
-
-          // Occasional bedrock spur poking cleanly through the talus apron
-          const protrudingRib = path.noise.ridgeNoise2D(s * 0.015 + 3.4, u * 1.4) > 0.78 ? 1 : 0;
-
-          const distOut = Math.max(
-            4.0,
-            profile * rightSlopeSpan + alcoveRecess + tierSpurs - fanCone + screeLobes
-          );
-
-          wx = rightBarEdgeX + ps.riverRight2D.x * distOut;
-          wz = rightBarEdgeZ + ps.riverRight2D.z * distOut;
-          wy = ps.riverY + 0.45 + u * rightWallHeight;
-
-          // Smooth talus mask: 1.0 on sweeping scree cones (buries horizontal strata!), 0.0 on upper bedrock cliffs
-          const baseTalus = 1.0 - smoothstep(talusTopLocal - 0.05, talusTopLocal + 0.04, u);
-          talusVal = protrudingRib ? baseTalus * 0.30 : baseTalus;
+          // Right river point bar (i=0 at water's edge -> i=1 mid-bar)
+          const barU = i === 0 ? 0.0 : 0.55;
+          const wx = riverRightX + (rightBarEdgeX - riverRightX) * barU;
+          const wz = riverRightZ + (rightBarEdgeZ - riverRightZ) * barU;
+          const wy = dw.riverY + (i === 0 ? -0.25 : 0.42);
+          writeVert(wx, wy, wz, 2.0 + Math.max(0, wy - dw.riverY), 0.92, 0.35);
         } else {
-          // Broad desert plateau rim extending far outward behind side-canyon amphitheaters
-          const pIdx = i - (rightWallCols - rightPlateauOffsets.length);
-          const distOut = rightSlopeSpan + sideCanyonCut * 0.92 + rightPlateauOffsets[pIdx];
-          wx = rightBarEdgeX + ps.riverRight2D.x * distOut;
-          wz = rightBarEdgeZ + ps.riverRight2D.z * distOut;
-          const plateauUndul = path.noise.fbm2D(wx * 0.005, wz * 0.005, 3) * 16.0;
-          wy = rightRimY + plateauUndul;
-          talusVal = 0.0;
+          // Ascend from rightBarEdge up to rightInner (gorge lip of Right Wall shelf)
+          const slopeSteps = rightDropCols - 2;
+          const hNorm = (i - 1) / (slopeSteps + 0.05);
+          const wy = dw.riverY + 0.45 + hNorm * rightDropH;
+          const approxX = rightBarEdgeX + (rightInnerX - rightBarEdgeX) * hNorm;
+          const approxZ = rightBarEdgeZ + (rightInnerZ - rightBarEdgeZ) * hNorm;
+          const st = computeStrataCoord(approxX, wy, approxZ);
+          const profile = canyonCliffAndTalusProfile(
+            hNorm,
+            path.noise.noise2D(s * 0.016, hNorm * 3.0 + 21.0),
+            rightTalusTop,
+            st
+          );
+          const gullyRib =
+            path.noise.ridgeNoise2D(s * 0.044, hNorm * 2.2 + 15.1) *
+            Math.min(8.5, rightDropSpan * 0.15) *
+            Math.sin(hNorm * Math.PI);
+          const wx = rightBarEdgeX + (rightInnerX - rightBarEdgeX) * profile - rRight.x * gullyRib;
+          const wz = rightBarEdgeZ + (rightInnerZ - rightBarEdgeZ) * profile - rRight.z * gullyRib;
+          const talus = (1.0 - smoothstep(rightTalusTop - 0.06, rightTalusTop + 0.06, hNorm)) * (dw.rightY > 95 ? 0.92 : 0.42);
+          const toeSand = hNorm < 0.12 ? (1.0 - hNorm / 0.12) * 0.55 : 0.0;
+          writeVert(wx, wy, wz, toeSand > 0.05 ? 2.0 + Math.max(0, wy - dw.riverY) : -1.2, toeSand, talus);
         }
+      }
 
-        const idx = r * totalCols + col;
-        positions[idx * 3] = wx;
-        positions[idx * 3 + 1] = wy;
-        positions[idx * 3 + 2] = wz;
-        trailInfos[idx * 2] = 0.0;
-        trailInfos[idx * 2 + 1] = sandMask;
-        geoMetas[idx * 3] = talusVal;
-        uvs[idx * 2] = col / totalCols;
-        uvs[idx * 2 + 1] = s * 0.02;
-        col++;
+      // --- 8. RIGHT TRAIL LEDGE SHELF (latNorm = -1 at river gorge lip, +1 at Right Cliff toe!) ---
+      for (let i = 0; i < rightTrailCols; i++) {
+        const frac = i / (rightTrailCols - 1);
+        const latNorm = frac * 2.0 - 1.0;
+        const wx = rightInnerX + (rightOuterX - rightInnerX) * frac;
+        const wz = rightInnerZ + (rightOuterZ - rightInnerZ) * frac;
+        // On the Right Wall, the cliff toe is at latNorm -> +1.0, and gorge lip is at latNorm -> -1.0!
+        const wallBerm = latNorm > 0.78 ? Math.pow((latNorm - 0.78) / 0.22, 1.6) * 0.38 * wR : 0.0;
+        const gorgeLipCrag =
+          i === 0
+            ? path.noise.noise2D(s * 0.38, 41.7) * 0.14 * wR
+            : path.noise.noise2D(s * 0.32, frac * 3.0 + 9.0) * 0.03 * wR;
+        const wy = dw.rightY + wallBerm + gorgeLipCrag;
+        writeVert(wx, wy, wz, latNorm, wR, (1.0 - wR) * 0.45);
+      }
+
+      // --- 9. RIGHT HERO 3D-DISPLACED SANDSTONE CLIFF (0..38m above Right Shelf) ---
+      for (let i = 0; i < rightHeroCols; i++) {
+        const u = (i + 1) / rightHeroCols;
+        const hAbove = u * rightHeroTopH;
+        const baseStep = Math.pow(u, 1.12) * heroBaseRetreat;
+        const slab = heroCliffSlabDisplacement(s, hAbove, path, 1);
+        const safeProtrude = Math.min(baseStep * 0.82, Math.max(-2.4, slab.protrusion * (0.55 + 0.45 * wR)));
+        const distRight = Math.max(0.15, baseStep - safeProtrude);
+        const wx = rightOuterX + rRight.x * distRight;
+        const wz = rightOuterZ + rRight.z * distRight;
+        const wy = dw.rightY + hAbove + slab.yJitter * (0.4 + 0.6 * wR);
+        const skirtSand = wR * (hAbove < 1.3 ? (1.0 - hAbove / 1.3) * 0.45 : 0.0);
+        writeVert(wx, wy, wz, 1.1, skirtSand, 0.0);
+      }
+
+      // --- 10. RIGHT UPPER GEOLOGY-COUPLED CLIFFS & SIDE-CANYON AMPHITHEATERS ---
+      for (let i = 0; i < rightUpperCols; i++) {
+        const rawU = (i + 1) / rightUpperCols;
+        const u = Math.pow(rawU, 1.22);
+        const wy = dw.rightY + rightHeroTopH + u * (totalRightWallH - rightHeroTopH);
+        const approxX = rightOuterX + rRight.x * (heroBaseRetreat + u * rightUpperSpan);
+        const approxZ = rightOuterZ + rRight.z * (heroBaseRetreat + u * rightUpperSpan);
+        const st = computeStrataCoord(approxX, wy, approxZ);
+        const upperTalusTop = (1.0 - wR) * rightTalusTop * 0.55;
+        const stepped = canyonCliffAndTalusProfile(
+          u,
+          path.noise.noise2D(s * 0.011, u * 3.2 + 21.0),
+          upperTalusTop,
+          st
+        );
+        const tierPhase = Math.floor(st * 6.0);
+        const rawSpur = path.noise.fbm2D(s * 0.013 + tierPhase * 11.3, u * 2.6 + 7.1, 2);
+        const cragRib = (path.noise.ridgeNoise2D(s * 0.041 + 5.3, st * 4.0 + 8.2) - 0.45) * 10.5;
+        const tierSpurs =
+          (angularButtress(rawSpur) * 28.0 + cragRib) * smoothstep(0.04, 0.28, u) * (1.0 - smoothstep(0.88, 1.0, u) * 0.6);
+        const joinFade = 1.0 - smoothstep(0.0, 14.0, u * (totalRightWallH - rightHeroTopH));
+        const joinSlab = joinFade > 0.01 ? heroCliffSlabDisplacement(s, rightHeroTopH + u * 14.0, path, 1).protrusion * joinFade : 0;
+        const distOut = Math.max(
+          heroBaseRetreat * 0.75,
+          heroBaseRetreat + stepped * rightUpperSpan + tierSpurs - joinSlab
+        );
+        const wx = rightOuterX + rRight.x * distOut;
+        const wz = rightOuterZ + rRight.z * distOut;
+        const talus = (1.0 - wR) * (u < 0.24 ? (1.0 - smoothstep(0.12, 0.26, u)) * 0.55 : 0.0);
+        writeVert(wx, wy, wz, 1.2, 0.0, talus);
+      }
+
+      // --- 11. RIGHT DESERT PLATEAU RIM ---
+      for (let i = 0; i < rightPlateauCols; i++) {
+        const pStep = plateauSteps[rightPlateauCols - 1 - i];
+        const distOut = heroBaseRetreat + rightUpperSpan + pStep;
+        const wx = rightOuterX + rRight.x * distOut;
+        const wz = rightOuterZ + rRight.z * distOut;
+        const relief = path.noise.fbm2D(wx * 0.005, wz * 0.005, 3) * 16.0;
+        const wy = rightRimY + relief * ((i + 1) / rightPlateauCols);
+        writeVert(wx, wy, wz, 1.2, 0.0, 0.0);
       }
     }
 
-    for (let r = 0; r < numRows - 1; r++) {
+    for (let r = 0; r < numRowsExt - 1; r++) {
       for (let c = 0; c < totalCols - 1; c++) {
         const a = r * totalCols + c;
         const b = a + 1;
@@ -461,17 +511,39 @@ export function buildCanyonWorld(
     pendingChunks.push({ sStart, sEnd, numRows, positions, trailInfos, geoMetas, uvs, indices });
   }
 
-  // Bake kilometer-scale directional sun shadows & alcove ambient occlusion across all canyon walls
+  // Bake kilometer-scale directional sun shadows & multi-azimuth sky-view ambient occlusion
   bakeMacroCanyonShadows(pendingChunks, uniforms.uSunDir.value);
 
   for (const pc of pendingChunks) {
+    const extGeo = new THREE.BufferGeometry();
+    extGeo.setAttribute('position', new THREE.BufferAttribute(pc.positions, 3));
+    extGeo.setIndex(pc.indices);
+    extGeo.computeVertexNormals();
+    const extNormals = extGeo.getAttribute('normal').array as Float32Array;
+    extGeo.dispose();
+
+    const trim = (arr: Float32Array, itemSize: number) =>
+      arr.slice(totalCols * itemSize, (pc.numRows + 1) * totalCols * itemSize);
+
+    const indices: number[] = [];
+    for (let r = 0; r < pc.numRows - 1; r++) {
+      for (let c = 0; c < totalCols - 1; c++) {
+        const a = r * totalCols + c;
+        const b = a + 1;
+        const d = (r + 1) * totalCols + c;
+        const e = d + 1;
+        indices.push(a, b, d, b, e, d);
+      }
+    }
+
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pc.positions, 3));
-    geo.setAttribute('uv', new THREE.BufferAttribute(pc.uvs, 2));
-    geo.setAttribute('aTrailInfo', new THREE.BufferAttribute(pc.trailInfos, 2));
-    geo.setAttribute('aGeoMeta', new THREE.BufferAttribute(pc.geoMetas, 3));
-    geo.setIndex(pc.indices);
-    geo.computeVertexNormals();
+    geo.setAttribute('position', new THREE.BufferAttribute(trim(pc.positions, 3), 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(trim(extNormals, 3), 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(trim(pc.uvs, 2), 2));
+    geo.setAttribute('aTrailInfo', new THREE.BufferAttribute(trim(pc.trailInfos, 2), 2));
+    geo.setAttribute('aGeoMeta', new THREE.BufferAttribute(trim(pc.geoMetas, 3), 3));
+    geo.setIndex(indices);
+    geo.computeBoundingSphere();
 
     const mesh = new THREE.Mesh(geo, rockMaterial);
     mesh.receiveShadow = true;
@@ -479,6 +551,9 @@ export function buildCanyonWorld(
     group.add(mesh);
     chunks.push({ sStart: pc.sStart, sEnd: pc.sEnd, mesh });
   }
+
+  const bridges = buildCanyonBridges(path, rockMaterial, uniforms);
+  group.add(bridges.group);
 
   buildKickerMeshes(path, rockMaterial, uniforms, group);
   buildDropLipMeshes(path, rockMaterial, uniforms, group);
@@ -488,17 +563,19 @@ export function buildCanyonWorld(
   return {
     group,
     chunks,
+    bridges,
     rockMaterial,
     mesaMaterial,
     updateVisibility(playerS: number) {
       for (const chunk of chunks) {
-        const visible = chunk.sEnd >= playerS - 180 && chunk.sStart <= playerS + 1250;
+        const visible = chunk.sEnd >= playerS - 180 && chunk.sStart <= playerS + 1280;
         chunk.mesh.visible = visible;
         chunk.mesh.castShadow = visible && chunk.sEnd >= playerS - 75 && chunk.sStart <= playerS + 75;
       }
     },
     dispose() {
       for (const c of chunks) c.mesh.geometry.dispose();
+      bridges.dispose();
       rockMaterial.dispose();
       mesaMaterial.dispose();
     },
@@ -512,9 +589,11 @@ function buildKickerMeshes(
   group: THREE.Group
 ): void {
   const timberMat = new THREE.MeshStandardMaterial({
-    color: 0x5c3c24,
+    map: uniforms.planks.map,
+    normalMap: uniforms.planks.normalMap,
     roughness: 0.9,
-    metalness: 0.04,
+    metalness: 0.03,
+    color: 0xb89c80,
   });
   applyCanyonAerialHaze(timberMat, uniforms, 'kicker-timber');
 
@@ -527,19 +606,26 @@ function buildKickerMeshes(
     for (let i = 0; i <= segs; i++) {
       const u = i / segs;
       const s = k.sStart + u * k.length;
-      const ps = path.samplePath(s);
+      const ps = path.samplePath(s, k.branch);
       const rampY = ps.ledgeY + k.height * Math.pow(u, 1.68);
-      const baseY = ps.ledgeY - 0.4;
+      const baseY = ps.ledgeY - 0.45;
 
       const leftD = k.dCenter - k.halfWidth;
       const rightD = k.dCenter + k.halfWidth;
-      const pL = new THREE.Vector3(ps.trailPos.x + ps.right2D.x * leftD, rampY, ps.trailPos.z + ps.right2D.z * leftD);
-      const pR = new THREE.Vector3(ps.trailPos.x + ps.right2D.x * rightD, rampY, ps.trailPos.z + ps.right2D.z * rightD);
+      const pL = new THREE.Vector3(
+        ps.trailPos.x + ps.right2D.x * leftD,
+        rampY,
+        ps.trailPos.z + ps.right2D.z * leftD
+      );
+      const pR = new THREE.Vector3(
+        ps.trailPos.x + ps.right2D.x * rightD,
+        rampY,
+        ps.trailPos.z + ps.right2D.z * rightD
+      );
       const bL = new THREE.Vector3(pL.x, baseY, pL.z);
       const bR = new THREE.Vector3(pR.x, baseY, pR.z);
 
       positions.push(pL.x, pL.y, pL.z, pR.x, pR.y, pR.z, bL.x, bL.y, bL.z, bR.x, bR.y, bR.z);
-      // Top of ramp blends natural sand & sandstone; sides look like fractured rock wedges
       trailInfos.push(-0.4, 0.72, 0.4, 0.72, -1.0, 0.0, 1.0, 0.0);
     }
 
@@ -565,8 +651,7 @@ function buildKickerMeshes(
     mesh.receiveShadow = true;
     group.add(mesh);
 
-    // Weathered timber lip beam framing the natural sandstone kicker edge
-    const psEnd = path.samplePath(k.sEnd);
+    const psEnd = path.samplePath(k.sEnd, k.branch);
     const lipY = psEnd.ledgeY + k.height;
     const lipBeam = new THREE.Mesh(new THREE.BoxGeometry(k.halfWidth * 2.02, 0.24, 0.36), timberMat);
     lipBeam.position.set(
@@ -585,7 +670,10 @@ function bakeMacroCanyonShadows(
   chunks: { positions: Float32Array; geoMetas: Float32Array }[],
   sunDir: THREE.Vector3
 ): void {
-  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  let minX = Infinity,
+    maxX = -Infinity,
+    minZ = Infinity,
+    maxZ = -Infinity;
   for (const ch of chunks) {
     const pos = ch.positions;
     for (let i = 0; i < pos.length; i += 3) {
@@ -598,8 +686,8 @@ function bakeMacroCanyonShadows(
     }
   }
 
-  const gw = 320;
-  const gh = 560;
+  const gw = 360;
+  const gh = 600;
   const spanX = Math.max(1, maxX - minX);
   const spanZ = Math.max(1, maxZ - minZ);
   const invSpanX = (gw - 1) / spanX;
@@ -618,7 +706,6 @@ function bakeMacroCanyonShadows(
     }
   }
 
-  // Two max-dilation passes bridge wide plateau cells without holes
   const temp = new Float32Array(gw * gh);
   for (let pass = 0; pass < 2; pass++) {
     for (let z = 0; z < gh; z++) {
@@ -658,10 +745,23 @@ function bakeMacroCanyonShadows(
     return a + (b - a) * tz;
   };
 
-  const marchDists = [18, 38, 68, 110, 165, 240, 340];
+  const marchDists = [16, 34, 62, 100, 155, 225, 325];
   const sx = sunDir.x;
   const sy = sunDir.y;
   const sz = sunDir.z;
+
+  // 8 azimuth rays x 3 horizon distances for true canyon sky-view ambient occlusion
+  const azDirs: [number, number][] = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+    [0.707, 0.707],
+    [-0.707, 0.707],
+    [0.707, -0.707],
+    [-0.707, -0.707],
+  ];
+  const aoRadii = [34, 82, 160];
 
   for (const ch of chunks) {
     const pos = ch.positions;
@@ -678,39 +778,34 @@ function bakeMacroCanyonShadows(
         const demY = sampleDem(wx + sx * t, wz + sz * t);
         if (demY > -900) {
           const rayY = wy + sy * t;
-          const occ = (demY - rayY - 2.0) / (6.0 + t * 0.06);
+          const occ = (demY - rayY - 1.8) / (4.5 + t * 0.045);
           if (occ > shadowDeficit) {
-            shadowDeficit = occ > 0.84 ? 0.84 : occ;
+            shadowDeficit = occ > 0.86 ? 0.86 : occ;
           }
         }
       }
 
-      // 4-neighbor alcove occlusion at 50m radius
-      let sumN = 0;
-      let validN = 0;
-      const nOff = 50;
-      const nHeights = [
-        sampleDem(wx + nOff, wz),
-        sampleDem(wx - nOff, wz),
-        sampleDem(wx, wz + nOff),
-        sampleDem(wx, wz - nOff),
-      ];
-      for (let k = 0; k < 4; k++) {
-        if (nHeights[k] > -900) {
-          sumN += nHeights[k];
-          validN++;
+      // Horizon-angle sky-view occlusion: deep inner gorge & box alcoves see much less sky than rims
+      let sinHorizonSum = 0;
+      for (let a = 0; a < 8; a++) {
+        const dx = azDirs[a][0];
+        const dz = azDirs[a][1];
+        let maxSinH = 0;
+        for (let rIdx = 0; rIdx < 3; rIdx++) {
+          const rad = aoRadii[rIdx];
+          const h = sampleDem(wx + dx * rad, wz + dz * rad);
+          if (h > wy + 1.0) {
+            const dh = h - wy;
+            const sinH = dh / Math.hypot(dh, rad);
+            if (sinH > maxSinH) maxSinH = sinH;
+          }
         }
+        sinHorizonSum += maxSinH;
       }
-      let alcoveDeficit = 0.0;
-      if (validN > 0) {
-        const avgN = sumN / validN;
-        if (avgN > wy) {
-          alcoveDeficit = Math.min(0.50, (avgN - wy) / 75.0);
-        }
-      }
+      const skyDeficit = Math.min(0.60, (sinHorizonSum / 8.0) * 0.76);
 
       meta[v * 3 + 1] = shadowDeficit;
-      meta[v * 3 + 2] = alcoveDeficit;
+      meta[v * 3 + 2] = skyDeficit;
     }
   }
 }
@@ -722,21 +817,22 @@ function buildDropLipMeshes(
   group: THREE.Group
 ): void {
   const timberMat = new THREE.MeshStandardMaterial({
-    color: 0x5c3c24,
+    map: uniforms.planks.map,
+    normalMap: uniforms.planks.normalMap,
+    color: 0xb89c80,
     roughness: 0.9,
   });
   applyCanyonAerialHaze(timberMat, uniforms, 'drop-plank');
 
   for (const dr of path.drops) {
-    const psStart = path.samplePath(dr.sLipStart);
-    const psEnd = path.samplePath(dr.sLipEnd);
+    const psStart = path.samplePath(dr.sLipStart, dr.branch);
+    const psEnd = path.samplePath(dr.sLipEnd, dr.branch);
     const deckWidth = psStart.halfWidth * 1.82;
     const deckLen = dr.sLipEnd - dr.sLipStart + 0.6;
 
     const midPos = new THREE.Vector3().lerpVectors(psStart.trailPos, psEnd.trailPos, 0.5);
     const yaw = Math.atan2(-psStart.tangent2D.x, -psStart.tangent2D.z);
 
-    // Projecting caprock shelf slab with weathered timber edge beams
     const rockGeo = new THREE.BoxGeometry(deckWidth, 0.52, deckLen);
     const count = rockGeo.attributes.position.count;
     const ti = new Float32Array(count * 2);
@@ -781,7 +877,7 @@ function buildStartAndFinishLandmarks(
   applyCanyonAerialHaze(goldMat, uniforms, 'arch-gold');
 
   const placeArch = (s: number, isFinish: boolean) => {
-    const ps = path.samplePath(s);
+    const ps = path.samplePath(s, 'main');
     const yaw = Math.atan2(-ps.tangent2D.x, -ps.tangent2D.z);
     const span = isFinish ? 14.0 : 9.4;
     const archGroup = new THREE.Group();
@@ -815,8 +911,8 @@ function buildStartAndFinishLandmarks(
 }
 
 /**
- * Builds craggy multi-pillar sandstone castle spires & distant canyon mountain rim
- * matching the monumental background silhouettes in both reference photos.
+ * Builds geology-coupled, flat-topped stepped Colorado Plateau sandstone buttes, temples & mesas
+ * (eliminating smooth cone silhouettes in favor of crisp caprock table-tops and stepped benches).
  */
 function buildHorizonMesas(
   path: CanyonPath,
@@ -828,135 +924,179 @@ function buildHorizonMesas(
   const anchorX = (startSample.riverCenter.x + endSample.riverCenter.x) * 0.5;
   const anchorZ = endSample.riverCenter.z;
 
-  const createCraggyPillar = (
+  const createSteppedButte = (
+    worldX: number,
+    worldZ: number,
     rTop: number,
     rBot: number,
     height: number,
+    elongationX: number,
+    yaw: number,
     seedOffset: number
   ): THREE.Mesh => {
-    const geo = new THREE.CylinderGeometry(rTop, rBot, height, 24, 14, false);
+    const geo = new THREE.CylinderGeometry(rTop, rBot, height, 36, 26, false);
     const pos = geo.attributes.position as THREE.BufferAttribute;
 
-    // 6 angular planar shear directions so towers look fractured & faceted rather than round
     const shears = [
-      { ax: 1, az: 0.25, cut: 0.76 },
-      { ax: -0.9, az: 0.42, cut: 0.72 },
-      { ax: 0.2, az: 1.0, cut: 0.74 },
-      { ax: -0.3, az: -0.95, cut: 0.78 },
-      { ax: 0.75, az: -0.68, cut: 0.81 },
-      { ax: -0.7, az: -0.72, cut: 0.79 },
+      { ax: 1, az: 0.22, cut: 0.78 },
+      { ax: -0.92, az: 0.38, cut: 0.74 },
+      { ax: 0.18, az: 1.0, cut: 0.76 },
+      { ax: -0.26, az: -0.96, cut: 0.79 },
+      { ax: 0.76, az: -0.66, cut: 0.81 },
+      { ax: -0.72, az: -0.70, cut: 0.77 },
     ];
+
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
 
     for (let i = 0; i < pos.count; i++) {
       const vx = pos.getX(i);
       const vy = pos.getY(i);
       const vz = pos.getZ(i);
       const hNorm = (vy + height * 0.5) / height;
+      const worldY = vy + height * 0.5 - 10.0;
 
       const rad = Math.hypot(vx, vz);
       if (rad > 0.01) {
         const horizAngle = Math.atan2(vz, vx);
-        const warp = path.noise.noise2D(Math.cos(horizAngle) * 2.2 + seedOffset, hNorm * 3.8);
-        const retreat = strataWallProfile(hNorm, warp);
-        // Taper upper 30% slightly into craggy desert castle pinnacles
-        const summitTaper = hNorm > 0.68 ? 1.0 - ((hNorm - 0.68) / 0.32) * 0.42 : 1.0;
-        const targetRad = (rBot - retreat * (rBot - rTop)) * summitTaper;
-        const crag = 0.88 + path.noise.ridgeNoise2D(vx * 0.0085 + seedOffset, vz * 0.0085) * 0.58;
-        const scale = (targetRad * crag) / rad;
-        let nx = vx * scale;
+        const warp = path.noise.noise2D(Math.cos(horizAngle) * 2.4 + seedOffset, hNorm * 3.4);
+        const st = computeStrataCoord(worldX + vx, Math.min(590, worldY), worldZ + vz);
+        const retreat = strataWallProfile(hNorm, warp, st);
+
+        // Hold flat caprock mesa summit (no pointy traffic-cone taper!)
+        const targetRad = rBot - retreat * (rBot - rTop);
+        const fluting =
+          0.90 +
+          path.noise.ridgeNoise2D(Math.cos(horizAngle) * 3.6 + seedOffset, Math.sin(horizAngle) * 3.6) *
+            0.34;
+        const scale = (targetRad * fluting) / rad;
+        let nx = vx * scale * elongationX;
         let nz = vz * scale;
 
-        // Planar facet cuts on upper spire tower
-        if (hNorm > 0.28) {
+        // Sharp planar vertical cliff joints on upper caprock formations
+        if (hNorm > 0.34) {
           for (let s = 0; s < shears.length; s++) {
             const sh = shears[s];
-            const limit = targetRad * (sh.cut * 0.92 + hash11(seedOffset + s * 3.1) * 0.14);
-            const dot = (nx * sh.ax + nz * sh.az) / Math.hypot(sh.ax, sh.az);
+            const limit =
+              targetRad *
+              (s % 2 === 0 ? elongationX : 1.0) *
+              (sh.cut * 0.92 + hash11(seedOffset + s * 3.1) * 0.14);
+            const lenA = Math.hypot(sh.ax, sh.az);
+            const dot = (nx * sh.ax + nz * sh.az) / lenA;
             if (dot > limit) {
               const push = dot - limit;
-              nx -= (sh.ax / Math.hypot(sh.ax, sh.az)) * push * 0.90;
-              nz -= (sh.az / Math.hypot(sh.ax, sh.az)) * push * 0.90;
+              nx -= (sh.ax / lenA) * push * 0.92;
+              nz -= (sh.az / lenA) * push * 0.92;
             }
           }
         }
-        pos.setX(i, nx);
-        pos.setZ(i, nz);
+
+        const rx = nx * cosY - nz * sinY;
+        const rz = nx * sinY + nz * cosY;
+        pos.setX(i, rx);
+        pos.setZ(i, rz);
+      } else {
+        // Subtle table-top caprock relief on flat mesa summit
+        pos.setY(i, vy + (hash11(seedOffset) - 0.5) * 2.5);
       }
     }
+
     geo.computeVertexNormals();
     const m = new THREE.Mesh(geo, mesaMaterial);
     m.frustumCulled = false;
     return m;
   };
 
-  // Multi-spire sandstone monolith complexes anchored along mid-canyon bends & sunset horizon
-  // Rising 240-310m ABOVE the 585m plateau rim so towering spires frame the sky (image_2.png)
+  // Stepped Grand Canyon temples & flat-topped sandstone buttes framing canyon bends
   const spireAnchorX = startSample.riverCenter.x;
   const spireAnchorZ = startSample.riverCenter.z;
-  const spireSpecs = [
-    { dx: -120, dz: -760,  baseR: 195, h: 835 }, // Towering central-left monolith visible from upper trail!
-    { dx: 420,  dz: -1350, baseR: 250, h: 870 }, // Opposite canyon rim temple pinnacle
-    { dx: -260, dz: -1950, baseR: 270, h: 885 }, // Mid-canyon castle spire
-    { dx: 520,  dz: -2750, baseR: 380, h: 840 },
-    { dx: -540, dz: -3050, baseR: 400, h: 820 },
-    { dx: 120,  dz: -3850, baseR: 520, h: 850 },
+  const butteSpecs = [
+    { dx: -210, dz: -820, baseR: 185, topRatio: 0.44, h: 645, elong: 1.35, yaw: 0.4 },
+    { dx: 440, dz: -1380, baseR: 245, topRatio: 0.48, h: 675, elong: 1.45, yaw: -0.5 },
+    { dx: -310, dz: -1980, baseR: 265, topRatio: 0.42, h: 690, elong: 1.30, yaw: 0.8 },
+    { dx: 540, dz: -2760, baseR: 360, topRatio: 0.52, h: 660, elong: 1.55, yaw: -0.3 },
+    { dx: -560, dz: -3080, baseR: 390, topRatio: 0.50, h: 650, elong: 1.50, yaw: 0.6 },
+    { dx: 120, dz: -3860, baseR: 500, topRatio: 0.54, h: 680, elong: 1.65, yaw: 0.15 },
   ];
 
-  for (let m = 0; m < spireSpecs.length; m++) {
-    const spec = spireSpecs[m];
+  for (let m = 0; m < butteSpecs.length; m++) {
+    const spec = butteSpecs[m];
+    const wx = spireAnchorX + spec.dx;
+    const wz = spireAnchorZ + spec.dz;
     const cluster = new THREE.Group();
-    cluster.position.set(spireAnchorX + spec.dx, -10, spireAnchorZ + spec.dz);
+    cluster.position.set(wx, -10, wz);
 
-    // Main central spire
-    const main = createCraggyPillar(spec.baseR * 0.16, spec.baseR, spec.h, m * 17.3);
+    const main = createSteppedButte(
+      wx,
+      wz,
+      spec.baseR * spec.topRatio,
+      spec.baseR,
+      spec.h,
+      spec.elong,
+      spec.yaw,
+      m * 17.3
+    );
     main.position.y = spec.h * 0.5;
     cluster.add(main);
 
-    // Flanking secondary craggy shoulders at stepped lower heights
-    for (let k = 0; k < 3; k++) {
-      const ang = (k * Math.PI * 2) / 3 + m * 0.9;
-      const subH = spec.h * (0.48 + k * 0.14);
-      const sub = createCraggyPillar(spec.baseR * 0.12, spec.baseR * 0.62, subH, m * 17.3 + k * 5.7);
-      sub.position.set(
-        Math.cos(ang) * spec.baseR * 0.44,
-        subH * 0.5,
-        Math.sin(ang) * spec.baseR * 0.44
+    // Stepped flanking temple shoulders & lower Redwall benches
+    for (let k = 0; k < 2; k++) {
+      const ang = spec.yaw + k * Math.PI + 0.45;
+      const subH = spec.h * (0.52 + k * 0.16);
+      const offX = Math.cos(ang) * spec.baseR * 0.58;
+      const offZ = Math.sin(ang) * spec.baseR * 0.58;
+      const sub = createSteppedButte(
+        wx + offX,
+        wz + offZ,
+        spec.baseR * 0.28,
+        spec.baseR * 0.64,
+        subH,
+        1.25,
+        ang,
+        m * 17.3 + k * 6.1
       );
+      sub.position.set(offX, subH * 0.5, offZ);
       cluster.add(sub);
     }
 
     group.add(cluster);
   }
 
-  // Far horizon desert rim escarpment & distant mountain range silhouette (image.png)
-  const rimCols = 64;
-  const rimSpan = 7200;
-  const rimPos = new Float32Array(rimCols * 2 * 3);
+  // Stepped multi-tier far horizon plateau escarpment
+  const rimCols = 80;
+  const rimRows = 5;
+  const rimSpan = 7400;
+  const rimPos = new Float32Array(rimCols * rimRows * 3);
   const rimIdx: number[] = [];
-  for (let i = 0; i < rimCols; i++) {
-    const frac = i / (rimCols - 1);
+  for (let c = 0; c < rimCols; c++) {
+    const frac = c / (rimCols - 1);
     const rx = anchorX + (frac - 0.5) * rimSpan;
-    const rz = anchorZ - 4750 + Math.sin(frac * Math.PI * 3.0) * 350;
-    const ridgeH =
-      620 +
-      path.noise.ridgeNoise2D(frac * 9.0, 1.4) * 210 +
-      path.noise.fbm2D(frac * 18.0, 4.2, 3) * 90;
+    const baseZ = anchorZ - 4700 + Math.sin(frac * Math.PI * 3.0) * 340;
+    const crestH =
+      595 +
+      path.noise.ridgeNoise2D(frac * 8.5, 1.4) * 85 +
+      path.noise.fbm2D(frac * 16.0, 4.2, 3) * 45;
 
-    // Base row
-    rimPos[i * 6] = rx;
-    rimPos[i * 6 + 1] = 20;
-    rimPos[i * 6 + 2] = rz + 420;
-    // Crest row
-    rimPos[i * 6 + 3] = rx;
-    rimPos[i * 6 + 4] = ridgeH;
-    rimPos[i * 6 + 5] = rz;
+    for (let r = 0; r < rimRows; r++) {
+      const u = r / (rimRows - 1);
+      const wy = 18 + u * (crestH - 18);
+      const st = computeStrataCoord(rx, Math.min(590, wy), baseZ);
+      const retreat = strataWallProfile(u, 0, st);
+      const rz = baseZ + (1.0 - retreat) * 420;
+      const vIdx = (c * rimRows + r) * 3;
+      rimPos[vIdx] = rx;
+      rimPos[vIdx + 1] = wy;
+      rimPos[vIdx + 2] = rz;
+    }
   }
-  for (let i = 0; i < rimCols - 1; i++) {
-    const a = i * 2;
-    const b = a + 1;
-    const c = (i + 1) * 2;
-    const d = c + 1;
-    rimIdx.push(a, c, b, b, c, d);
+  for (let c = 0; c < rimCols - 1; c++) {
+    for (let r = 0; r < rimRows - 1; r++) {
+      const a = c * rimRows + r;
+      const b = a + 1;
+      const d = (c + 1) * rimRows + r;
+      const e = d + 1;
+      rimIdx.push(a, d, b, b, d, e);
+    }
   }
   const rimGeo = new THREE.BufferGeometry();
   rimGeo.setAttribute('position', new THREE.BufferAttribute(rimPos, 3));

@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import { CanyonPath } from './CanyonPath';
-import { CANYON_AERIAL_HAZE_PARS, CANYON_AERIAL_HAZE_FRAG, CanyonShaderUniforms } from '../shaders/CanyonRockMaterial';
+import {
+  CANYON_AERIAL_HAZE_PARS,
+  CANYON_AERIAL_HAZE_FRAG,
+  CANYON_CLOUD_PARS,
+  CanyonShaderUniforms,
+} from '../shaders/CanyonRockMaterial';
 
 const RIVER_VERT = /* glsl */ `
 attribute float aEdgeFactor;
@@ -17,12 +22,13 @@ void main() {
 }
 `;
 
-// Silty slate-blue desert river reflecting clear cerulean sky with sandy ochre bank edges (image.png)
+// Deep jade-emerald Colorado River water with warm canyon-wall reflections, whitewater riffles,
+// shallow silt/sandbar transitions, cloud shadows, and spectral aerial haze.
 const RIVER_FRAG = /* glsl */ `
-uniform float uTime;
 varying vec2 vRiverUV;
 varying float vEdgeFactor;
 ${CANYON_AERIAL_HAZE_PARS}
+${CANYON_CLOUD_PARS}
 
 float rHash(vec2 p) {
   return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
@@ -39,37 +45,62 @@ float rNoise(vec2 p) {
   );
 }
 
+float rFbm(vec2 p) {
+  float v = 0.0;
+  float a = 0.5;
+  for (int i = 0; i < 3; i++) {
+    v += a * rNoise(p);
+    p = p * 2.13 + vec2(7.1, 3.9);
+    a *= 0.5;
+  }
+  return v / 0.875;
+}
+
 void main() {
   vec3 toFrag = vCanyonWorldPos - cameraPosition;
   vec3 viewDir = normalize(toFrag);
 
-  // Flowing river wave normals
-  vec2 flow1 = vRiverUV * vec2(2.6, 22.0) - vec2(0.0, uTime * 1.15);
-  vec2 flow2 = vRiverUV * vec2(5.2, 42.0) - vec2(uTime * 0.12, uTime * 1.85);
-  float n1 = rNoise(flow1);
+  // Faster current in channel center, slower drag near sandbars
+  float centerFlow = 1.0 - vEdgeFactor * 0.45;
+  vec2 flow1 = vRiverUV * vec2(3.2, 24.0) - vec2(0.0, uTime * 1.15 * centerFlow);
+  vec2 flow2 = vRiverUV * vec2(6.8, 48.0) - vec2(uTime * 0.10, uTime * 1.90 * centerFlow);
+  float n1 = rFbm(flow1);
   float n2 = rNoise(flow2);
-  float nx = (n1 - rNoise(flow1 + vec2(0.15, 0.0))) * 0.9 + (n2 - rNoise(flow2 + vec2(0.15, 0.0))) * 0.5;
-  float nz = (n1 - rNoise(flow1 + vec2(0.0, 0.15))) * 0.9 + (n2 - rNoise(flow2 + vec2(0.0, 0.15))) * 0.5;
-  vec3 waveNormal = normalize(vec3(nx * 0.42, 1.0, nz * 0.42));
+  float nx = (n1 - rNoise(flow1 + vec2(0.14, 0.0))) * 1.05 + (n2 - rNoise(flow2 + vec2(0.14, 0.0))) * 0.55;
+  float nz = (n1 - rNoise(flow1 + vec2(0.0, 0.14))) * 1.05 + (n2 - rNoise(flow2 + vec2(0.0, 0.14))) * 0.55;
+  vec3 waveNormal = normalize(vec3(nx * 0.44, 1.0, nz * 0.44));
 
-  // Fresnel sky reflection
   vec3 reflDir = reflect(viewDir, waveNormal);
   float ndv = max(dot(-viewDir, waveNormal), 0.0);
-  float fresnel = pow(1.0 - ndv, 3.0);
-  fresnel = clamp(0.26 + 0.70 * fresnel, 0.0, 0.94);
+  float fresnel = clamp(0.14 + 0.80 * pow(1.0 - ndv, 3.6), 0.0, 0.92);
 
+  float cloudSun = canyonCloudSunFactor(vCanyonWorldPos);
   float sunReflect = max(dot(reflDir, normalize(uSunDir)), 0.0);
-  vec3 skyRefl = mix(vec3(0.56, 0.72, 0.86), vec3(0.84, 0.90, 0.94), pow(sunReflect, 2.5));
-  float specular = pow(sunReflect, 110.0) * 1.25;
 
-  // Silty desert slate-blue water body + shallow ochre sandbar edge transition
-  vec3 riverBody = vec3(0.36, 0.45, 0.50);
-  vec3 shallowShore = vec3(0.66, 0.52, 0.37);
-  vec3 waterCol = mix(riverBody, shallowShore, smoothstep(0.68, 1.0, vEdgeFactor));
-  vec3 outgoingLight = mix(waterCol, skyRefl, fresnel) + vec3(1.0, 0.95, 0.85) * specular;
+  // High grazing angles reflect warm sunlit terracotta canyon walls; steep upward angles reflect sky blue
+  float canyonWallBounce = 1.0 - smoothstep(0.10, 0.52, reflDir.y);
+  vec3 skyRefl = mix(vec3(0.40, 0.58, 0.76), vec3(0.78, 0.85, 0.90), pow(sunReflect, 2.5));
+  vec3 wallRefl = vec3(0.46, 0.28, 0.17) * (0.55 + 0.45 * cloudSun);
+  vec3 envRefl = mix(skyRefl, wallRefl, canyonWallBounce * 0.62);
 
-  float shoreFoam = smoothstep(0.86, 0.99, vEdgeFactor) * smoothstep(0.58, 0.88, n1);
-  outgoingLight = mix(outgoingLight, vec3(0.86, 0.82, 0.75), shoreFoam * 0.32);
+  float specular = pow(sunReflect, 130.0) * 1.45 * cloudSun;
+
+  // Authentic Colorado River jade-emerald deep channel -> silty olive-amber -> wet sandbar shore
+  vec3 deepJade = vec3(0.11, 0.27, 0.24);
+  vec3 midSilt = vec3(0.20, 0.34, 0.26);
+  vec3 shallowShore = vec3(0.42, 0.30, 0.18);
+  vec3 waterCol = mix(deepJade, midSilt, smoothstep(0.15, 0.68, vEdgeFactor + (n1 - 0.5) * 0.2));
+  waterCol = mix(waterCol, shallowShore, smoothstep(0.72, 1.0, vEdgeFactor));
+  waterCol *= (0.58 + 0.42 * cloudSun);
+
+  vec3 outgoingLight = mix(waterCol, envRefl, fresnel) + vec3(1.0, 0.95, 0.85) * specular;
+
+  // Periodic whitewater riffle zones (especially dramatic underneath canyon bridges!) & shore foam
+  float rapidZone = smoothstep(0.62, 0.88, sin(vRiverUV.y * 0.21) * 0.5 + 0.5);
+  float rapidFoam = rapidZone * smoothstep(0.58, 0.84, n1 * 0.7 + n2 * 0.35) * (1.0 - vEdgeFactor * 0.4);
+  float shoreFoam = smoothstep(0.85, 0.99, vEdgeFactor) * smoothstep(0.54, 0.84, n1);
+  float foam = clamp(rapidFoam * 0.65 + shoreFoam * 0.42, 0.0, 0.85);
+  outgoingLight = mix(outgoingLight, vec3(0.86, 0.84, 0.79) * (0.65 + 0.35 * cloudSun), foam);
 
   ${CANYON_AERIAL_HAZE_FRAG}
 
@@ -83,9 +114,9 @@ export function createRiverMesh(
 ): THREE.Mesh {
   const sStart = -240;
   const sEnd = 4200;
-  const step = 12;
+  const step = 10;
   const numRows = Math.floor((sEnd - sStart) / step) + 1;
-  const cols = 7;
+  const cols = 9;
 
   const positions = new Float32Array(numRows * cols * 3);
   const uvs = new Float32Array(numRows * cols * 2);
@@ -108,7 +139,7 @@ export function createRiverMesh(
     const ry = s < 0
       ? ps.riverY + (-s / path.totalLength) * 9.0
       : Math.max(5.5, ps.riverY - Math.max(0, s - path.totalLength) * 0.003);
-    const hw = ps.riverHalfWidth * 1.15;
+    const hw = ps.riverHalfWidth * 1.16;
 
     for (let c = 0; c < cols; c++) {
       const frac = (c / (cols - 1)) * 2 - 1;
@@ -149,6 +180,7 @@ export function createRiverMesh(
       uHazeCoolColor: uniforms.uHazeCoolColor,
       uHazeWarmColor: uniforms.uHazeWarmColor,
       uHazeDensity: uniforms.uHazeDensity,
+      uCloudSunScale: uniforms.uCloudSunScale,
     },
   });
 

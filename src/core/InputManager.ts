@@ -8,6 +8,9 @@ export class InputManager {
   readonly mouseNDC = new THREE.Vector2(0, 0.08);
   readonly mouseScreen = { x: window.innerWidth * 0.5, y: window.innerHeight * 0.46 };
 
+  /** Dev-only: forces throttle on (used by ?shot= capture mode). */
+  forceThrottle = false;
+
   private mouseDown = false;
   private mouseJustPressed = false;
   private hasMovedMouse = false;
@@ -98,7 +101,7 @@ export class InputManager {
   }
 
   get throttle(): boolean {
-    return this.isDown('KeyW') || this.isDown('ArrowUp');
+    return this.forceThrottle || this.isDown('KeyW') || this.isDown('ArrowUp');
   }
 
   get brake(): boolean {

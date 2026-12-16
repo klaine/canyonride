@@ -1,8 +1,9 @@
 import * as THREE from 'three';
-import { CanyonPath } from './CanyonPath';
+import { CanyonPath, PathBranch } from './CanyonPath';
 import { SeededRandom } from '../core/SeededRandom';
 import {
   applyCanyonAerialHaze,
+  applyCanyonFoliageShader,
   CanyonShaderUniforms,
   createCanyonRockMaterial,
 } from '../shaders/CanyonRockMaterial';
@@ -13,10 +14,6 @@ export interface PropInstancerRig {
   dispose: () => void;
 }
 
-/**
- * Generates an angular planar-fractured layered sandstone outcrop archetype
- * (80 crisp planar-faceted triangles at detail=1; shaded by dual-scale triplanar rock normal maps).
- */
 function createSandstoneBlockGeometry(variantSeed: number, detail = 2): THREE.BufferGeometry {
   const geo = new THREE.IcosahedronGeometry(1.0, detail);
   const pos = geo.attributes.position as THREE.BufferAttribute;
@@ -49,7 +46,6 @@ function createSandstoneBlockGeometry(variantSeed: number, detail = 2): THREE.Bu
       }
     }
 
-    // Horizontal stepped sandstone strata shelves (flat-topped overhanging ledges like image_2.png)
     const shelfRaw = (v.y + 1.0) * 1.8 + variantSeed * 0.35;
     const shelfIdx = Math.floor(shelfRaw);
     const shelfFrac = shelfRaw - shelfIdx;
@@ -67,28 +63,25 @@ function createSandstoneBlockGeometry(variantSeed: number, detail = 2): THREE.Bu
   return geo;
 }
 
-/**
- * Generates a 10-blade dry golden-olive desert bunchgrass clump with vertex colors.
- */
 function createBunchgrassGeometry(): THREE.BufferGeometry {
-  const bladeCount = 10;
-  const segsPerBlade = 2;
+  const bladeCount = 12;
+  const segsPerBlade = 3;
   const positions: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
   const rng = new SeededRandom('desert-bunchgrass');
 
-  const rootCol = new THREE.Color(0x3a321b);
-  const midCol = new THREE.Color(0x8a7d48);
-  const tipCol = new THREE.Color(0xcfb87c);
+  const rootCol = new THREE.Color(0x362e18);
+  const midCol = new THREE.Color(0x887a45);
+  const tipCol = new THREE.Color(0xd6bf82);
   const tmpCol = new THREE.Color();
 
   let vertOffset = 0;
   for (let b = 0; b < bladeCount; b++) {
     const az = (b / bladeCount) * Math.PI * 2 + rng.range(-0.24, 0.24);
-    const lean = rng.range(0.24, 0.76);
-    const height = rng.range(0.45, 0.85);
-    const baseW = rng.range(0.036, 0.055);
+    const lean = rng.range(0.26, 0.78);
+    const height = rng.range(0.45, 0.88);
+    const baseW = rng.range(0.032, 0.050);
     const baseR = rng.range(0.04, 0.16);
 
     const cosA = Math.cos(az);
@@ -101,12 +94,16 @@ function createBunchgrassGeometry(): THREE.BufferGeometry {
       const arch = Math.pow(t, 1.45) * lean * height;
       const cx = cosA * (baseR + arch);
       const cz = sinA * (baseR + arch);
-      const cy = height * (t - 0.16 * t * t);
-      const halfW = baseW * (1.0 - t * 0.88);
+      const cy = height * (t - 0.18 * t * t);
+      const halfW = baseW * (1.0 - t * 0.90);
 
       positions.push(
-        cx - sideX * halfW, cy, cz - sideZ * halfW,
-        cx + sideX * halfW, cy, cz + sideZ * halfW
+        cx - sideX * halfW,
+        cy,
+        cz - sideZ * halfW,
+        cx + sideX * halfW,
+        cy,
+        cz + sideZ * halfW
       );
 
       if (t < 0.45) tmpCol.copy(rootCol).lerp(midCol, t / 0.45);
@@ -133,26 +130,23 @@ function createBunchgrassGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-/**
- * Generates a spiky 12-blade desert agave / yucca succulent rosette with dusty sage vertex colors.
- */
 function createAgaveGeometry(): THREE.BufferGeometry {
-  const bladeCount = 12;
+  const bladeCount = 13;
   const positions: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
 
-  const coreCol = new THREE.Color(0x2c3c27);
-  const tipCol = new THREE.Color(0x5d7a54);
+  const coreCol = new THREE.Color(0x283823);
+  const tipCol = new THREE.Color(0x5c7952);
 
   let vertOffset = 0;
   for (let b = 0; b < bladeCount; b++) {
     const ring = b < 5 ? 0 : 1;
-    const ringFrac = ring === 0 ? b / 5 : (b - 5) / 7;
+    const ringFrac = ring === 0 ? b / 5 : (b - 5) / 8;
     const az = ringFrac * Math.PI * 2 + ring * 0.35;
     const tilt = ring === 0 ? 0.36 : 0.88;
-    const len = ring === 0 ? 0.56 : 0.72;
-    const w = 0.088;
+    const len = ring === 0 ? 0.56 : 0.74;
+    const w = 0.086;
 
     const dirX = Math.cos(az) * Math.sin(tilt);
     const dirY = Math.cos(tilt);
@@ -168,25 +162,121 @@ function createAgaveGeometry(): THREE.BufferGeometry {
     const tipZ = dirZ * len;
 
     positions.push(
-      -sideX * w, 0.02, -sideZ * w,
-      sideX * w, 0.02, sideZ * w,
-      midX - sideX * w * 0.72, midY, midZ - sideZ * w * 0.72,
-      midX + sideX * w * 0.72, midY, midZ + sideZ * w * 0.72,
-      tipX, tipY, tipZ
+      -sideX * w,
+      0.02,
+      -sideZ * w,
+      sideX * w,
+      0.02,
+      sideZ * w,
+      midX - sideX * w * 0.72,
+      midY,
+      midZ - sideZ * w * 0.72,
+      midX + sideX * w * 0.72,
+      midY,
+      midZ + sideZ * w * 0.72,
+      tipX,
+      tipY,
+      tipZ
     );
 
     colors.push(
-      coreCol.r, coreCol.g, coreCol.b,
-      coreCol.r, coreCol.g, coreCol.b,
-      tipCol.r, tipCol.g, tipCol.b,
-      tipCol.r, tipCol.g, tipCol.b,
-      tipCol.r * 1.08, tipCol.g * 1.08, tipCol.b * 1.08
+      coreCol.r,
+      coreCol.g,
+      coreCol.b,
+      coreCol.r,
+      coreCol.g,
+      coreCol.b,
+      tipCol.r,
+      tipCol.g,
+      tipCol.b,
+      tipCol.r,
+      tipCol.g,
+      tipCol.b,
+      tipCol.r * 1.08,
+      tipCol.g * 1.08,
+      tipCol.b * 1.08
     );
 
     const o = vertOffset;
     indices.push(o, o + 1, o + 2, o + 1, o + 3, o + 2, o + 2, o + 3, o + 4);
     vertOffset += 5;
   }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Multi-lobe gnarled desert blackbrush / dwarf pinyon-juniper shrub with woody trunk base
+ * and irregular olive-sage canopy tufts (replaces low-poly icosahedron gems & bridges close-up
+ * scrub seamlessly into the terrain shader's distant shrub speckles).
+ */
+function createDesertJuniperGeometry(): THREE.BufferGeometry {
+  const rng = new SeededRandom('juniper-scrub-v2');
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+
+  const appendPart = (
+    partGeo: THREE.BufferGeometry,
+    ox: number,
+    oy: number,
+    oz: number,
+    sx: number,
+    sy: number,
+    sz: number,
+    colLow: THREE.Color,
+    colHigh: THREE.Color,
+    jitterAmp: number
+  ) => {
+    const baseVert = positions.length / 3;
+    const p = partGeo.attributes.position as THREE.BufferAttribute;
+    const tmp = new THREE.Color();
+    for (let i = 0; i < p.count; i++) {
+      let x = p.getX(i);
+      let y = p.getY(i);
+      let z = p.getZ(i);
+      const j = 1.0 + (Math.sin(x * 7.3 + y * 5.1 + z * 6.7 + ox * 13.0) * 0.5 + rng.range(-0.5, 0.5)) * jitterAmp;
+      x = x * sx * j + ox;
+      y = y * sy * j + oy;
+      z = z * sz * j + oz;
+      positions.push(x, y, z);
+
+      const hFrac = Math.max(0, Math.min(1, y / 1.15));
+      tmp.copy(colLow).lerp(colHigh, hFrac);
+      colors.push(tmp.r, tmp.g, tmp.b);
+    }
+    if (partGeo.index) {
+      const idx = partGeo.index.array;
+      for (let i = 0; i < idx.length; i++) indices.push(baseVert + idx[i]);
+    } else {
+      for (let i = 0; i < p.count; i++) indices.push(baseVert + i);
+    }
+  };
+
+  // Gnarled twisted desert wood stem
+  const stem = new THREE.CylinderGeometry(0.06, 0.13, 0.48, 5);
+  appendPart(stem, 0, 0.20, 0, 1, 1, 1, new THREE.Color(0x3a2a1d), new THREE.Color(0x564332), 0.08);
+  stem.dispose();
+
+  // 4 overlapping irregular foliage canopy puffs
+  const puff = new THREE.IcosahedronGeometry(0.46, 1);
+  const darkSage = new THREE.Color(0x28321e);
+  const sunSage = new THREE.Color(0x57633b);
+  const lobes = [
+    { x: -0.18, y: 0.52, z: 0.10, sx: 1.15, sy: 0.72, sz: 1.05 },
+    { x: 0.22, y: 0.58, z: -0.08, sx: 1.05, sy: 0.78, sz: 1.12 },
+    { x: 0.02, y: 0.74, z: 0.06, sx: 0.95, sy: 0.68, sz: 0.92 },
+    { x: -0.08, y: 0.44, z: -0.22, sx: 0.88, sy: 0.62, sz: 0.90 },
+  ];
+  for (const lb of lobes) {
+    appendPart(puff, lb.x, lb.y, lb.z, lb.sx, lb.sy, lb.sz, darkSage, sunSage, 0.22);
+  }
+  puff.dispose();
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -209,13 +299,15 @@ export function buildCanyonProps(
 ): PropInstancerRig {
   const rootGroup = new THREE.Group();
   const dummy = new THREE.Object3D();
+  // Dedicated RNG so prop adjustments never perturb encounter/bridge layout
+  const propRng = new SeededRandom(`${path.seed}-props-v2`);
 
   const rockMat = createCanyonRockMaterial(uniforms, { hasTrailInfo: false, keySuffix: 'prop-rock' });
   const rockVariants = [
     createSandstoneBlockGeometry(1, 1),
     createSandstoneBlockGeometry(2, 1),
     createSandstoneBlockGeometry(3, 1),
-    createSandstoneBlockGeometry(4, 0), // crisp 20-face cobble
+    createSandstoneBlockGeometry(4, 0),
   ];
 
   const grassGeo = createBunchgrassGeometry();
@@ -225,26 +317,43 @@ export function buildCanyonProps(
     metalness: 0.0,
     side: THREE.DoubleSide,
   });
-  applyCanyonAerialHaze(grassMat, uniforms, 'prop-bunchgrass');
+  applyCanyonFoliageShader(
+    grassMat,
+    uniforms,
+    0.065,
+    new THREE.Color(0.95, 0.78, 0.36),
+    'prop-bunchgrass-wind'
+  );
 
   const agaveGeo = createAgaveGeometry();
   const agaveMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: 0.68,
+    roughness: 0.66,
     metalness: 0.02,
     side: THREE.DoubleSide,
   });
-  applyCanyonAerialHaze(agaveMat, uniforms, 'prop-agave');
+  applyCanyonFoliageShader(
+    agaveMat,
+    uniforms,
+    0.018,
+    new THREE.Color(0.46, 0.64, 0.32),
+    'prop-agave-wind'
+  );
 
-  const riverBushGeo = new THREE.IcosahedronGeometry(0.65, 0);
-  const riverBushMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 0.92,
+  const juniperGeo = createDesertJuniperGeometry();
+  const juniperMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.88,
+    metalness: 0.0,
   });
-  applyCanyonAerialHaze(riverBushMat, uniforms, 'prop-river-scrub');
-  const riverGreens = [new THREE.Color(0x434d2c), new THREE.Color(0x525732), new THREE.Color(0x364123)];
+  applyCanyonFoliageShader(
+    juniperMat,
+    uniforms,
+    0.024,
+    new THREE.Color(0.50, 0.56, 0.26),
+    'prop-juniper-wind'
+  );
 
-  // Chunk props into 8 spatial arc-length groups (~290m each) so distant geometry is culled
   const chunkCount = 8;
   const chunkSpan = path.totalLength / chunkCount;
   const propChunks: PropChunk[] = [];
@@ -259,146 +368,207 @@ export function buildCanyonProps(
     const variantMatrices: THREE.Matrix4[][] = [[], [], [], []];
     const grassTransforms: THREE.Matrix4[] = [];
     const agaveTransforms: THREE.Matrix4[] = [];
-    const riverBushMats: THREE.Matrix4[] = [];
-    const riverBushCols: THREE.Color[] = [];
+    const juniperTransforms: THREE.Matrix4[] = [];
 
-    // 1. Hero trailside outcrops & intermittent outer-rim sandstone parapets
-    for (let s = Math.max(10, sStart); s < Math.min(path.totalLength - 22, sEnd); s += path.rng.range(4.8, 8.6)) {
-      const ps = path.samplePath(s);
-      const nearFeature =
-        path.drops.some((dr) => s > dr.sLipStart - 12 && s < dr.sSlopeEnd + 10) ||
-        path.kickers.some((k) => s > k.sStart - 6 && s < k.sEnd + 8);
+    const populateTrailSegment = (branch: PathBranch, segMinS: number, segMaxS: number) => {
+      const lo = Math.max(segMinS, sStart);
+      const hi = Math.min(segMaxS, sEnd);
+      if (hi <= lo) return;
 
-      // Inner wall base stratified outcrops
-      const innerD = -ps.halfWidth - path.rng.range(1.2, 3.6);
-      dummy.position.set(
-        ps.trailPos.x + ps.right2D.x * innerD,
-        ps.ledgeY + path.rng.range(0.0, 1.3),
-        ps.trailPos.z + ps.right2D.z * innerD
-      );
-      dummy.rotation.set(
-        path.rng.range(-0.18, 0.18),
-        path.rng.range(0, Math.PI * 2),
-        path.rng.range(-0.18, 0.18)
-      );
-      dummy.scale.set(path.rng.range(1.6, 3.5), path.rng.range(1.1, 2.7), path.rng.range(1.6, 3.8));
-      dummy.updateMatrix();
-      variantMatrices[path.rng.int(0, 2)].push(dummy.matrix.clone());
+      const isBlockedBridgeOrFork = (s: number) => {
+        const ps = path.samplePath(s, branch);
+        if (ps.onBridge) return true;
+        if (path.bridges.some((br) => br.branch === branch && s > br.sStart - 8 && s < br.sEnd + 8)) {
+          return true;
+        }
+        if (Math.abs(s - path.forkZone.sSplitDecision) < 11) return true;
+        if (Math.abs(s - path.forkZone.sMergeEnd) < 9) return true;
+        return false;
+      };
 
-      // Intermittent outer-rim craggy sandstone framing parapets (35% coverage, 65% open vista)
-      if (!nearFeature && Math.sin(s * 0.032 + 1.1) > 0.35 && path.rng.chance(0.55)) {
-        const outerD = ps.halfWidth + path.rng.range(1.4, 3.1);
+      // 1. Hero trailside outcrops & intermittent outer-gorge sandstone parapets (mirrored for Left vs Right wall!)
+      for (let s = lo; s < hi; s += propRng.range(4.8, 8.6)) {
+        if (isBlockedBridgeOrFork(s)) continue;
+        const ps = path.samplePath(s, branch);
+        // wallSign = +1 when cliff wall is on left (-d) & gorge is on right (+d); -1 when on Right Canyon Wall!
+        const wallSign = ps.wallSide === 1 ? -1 : 1;
+
+        const nearFeature =
+          path.drops.some((dr) => dr.branch === branch && s > dr.sLipStart - 12 && s < dr.sSlopeEnd + 10) ||
+          path.kickers.some((k) => k.branch === branch && s > k.sStart - 6 && s < k.sEnd + 8);
+
+        // Inner cliff-toe stratified outcrops
+        const innerD = -wallSign * (ps.halfWidth + propRng.range(1.2, 3.6));
         dummy.position.set(
-          ps.trailPos.x + ps.right2D.x * outerD,
-          ps.ledgeY + path.rng.range(-0.2, 1.1),
-          ps.trailPos.z + ps.right2D.z * outerD
+          ps.trailPos.x + ps.right2D.x * innerD,
+          ps.ledgeY + propRng.range(0.0, 1.2),
+          ps.trailPos.z + ps.right2D.z * innerD
         );
         dummy.rotation.set(
-          path.rng.range(-0.15, 0.15),
-          path.rng.range(0, Math.PI * 2),
-          path.rng.range(-0.15, 0.15)
+          propRng.range(-0.18, 0.18),
+          propRng.range(0, Math.PI * 2),
+          propRng.range(-0.18, 0.18)
         );
-        dummy.scale.set(path.rng.range(1.2, 2.8), path.rng.range(0.9, 2.3), path.rng.range(1.4, 3.2));
+        dummy.scale.set(propRng.range(1.6, 3.5), propRng.range(1.1, 2.7), propRng.range(1.6, 3.8));
+        dummy.position.y = Math.min(dummy.position.y, ps.ledgeY + dummy.scale.y * 0.28);
         dummy.updateMatrix();
-        variantMatrices[path.rng.int(0, 2)].push(dummy.matrix.clone());
+        variantMatrices[propRng.int(0, 2)].push(dummy.matrix.clone());
+
+        // Intermittent outer-gorge framing sandstone parapets (skip fork widen zone so bridge approach is wide open!)
+        const inForkApproach =
+          branch === 'main' && s > path.forkZone.sWidenStart - 6 && s < path.forkZone.sSplitDecision + 14;
+        if (!nearFeature && !inForkApproach && Math.sin(s * 0.032 + 1.1) > 0.35 && propRng.chance(0.55)) {
+          const outerD = wallSign * (ps.halfWidth + propRng.range(1.4, 3.0));
+          dummy.position.set(
+            ps.trailPos.x + ps.right2D.x * outerD,
+            ps.ledgeY,
+            ps.trailPos.z + ps.right2D.z * outerD
+          );
+          dummy.rotation.set(
+            propRng.range(-0.15, 0.15),
+            propRng.range(0, Math.PI * 2),
+            propRng.range(-0.15, 0.15)
+          );
+          dummy.scale.set(propRng.range(1.2, 2.8), propRng.range(0.9, 2.3), propRng.range(1.4, 3.2));
+          dummy.position.y = ps.ledgeY - dummy.scale.y * propRng.range(0.06, 0.30);
+          dummy.updateMatrix();
+          variantMatrices[propRng.int(0, 2)].push(dummy.matrix.clone());
+        }
       }
-    }
 
-    // 2. Trail-margin sand cobbles & flat sandstone shards
-    for (let s = Math.max(14, sStart); s < Math.min(path.totalLength - 24, sEnd); s += path.rng.range(2.2, 3.8)) {
-      const ps = path.samplePath(s);
-      const side = path.rng.chance(0.58) ? -1 : 1;
-      const d = side * ps.halfWidth * path.rng.range(0.62, 1.02);
-      dummy.position.set(
-        ps.trailPos.x + ps.right2D.x * d,
-        ps.ledgeY + 0.02,
-        ps.trailPos.z + ps.right2D.z * d
-      );
-      dummy.rotation.set(
-        path.rng.range(-0.25, 0.25),
-        path.rng.range(0, Math.PI * 2),
-        path.rng.range(-0.25, 0.25)
-      );
-      const sc = path.rng.range(0.18, 0.46);
-      dummy.scale.set(sc * path.rng.range(1.0, 1.5), sc * 0.65, sc * path.rng.range(0.9, 1.4));
-      dummy.updateMatrix();
-      variantMatrices[3].push(dummy.matrix.clone());
-    }
-
-    // 3. Dry Golden-Olive Bunchgrass Tufts
-    for (let s = Math.max(12, sStart); s < Math.min(path.totalLength - 22, sEnd); s += path.rng.range(2.4, 3.8)) {
-      const ps = path.samplePath(s);
-      const nearDrop = path.drops.some((dr) => s > dr.sLipStart - 3 && s < dr.sLipEnd + 5);
-      if (nearDrop) continue;
-
-      const clumpCount = path.rng.int(1, 2);
-      for (let c = 0; c < clumpCount; c++) {
-        const side = path.rng.chance(0.62) ? -1 : 1;
-        const d = side * ps.halfWidth * path.rng.range(0.68, 1.05);
+      // 2. Trail-margin cobbles & sandstone shards
+      for (let s = lo; s < hi; s += propRng.range(2.2, 3.8)) {
+        if (isBlockedBridgeOrFork(s)) continue;
+        const ps = path.samplePath(s, branch);
+        const wallSign = ps.wallSide === 1 ? -1 : 1;
+        const side = propRng.chance(0.58) ? -wallSign : wallSign;
+        const d = side * ps.halfWidth * propRng.range(0.64, 1.02);
         dummy.position.set(
           ps.trailPos.x + ps.right2D.x * d,
-          ps.ledgeY + (side < 0 ? 0.08 : 0.0),
+          ps.ledgeY + 0.01,
           ps.trailPos.z + ps.right2D.z * d
         );
         dummy.rotation.set(
-          path.rng.range(-0.08, 0.08),
-          path.rng.range(0, Math.PI * 2),
-          path.rng.range(-0.08, 0.08)
+          propRng.range(-0.25, 0.25),
+          propRng.range(0, Math.PI * 2),
+          propRng.range(-0.25, 0.25)
         );
-        const sc = path.rng.range(0.8, 1.4);
-        dummy.scale.set(sc, sc * path.rng.range(0.85, 1.25), sc);
+        const sc = propRng.range(0.18, 0.45);
+        dummy.scale.set(sc * propRng.range(1.0, 1.5), sc * 0.62, sc * propRng.range(0.9, 1.4));
         dummy.updateMatrix();
-        grassTransforms.push(dummy.matrix.clone());
+        variantMatrices[3].push(dummy.matrix.clone());
       }
-    }
 
-    // 4. Spiky Desert Agave Rosettes
-    for (let s = Math.max(18, sStart); s < Math.min(path.totalLength - 30, sEnd); s += path.rng.range(10, 18)) {
-      const ps = path.samplePath(s);
-      const side = path.rng.chance(0.55) ? -1 : 1;
-      const d = side * ps.halfWidth * path.rng.range(0.75, 0.98);
-      dummy.position.set(
-        ps.trailPos.x + ps.right2D.x * d,
-        ps.ledgeY + 0.02,
-        ps.trailPos.z + ps.right2D.z * d
-      );
-      dummy.rotation.set(0, path.rng.range(0, Math.PI * 2), 0);
-      dummy.scale.setScalar(path.rng.range(0.85, 1.45));
-      dummy.updateMatrix();
-      agaveTransforms.push(dummy.matrix.clone());
-    }
+      // 3. Sunlit Golden-Olive Bunchgrass Tufts
+      for (let s = lo; s < hi; s += propRng.range(2.3, 3.7)) {
+        if (isBlockedBridgeOrFork(s)) continue;
+        const nearDrop = path.drops.some(
+          (dr) => dr.branch === branch && s > dr.sLipStart - 3 && s < dr.sLipEnd + 5
+        );
+        if (nearDrop) continue;
+        const ps = path.samplePath(s, branch);
+        const wallSign = ps.wallSide === 1 ? -1 : 1;
 
-    // 5. Riverbank Boulders & Riparian Scrub far below
-    for (let s = Math.max(18, sStart); s < Math.min(path.totalLength, sEnd); s += path.rng.range(12, 20)) {
-      const ps = path.samplePath(s);
-      for (const side of [-1, 1]) {
-        if (path.rng.chance(0.68)) {
-          const bankDist = ps.riverHalfWidth + path.rng.range(1.8, 7.5);
+        const clumpCount = propRng.int(1, 2);
+        for (let c = 0; c < clumpCount; c++) {
+          const onWallSide = propRng.chance(0.62);
+          const side = onWallSide ? -wallSign : wallSign;
+          const d = side * ps.halfWidth * propRng.range(0.68, 1.04);
           dummy.position.set(
-            ps.riverCenter.x + ps.riverRight2D.x * side * bankDist,
-            ps.riverY + 0.25,
-            ps.riverCenter.z + ps.riverRight2D.z * side * bankDist
+            ps.trailPos.x + ps.right2D.x * d,
+            ps.ledgeY + (onWallSide ? 0.06 : -0.01),
+            ps.trailPos.z + ps.right2D.z * d
           );
-          const sc = path.rng.range(1.5, 3.2);
-          dummy.scale.set(sc * 1.3, sc * 0.75, sc * 1.2);
-          dummy.rotation.set(0, path.rng.range(0, Math.PI * 2), 0);
+          dummy.rotation.set(
+            propRng.range(-0.08, 0.08),
+            propRng.range(0, Math.PI * 2),
+            propRng.range(-0.08, 0.08)
+          );
+          const sc = propRng.range(0.8, 1.42);
+          dummy.scale.set(sc, sc * propRng.range(0.85, 1.25), sc);
           dummy.updateMatrix();
-          riverBushMats.push(dummy.matrix.clone());
-          riverBushCols.push(path.rng.pick(riverGreens));
+          grassTransforms.push(dummy.matrix.clone());
         }
       }
-      if (path.rng.chance(0.55)) {
-        const side = path.rng.chance(0.5) ? -1 : 1;
-        const bankDist = ps.riverHalfWidth + path.rng.range(3.0, 10.0);
+
+      // 4. Spiky Desert Agave Rosettes
+      for (let s = lo; s < hi; s += propRng.range(10, 17)) {
+        if (isBlockedBridgeOrFork(s)) continue;
+        const ps = path.samplePath(s, branch);
+        const wallSign = ps.wallSide === 1 ? -1 : 1;
+        const side = propRng.chance(0.55) ? -wallSign : wallSign;
+        const d = side * ps.halfWidth * propRng.range(0.76, 0.98);
+        dummy.position.set(
+          ps.trailPos.x + ps.right2D.x * d,
+          ps.ledgeY + 0.01,
+          ps.trailPos.z + ps.right2D.z * d
+        );
+        dummy.rotation.set(0, propRng.range(0, Math.PI * 2), 0);
+        dummy.scale.setScalar(propRng.range(0.85, 1.45));
+        dummy.updateMatrix();
+        agaveTransforms.push(dummy.matrix.clone());
+      }
+
+      // 5. Gnarled Desert Blackbrush / Dwarf Pinyon-Juniper Shrubs tucked along cliff toes & outer ledges
+      for (let s = lo; s < hi; s += propRng.range(7.5, 13.5)) {
+        if (isBlockedBridgeOrFork(s)) continue;
+        const ps = path.samplePath(s, branch);
+        const wallSign = ps.wallSide === 1 ? -1 : 1;
+        const onWallSide = propRng.chance(0.68);
+        const d = onWallSide
+          ? -wallSign * (ps.halfWidth + propRng.range(0.25, 1.4))
+          : wallSign * (ps.halfWidth + propRng.range(0.35, 1.15));
+        dummy.position.set(
+          ps.trailPos.x + ps.right2D.x * d,
+          ps.ledgeY + (onWallSide ? propRng.range(0.05, 0.45) : -0.18),
+          ps.trailPos.z + ps.right2D.z * d
+        );
+        dummy.rotation.set(
+          propRng.range(-0.1, 0.1),
+          propRng.range(0, Math.PI * 2),
+          propRng.range(-0.1, 0.1)
+        );
+        const sc = propRng.range(0.85, 1.65);
+        dummy.scale.set(sc * propRng.range(0.9, 1.25), sc * propRng.range(0.8, 1.15), sc);
+        dummy.updateMatrix();
+        juniperTransforms.push(dummy.matrix.clone());
+      }
+    };
+
+    // Populate entire main route + diverging 'alt' Right-Wall high line!
+    populateTrailSegment('main', 12, path.totalLength - 22);
+    populateTrailSegment('alt', path.bridges[0].sEnd + 4, path.forkZone.sMergeEnd - 6);
+
+    // 6. Riverbank Boulders & Multi-Lobe Riparian Tamarisk/Willow Scrub far below
+    for (let s = Math.max(18, sStart); s < Math.min(path.totalLength, sEnd); s += propRng.range(11, 19)) {
+      const ps = path.samplePath(s, 'main');
+      for (const side of [-1, 1]) {
+        if (propRng.chance(0.72)) {
+          const bankDist = ps.riverHalfWidth + propRng.range(2.2, 8.5);
+          dummy.position.set(
+            ps.riverCenter.x + ps.riverRight2D.x * side * bankDist,
+            ps.riverY + 0.15,
+            ps.riverCenter.z + ps.riverRight2D.z * side * bankDist
+          );
+          const sc = propRng.range(1.6, 3.4);
+          dummy.scale.set(sc * 1.25, sc * 0.95, sc * 1.2);
+          dummy.rotation.set(0, propRng.range(0, Math.PI * 2), 0);
+          dummy.updateMatrix();
+          juniperTransforms.push(dummy.matrix.clone());
+        }
+      }
+      if (propRng.chance(0.55)) {
+        const side = propRng.chance(0.5) ? -1 : 1;
+        const bankDist = ps.riverHalfWidth + propRng.range(3.0, 10.0);
         dummy.position.set(
           ps.riverCenter.x + ps.riverRight2D.x * side * bankDist,
-          ps.riverY + 0.45,
+          ps.riverY + 0.22,
           ps.riverCenter.z + ps.riverRight2D.z * side * bankDist
         );
-        dummy.rotation.set(0, path.rng.range(0, Math.PI * 2), 0);
-        dummy.scale.set(path.rng.range(1.1, 2.5), path.rng.range(0.7, 1.5), path.rng.range(1.1, 2.5));
+        dummy.rotation.set(0, propRng.range(0, Math.PI * 2), 0);
+        dummy.scale.set(propRng.range(1.1, 2.5), propRng.range(0.65, 1.4), propRng.range(1.1, 2.5));
         dummy.updateMatrix();
-        variantMatrices[path.rng.int(0, 2)].push(dummy.matrix.clone());
+        variantMatrices[propRng.int(0, 2)].push(dummy.matrix.clone());
       }
     }
 
@@ -406,7 +576,7 @@ export function buildCanyonProps(
       const mats = variantMatrices[v];
       if (mats.length === 0) continue;
       const inst = new THREE.InstancedMesh(rockVariants[v], rockMat, mats.length);
-      inst.castShadow = v < 3; // tiny cobbles don't need shadow-map passes
+      inst.castShadow = v < 3;
       inst.receiveShadow = true;
       for (let i = 0; i < mats.length; i++) inst.setMatrixAt(i, mats[i]);
       inst.instanceMatrix.needsUpdate = true;
@@ -431,19 +601,17 @@ export function buildCanyonProps(
       chunkGroup.add(agaveInst);
     }
 
-    if (riverBushMats.length > 0) {
-      const rbInst = new THREE.InstancedMesh(riverBushGeo, riverBushMat, riverBushMats.length);
-      for (let i = 0; i < riverBushMats.length; i++) {
-        rbInst.setMatrixAt(i, riverBushMats[i]);
-        rbInst.setColorAt(i, riverBushCols[i]);
-      }
-      rbInst.instanceMatrix.needsUpdate = true;
-      if (rbInst.instanceColor) rbInst.instanceColor.needsUpdate = true;
-      chunkGroup.add(rbInst);
+    if (juniperTransforms.length > 0) {
+      const junInst = new THREE.InstancedMesh(juniperGeo, juniperMat, juniperTransforms.length);
+      junInst.castShadow = !isSoftware;
+      junInst.receiveShadow = true;
+      for (let i = 0; i < juniperTransforms.length; i++) junInst.setMatrixAt(i, juniperTransforms[i]);
+      junInst.instanceMatrix.needsUpdate = true;
+      chunkGroup.add(junInst);
     }
   }
 
-  // 6. Rustic Weathered Timber Drop Warning Posts before Strata Drops
+  // 7. Rustic Weathered Timber Warning Posts before Strata Drops AND Mandatory Gorge Bridge Crossings
   const postMat = new THREE.MeshStandardMaterial({ color: 0x563620, roughness: 0.9 });
   applyCanyonAerialHaze(postMat, uniforms, 'prop-post');
   const signMat = new THREE.MeshStandardMaterial({ color: 0xd99b38, roughness: 0.7 });
@@ -455,7 +623,8 @@ export function buildCanyonProps(
   for (const dr of path.drops) {
     for (const lead of [28, 13]) {
       const sSign = Math.max(40, dr.sLipStart - lead);
-      const ps = path.samplePath(sSign);
+      const ps = path.samplePath(sSign, dr.branch);
+      if (ps.onBridge) continue;
       const yaw = Math.atan2(-ps.tangent2D.x, -ps.tangent2D.z);
       const sideSign = lead === 28 ? -1 : 1;
       const d = sideSign * (ps.halfWidth - 0.55);
@@ -477,11 +646,34 @@ export function buildCanyonProps(
     }
   }
 
+  // Bridge approach marker posts on mandatory & main-merge crossings
+  for (const br of path.bridges) {
+    if (br.role === 'optional_fork') continue;
+    const sWarn = br.sStart - 16;
+    const ps = path.samplePath(sWarn, br.branch);
+    const yaw = Math.atan2(-ps.tangent2D.x, -ps.tangent2D.z);
+    for (const side of [-1, 1]) {
+      const d = side * (ps.halfWidth - 0.55);
+      const post = new THREE.Mesh(postGeo, postMat);
+      post.position.set(
+        ps.trailPos.x + ps.right2D.x * d,
+        ps.ledgeY + 0.82,
+        ps.trailPos.z + ps.right2D.z * d
+      );
+      post.castShadow = true;
+      const board = new THREE.Mesh(signGeo, signMat);
+      board.position.set(post.position.x, ps.ledgeY + 1.5, post.position.z);
+      board.rotation.y = yaw;
+      board.castShadow = true;
+      rootGroup.add(post, board);
+    }
+  }
+
   return {
     group: rootGroup,
     updateVisibility(playerS: number) {
       for (const pc of propChunks) {
-        pc.group.visible = pc.sEnd >= playerS - 160 && pc.sStart <= playerS + 680;
+        pc.group.visible = pc.sEnd >= playerS - 160 && pc.sStart <= playerS + 720;
       }
     },
     dispose() {
@@ -491,8 +683,8 @@ export function buildCanyonProps(
       grassMat.dispose();
       agaveGeo.dispose();
       agaveMat.dispose();
-      riverBushGeo.dispose();
-      riverBushMat.dispose();
+      juniperGeo.dispose();
+      juniperMat.dispose();
       postGeo.dispose();
       signGeo.dispose();
       postMat.dispose();

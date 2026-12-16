@@ -77,6 +77,15 @@ void main() {
     float cirrus = fbmCirrus(uv * vec2(0.65, 1.8));
     float wisp = smoothstep(0.60, 0.84, cirrus) * smoothstep(0.04, 0.22, dir.y);
     skyCol = mix(skyCol, vec3(0.95, 0.96, 0.98), wisp * 0.28);
+
+    // Scattered fair-weather cumulus (the source of the drifting cloud shadows on the canyon walls)
+    vec2 cuv = dir.xz / (dir.y + 0.10) * 1.6 + vec2(uTime * 0.0040, uTime * 0.0018);
+    float cum = fbmCirrus(cuv + vec2(3.7, 1.3));
+    float cumMask = smoothstep(0.56, 0.72, cum) * smoothstep(0.03, 0.16, dir.y);
+    float cumTop = fbmCirrus(cuv * 1.8 + vec2(0.9, 4.2));
+    float sunSide = 0.5 + 0.5 * dot(normalize(vec3(dir.x, 0.0, dir.z) + 1e-4), normalize(vec3(sunDir.x, 0.0, sunDir.z)));
+    vec3 cumCol = mix(vec3(0.66, 0.70, 0.78), vec3(1.0, 0.98, 0.95), clamp(cumTop * 0.9 + sunSide * 0.35, 0.0, 1.0));
+    skyCol = mix(skyCol, cumCol, cumMask * 0.92);
   }
 
   // Natural bright desert sun disc + soft Mie atmospheric glare
@@ -147,11 +156,18 @@ export function createSkyEnvironment(
   scene.add(sunLight);
   scene.add(sunLight.target);
 
-  const hemiLight = new THREE.HemisphereLight(0x82aee0, 0xb86e3e, 0.95);
+  // Sky IBL (scene.environment) already supplies the sky/ground ambient; keep the hemisphere light as a
+  // small fill only, so shadowed rock retains form instead of being flattened by double-counted ambient.
+  const hemiLight = new THREE.HemisphereLight(0x82aee0, 0xb86e3e, 0.32);
   scene.add(hemiLight);
 
   const sunOffset = sunDirection.clone().normalize().multiplyScalar(175);
   const shadowFocus = new THREE.Vector3();
+
+  // Light-space basis for snapping the shadow frustum to whole shadow-map texels (stops shadow edge crawl)
+  const lightZ = sunDirection.clone().normalize();
+  const lightX = new THREE.Vector3(0, 1, 0).cross(lightZ).normalize();
+  const lightY = lightZ.clone().cross(lightX).normalize();
 
   return {
     skyMesh,
@@ -164,6 +180,12 @@ export function createSkyEnvironment(
 
       // Focus shadow map 14m ahead of rider so cliff overhangs, outcrops & grass cast crisp trail shadows
       shadowFocus.copy(playerPos).addScaledVector(forwardDir, 14);
+      const texel = (2 * sCam) / Math.max(1, sunLight.shadow.mapSize.x);
+      const fx = shadowFocus.dot(lightX);
+      const fy = shadowFocus.dot(lightY);
+      shadowFocus
+        .addScaledVector(lightX, Math.round(fx / texel) * texel - fx)
+        .addScaledVector(lightY, Math.round(fy / texel) * texel - fy);
       sunLight.position.copy(shadowFocus).add(sunOffset);
       sunLight.target.position.copy(shadowFocus);
       sunLight.target.updateMatrixWorld();
