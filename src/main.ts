@@ -1242,6 +1242,7 @@ class CanyonRideApp {
       forgivingGaps: this.forgivingGaps,
       infiniteLaps: this.circuitMode === 'hotlap',
     });
+    this.skyRig.setElevationScale(Math.max(1.0, path.startElevation / 535));
 
     const worldGeo = workerPayload
       ? await assembleCanyonWorldFromPayloadAsync(
@@ -1553,6 +1554,7 @@ class CanyonRideApp {
       forgivingGaps: this.forgivingGaps,
       infiniteLaps: this.circuitMode === 'hotlap',
     });
+    this.skyRig.setElevationScale(Math.max(1.0, path.startElevation / 535));
     const worldGeo = workerPayload
       ? assembleCanyonWorldFromPayload(workerPayload, path, this.shaderUniforms, theme, strataColumn)
       : buildCanyonWorld(path, this.shaderUniforms, theme, strataColumn, this.isMobileLite);

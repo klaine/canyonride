@@ -9,7 +9,7 @@ import type { BoostPadDef, StuntKind } from './StuntTrack';
  */
 
 /** Bump whenever the same seed would lay out a different run: old best times & ghosts no longer fit then. */
-export const LAYOUT_VERSION = 11;
+export const LAYOUT_VERSION = 12;
 
 export type SurfaceId = 'dirt' | 'sand' | 'slickrock' | 'water';
 
@@ -250,6 +250,8 @@ export interface RunLayoutInput {
   forgivingGaps?: boolean;
   /** Extra vertical drop budget earned by undulating mid-run climbs on long non-circuit runs (m). */
   extraDropBudget?: number;
+  /** Net vertical elevation span of this seed (startElevation - finishElevation, m). */
+  totalVertical?: number;
 }
 
 export const SECTION_NAMES: Record<SectionType, string> = {
@@ -344,8 +346,10 @@ class LayoutBuilder {
     this.climbs = input.climbs;
     this.forgivingGaps = Boolean(input.forgivingGaps);
     this.modifier = input.modifier ?? 'none';
-    // Scale drop height budget with biome dropCount (5..9 -> 175..215m) plus undulating mid-run climb gain
-    this.dropBudget = Math.round(125 + input.theme.dropCount * 10 + (input.extraDropBudget ?? 0));
+    // Scale drop height budget with biome dropCount AND this seed's actual vertical span (shallow vs mega gorge)
+    const vertScale =
+      input.totalVertical !== undefined ? Math.max(0.32, Math.min(1.65, input.totalVertical / 525)) : 1.0;
+    this.dropBudget = Math.round((125 + input.theme.dropCount * 10) * vertScale + (input.extraDropBudget ?? 0));
   }
 
   boostPad(sStart: number, sEnd: number, opts: Partial<BoostPadDef> = {}): void {

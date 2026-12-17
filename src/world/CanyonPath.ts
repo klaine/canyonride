@@ -318,6 +318,8 @@ function relaxTightBends(
   }
 }
 
+export type ElevationTierId = 'shallow_gorge' | 'classic_canyon' | 'high_skyway' | 'mega_gorge';
+
 export class CanyonPath {
   readonly seed: string;
   readonly theme: CanyonTheme;
@@ -333,6 +335,13 @@ export class CanyonPath {
   readonly linearArchetype: LinearArchetype | null;
   readonly canyonShape: CanyonShapeId;
   readonly elevationProfile: ElevationProfileId;
+  readonly elevationTier: ElevationTierId;
+  /** Seed-varied upper/start elevation (m) on descents (or top rim elevation on climbs). */
+  readonly startElevation: number;
+  /** Seed-varied lower/finish elevation (m) on descents (or bottom start elevation on climbs). */
+  readonly finishElevation: number;
+  /** Upper bound (m) for CPU/GPU stratigraphic rock banding on this world. */
+  readonly strataMaxY: number;
   readonly runModifier: RunModifierId;
   /** Which canyon wall linear runs start on: -1 = Left (West) wall, +1 = Right (East) wall. */
   readonly startSide: -1 | 1;
@@ -431,6 +440,10 @@ export class CanyonPath {
       this.linearArchetype = null;
       this.canyonShape = 'classic_meander';
       this.elevationProfile = 'terraced';
+      this.elevationTier = 'classic_canyon';
+      this.startElevation = START_ELEVATION;
+      this.finishElevation = FINISH_ELEVATION;
+      this.strataMaxY = 595.0;
       this.runModifier = 'none';
       this.startSide = -1;
       const seed = `${canyonSeed}-CIRCUIT-${archetype.toUpperCase()}`;
@@ -514,12 +527,98 @@ export class CanyonPath {
     // Seeded starting canyon wall: 50% of runs begin on the Right Wall (cliff on right, gorge on left)!
     this.startSide = this.isCanonicalSeed || this.isGlider ? -1 : layoutRng.chance(0.5) ? -1 : 1;
 
-    // Seeded macro elevation profile, canyon spine silhouette & flavor modifier so every seed feels structurally distinct
-    if (this.isCanonicalSeed || this.isGlider) {
+    // Seeded macro elevation range (startElevation..finishElevation), profile, canyon spine silhouette & modifier
+    if (this.isCanonicalSeed) {
+      this.canyonShape = 'classic_meander';
+      this.elevationProfile = 'terraced';
+      this.elevationTier = 'classic_canyon';
+      this.startElevation = START_ELEVATION;
+      this.finishElevation = FINISH_ELEVATION;
+      this.strataMaxY = 595.0;
+      this.runModifier = 'none';
+    } else if (this.isGlider) {
       this.canyonShape = 'classic_meander';
       this.elevationProfile = 'terraced';
       this.runModifier = 'none';
+      const isMountain = this.theme.biomeId === 'himalaya' || this.theme.biomeId === 'alpine_gorge';
+      this.finishElevation = Math.round(layoutRng.range(10, 40));
+      this.startElevation = Math.round(
+        isMountain ? layoutRng.range(580, 1020) : layoutRng.range(480, 840)
+      );
+      this.elevationTier = this.startElevation >= 680 ? 'mega_gorge' : 'classic_canyon';
+      this.strataMaxY = Math.max(260, this.startElevation + 60);
     } else {
+      // Seed-varied elevation regime: shallow intimate gorges (~165-330m), classic canyons (~390-620m),
+      // high rim-to-overlook skyways (finishing 110-310m above the river!), and colossal 640-1080m mega-gorges!
+      const isMountain = this.theme.biomeId === 'himalaya' || this.theme.biomeId === 'alpine_gorge';
+      const isBadlands = this.theme.biomeId === 'bryce' || this.theme.biomeId === 'painted';
+      const maxVertGrade = this.climbs ? 0.275 : 0.36;
+      const maxSafeVert = Math.max(150, Math.round(this.totalLength * maxVertGrade));
+      const canMega = this.totalLength >= 2400 && maxSafeVert >= 560;
+      const tierRoll = layoutRng.next();
+      let tier: ElevationTierId;
+      if (isMountain) {
+        tier =
+          tierRoll < 0.14
+            ? 'shallow_gorge'
+            : tierRoll < 0.34
+              ? 'classic_canyon'
+              : tierRoll < 0.62
+                ? 'high_skyway'
+                : canMega
+                  ? 'mega_gorge'
+                  : 'high_skyway';
+      } else if (isBadlands) {
+        tier =
+          tierRoll < 0.30
+            ? 'shallow_gorge'
+            : tierRoll < 0.58
+              ? 'classic_canyon'
+              : tierRoll < 0.82
+                ? 'high_skyway'
+                : canMega
+                  ? 'mega_gorge'
+                  : 'classic_canyon';
+      } else {
+        tier =
+          tierRoll < 0.24
+            ? 'shallow_gorge'
+            : tierRoll < 0.50
+              ? 'classic_canyon'
+              : tierRoll < 0.74
+                ? 'high_skyway'
+                : canMega
+                  ? 'mega_gorge'
+                  : 'classic_canyon';
+      }
+      this.elevationTier = tier;
+
+      let sElev: number;
+      let fElev: number;
+      if (tier === 'shallow_gorge') {
+        fElev = Math.round(layoutRng.range(10, 32));
+        const rawDrop = layoutRng.range(145, 315);
+        sElev = Math.round(fElev + Math.min(maxSafeVert, rawDrop));
+      } else if (tier === 'classic_canyon') {
+        fElev = Math.round(layoutRng.range(10, 26));
+        const rawDrop = layoutRng.range(380, 605);
+        sElev = Math.round(fElev + Math.min(maxSafeVert, rawDrop));
+      } else if (tier === 'high_skyway') {
+        // Finishes perched on a dramatic mid-canyon overlook high above the river!
+        fElev = Math.round(layoutRng.range(115, 310));
+        const rawDrop = layoutRng.range(260, isMountain ? 680 : 560);
+        const capTop = isMountain ? 1040 : 880;
+        sElev = Math.round(Math.min(capTop, fElev + Math.min(maxSafeVert, rawDrop)));
+      } else {
+        // mega_gorge: massive snowline/plateau-to-river plunge
+        fElev = Math.round(layoutRng.range(10, 85));
+        const rawTop = isMountain ? layoutRng.range(720, 1080) : layoutRng.range(640, 880);
+        sElev = Math.round(Math.min(rawTop, fElev + maxSafeVert));
+      }
+      this.finishElevation = fElev;
+      this.startElevation = Math.max(fElev + 130, sElev);
+      this.strataMaxY = Math.max(250, this.startElevation + 60);
+
       const shapeRoll = layoutRng.next();
       if (this.linearArchetype === 'switchback_pass') {
         this.canyonShape =
@@ -709,6 +808,7 @@ export class CanyonPath {
       modifier: this.runModifier,
       forgivingGaps: this.forgivingGaps,
       extraDropBudget: Math.round(waveGain * 0.65),
+      totalVertical: Math.max(100, this.startElevation - this.finishElevation),
     });
 
     // Register alt-branch cliff-bore shortcut tunnels into layout.tunnels so RockTunnel, RoofDressing & CanyonTerrainKernel build them!
@@ -1320,7 +1420,9 @@ export class CanyonPath {
     if (span < 480) return;
 
     const slotW = span / waveCount;
-    const avgDescentSlope = (START_ELEVATION - FINISH_ELEVATION) / Math.max(1800, L);
+    const totalVertical = Math.max(120, this.startElevation - this.finishElevation);
+    const avgDescentSlope = totalVertical / Math.max(1800, L);
+    const vertCap = Math.max(24, totalVertical * 0.24);
     for (let i = 0; i < waveCount; i++) {
       const slotCenter = usableStart + (i + 0.5) * slotW;
       const jitter = Math.min(95, slotW * 0.14);
@@ -1334,8 +1436,8 @@ export class CanyonPath {
           ? 0.145
           : 0.115
         : Math.min(roller ? 0.28 : 0.24, (roller ? 0.215 : 0.175) + avgDescentSlope * 0.45);
-      const maxH = (halfWidth * maxWaveSlope) / (Math.PI * 0.5);
-      const minH = Math.min(maxH * 0.72, this.climbs ? 26 : roller ? 42 : 34);
+      const maxH = Math.min(vertCap, (halfWidth * maxWaveSlope) / (Math.PI * 0.5));
+      const minH = Math.min(maxH * 0.72, this.climbs ? 20 : roller ? 36 : 26);
       const rawH = this.isCanonicalSeed ? Math.min(44, maxH) : rng.range(minH, maxH);
       // On climb runs, waves dip down into a side gorge and then ramp back up toward the rim;
       // on descent runs, waves climb back up over a headland and plunge down again!
@@ -1732,8 +1834,8 @@ export class CanyonPath {
   private computeMainLedgeY(s: number): number {
     const totalDrops = this.drops.reduce((acc, d) => acc + d.dropHeight, 0);
     const totalStepRises = this.layout.linearJumps.reduce((acc, j) => acc + Math.max(0, j.stepRise), 0);
-    const totalVertical = START_ELEVATION - FINISH_ELEVATION;
-    const slopeDescent = Math.max(220, totalVertical - totalDrops + totalStepRises);
+    const totalVertical = Math.max(90, this.startElevation - this.finishElevation);
+    const slopeDescent = Math.max(totalVertical * 0.45, totalVertical - totalDrops + totalStepRises);
 
     const u = Math.max(0, Math.min(1, (s - 25) / (this.totalLength - 115)));
     const smoothU = u * 0.88 + u * u * (3 - 2 * u) * 0.12;
@@ -1783,10 +1885,10 @@ export class CanyonPath {
       const valleyBump = Math.sin(u * Math.PI * 2.0) * 0.13 * Math.sin(u * Math.PI);
       climbU = Math.max(0, Math.min(1, climbU * 0.55 + u * 0.45 + valleyBump));
     }
-    const climbTotal = Math.max(220, totalVertical + totalDrops - totalStepRises);
+    const climbTotal = Math.max(totalVertical * 0.45, totalVertical + totalDrops - totalStepRises);
     let y = this.climbs
-      ? FINISH_ELEVATION + climbU * climbTotal
-      : START_ELEVATION - easeU * slopeDescent;
+      ? this.finishElevation + climbU * climbTotal
+      : this.startElevation - easeU * slopeDescent;
 
     for (const dr of this.drops) {
       if (s > dr.sLipStart) {
@@ -1837,8 +1939,8 @@ export class CanyonPath {
     // Keep the trail safely above the river everywhere except the final finish descent ramp, and below the rim
     const riverY = this.computeRiverPoint(s).y;
     const finishRamp = this.climbs ? 1 : 1 - smoothstep(this.totalLength - 165, this.totalLength - 35, s);
-    const minY = Math.max(FINISH_ELEVATION, riverY + 9.5 * finishRamp);
-    const maxY = START_ELEVATION + 32;
+    const minY = Math.max(this.finishElevation, riverY + 9.5 * finishRamp);
+    const maxY = this.startElevation + 48;
     return Math.max(minY, Math.min(maxY, y));
   }
 
@@ -1866,9 +1968,8 @@ export class CanyonPath {
     shelfHW: number,
     retreatElevY: number = elevY
   ): number {
-    // `retreatElevY` is a drop-smoothed elevation reference so canyon width never jerks sideways right at a
-    // strata drop lip; the riverbank safety clearance below still uses the TRUE shelf elevation `elevY`.
-    const elevNorm = Math.max(0, Math.min(1, (retreatElevY - FINISH_ELEVATION) / (START_ELEVATION - FINISH_ELEVATION)));
+    // Normalize canyon retreat against this seed's rim height (keeping baseRetreat inside the safe fold-free width envelope!)
+    const elevNorm = Math.max(0, Math.min(1, (retreatElevY - FINISH_ELEVATION) / Math.max(220, this.startElevation - FINISH_ELEVATION)));
     const slotScale = this.canyonShape === 'straight_slot' ? 0.80 : 1.0;
     const baseRetreat = (25.0 + Math.pow(elevNorm, 0.86) * (126.0 * this.theme.canyonWidthScale)) * slotScale;
     const seedPhase = side < 0 ? 77.4 : 141.9;

@@ -768,23 +768,24 @@ export function computeCanyonTerrainPayload(
       const nCoordB = path.isRingCanyon ? ringSin * 1.4 : 1.7;
       // On mountain ranges, keep the near rim undulating through mountain saddles/cols so the open sky & soaring
       // outer peaks dominate the view instead of an enclosing flat canyon box wall!
+      const linearRimBase = path.startElevation;
       const leftRimY = path.isRingCanyon
         ? path.mesaCapY + path.noise.noise2D(nCoordA * 1.6, nCoordB * 1.6) * 8
         : isMountain
           ? Math.max(
               (dw.leftHighY ?? dw.leftY) + (isHimalaya ? 62 : 48),
-              (path.isCircuit ? 360 : isHimalaya ? 545 : 530) +
+              (path.isCircuit ? 360 : linearRimBase + (isHimalaya ? 10 : -5)) +
                 effTheme.rimHeightOffset +
                 path.noise.fbm2D(nCoordA * 0.9, nCoordB * 0.9, 3) * (isHimalaya ? 95 : 70)
             )
           : Math.max(
-              (dw.leftHighY ?? dw.leftY) + 90,
-              (path.isCircuit ? 380 : 588) + effTheme.rimHeightOffset + path.noise.noise2D(nCoordA, nCoordB) * 24
+              (dw.leftHighY ?? dw.leftY) + Math.min(90, Math.max(52, linearRimBase * 0.22)),
+              (path.isCircuit ? 380 : linearRimBase + 53) + effTheme.rimHeightOffset + path.noise.noise2D(nCoordA, nCoordB) * 24
             );
       const rightRimY = isMountain
         ? Math.max(
             (dw.rightHighY ?? dw.rightY) + (isHimalaya ? 62 : 48),
-            (path.isCircuit ? 355 : isHimalaya ? 535 : 520) +
+            (path.isCircuit ? 355 : linearRimBase + (isHimalaya ? 0 : -15)) +
               effTheme.rimHeightOffset +
               path.noise.fbm2D(
                 path.isRingCanyon ? nCoordA + 19 : s * 0.0028,
@@ -794,8 +795,8 @@ export function computeCanyonTerrainPayload(
                 (isHimalaya ? 105 : 75)
           )
         : Math.max(
-            (dw.rightHighY ?? dw.rightY) + 90,
-            (path.isCircuit ? 375 : 584) +
+            (dw.rightHighY ?? dw.rightY) + Math.min(90, Math.max(52, linearRimBase * 0.22)),
+            (path.isCircuit ? 375 : linearRimBase + 49) +
               effTheme.rimHeightOffset +
               path.noise.noise2D(path.isRingCanyon ? nCoordA + 19 : s * 0.0032, path.isRingCanyon ? nCoordB + 19 : 44.2) * 28
           );
@@ -1004,7 +1005,7 @@ export function computeCanyonTerrainPayload(
         // Domain-warped hierarchical smooth-ridge multifractal: broad realistic 30..48 deg alpine/Himalayan massifs
         // with natural glacial saddles, sweeping ridges & varied peak heights (never spiky 80-deg needles!).
         const riseEnv = smoothstep(0.0, 0.18, outFrac);
-        const worldBaseY = (path.isCircuit ? (isHimalaya ? 360 : 355) : isHimalaya ? 535 : 515) + effTheme.rimHeightOffset;
+        const worldBaseY = (path.isCircuit ? (isHimalaya ? 360 : 355) : path.startElevation + (isHimalaya ? 0 : -20)) + effTheme.rimHeightOffset;
         const baseY = rimY + (worldBaseY - rimY) * smoothstep(0.0, 0.42, outFrac);
 
         const warpScale = isHimalaya ? 0.00052 : 0.00065;
@@ -1162,7 +1163,7 @@ export function computeCanyonTerrainPayload(
         activeWeight: number,
         seedOff: number
       ): { horizFrac: number; reliefTowardWall: number; benchTalus: number } => {
-        const st = computeStrataCoord(approxX, wy, approxZ);
+        const st = computeStrataCoord(approxX, wy, approxZ, path.strataMaxY);
         let horizFrac: number;
         if (isAlpine) {
           // Continuous sweeping U-shaped Alpine mountainside from meadow valley floor up into grassy slopes (no sharp top crease!)
@@ -1175,8 +1176,8 @@ export function computeCanyonTerrainPayload(
           const moraineSpur = sFbm2D(0.009, hNorm * 1.8 + 4.1, 2, seedOff) * 0.055;
           horizFrac = Math.max(0, Math.min(1, vWall + moraineSpur));
         } else {
-          const stBot = computeStrataCoord(approxX, dw.riverY + 0.5, approxZ);
-          const stTop = computeStrataCoord(approxX, dw.riverY + 0.5 + dropH, approxZ);
+          const stBot = computeStrataCoord(approxX, dw.riverY + 0.5, approxZ, path.strataMaxY);
+          const stTop = computeStrataCoord(approxX, dw.riverY + 0.5 + dropH, approxZ, path.strataMaxY);
           const rBot = strataCol.sampleFormationRetreat(stBot);
           const rTop = strataCol.sampleFormationRetreat(stTop);
           const rCur = strataCol.sampleFormationRetreat(st);
@@ -1291,7 +1292,7 @@ export function computeCanyonTerrainPayload(
           (hasUpper ? 0 : bandHalfXL) + leftBaseRetreat + u * leftUpperSpan,
           leftBaseRetreat
         );
-        const st = computeStrataCoord(approxX, wy, approxZ);
+        const st = computeStrataCoord(approxX, wy, approxZ, path.strataMaxY);
         const upperTalusTop = (hasUpper ? 1 - wLH : inactiveL) * leftTalusTop * 0.55;
         const mtnRimTaper = 1.0 - smoothstep(0.76, 1.0, u);
         const stepped = isMountain
@@ -1406,7 +1407,7 @@ export function computeCanyonTerrainPayload(
           const wy = heroTopY + hNorm * midCliffH;
           const approxX = heroTopX + (leftHighOuterX - heroTopX) * hNorm;
           const approxZ = heroTopZ + (leftHighOuterZ - heroTopZ) * hNorm;
-          const st = computeStrataCoord(approxX, wy, approxZ);
+          const st = computeStrataCoord(approxX, wy, approxZ, path.strataMaxY);
           const stepped = strataCol.canyonCliffAndTalusProfile(
             hNorm,
             path.noise.noise2D(s * 0.019 + 3.1, hNorm * 3.0),
@@ -1708,7 +1709,7 @@ export function computeCanyonTerrainPayload(
           const wy = heroTopY + hNorm * midCliffH;
           const approxX = heroTopX + (rightHighInnerX - heroTopX) * hNorm;
           const approxZ = heroTopZ + (rightHighInnerZ - heroTopZ) * hNorm;
-          const st = computeStrataCoord(approxX, wy, approxZ);
+          const st = computeStrataCoord(approxX, wy, approxZ, path.strataMaxY);
           const stepped = strataCol.canyonCliffAndTalusProfile(
             hNorm,
             path.noise.noise2D(s * 0.019 + 14.7, hNorm * 3.0),
@@ -1796,7 +1797,7 @@ export function computeCanyonTerrainPayload(
           (hasUpper ? 0 : bandHalfXR) + rightBaseRetreat + u * rightUpperSpan,
           rightBaseRetreat
         );
-        const st = computeStrataCoord(approxX, wy, approxZ);
+        const st = computeStrataCoord(approxX, wy, approxZ, path.strataMaxY);
         const upperTalusTop = (hasUpper ? 1 - wRH : inactiveR) * rightTalusTop * 0.55;
         const mtnRimTaper = 1.0 - smoothstep(0.76, 1.0, u);
         const stepped = isMountain

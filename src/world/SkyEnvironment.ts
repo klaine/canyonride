@@ -11,6 +11,7 @@ export interface SkyEnvironmentRig {
   sunDirection: THREE.Vector3;
   baseSunIntensity: number;
   applyTheme: (theme: CanyonTheme, renderer: THREE.WebGLRenderer, scene: THREE.Scene) => void;
+  setElevationScale: (scale: number) => void;
   setLiveVolumetricClouds: (enabled: boolean) => void;
   setShadowQuality: (quality: ShadowQuality, uniforms?: CanyonShaderUniforms) => void;
   setLanternPositions: (positions: readonly THREE.Vector3[], theme: CanyonTheme) => void;
@@ -716,10 +717,15 @@ export function createSkyEnvironment(
   const lightY = new THREE.Vector3();
   const upRef = new THREE.Vector3(0, 1, 0);
 
+  let elevationScale = 1.0;
+
   const updateLightBasis = (dir: THREE.Vector3) => {
     lightZ.copy(dir).normalize();
-    // 1450m sunward offset ensures the near shadow camera stays above all 535m canyon rims even at y=10m river floor
-    sunOffset.copy(lightZ).multiplyScalar(1450);
+    // 1450m * elevationScale sunward offset keeps the near shadow camera above tall rims even at the river floor
+    const sunDist = 1450 * elevationScale;
+    sunOffset.copy(lightZ).multiplyScalar(sunDist);
+    sunLight.shadow.camera.far = Math.round(sunDist + 1150);
+    sunLight.shadow.camera.updateProjectionMatrix();
     if (Math.abs(lightZ.y) > 0.98) {
       lightX.set(1, 0, 0);
     } else {
@@ -758,6 +764,10 @@ export function createSkyEnvironment(
       updateLightBasis(rig.sunDirection);
       bakeSkyCube(targetRenderer);
       bakePMREM(targetRenderer, targetScene);
+    },
+    setElevationScale(scale: number) {
+      elevationScale = Math.max(1.0, Math.min(2.2, scale));
+      updateLightBasis(rig.sunDirection);
     },
     setLiveVolumetricClouds(enabled: boolean) {
       if (!bakesSky) return;

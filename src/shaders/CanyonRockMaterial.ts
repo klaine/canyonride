@@ -2,11 +2,12 @@ import * as THREE from 'three';
 import type { CanyonBiomeId } from '../world/CanyonTheme';
 import { PlankTextureSet, ProceduralRockTextureSet } from './ProceduralRockTextures';
 import { CLOUD_SHADOW_GLSL } from '../world/CloudShadows';
-import { CANYON_STRATA_COORD_GLSL } from '../world/StrataProfile';
+import { CANYON_STRATA_COORD_GLSL, STRATA_MAX_ELEVATION } from '../world/StrataProfile';
 import { IS_MOBILE_LITE } from '../core/DeviceProfile';
 
 export interface CanyonShaderUniforms {
   uStrataLUT: { value: THREE.DataTexture };
+  uStrataMaxY?: { value: number };
   uCliffDiff: { value: THREE.Texture };
   uCliffNor: { value: THREE.Texture };
   uCliffArm: { value: THREE.Texture };
@@ -94,6 +95,7 @@ export function createCanyonShaderUniforms(
 ): CanyonShaderUniforms {
   return {
     uStrataLUT: { value: strataLUT },
+    uStrataMaxY: { value: STRATA_MAX_ELEVATION },
     uCliffDiff: textures.cliffDiff,
     uCliffNor: textures.cliffNor,
     uCliffArm: textures.cliffArm,
@@ -1004,6 +1006,7 @@ export function createCanyonRockMaterial(
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uStrataLUT = uniforms.uStrataLUT;
+    shader.uniforms.uStrataMaxY = uniforms.uStrataMaxY ?? { value: STRATA_MAX_ELEVATION };
     shader.uniforms.uCliffDiff = uniforms.uCliffDiff;
     shader.uniforms.uCliffNor = uniforms.uCliffNor;
     shader.uniforms.uCliffArm = uniforms.uCliffArm;
@@ -1127,6 +1130,7 @@ export function createCanyonRockMaterial(
         ${hasTrailInfo && !isPropRock ? '#define CANYON_HAS_TRAIL 1' : ''}
         ${isFarHorizon ? '#define CANYON_FAR_MESA 1' : ''}
         uniform sampler2D uStrataLUT;
+        uniform float uStrataMaxY;
         uniform sampler2D uCliffDiff;
         uniform sampler2D uCliffNor;
         uniform sampler2D uCliffArm; // .rg = AO + Roughness, .b = packed Cliff Displacement Height!

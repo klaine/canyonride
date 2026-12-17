@@ -51,8 +51,13 @@ export function computeStrataDipOffset(wx: number, wz: number): number {
   return regionalDip + broadRoll + localBed;
 }
 
-export function computeStrataCoord(wx: number, wy: number, wz: number): number {
-  return clamp01((wy + computeStrataDipOffset(wx, wz)) / STRATA_MAX_ELEVATION);
+export function computeStrataCoord(
+  wx: number,
+  wy: number,
+  wz: number,
+  maxElevation: number = STRATA_MAX_ELEVATION
+): number {
+  return clamp01((wy + computeStrataDipOffset(wx, wz)) / Math.max(180.0, maxElevation));
 }
 
 export const CANYON_STRATA_COORD_GLSL = /* glsl */ `
@@ -63,7 +68,7 @@ float canyonStrataDipOffset(vec2 xz) {
   return regionalDip + broadRoll + localBed;
 }
 float canyonStrataCoord(vec3 wp) {
-  return clamp((wp.y + canyonStrataDipOffset(wp.xz)) / ${STRATA_MAX_ELEVATION.toFixed(1)}, 0.0, 1.0);
+  return clamp((wp.y + canyonStrataDipOffset(wp.xz)) / max(180.0, uStrataMaxY), 0.0, 1.0);
 }
 `;
 

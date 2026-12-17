@@ -191,6 +191,9 @@ function createCanyonWorldAssembler(
   effTheme: CanyonTheme,
   strataCol: StrataColumn
 ) {
+  if (uniforms.uStrataMaxY) {
+    uniforms.uStrataMaxY.value = path.strataMaxY;
+  }
   const group = new THREE.Group();
   const rockMaterial = createCanyonRockMaterial(uniforms, {
     hasTrailInfo: true,
@@ -1986,7 +1989,7 @@ function buildCircuitMonoliths(
       const r = Math.hypot(vx, vz);
       if (r > 0.05) {
         const ang = Math.atan2(vz, vx);
-        const st = computeStrataCoord(m.pos.x + vx, m.baseY + vy + m.height * 0.5, m.pos.z + vz);
+        const st = computeStrataCoord(m.pos.x + vx, m.baseY + vy + m.height * 0.5, m.pos.z + vz, path.strataMaxY);
         const retreat = strataCol.strataWallProfile(hNorm, path.noise.noise2D(Math.cos(ang) * 2 + i * 5, hNorm * 3), st);
         const targetR = m.radius * (1.15 - retreat * 0.72) * (0.88 + path.noise.ridgeNoise2D(Math.cos(ang) * 2.8, Math.sin(ang) * 2.8 + i) * 0.30);
         pos.setX(v, (vx / r) * targetR);
@@ -2314,7 +2317,7 @@ function buildHorizonMesas(
       if (rad > 0.01) {
         const horizAngle = Math.atan2(vz, vx);
         const warp = path.noise.noise2D(Math.cos(horizAngle) * 2.4 + seedOffset, hNorm * 3.4);
-        const st = computeStrataCoord(worldX + vx, Math.min(590, worldY), worldZ + vz);
+        const st = computeStrataCoord(worldX + vx, Math.min(path.strataMaxY - 5, worldY), worldZ + vz, path.strataMaxY);
         const retreat = strataCol.strataWallProfile(hNorm, warp, st);
 
         // Hold flat caprock mesa summit (no pointy traffic-cone taper!)
@@ -2632,7 +2635,7 @@ function buildHorizonMesas(
       crestH = 660 + rMain * 340 + rSub * 125 + swell * 85;
     } else {
       crestH =
-        595 +
+        path.strataMaxY +
         theme.rimHeightOffset * 0.85 +
         path.noise.ridgeNoise2D(rimX / 870, rimZ / 870) * 85 +
         path.noise.fbm2D(rimX / 460, rimZ / 460, 3) * 45;
@@ -2643,7 +2646,11 @@ function buildHorizonMesas(
       const wyBase = -28 + u * (crestH + 28);
       const retreat = isMountainHorizon
         ? Math.pow(u, isHimalayaMassifs ? 0.90 : 0.94)
-        : strataCol.strataWallProfile(u, 0, computeStrataCoord(rimX, Math.min(590, Math.max(0, wyBase)), rimZ));
+        : strataCol.strataWallProfile(
+            u,
+            0,
+            computeStrataCoord(rimX, Math.min(path.strataMaxY - 5, Math.max(0, wyBase)), rimZ, path.strataMaxY)
+          );
       const slopeSpan = isHimalayaMassifs ? 2050 : isAlpinePeaks ? 1520 : 420;
       const radBase = baseR - (1.0 - retreat) * slopeSpan;
       // Add subtle 3D flank spurs & glacial valleys down the face of the far mountain range
