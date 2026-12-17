@@ -2307,3 +2307,234 @@ export function createCanyonRockMaterial(
 
   return mat;
 }
+
+/**
+ * Object-space triplanar rock material for moving/tumbling boulders (e.g. Rockslide) that matches
+ * every biome's stone color, micro-geology, roughness, wetness, shadows, and aerial haze without
+ * world-space texture sliding or the reddish-brown color cast of the raw sandstone cliff photo.
+ * Per-boulder biome/strata colors are supplied via `InstancedMesh.setColorAt()` (or `material.color`).
+ */
+export function createDynamicRockMaterial(
+  uniforms: CanyonShaderUniforms
+): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.88,
+    metalness: 0.0,
+    envMapIntensity: 0.30,
+  });
+
+  mat.customProgramCacheKey = () => 'canyon-dynamic-rock-v1';
+
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uCaprockDiff = uniforms.uCaprockDiff;
+    shader.uniforms.uCaprockNor = uniforms.uCaprockNor;
+    shader.uniforms.uCaprockArm = uniforms.uCaprockArm;
+    shader.uniforms.uBiomeRockDetail = uniforms.uBiomeRockDetail;
+    shader.uniforms.uBiomeParams = uniforms.uBiomeParams;
+    shader.uniforms.uBiomeVeinColor = uniforms.uBiomeVeinColor;
+    shader.uniforms.uBiomeSurfaceParams = uniforms.uBiomeSurfaceParams;
+    shader.uniforms.uSunDir = uniforms.uSunDir;
+    shader.uniforms.uHazeCoolColor = uniforms.uHazeCoolColor;
+    shader.uniforms.uHazeWarmColor = uniforms.uHazeWarmColor;
+    shader.uniforms.uHazeDensity = uniforms.uHazeDensity;
+    shader.uniforms.uTime = uniforms.uTime;
+    shader.uniforms.uCloudSunScale = uniforms.uCloudSunScale;
+    shader.uniforms.uCloudShadowStrength = uniforms.uCloudShadowStrength ?? { value: 0.62 };
+    shader.uniforms.uWetness = uniforms.uWetness ?? { value: 0 };
+    shader.uniforms.uFarShadowMap =
+      uniforms.uFarShadowMap ?? { value: createDefaultWhiteDepthStub() };
+    shader.uniforms.uFarShadowMatrix =
+      uniforms.uFarShadowMatrix ?? { value: new THREE.Matrix4() };
+    shader.uniforms.uFar2ShadowMatrix =
+      uniforms.uFar2ShadowMatrix ?? { value: new THREE.Matrix4() };
+    shader.uniforms.uHasFarShadow = uniforms.uHasFarShadow ?? { value: 0 };
+    shader.uniforms.uMacroLightTex =
+      uniforms.uMacroLightTex ?? { value: createDefaultMacroLightTexture() };
+    shader.uniforms.uMacroLightBounds =
+      uniforms.uMacroLightBounds ?? { value: new THREE.Vector4(0, 0, 0.001, 0.001) };
+    shader.uniforms.uBiomeBounceColor =
+      uniforms.uBiomeBounceColor ?? { value: new THREE.Color(0.58, 0.34, 0.20) };
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vCanyonWorldPos;
+        varying vec3 vObjPos;
+        varying vec3 vObjNorm;
+        varying vec3 vObjToWorldX;
+        varying vec3 vObjToWorldY;
+        varying vec3 vObjToWorldZ;
+        varying float vInstSeed;`
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        vec4 canyonWp = vec4( transformed, 1.0 );
+        mat3 dynNormM = mat3( modelMatrix );
+        #ifdef USE_INSTANCING
+          canyonWp = instanceMatrix * canyonWp;
+          mat3 instM = mat3( instanceMatrix );
+          mat3 instCof = mat3(
+            cross( instM[1], instM[2] ),
+            cross( instM[2], instM[0] ),
+            cross( instM[0], instM[1] )
+          );
+          dynNormM = dynNormM * instCof;
+          vInstSeed = fract(sin(float(gl_InstanceID) * 12.9898 + 4.1414) * 43758.5453);
+        #else
+          vInstSeed = 0.5;
+        #endif
+        canyonWp = modelMatrix * canyonWp;
+        vCanyonWorldPos = canyonWp.xyz;
+        vObjPos = position;
+        vObjNorm = normalize( objectNormal );
+        vObjToWorldX = dynNormM[0];
+        vObjToWorldY = dynNormM[1];
+        vObjToWorldZ = dynNormM[2];`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform sampler2D uCaprockDiff;
+        uniform sampler2D uCaprockNor;
+        uniform sampler2D uCaprockArm;
+        uniform sampler2D uBiomeRockDetail;
+        uniform vec4 uBiomeParams;
+        uniform vec3 uBiomeVeinColor;
+        uniform vec4 uBiomeSurfaceParams;
+        uniform float uWetness;
+        uniform vec3 uBiomeBounceColor;
+        varying vec3 vObjPos;
+        varying vec3 vObjNorm;
+        varying vec3 vObjToWorldX;
+        varying vec3 vObjToWorldY;
+        varying vec3 vObjToWorldZ;
+        varying float vInstSeed;
+        const mat2 DYN_TOP_ROT = mat2(0.7986, 0.6018, -0.6018, 0.7986);
+        ${CANYON_AERIAL_HAZE_PARS}
+        ${CANYON_CLOUD_PARS}
+        ${CANYON_MACRO_PROBE_PARS}
+        ${CANYON_FAR_SHADOW_PARS}`
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        vec3 dynObjN = normalize(vObjNorm);
+        vec3 dynTriW = pow(abs(dynObjN), vec3(4.0));
+        dynTriW /= max(dynTriW.x + dynTriW.y + dynTriW.z, 1e-5);
+        vec3 dynSamplePos = vObjPos + vec3(vInstSeed * 7.3, vInstSeed * 3.1, vInstSeed * 5.7);
+
+        vec2 dUvX = dynSamplePos.zy * 0.52;
+        vec2 dUvY = (DYN_TOP_ROT * dynSamplePos.xz) * 0.46 + vec2(0.31, 0.17);
+        vec2 dUvZ = dynSamplePos.xy * 0.52;
+
+        vec3 dynPhotoCol =
+          texture2D(uCaprockDiff, dUvX).rgb * dynTriW.x +
+          texture2D(uCaprockDiff, dUvY).rgb * dynTriW.y +
+          texture2D(uCaprockDiff, dUvZ).rgb * dynTriW.z;
+        vec2 dynArm =
+          texture2D(uCaprockArm, dUvX).rg * dynTriW.x +
+          texture2D(uCaprockArm, dUvY).rg * dynTriW.y +
+          texture2D(uCaprockArm, dUvZ).rg * dynTriW.z;
+        vec2 dNx = texture2D(uCaprockNor, dUvX).xy * 2.0 - 1.0;
+        vec2 dNy = (texture2D(uCaprockNor, dUvY).xy * 2.0 - 1.0) * DYN_TOP_ROT;
+        vec2 dNz = texture2D(uCaprockNor, dUvZ).xy * 2.0 - 1.0;
+        vec3 dynObjOff =
+          vec3(0.0, dNx.y, dNx.x) * dynTriW.x +
+          vec3(dNy.x, 0.0, dNy.y) * dynTriW.y +
+          vec3(dNz.x, dNz.y, 0.0) * dynTriW.z;
+
+        // Per-biome geological micro-detail (quartz veins, calcite swirls, chalk flutes, basalt/gneiss cleavage)
+        vec2 bUvX = dynSamplePos.zy * 0.38;
+        vec2 bUvY = (DYN_TOP_ROT * dynSamplePos.xz) * 0.35;
+        vec2 bUvZ = dynSamplePos.xy * 0.38;
+        vec4 bSx = texture2D(uBiomeRockDetail, bUvX);
+        vec4 bSy = texture2D(uBiomeRockDetail, bUvY);
+        vec4 bSz = texture2D(uBiomeRockDetail, bUvZ);
+        vec2 bNx = (bSx.rg * 2.0 - 1.0) * uBiomeParams.w;
+        vec2 bNy = ((bSy.rg * 2.0 - 1.0) * uBiomeParams.w) * DYN_TOP_ROT;
+        vec2 bNz = (bSz.rg * 2.0 - 1.0) * uBiomeParams.w;
+        vec3 dynBioOff =
+          vec3(0.0, bNx.y, bNx.x) * dynTriW.x +
+          vec3(bNy.x, 0.0, bNy.y) * dynTriW.y +
+          vec3(bNz.x, bNz.y, 0.0) * dynTriW.z;
+        float dynBioHeight = bSx.b * dynTriW.x + bSy.b * dynTriW.y + bSz.b * dynTriW.z;
+        float dynBioFeat = bSx.a * dynTriW.x + bSy.a * dynTriW.y + bSz.a * dynTriW.z;
+
+        vec3 dynPerturbedObjN = normalize(dynObjN + dynObjOff * 0.78 + dynBioOff * 0.42);
+        vec3 dynWorldNormal = normalize(
+          vObjToWorldX * dynPerturbedObjN.x +
+          vObjToWorldY * dynPerturbedObjN.y +
+          vObjToWorldZ * dynPerturbedObjN.z +
+          vec3(0.0, 1e-5, 0.0)
+        );
+
+        // Normalize out photoscan color cast so every biome's stone palette stays true (no brown tint!)
+        vec3 dynMeanRock = vec3(0.285, 0.258, 0.222);
+        vec3 dynChromaDet = clamp(dynPhotoCol / dynMeanRock, vec3(0.42), vec3(1.52));
+        float dynLumDet = clamp(dot(dynPhotoCol, vec3(0.299, 0.587, 0.114)) / 0.262, 0.42, 1.52);
+        vec3 dynDetailMult = mix(vec3(dynLumDet), dynChromaDet, 0.14);
+
+        vec3 dynAlbedo = diffuseColor.rgb * dynDetailMult;
+        if (dynBioFeat > 0.01) {
+          float featMix = clamp(dynBioFeat * uBiomeParams.z * 0.72, 0.0, 0.52);
+          dynAlbedo = mix(dynAlbedo, uBiomeVeinColor * mix(vec3(1.0), dynDetailMult, 0.45), featMix);
+        }
+        // High-altitude snowy peaks (Himalaya): light powder frost caught in boulder crevices
+        if (uBiomeSurfaceParams.y > 0.8) {
+          float frost = clamp((1.0 - dynArm.x) * 0.65 + smoothstep(0.55, 0.92, dynWorldNormal.y) * 0.35, 0.0, 1.0);
+          dynAlbedo = mix(dynAlbedo, vec3(0.84, 0.89, 0.95), frost * 0.28);
+        }
+        if (uWetness > 0.01) {
+          dynAlbedo *= mix(1.0, 0.68, uWetness);
+        }
+        dynAlbedo = mix(vec3(dot(dynAlbedo, vec3(0.2126, 0.7152, 0.0722))), dynAlbedo, 0.94);
+        float dynRockAO = clamp(mix(0.36, 1.0, dynArm.x) * mix(0.62, 1.04, dynBioHeight), 0.26, 1.0);
+        diffuseColor.rgb = dynAlbedo;`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        float dynBaseRough = clamp(0.88 + uBiomeParams.y, 0.62, 0.96);
+        roughnessFactor = clamp(mix(dynBaseRough, max(dynArm.y + uBiomeParams.y * 0.55, 0.60), 0.42), 0.60, 0.98);
+        if (uWetness > 0.01) {
+          roughnessFactor = mix(roughnessFactor, 0.48, uWetness * 0.75);
+        }`
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        normal = normalize((viewMatrix * vec4(dynWorldNormal, 0.0)).xyz);`
+      )
+      .replace('#include <lights_fragment_begin>', LIGHTS_BEGIN_SPLIT_PT)
+      .replace(
+        '#include <aomap_fragment>',
+        `#include <aomap_fragment>
+        {
+          float cloudSun = canyonCloudSunFactor(vCanyonWorldPos);
+          vec2 macroLit = sampleCanyonMacroLight(vCanyonWorldPos);
+          float farVis = sampleCanyonFarShadow(vCanyonWorldPos + dynWorldNormal * 0.34, length(vCanyonWorldPos - cameraPosition));
+          float sunVis = min(macroLit.x, farVis);
+          float directVis = cloudSun * sunVis * mix(0.55, 1.0, dynRockAO);
+          vec3 sunDiff = max(vec3(0.0), reflectedLight.directDiffuse - canyonPtDirectDiff);
+          vec3 sunSpec = max(vec3(0.0), reflectedLight.directSpecular - canyonPtDirectSpec);
+          reflectedLight.directDiffuse = canyonPtDirectDiff + sunDiff * directVis;
+          reflectedLight.directSpecular = canyonPtDirectSpec + sunSpec * directVis;
+          reflectedLight.indirectDiffuse *= macroLit.y * dynRockAO;
+          reflectedLight.indirectSpecular *= macroLit.y * dynRockAO * 0.45;
+          reflectedLight.indirectDiffuse += diffuseColor.rgb * (uBiomeBounceColor * 1.65) * ((1.0 - sunVis) * 0.24 * macroLit.y * dynRockAO);
+        }`
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        `${CANYON_AERIAL_HAZE_FRAG}
+        #include <opaque_fragment>`
+      );
+  };
+
+  return mat;
+}

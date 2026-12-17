@@ -162,6 +162,19 @@ function evalFormationRaw(
 }
 
 /**
+ * Samples the biome's stratigraphic column color at `strataT` in linear working space,
+ * matching the sRGB-encoded `uStrataLUT` texture 1:1 for dynamic rocks and props.
+ */
+export function sampleFormationColor(
+  formations: readonly FormationUnit[],
+  strataT: number,
+  target = new THREE.Color()
+): THREE.Color {
+  const { r, g, b } = evalFormationRaw(formations, strataT);
+  return target.setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace);
+}
+
+/**
  * Builds a complete CPU+GPU coupled stratigraphic column for a biome/seed:
  * - CPU `hardnessLut` & `retreatLut` shape 3D cliff benches, sheer walls, and horizon buttes
  * - GPU 512x1 RGBA `texture` (`uStrataLUT`) supplies matching formation colors & hardness to all terrain/rock shaders

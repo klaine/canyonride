@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { SeededRandom } from '../../core/SeededRandom';
+import type { CanyonPath } from '../../world/CanyonPath';
 import type { Stretch } from '../../world/RunLayout';
+import { computeStrataCoord, sampleFormationColor } from '../../world/StrataProfile';
 import type { BikePhysics } from '../BikePhysics';
 import type { Moment, MomentStage } from './Moment';
 
@@ -44,6 +46,8 @@ export class Rockslide implements Moment {
   private readonly quat = new THREE.Quaternion();
   private readonly pos = new THREE.Vector3();
   private readonly scale = new THREE.Vector3();
+  private readonly color = new THREE.Color();
+  private readonly chaserColorS = new Float32Array(CHASING).fill(-1e9);
   private started = false;
   private done = false;
   private untilSpawn = 0;
@@ -59,6 +63,17 @@ export class Rockslide implements Moment {
     this.mesh.frustumCulled = false;
     this.mesh.castShadow = true;
     this.mesh.receiveShadow = true;
+    // Pre-populate per-instance biome stone colors so instanceColor is allocated before first shader compile
+    const midPs = stage.path.samplePath((stretch.sStart + stretch.sEnd) * 0.5, 'main');
+    for (let i = 0; i < FALLING + CHASING; i++) {
+      this.colorInstance(
+        i,
+        midPs.trailPos.x,
+        midPs.ledgeY + 12 + (i % 4) * 5,
+        midPs.trailPos.z,
+        (i * 0.6180339887) % 1
+      );
+    }
     this.group.add(this.mesh);
     for (let i = 0; i < FALLING; i++) {
       this.falling.push({
@@ -74,6 +89,7 @@ export class Rockslide implements Moment {
     this.done = false;
     this.untilSpawn = 0;
     this.swallowCooldown = 0;
+    this.chaserColorS.fill(-1e9);
     for (const rock of this.falling) rock.alive = false;
     this.group.visible = false;
   }
@@ -130,9 +146,16 @@ export class Rockslide implements Moment {
     return this.stage.path.samplePath(s, 'main').wallSide || -1;
   }
 
+  private colorInstance(index: number, wx: number, wy: number, wz: number, variant: number): void {
+    sampleBiomeRockColor(this.stage.path, wx, wy, wz, variant, this.color);
+    this.mesh.setColorAt(index, this.color);
+    if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
+  }
+
   private dropRock(rider: BikePhysics): void {
-    const rock = this.falling.find((r) => !r.alive);
-    if (!rock) return;
+    const idx = this.falling.findIndex((r) => !r.alive);
+    if (idx < 0) return;
+    const rock = this.falling[idx];
     const { path } = this.stage;
     const onTarget = !rider.assist && this.rng.chance(ON_TARGET);
     const miss = onTarget ? this.rng.range(-2.5, 2.5) : this.rng.range(10, 20) * (this.rng.chance(0.75) ? 1 : -1);
@@ -157,6 +180,13 @@ export class Rockslide implements Moment {
     rock.spin = this.rng.range(0, 6);
     rock.spinRate = this.rng.range(5, 9);
     rock.axis.copy(ps.tangent2D).multiplyScalar(wall);
+    this.colorInstance(
+      idx,
+      ps.trailPos.x + ps.right2D.x * rock.d,
+      rock.y,
+      ps.trailPos.z + ps.right2D.z * rock.d,
+      this.rng.next()
+    );
   }
 
   private stepRock(rock: Rock, dt: number, rider: BikePhysics): void {
@@ -243,6 +273,16 @@ export class Rockslide implements Moment {
       this.pos.set(ps.trailPos.x + ps.right2D.x * d, ps.ledgeY + radius * 0.8 + hop, ps.trailPos.z + ps.right2D.z * d);
       this.quat.setFromAxisAngle(ps.right2D, -time * 9 - i);
       this.matrix.compose(this.pos, this.quat, this.scale.setScalar(radius));
+      if (Math.abs(s - this.chaserColorS[i]) > 20) {
+        this.chaserColorS[i] = s;
+        this.colorInstance(
+          FALLING + i,
+          this.pos.x,
+          ps.ledgeY + 10 + (i % 3) * 6,
+          this.pos.z,
+          (i * 0.6180339887) % 1
+        );
+      }
     }
     this.mesh.setMatrixAt(FALLING + i, this.matrix);
   }
@@ -254,34 +294,72 @@ export class Rockslide implements Moment {
 }
 
 /**
- * One of the canyon's own boulders, scaled to radius 1 and unfolded so a plain texture fits it.
- * (The canyon's rock shader is locked to the world, so its grain would slide over anything that moves.)
+ * Samples the linear-space stone color of a boulder broken off the cliff at `(wx, wy, wz)`,
+ * matching `CanyonRockMaterial`'s strata & mountain geology across all 8 biomes.
+ */
+function sampleBiomeRockColor(
+  path: CanyonPath,
+  wx: number,
+  wy: number,
+  wz: number,
+  variant: number,
+  out: THREE.Color
+): THREE.Color {
+  const { theme } = path;
+  const v2 = (variant * 7.131 + 0.27) % 1;
+
+  if (theme.biomeId === 'himalaya') {
+    // Stark charcoal-indigo metamorphic gneiss sheared by pale silver-blue leucogranite (matches CanyonRockMaterial)
+    if (variant > 0.56) {
+      const t = (variant - 0.56) / 0.44;
+      out.setRGB(
+        0.31 + t * 0.16,
+        0.35 + t * 0.16,
+        0.41 + t * 0.16
+      );
+    } else {
+      const t = variant / 0.56;
+      out.setRGB(
+        0.075 + t * 0.09,
+        0.088 + t * 0.095,
+        0.118 + t * 0.105
+      );
+    }
+    return out.multiplyScalar(0.92 + v2 * 0.18);
+  }
+
+  if (theme.biomeId === 'alpine_gorge') {
+    // Clean cool alpine granite & pale silver-ivory Dolomite limestone (matches CanyonRockMaterial)
+    const elevBias = THREE.MathUtils.smoothstep(wy, 250, 680) * 0.25;
+    const t = THREE.MathUtils.clamp(variant * 0.78 + elevBias, 0, 1);
+    out.setRGB(
+      0.20 + t * 0.26,
+      0.22 + t * 0.25,
+      0.23 + t * 0.22
+    );
+    return out.multiplyScalar(0.92 + v2 * 0.16);
+  }
+
+  // Desert canyon biomes: sample directly from the local cliff's stratigraphic column with natural band scatter
+  const strataT = THREE.MathUtils.clamp(computeStrataCoord(wx, wy, wz) + (variant - 0.5) * 0.075, 0, 1);
+  sampleFormationColor(theme.formations, strataT, out);
+  // Subtle freshly-sheared rock brightness lift & per-rock value variation
+  return out.multiplyScalar(0.92 + v2 * 0.22);
+}
+
+/**
+ * One of the canyon's own sculpted boulders, centered and normalized to radius ~1.12.
+ * Uses smooth welded vertex normals; object-space triplanar sampling in `createDynamicRockMaterial`
+ * locks rock texture grain to the spinning boulder with zero UV seams.
  */
 function createRockGeometry(boulder: THREE.BufferGeometry): THREE.BufferGeometry {
-  const shape = new THREE.BufferGeometry();
-  shape.setAttribute('position', boulder.attributes.position.clone());
-  if (boulder.index) shape.setIndex(boulder.index.clone());
-  const geo = shape.index ? shape.toNonIndexed() : shape.clone();
-  shape.dispose();
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', boulder.attributes.position.clone());
+  if (boulder.index) geo.setIndex(boulder.index.clone());
   geo.center();
   geo.computeBoundingSphere();
   const fit = 1.12 / geo.boundingSphere!.radius;
   geo.scale(fit, fit, fit);
   geo.computeVertexNormals();
-
-  const pos = geo.attributes.position;
-  const normal = geo.attributes.normal;
-  const uv = new Float32Array(pos.count * 2);
-  for (let i = 0; i < pos.count; i++) {
-    const [nx, ny, nz] = [Math.abs(normal.getX(i)), Math.abs(normal.getY(i)), Math.abs(normal.getZ(i))];
-    const [u, v] =
-      ny > nx && ny > nz
-        ? [pos.getX(i), pos.getZ(i)]
-        : nx > nz
-          ? [pos.getZ(i), pos.getY(i)]
-          : [pos.getX(i), pos.getY(i)];
-    uv.set([u * 0.32, v * 0.32], i * 2);
-  }
-  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   return geo;
 }

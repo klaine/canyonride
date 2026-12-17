@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { applyCanyonAerialHaze, CanyonShaderUniforms } from '../shaders/CanyonRockMaterial';
+import { createDynamicRockMaterial, CanyonShaderUniforms } from '../shaders/CanyonRockMaterial';
 import type { BridgeDeck } from '../world/BridgeBuilder';
 import type { CanyonPath } from '../world/CanyonPath';
 import type { CliffProbe } from '../world/CliffProbe';
@@ -39,13 +39,7 @@ export class BigMoments {
     this.path = path;
     this.hooks = hooks;
     const stage: MomentStage = { path, hooks };
-    this.rockMat = new THREE.MeshStandardMaterial({
-      map: uniforms.uCliffDiff.value,
-      // Same stone as the trail's dirt, lifted because the photo texture is dark
-      color: path.theme.groundBounceColor.clone().multiplyScalar(2.1),
-      roughness: 0.95,
-    });
-    applyCanyonAerialHaze(this.rockMat, uniforms);
+    this.rockMat = createDynamicRockMaterial(uniforms);
 
     for (const section of path.layout.sections) {
       switch (section.type) {
