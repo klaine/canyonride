@@ -1785,19 +1785,34 @@ export function createCanyonRockMaterial(
             rockAlbedo = mix(rockAlbedo, iceCol, glacialIceMask * 0.82);
           }
 
-          // 3. Wind-Crusted High-Altitude Snowpack (world-Y snowline + slope accumulation + couloir drift + subtle ice-crystal sparkle)
+          // 3. Wind-Crusted High-Altitude Snowpack (world-Y snowline + slope accumulation + exposed alpine rock faces & snow couloirs)
           if (uBiomeSurfaceParams.y > 0.01) {
             float snowElevNoise = (mtnPatch - 0.5) * 140.0 + (mtnDetail - 0.5) * 48.0;
-            float snowElevMask = smoothstep(uBiomeSurfaceParams.x - 55.0, uBiomeSurfaceParams.x + 165.0, wPos.y + snowElevNoise);
-            // High summits (>850m) hold wind-packed snow even on steeper faces
-            float summitSnowBonus = smoothstep(680.0, 1180.0, wPos.y) * 0.26;
-            float slopeThreshLo = max(0.24, 0.56 - uBiomeSurfaceParams.y * 0.14 - summitSnowBonus);
-            float snowSlope = smoothstep(slopeThreshLo, slopeThreshLo + 0.24, slopeUp + (mtnDetail - 0.5) * 0.18);
+            float snowElevMask = smoothstep(uBiomeSurfaceParams.x - 55.0, uBiomeSurfaceParams.x + 150.0, wPos.y + snowElevNoise);
+            // World-space down-slope rocky ribs & snow-filled couloirs visible cleanly at 200m..4000m on alpine/Himalayan faces
+            vec2 mtnDown = normalize(wNorm.xz + vec2(1e-4));
+            vec2 mtnAcross = vec2(-mtnDown.y, mtnDown.x);
+            float ribFieldA = canyonFbm2(wPos.xz * 0.0052 + vec2(wPos.y * 0.0022, -wPos.y * 0.0018));
+            float ribFieldB = canyonFbm2(vec2(dot(wPos.xz, mtnAcross) * 0.014 + ribFieldA * 1.9, wPos.y * 0.0045));
+            float rockButtress = smoothstep(0.36, 0.72, ribFieldA * 0.58 + ribFieldB * 0.42);
+            // Steep mountain faces (>36..40 deg, slopeUp < 0.78) expose dramatic dark Dolomite/gneiss ribs laced with snow couloirs
+            float isHimalayaMat = step(6.5, uBiomeParams.x);
+            float farPeakBoost = smoothstep(140.0, 460.0, camDist) * smoothstep(560.0, 820.0, wPos.y);
+            float summitSnowBonus = smoothstep(780.0, 1480.0, wPos.y) * 0.08;
+            float baseThresh = mix(0.56, 0.52, isHimalayaMat) + farPeakBoost * 0.14 - summitSnowBonus;
+            float couloirCarve = (rockButtress - 0.48) * (0.28 + farPeakBoost * 0.16) + (mtnDetail - 0.5) * 0.14;
+            float snowSlope = smoothstep(baseThresh, baseThresh + 0.18, slopeUp - couloirCarve);
             // Keep center wheel track carved through snow, while berms/shoulders/cliffs hold snow
             float trailCarve = trailPresence * (1.0 - smoothstep(0.46, 0.92, abs(vTrailInfo.x)) * 0.55);
             snowMask = clamp(snowElevMask * snowSlope * uBiomeSurfaceParams.y * (1.0 - trailCarve * 0.88), 0.0, 1.0);
+            // Add subtle macro crag-rib shading & normal relief across distant mountain rock faces so peaks never look flat/smooth
+            if (farPeakBoost > 0.01) {
+              float cragTilt = (ribFieldB - 0.5) * 0.75 * farPeakBoost * (1.0 - snowMask * 0.55);
+              chiselFacetOffW += vec3(mtnAcross.x * cragTilt, (ribFieldA - 0.5) * 0.35 * farPeakBoost, mtnAcross.y * cragTilt);
+              rockAlbedo *= mix(1.0, mix(0.68, 1.12, ribFieldB), farPeakBoost * (1.0 - snowMask) * 0.65);
+            }
             if (snowMask > 0.01) {
-              vec3 snowBase = mix(vec3(0.78, 0.84, 0.92), vec3(0.95, 0.97, 1.00), clamp(0.55 + mtnDetail * 0.35 + slopeUp * 0.20, 0.0, 1.0));
+              vec3 snowBase = mix(vec3(0.76, 0.83, 0.92), vec3(0.95, 0.97, 1.00), clamp(0.52 + mtnDetail * 0.32 + slopeUp * 0.20, 0.0, 1.0));
               // Subtle sunlit diamond-dust snow sparkle at near/mid distance
               float sparkle = 0.0;
               if (uBiomeGeoStyle.w > 0.05 && camDist < 85.0) {

@@ -988,34 +988,41 @@ export function computeCanyonTerrainPayload(
         const wzW = wz + path.noise.fbm2D(wx * warpScale - 7.8, wz * warpScale + 5.9, 2) * warpAmp;
 
         if (isHimalaya) {
-          const m1 = Math.pow(smoothRidge(path.noise.noise2D(wxW * 0.00060 + 1.3, wzW * 0.00060 - 2.7), 0.13), 1.30);
+          const m1 = Math.pow(smoothRidge(path.noise.noise2D(wxW * 0.00062 + 1.3, wzW * 0.00062 - 2.7), 0.085), 1.34);
           const m2 =
-            Math.pow(smoothRidge(path.noise.noise2D(wxW * 0.00135 - 4.1, wzW * 0.00135 + 6.2), 0.16), 1.25) *
-            (0.30 + 0.70 * m1);
+            Math.pow(smoothRidge(path.noise.noise2D(wxW * 0.00142 - 4.1, wzW * 0.00142 + 6.2), 0.11), 1.28) *
+            (0.28 + 0.72 * m1);
           const m3 =
-            smoothRidge(path.noise.noise2D(wx * 0.0028 + 9.2, wz * 0.0028 - 3.1), 0.20) *
-            (0.22 + 0.78 * m1 * (0.4 + 0.6 * m2));
+            smoothRidge(path.noise.noise2D(wx * 0.0031 + 9.2, wz * 0.0031 - 3.1), 0.14) *
+            (0.22 + 0.78 * m1 * (0.35 + 0.65 * m2));
+          // Sculpted glacial couloir/spur ribs carved across upper flanks
+          const couloir = (smoothRidge(path.noise.noise2D(wxW * 0.0024 - 1.7, wzW * 0.0024 + 3.9), 0.16) - 0.45) * 44.0 * m1;
           const massifEnv =
             0.52 + 0.48 * smoothstep(-0.45, 0.55, path.noise.fbm2D(wx * 0.00042 + 6.4, wz * 0.00042 - 8.1, 2));
           const broadSlope = Math.pow(outFrac, 0.88) * 185.0;
           const peaks =
-            (m1 * 425.0 + m2 * 145.0 + m3 * 45.0) * massifEnv * (0.24 + 0.76 * smoothstep(0.0, 0.85, outFrac));
+            (m1 * 435.0 + m2 * 155.0 + m3 * 52.0 + couloir) *
+            massifEnv *
+            (0.24 + 0.76 * smoothstep(0.0, 0.85, outFrac));
           return baseY + (broadSlope + peaks) * riseEnv;
         }
 
-        // Alpine Gorge: broad glaciated Swiss/Dolomite pyramidal massifs rising +260..460m with sweeping cols
-        const m1 = Math.pow(smoothRidge(path.noise.noise2D(wxW * 0.00078 + 5.7, wzW * 0.00078 + 3.1), 0.16), 1.26);
+        // Alpine Gorge: crisp glaciated Swiss/Dolomite pyramidal massifs & arête ridges rising +260..460m
+        const m1 = Math.pow(smoothRidge(path.noise.noise2D(wxW * 0.00080 + 5.7, wzW * 0.00080 + 3.1), 0.10), 1.30);
         const m2 =
-          Math.pow(smoothRidge(path.noise.noise2D(wxW * 0.00170 - 2.4, wzW * 0.00170 + 8.3), 0.18), 1.22) *
-          (0.32 + 0.68 * m1);
+          Math.pow(smoothRidge(path.noise.noise2D(wxW * 0.00180 - 2.4, wzW * 0.00180 + 8.3), 0.12), 1.26) *
+          (0.30 + 0.70 * m1);
         const m3 =
-          smoothRidge(path.noise.noise2D(wx * 0.0033 + 11.1, wz * 0.0033 - 4.4), 0.22) *
-          (0.20 + 0.80 * m1 * (0.4 + 0.6 * m2));
+          smoothRidge(path.noise.noise2D(wx * 0.0036 + 11.1, wz * 0.0036 - 4.4), 0.15) *
+          (0.20 + 0.80 * m1 * (0.35 + 0.65 * m2));
+        const couloir = (smoothRidge(path.noise.noise2D(wxW * 0.0029 + 2.3, wzW * 0.0029 - 6.1), 0.17) - 0.45) * 34.0 * m1;
         const massifEnv =
           0.54 + 0.46 * smoothstep(-0.45, 0.55, path.noise.fbm2D(wx * 0.00054 - 3.3, wz * 0.00054 + 7.2, 2));
         const broadSlope = Math.pow(outFrac, 0.92) * 110.0;
         const peaks =
-          (m1 * 275.0 + m2 * 95.0 + m3 * 32.0) * massifEnv * (0.22 + 0.78 * smoothstep(0.0, 0.85, outFrac));
+          (m1 * 285.0 + m2 * 105.0 + m3 * 38.0 + couloir) *
+          massifEnv *
+          (0.22 + 0.78 * smoothstep(0.0, 0.85, outFrac));
         return baseY + (broadSlope + peaks) * riseEnv;
       };
       let col = 0;
