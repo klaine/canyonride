@@ -227,7 +227,6 @@ export function assembleCanyonWorldFromPayload(
     const mesh = new THREE.Mesh(geo, rockMaterial);
     mesh.receiveShadow = true;
     mesh.castShadow = true;
-    mesh.userData.skipFarCascade = true;
     group.add(mesh);
     const farGeo = new THREE.BufferGeometry();
     for (const [name, attribute] of Object.entries(geo.attributes)) farGeo.setAttribute(name, attribute);
@@ -236,8 +235,8 @@ export function assembleCanyonWorldFromPayload(
     farGeo.boundingSphere = geo.boundingSphere;
     const farMesh = new THREE.Mesh(farGeo, rockMaterial);
     farMesh.receiveShadow = true;
+    farMesh.castShadow = true;
     farMesh.visible = false;
-    farMesh.userData.skipFarCascade = true;
     group.add(farMesh);
     const cx = (ch.minX + ch.maxX) * 0.5;
     const cz = (ch.minZ + ch.maxZ) * 0.5;

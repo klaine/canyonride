@@ -1212,7 +1212,8 @@ export function buildBiomeTrees(
       mat: THREE.Material,
       entries: TreeInstanceEntry[],
       castShadow: boolean,
-      lodTier: 'both' | 'near' | 'far'
+      lodTier: 'both' | 'near' | 'far',
+      skipFarCascade = false
     ) => {
       if (entries.length === 0) return;
       const instGeo = new THREE.BufferGeometry();
@@ -1232,6 +1233,7 @@ export function buildBiomeTrees(
 
       const inst = new THREE.InstancedMesh(instGeo, mat, entries.length);
       inst.castShadow = castShadow && lodTier !== 'far';
+      if (skipFarCascade) inst.userData.skipFarCascade = true;
       if (inst.castShadow) shadowCasters.push(inst);
       inst.receiveShadow = true;
       for (let i = 0; i < entries.length; i++) inst.setMatrixAt(i, entries[i].matrix);
@@ -1246,25 +1248,25 @@ export function buildBiomeTrees(
       chunkGroup.add(inst);
     };
 
-    // Utah Junipers
-    addInst(geos.juniper.woodGeo, juniperWoodMat, juniperEntries, true, 'near');
-    addInst(geos.juniper.foliageGeo, juniperLeafMat, juniperEntries, true, 'near');
-    addInst(geos.juniper.farFoliageGeo, juniperLeafMat, juniperEntries, false, 'far');
+    // Utah Junipers (trunks cast into far CSM; alpha-cutout foliage cards stay in near alpha-tested shadow map)
+    addInst(geos.juniper.woodGeo, juniperWoodMat, juniperEntries, true, 'near', false);
+    addInst(geos.juniper.foliageGeo, juniperLeafMat, juniperEntries, true, 'near', true);
+    addInst(geos.juniper.farFoliageGeo, juniperLeafMat, juniperEntries, false, 'far', true);
 
     // Rim Ponderosa Pines
-    addInst(geos.ponderosa.woodGeo, pineWoodMat, pineEntries, true, 'near');
-    addInst(geos.ponderosa.foliageGeo, pineLeafMat, pineEntries, true, 'near');
-    addInst(geos.ponderosa.farFoliageGeo, pineLeafMat, pineEntries, false, 'far');
+    addInst(geos.ponderosa.woodGeo, pineWoodMat, pineEntries, true, 'near', false);
+    addInst(geos.ponderosa.foliageGeo, pineLeafMat, pineEntries, true, 'near', true);
+    addInst(geos.ponderosa.farFoliageGeo, pineLeafMat, pineEntries, false, 'far', true);
 
     // Riparian Cottonwoods
-    addInst(geos.cottonwood.woodGeo, cottonWoodMat, cottonwoodEntries, true, 'near');
-    addInst(geos.cottonwood.foliageGeo, cottonLeafMat, cottonwoodEntries, true, 'near');
-    addInst(geos.cottonwood.farFoliageGeo, cottonLeafMat, cottonwoodEntries, false, 'far');
+    addInst(geos.cottonwood.woodGeo, cottonWoodMat, cottonwoodEntries, true, 'near', false);
+    addInst(geos.cottonwood.foliageGeo, cottonLeafMat, cottonwoodEntries, true, 'near', true);
+    addInst(geos.cottonwood.farFoliageGeo, cottonLeafMat, cottonwoodEntries, false, 'far', true);
 
-    // Giant Saguaros & Ocotillos
-    addInst(geos.saguaroNear, saguaroMat, saguaroEntries, true, 'near');
-    addInst(geos.saguaroFar, saguaroMat, saguaroEntries, false, 'far');
-    addInst(geos.ocotillo, ocotilloMat, ocotilloEntries, true, 'near');
+    // Giant Saguaros (solid geometry casts crisp CSM shadows!) & Ocotillos
+    addInst(geos.saguaroNear, saguaroMat, saguaroEntries, true, 'near', false);
+    addInst(geos.saguaroFar, saguaroMat, saguaroEntries, false, 'far', false);
+    addInst(geos.ocotillo, ocotilloMat, ocotilloEntries, true, 'near', true);
 
     chunks.push({
       sStart,

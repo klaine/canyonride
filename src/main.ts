@@ -358,7 +358,8 @@ class CanyonRideApp {
       this.cameraRig.camera,
       this.isSoftware,
       this.shaderUniforms.uSunDir.value,
-      this.isMobileLite
+      this.isMobileLite,
+      this.shaderUniforms
     );
     this.post.setBlurSettings(this.motionBlurPct / 100, this.depthBlurPct / 100);
 
@@ -623,7 +624,14 @@ class CanyonRideApp {
         : (isHotDryBiome ? 1.0 : 0.45) * (isHotSunTime ? (theme.timeOfDayId === 'noon' ? 1.0 : 0.65) : 0.25);
 
     this.skyRig.applyTheme(theme, this.renderer, this.scene);
-    this.post.setLighting(theme.sunDir, theme.sunShaftColor, theme.sunShaftScale, heatShimmer);
+    this.post.setLighting(
+      theme.sunDir,
+      theme.sunShaftColor,
+      theme.sunShaftScale,
+      heatShimmer,
+      theme.dustIntensity
+    );
+    this.post.resetTemporal();
     this.updateBiomePreviewTag(theme, cleanSeed);
 
     const path = new CanyonPath(cleanSeed, theme, this.route, {
@@ -709,7 +717,8 @@ class CanyonRideApp {
       this.physics.worldPos,
       this.physics.forwardDir,
       this.shaderUniforms,
-      true
+      true,
+      props.group
     );
     this.cameraRig.reset(this.physics, path);
     this.worldReady = true;
@@ -1235,6 +1244,7 @@ class CanyonRideApp {
     this.world.worldGeo.updateVisibility(this.physics.s, this.physics.renderPos);
     this.world.props.updateVisibility(this.physics.s, this.physics.renderPos);
     this.cameraRig.reset(this.physics, this.world.path);
+    this.post.resetTemporal();
     this.world.encounters.prewarm(this.renderer, this.cameraRig.camera, this.scene);
   }
 
@@ -1437,7 +1447,9 @@ class CanyonRideApp {
           this.world.worldGeo.group,
           this.physics.worldPos,
           this.physics.forwardDir,
-          this.shaderUniforms
+          this.shaderUniforms,
+          false,
+          this.world.props.group
         );
         this.world.atmosphere.update(this.cameraRig.camera.position, this.elapsed, 0);
         this.updateCloudLighting();
@@ -1829,7 +1841,9 @@ class CanyonRideApp {
       this.world.worldGeo.group,
       this.physics.worldPos,
       this.physics.forwardDir,
-      this.shaderUniforms
+      this.shaderUniforms,
+      false,
+      this.world.props.group
     );
     this.updateCloudLighting();
 

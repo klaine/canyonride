@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import type { DustVolume } from '../entities/moments/Moment';
+import type { CanyonShaderUniforms } from './CanyonRockMaterial';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { FullScreenQuad, Pass } from 'three/examples/jsm/postprocessing/Pass.js';
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { VolumetricFogPass } from './VolumetricFogPass';
+import { EyeAdaptationPass, getTaaJitterNdc, TaaResolvePass } from './TemporalAAPass';
 
 /** GTAO (and its normal reconstruction) run at this fraction of the render resolution. */
 const AO_RES_SCALE = 0.5;
@@ -17,10 +20,12 @@ const AO_RES_SCALE = 0.5;
  */
 class MsaaSceneRenderPass extends Pass {
   private readonly scene: THREE.Scene;
-  private readonly camera: THREE.Camera;
+  private readonly camera: THREE.PerspectiveCamera;
   readonly target: THREE.WebGLRenderTarget;
+  jitterX = 0;
+  jitterY = 0;
 
-  constructor(scene: THREE.Scene, camera: THREE.Camera, target: THREE.WebGLRenderTarget) {
+  constructor(scene: THREE.Scene, camera: THREE.PerspectiveCamera, target: THREE.WebGLRenderTarget) {
     super();
     this.scene = scene;
     this.camera = camera;
@@ -34,11 +39,21 @@ class MsaaSceneRenderPass extends Pass {
 
   override render(renderer: THREE.WebGLRenderer): void {
     const oldAutoClear = renderer.autoClear;
-    renderer.autoClear = false;
-    renderer.setRenderTarget(this.target);
-    renderer.clear(true, true, false);
-    renderer.render(this.scene, this.camera);
-    renderer.autoClear = oldAutoClear;
+    const pEl = this.camera.projectionMatrix.elements;
+    const orig8 = pEl[8];
+    const orig9 = pEl[9];
+    pEl[8] = orig8 + this.jitterX;
+    pEl[9] = orig9 + this.jitterY;
+    try {
+      renderer.autoClear = false;
+      renderer.setRenderTarget(this.target);
+      renderer.clear(true, true, false);
+      renderer.render(this.scene, this.camera);
+    } finally {
+      pEl[8] = orig8;
+      pEl[9] = orig9;
+      renderer.autoClear = oldAutoClear;
+    }
   }
 }
 
@@ -159,8 +174,12 @@ const CanyonDepthCinematicShader = {
     tDiffuse: { value: null as THREE.Texture | null },
     tDepth: { value: null as THREE.Texture | null },
     tAo: { value: null as THREE.Texture | null },
+    tVolumetric: { value: null as THREE.Texture | null },
+    tExposure: { value: null as THREE.Texture | null },
     uAoIntensity: { value: 0.66 },
+    uContactShadowStrength: { value: 0.56 },
     uResolution: { value: new THREE.Vector2(1280, 720) },
+    uViewProj: { value: new THREE.Matrix4() },
     uInvViewProj: { value: new THREE.Matrix4() },
     uPrevViewProj: { value: new THREE.Matrix4() },
     uCamNear: { value: 0.25 },
@@ -197,8 +216,12 @@ const CanyonDepthCinematicShader = {
     uniform sampler2D tDiffuse;
     uniform sampler2D tDepth;
     uniform sampler2D tAo;
+    uniform sampler2D tVolumetric;
+    uniform sampler2D tExposure;
     uniform float uAoIntensity;
+    uniform float uContactShadowStrength;
     uniform vec2 uResolution;
+    uniform mat4 uViewProj;
     uniform mat4 uInvViewProj;
     uniform mat4 uPrevViewProj;
     uniform float uCamNear;
@@ -319,6 +342,35 @@ const CanyonDepthCinematicShader = {
       float linearDepth = isSky ? 10500.0 : length(toFrag);
       vec3 viewRay = normalize(toFrag);
 
+      // --- 0. SCREEN-SPACE CONTACT SHADOWS (8-step jittered depth march toward sun for micro-grounding) ---
+      if (!isSky && uContactShadowStrength > 0.01 && linearDepth > 0.45 && linearDepth < 56.0 && peakLuma < 1.35) {
+        float csDistFade = (1.0 - smoothstep(32.0, 56.0, linearDepth)) * smoothstep(0.45, 1.15, linearDepth);
+        float csEmissiveGuard = 1.0 - smoothstep(0.85, 1.35, peakLuma);
+        vec3 sunDirN = normalize(uSunDir);
+        float maxRayLen = mix(0.32, 1.55, smoothstep(2.0, 38.0, linearDepth));
+        float thickness = mix(0.055, 0.34, smoothstep(2.0, 40.0, linearDepth));
+        float csJitter = temporalBlueNoise(gl_FragCoord.xy + vec2(37.0, 19.0), uFrameSeed);
+        float csOcc = 0.0;
+        for (int ci = 0; ci < 8; ci++) {
+          float frac = (float(ci) + 0.35 + csJitter * 0.65) / 8.0;
+          vec3 sampleW = worldPos + sunDirN * (frac * frac * maxRayLen + 0.03);
+          vec4 sClip = uViewProj * vec4(sampleW, 1.0);
+          if (sClip.w <= 0.1) continue;
+          vec3 sNdc = sClip.xyz / sClip.w;
+          vec2 sUv = sNdc.xy * 0.5 + 0.5;
+          if (sUv.x < 0.002 || sUv.x > 0.998 || sUv.y < 0.002 || sUv.y > 0.998) break;
+          float sDepth = texture2D(tDepth, sUv).r;
+          float sampleSceneZ = linearizeDepth(sDepth);
+          float rayZ = linearizeDepth(sNdc.z * 0.5 + 0.5);
+          float deltaZ = rayZ - sampleSceneZ;
+          if (deltaZ > 0.018 && deltaZ < thickness) {
+            float hitW = (1.0 - frac * 0.65) * (1.0 - smoothstep(thickness * 0.55, thickness, deltaZ));
+            csOcc = max(csOcc, hitW);
+          }
+        }
+        color *= 1.0 - csOcc * uContactShadowStrength * csDistFade * csEmissiveGuard * 0.44;
+      }
+
       // Protect the bike & rider body in 3rd-person using a tight 3D ellipsoid centered on the rider/chassis
       // (starts above tire contact so bridge planks underneath still get crisp motion blur!)
       float bikeProtect = 1.0;
@@ -421,38 +473,48 @@ const CanyonDepthCinematicShader = {
         }
       }
 
-      // --- 3. SCREEN-SPACE VOLUMETRIC CANYON SUN SHAFTS (12-TAP TEMPORAL QUASI-BLUE-NOISE RAYMARCH) ---
+      // --- 3. 3D SHADOW-COUPLED VOLUMETRIC FOG & GOD-RAYS + SUBTLE HORIZON CREPUSCULAR GLARE ---
+      {
+        vec4 vol = texture2D(tVolumetric, baseUv);
+        // Apply volumetric transmittance gently on non-sky geometry, then add 3D shadowed scattering beams!
+        float transWeight = isSky ? 1.0 : mix(1.0, vol.a, 0.45);
+        color = color * transWeight + vol.rgb;
+      }
       if (uSunShaftStrength > 0.004) {
         vec2 toSunUv = uSunScreenPos - vUv;
         float distToSun = length(toSunUv);
-        vec2 rayStep = toSunUv * min(0.54 / max(distToSun, 0.15), 1.0) / 12.0;
+        vec2 rayStep = toSunUv * min(0.54 / max(distToSun, 0.15), 1.0) / 10.0;
         float dither = temporalBlueNoise(gl_FragCoord.xy, uFrameSeed);
         vec2 sampleUv = vUv + rayStep * dither;
 
         float shaftOcc = 0.0;
         float decay = 1.0;
-        for (int i = 0; i < 12; i++) {
+        for (int i = 0; i < 10; i++) {
           if (sampleUv.x >= 0.0 && sampleUv.x <= 1.0 && sampleUv.y >= 0.0 && sampleUv.y <= 1.0) {
             float sd = texture2D(tDepth, sampleUv).r;
             float sLin = linearizeDepth(sd);
-            // Sky gaps & far backlit canyon openings (>1400m) emit sunlit shafts — stops Helmet Cam 50m cliff bleed!
             float openSky = sd >= 0.99999 ? 1.0 : smoothstep(1400.0, 3200.0, sLin);
             shaftOcc += openSky * decay;
           }
           sampleUv += rayStep;
           decay *= 0.885;
         }
-        shaftOcc /= 6.6;
+        shaftOcc /= 6.0;
 
         float sunAlign = max(dot(viewRay, normalize(uSunDir)), 0.0);
-        float scatterPhase = pow(sunAlign, 3.6) * 0.65 + pow(sunAlign, 12.0) * 0.48;
-        // Paint volumetric shafts across the canyon cliffs & gorge without blowing out the open sky
-        float depthWeight = isSky ? 0.06 : smoothstep(16.0, 210.0, linearDepth);
-        vec3 shaftCol = uSunShaftColor * shaftOcc * scatterPhase * depthWeight * uSunShaftStrength;
+        float scatterPhase = pow(sunAlign, 4.2) * 0.55 + pow(sunAlign, 14.0) * 0.45;
+        float depthWeight = isSky ? 0.04 : smoothstep(22.0, 240.0, linearDepth);
+        vec3 shaftCol = uSunShaftColor * shaftOcc * scatterPhase * depthWeight * (uSunShaftStrength * 0.55);
         color += shaftCol;
       }
 
       if (uDustDepth > 0.0) color = applyDustWall(color, viewRay, linearDepth);
+
+      // --- 4. GPU EYE ADAPTATION (SMOOTH IRIS AUTO-EXPOSURE FOR TUNNELS, CAVES & SUNLIT EXITS) ---
+      float eyeGain = texture2D(tExposure, vec2(0.5)).r;
+      if (eyeGain > 0.1) {
+        color *= eyeGain;
+      }
 
       gl_FragColor = vec4(max(color, vec3(0.0)), baseSample.a);
     }
@@ -580,10 +642,13 @@ export interface PostPipeline {
     sunDirection: THREE.Vector3,
     shaftColor: THREE.Color,
     shaftScale?: number,
-    heatShimmer?: number
+    heatShimmer?: number,
+    dustIntensity?: number
   ) => void;
   setBlurSettings: (motionBlurIntensity: number, depthBlurIntensity: number) => void;
   triggerShockwave: (worldPos: THREE.Vector3, strength?: number) => void;
+  /** Resets TAA history & snaps GPU eye adaptation (call on world reload, respawn, or teleport). */
+  resetTemporal: () => void;
   /** Draws a wall of blowing dust across the canyon (see DustWall.ts), or clears it. */
   setDust: (volume: DustVolume | null, color?: THREE.Color) => void;
   setEffects: (
@@ -620,7 +685,8 @@ export function createPostProcessing(
   camera: THREE.PerspectiveCamera,
   isSoftware: boolean,
   sunDirection?: THREE.Vector3,
-  isMobileLite = false
+  isMobileLite = false,
+  canyonUniforms?: CanyonShaderUniforms
 ): PostPipeline {
   if (isSoftware || isMobileLite) {
     return {
@@ -628,6 +694,7 @@ export function createPostProcessing(
       setLighting() {},
       setBlurSettings() {},
       triggerShockwave() {},
+      resetTemporal() {},
       setDust() {},
       setEffects() {},
       getSceneDepthState() {
@@ -716,18 +783,33 @@ export function createPostProcessing(
   });
   composer.addPass(gtaoPass);
 
-  // Unified HDR depth-driven GTAO composite, Motion Blur, subtle DoF & volumetric sun shafts
+  // Half-resolution 3D shadow-coupled volumetric fog & god-rays pass (works from any camera angle!)
+  const volumetricFogPass = new VolumetricFogPass(camera, sceneDepthTexture, canyonUniforms);
+  volumetricFogPass.setSize(effW, effH);
+  composer.addPass(volumetricFogPass);
+
+  // Zero-stall GPU luminance eye adaptation (auto-exposure for dark tunnels, caves & sunlit exits)
+  const eyeAdaptPass = new EyeAdaptationPass(msaaSceneTarget.texture);
+  composer.addPass(eyeAdaptPass);
+
+  // Unified HDR depth-driven GTAO, Contact Shadows, 3D Volumetric Fog, Motion Blur, DoF & Eye Adaptation
   // Empty textureID keeps tDiffuse bound directly to the resolved 4x MSAA scene color buffer
   const depthCinematicPass = new ShaderPass(CanyonDepthCinematicShader, '');
   depthCinematicPass.uniforms.tDiffuse.value = msaaSceneTarget.texture;
   depthCinematicPass.uniforms.tDepth.value = sceneDepthTexture;
   depthCinematicPass.uniforms.tAo.value = gtaoPass.gtaoMap;
+  depthCinematicPass.uniforms.tVolumetric.value = volumetricFogPass.texture;
+  eyeAdaptPass.bindOutputUniform(depthCinematicPass.uniforms.tExposure);
   depthCinematicPass.uniforms.uAoIntensity.value = 0.66;
   depthCinematicPass.uniforms.uResolution.value.set(effW, effH);
   if (sunDirection) {
     depthCinematicPass.uniforms.uSunDir.value.copy(sunDirection).normalize();
   }
   composer.addPass(depthCinematicPass);
+
+  // Linear-HDR Temporal Anti-Aliasing (TAA) with YCoCg variance clipping & Karis weighting
+  const taaPass = new TaaResolvePass(sceneDepthTexture, effW, effH);
+  composer.addPass(taaPass);
 
   // Restrained emissive-only bloom (sun disc, brake light, lanterns, muzzle flashes & explosions — never glints on sunlit metal or rock)
   const bloomPass = new UnrealBloomPass(
@@ -771,6 +853,9 @@ export function createPostProcessing(
   let motionStrengthSmoothed = 0;
   const prevCamPos = new THREE.Vector3();
   const prevCamQuat = new THREE.Quaternion();
+  let curEffW = effW;
+  let curEffH = effH;
+  let curIsFirstPerson = false;
 
   return {
     isSoftware: false,
@@ -778,13 +863,20 @@ export function createPostProcessing(
       nextSunDir: THREE.Vector3,
       shaftColor: THREE.Color,
       shaftScale = 1.0,
-      heatShimmer = 0.0
+      heatShimmer = 0.0,
+      dustIntensity = 1.0
     ) {
       sunDirRef.copy(nextSunDir).normalize();
       sunShaftScaleRef = Math.max(0, shaftScale);
       depthCinematicPass.uniforms.uSunDir.value.copy(sunDirRef);
       depthCinematicPass.uniforms.uSunShaftColor.value.copy(shaftColor);
       depthCinematicPass.uniforms.uHeatShimmer.value = THREE.MathUtils.clamp(heatShimmer, 0, 1.5);
+      volumetricFogPass.setAtmosphere(sunDirRef, shaftColor, sunShaftScaleRef, dustIntensity);
+    },
+    resetTemporal() {
+      hasPrevMatrix = false;
+      taaPass.resetHistory();
+      eyeAdaptPass.reset();
     },
     setBlurSettings(motionBlurIntensity: number, depthBlurIntensity: number) {
       // Slider 100% (1.0) maps to 1.7 (previous 170%), and slider 200% (2.0) maps to 3.4 (2x of new 100%)
@@ -868,6 +960,8 @@ export function createPostProcessing(
         if (motionBlurScaleRef <= 0.005) motionStrengthSmoothed = 0;
         depthCinematicPass.uniforms.uMotionStrength.value = motionStrengthSmoothed;
         depthCinematicPass.uniforms.uIsFirstPerson.value = isFirstPerson ? 1.0 : 0.0;
+        curIsFirstPerson = isFirstPerson;
+        eyeAdaptPass.setDeltaTime(safeDt);
         if (bikeWorldPos) {
           // Center bike protection ellipsoid around rider & chassis (above tire/plank contact)
           depthCinematicPass.uniforms.uBikeCenter.value.set(
@@ -893,10 +987,15 @@ export function createPostProcessing(
         composer.setSize(w, h);
         const pw = Math.max(1, Math.floor(w * pr));
         const ph = Math.max(1, Math.floor(h * pr));
+        curEffW = pw;
+        curEffH = ph;
+        volumetricFogPass.setSize(pw, ph);
+        taaPass.setSize(pw, ph);
         bloomPass.resolution.set(pw, ph);
         gradePass.uniforms.uAspect.value = w / Math.max(1, h);
         depthCinematicPass.uniforms.uResolution.value.set(pw, ph);
         hasPrevMatrix = false;
+        eyeAdaptPass.reset();
       }
     },
     forceDirectRender() {
@@ -926,6 +1025,8 @@ export function createPostProcessing(
         const camTurn = camera.quaternion.angleTo(prevCamQuat);
         if (camJump > 3.5 || camTurn > 0.6) {
           prevViewProj.copy(currViewProj);
+          taaPass.resetHistory();
+          eyeAdaptPass.reset();
         }
         prevCamPos.copy(camera.position);
         prevCamQuat.copy(camera.quaternion);
@@ -935,16 +1036,34 @@ export function createPostProcessing(
           3.0
         );
 
+        frameCounter = (frameCounter + 1) % 1024;
+        const [jx, jy] = getTaaJitterNdc(frameCounter, curEffW, curEffH);
+        msaaScenePass.jitterX = jx;
+        msaaScenePass.jitterY = jy;
+
+        volumetricFogPass.updateFrame(invViewProj, depthCinematicPass.uniforms.uTime.value, frameCounter);
+        eyeAdaptPass.setSceneTexture(msaaSceneTarget.texture);
+
         depthCinematicPass.uniforms.tDiffuse.value = msaaSceneTarget.texture;
         depthCinematicPass.uniforms.tDepth.value = sceneDepthTexture;
         depthCinematicPass.uniforms.tAo.value = gtaoPass.gtaoMap;
+        depthCinematicPass.uniforms.tVolumetric.value = volumetricFogPass.texture;
+        depthCinematicPass.uniforms.tExposure.value = eyeAdaptPass.exposureTexture;
+        depthCinematicPass.uniforms.uViewProj.value.copy(currViewProj);
         depthCinematicPass.uniforms.uInvViewProj.value.copy(invViewProj);
         depthCinematicPass.uniforms.uPrevViewProj.value.copy(prevViewProj);
         depthCinematicPass.uniforms.uCamNear.value = camera.near;
         depthCinematicPass.uniforms.uCamFar.value = camera.far;
         depthCinematicPass.uniforms.uCamPos.value.copy(camera.position);
 
-        // Project sun direction to screen UV for volumetric crepuscular rays
+        taaPass.updateFrame(
+          invViewProj,
+          prevViewProj,
+          depthCinematicPass.uniforms.uBikeCenter.value,
+          curIsFirstPerson
+        );
+
+        // Project sun direction to screen UV for subtle horizon crepuscular glare
         camera.getWorldDirection(camForward);
         const sunFacing = camForward.dot(sunDirRef);
         if (sunFacing > 0.05) {
@@ -960,12 +1079,13 @@ export function createPostProcessing(
           depthCinematicPass.uniforms.uSunShaftStrength.value = 0.0;
         }
 
-        frameCounter = (frameCounter + 1) % 1024;
         depthCinematicPass.uniforms.uFrameSeed.value = frameCounter;
         gradePass.uniforms.uGrainSeed.value = frameCounter;
 
         composer.render();
 
+        // Update exposure texture reference after eyeAdaptPass flipped its ping-pong buffer
+        depthCinematicPass.uniforms.tExposure.value = eyeAdaptPass.exposureTexture;
         prevViewProj.copy(currViewProj);
       }
     },
@@ -975,7 +1095,10 @@ export function createPostProcessing(
       composerTarget.dispose();
       depthNormalPass.dispose();
       gtaoPass.dispose();
+      volumetricFogPass.dispose();
+      eyeAdaptPass.dispose();
       depthCinematicPass.dispose();
+      taaPass.dispose();
       bloomPass.dispose();
       gradePass.dispose();
       composer.dispose();

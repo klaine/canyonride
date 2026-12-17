@@ -2268,9 +2268,10 @@ export function buildCanyonProps(
       disposableInstGeos.push(instGeo);
 
       const inst = new THREE.InstancedMesh(instGeo, rockMat, entries.length);
-      // Tiny 3..6cm flush trail cobbles/flagstones (farSlot < 0) are below shadow normalBias (7.5cm) and sub-pixel >135m!
+      // Tiny 3..6cm flush trail cobbles/flagstones (farSlot < 0) are below shadow normalBias and skip CSM cascades
       const castsShadow = farSlot >= 0;
       inst.castShadow = castsShadow;
+      if (!castsShadow) inst.userData.skipFarCascade = true;
       if (castsShadow) chunkShadowCasters.push(inst);
       inst.receiveShadow = true;
       for (let i = 0; i < entries.length; i++) inst.setMatrixAt(i, entries[i].matrix);
@@ -2327,6 +2328,8 @@ export function buildCanyonProps(
 
       const inst = new THREE.InstancedMesh(instGeo, mat, entries.length);
       inst.castShadow = castShadow && lodTier !== 'far';
+      // Alpha-cutout foliage cards & low scrub skip the depth-override far CSM atlas (near cascade handles them with alphaTest)
+      inst.userData.skipFarCascade = true;
       if (inst.castShadow) chunkShadowCasters.push(inst);
       inst.receiveShadow = true;
       for (let i = 0; i < entries.length; i++) inst.setMatrixAt(i, entries[i].matrix);

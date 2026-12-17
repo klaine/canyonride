@@ -18,18 +18,12 @@ export interface SkyEnvironmentRig {
     playerPos: THREE.Vector3,
     forwardDir: THREE.Vector3,
     uniforms: CanyonShaderUniforms,
-    force?: boolean
+    force?: boolean,
+    extraCastersGroup?: THREE.Object3D
   ) => void;
   update: (playerPos: THREE.Vector3, forwardDir: THREE.Vector3, time: number) => void;
   dispose: () => void;
 }
-
-const SHADOW_BIAS_MATRIX = new THREE.Matrix4().set(
-  0.5, 0.0, 0.0, 0.5,
-  0.0, 0.5, 0.0, 0.5,
-  0.0, 0.0, 0.5, 0.5,
-  0.0, 0.0, 0.0, 1.0
-);
 
 const LANTERN_CORONA_VERT = /* glsl */ `
 uniform float uTime;
@@ -437,50 +431,82 @@ export function createSkyEnvironment(
 
   const sunLight = new THREE.DirectionalLight(0xffe7c6, 4.1);
   sunLight.castShadow = true;
-  const shadowSize = isSoftwareRenderer ? 512 : IS_MOBILE_LITE ? 1024 : 2048;
+  const maxGpuTex = renderer.capabilities?.maxTextureSize ?? 2048;
+  const shadowSize = isSoftwareRenderer
+    ? 512
+    : IS_MOBILE_LITE
+      ? 1024
+      : Math.min(4096, maxGpuTex);
   sunLight.shadow.mapSize.set(shadowSize, shadowSize);
   sunLight.shadow.camera.near = 60;
   sunLight.shadow.camera.far = 2600;
-  const sCam = 48;
+  const sCam = isSoftwareRenderer || IS_MOBILE_LITE ? 48 : 44;
   sunLight.shadow.camera.left = -sCam;
   sunLight.shadow.camera.right = sCam;
   sunLight.shadow.camera.top = sCam;
   sunLight.shadow.camera.bottom = -sCam;
-  sunLight.shadow.bias = isSoftwareRenderer ? -0.00045 : IS_MOBILE_LITE ? -0.00028 : -0.00018;
-  sunLight.shadow.normalBias = isSoftwareRenderer ? 0.24 : IS_MOBILE_LITE ? 0.11 : 0.075;
+  sunLight.shadow.bias = isSoftwareRenderer ? -0.00045 : IS_MOBILE_LITE ? -0.00028 : -0.00014;
+  sunLight.shadow.normalBias = isSoftwareRenderer ? 0.24 : IS_MOBILE_LITE ? 0.11 : 0.058;
   scene.add(sunLight);
   scene.add(sunLight.target);
 
   const hemiLight = new THREE.HemisphereLight(0x7caae6, 0xb0663b, 0.36);
   scene.add(hemiLight);
 
-  // --- 2ND-CASCADE MID/FAR (+-225m) REAL-TIME SHADOW MAP (bridges, arches & cliff slabs 42..225m) ---
-  // Skipped on mobile (terrain already has baked DEM shadows and entities sample uMacroLightTex!)
-  const farCascadeHalf = 225;
-  const farCascadeRes = 1024;
+  // --- CASCADES 1 & 2: FULL-TERRAIN + PROPS 4096x2048 2-CASCADE SHADOW ATLAS ---
+  // Left half [0..0.5]:  Mid cascade (+-165m, 2048x2048) — crisp cliffs, trees, bridges & formations 36..162m
+  // Right half [0.5..1]: Far cascade (+-520m, 2048x2048) — canyon ridges, overhangs, monoliths & arches 142..515m
+  // Alternates 1 cascade per frame so GPU cost stays bounded while delivering true 520m real-time canyon shadows!
+  const midCascadeHalf = 165;
+  const far2CascadeHalf = 520;
+  const cascadeTileRes = Math.min(2048, maxGpuTex >= 4096 ? 2048 : 1024);
+  const atlasW = cascadeTileRes * 2;
+  const atlasH = cascadeTileRes;
   let farShadowTarget: THREE.WebGLRenderTarget | null = null;
-  // Tight depth range (50..900m = 850m) since far cascade only renders elevated structures near the trail (3x less peter-panning!)
-  const farShadowCam = new THREE.OrthographicCamera(
-    -farCascadeHalf,
-    farCascadeHalf,
-    farCascadeHalf,
-    -farCascadeHalf,
-    50,
-    900
+
+  const midShadowCam = new THREE.OrthographicCamera(
+    -midCascadeHalf,
+    midCascadeHalf,
+    midCascadeHalf,
+    -midCascadeHalf,
+    40,
+    1400
+  );
+  const far2ShadowCam = new THREE.OrthographicCamera(
+    -far2CascadeHalf,
+    far2CascadeHalf,
+    far2CascadeHalf,
+    -far2CascadeHalf,
+    60,
+    2200
+  );
+  const MID_ATLAS_BIAS = new THREE.Matrix4().set(
+    0.25, 0.0, 0.0, 0.25,
+    0.0, 0.5, 0.0, 0.5,
+    0.0, 0.0, 0.5, 0.5,
+    0.0, 0.0, 0.0, 1.0
+  );
+  const FAR2_ATLAS_BIAS = new THREE.Matrix4().set(
+    0.25, 0.0, 0.0, 0.75,
+    0.0, 0.5, 0.0, 0.5,
+    0.0, 0.0, 0.5, 0.5,
+    0.0, 0.0, 0.0, 1.0
   );
   const farDepthMat = new THREE.MeshBasicMaterial({ colorWrite: false });
   const farFocus = new THREE.Vector3();
   const farSunOffset = new THREE.Vector3();
   const farProjView = new THREE.Matrix4();
+  const savedViewport = new THREE.Vector4();
+  const savedScissor = new THREE.Vector4();
   const hiddenTopChildren: THREE.Object3D[] = [];
   let farCascadeFrame = 0;
 
   if (!isSoftwareRenderer && !IS_MOBILE_LITE) {
-    const depthTex = new THREE.DepthTexture(farCascadeRes, farCascadeRes);
+    const depthTex = new THREE.DepthTexture(atlasW, atlasH);
     depthTex.type = THREE.UnsignedIntType;
     depthTex.minFilter = THREE.NearestFilter;
     depthTex.magFilter = THREE.NearestFilter;
-    farShadowTarget = new THREE.WebGLRenderTarget(farCascadeRes, farCascadeRes, {
+    farShadowTarget = new THREE.WebGLRenderTarget(atlasW, atlasH, {
       minFilter: THREE.NearestFilter,
       magFilter: THREE.NearestFilter,
       depthBuffer: true,
@@ -608,36 +634,18 @@ export function createSkyEnvironment(
       playerPos: THREE.Vector3,
       _forwardDir: THREE.Vector3,
       uniforms: CanyonShaderUniforms,
-      force = false
+      force = false,
+      extraCastersGroup?: THREE.Object3D
     ) {
       if (!farShadowTarget || !farShadowTarget.depthTexture || isSoftwareRenderer) {
         if (uniforms.uHasFarShadow) uniforms.uHasFarShadow.value = 0;
         return;
       }
       farCascadeFrame = (farCascadeFrame + 1) & 3;
-      if (!force && farCascadeFrame !== 1) return;
+      const updateMid = force || (farCascadeFrame & 1) === 0;
+      const updateFar2 = force || farCascadeFrame === 1;
+      if (!updateMid && !updateFar2) return;
 
-      // Center +-225m cascade on playerPos (NO forwardDir swing on switchbacks!) and snap all 3 light-space axes
-      farFocus.copy(playerPos);
-      const farTexel = (2 * farCascadeHalf) / farCascadeRes;
-      const fx = farFocus.dot(lightX);
-      const fy = farFocus.dot(lightY);
-      const fz = farFocus.dot(lightZ);
-      farFocus
-        .addScaledVector(lightX, Math.round(fx / farTexel) * farTexel - fx)
-        .addScaledVector(lightY, Math.round(fy / farTexel) * farTexel - fy)
-        .addScaledVector(lightZ, Math.round(fz / farTexel) * farTexel - fz);
-
-      farSunOffset.copy(lightZ).multiplyScalar(450);
-      farShadowCam.up.copy(lightY);
-      farShadowCam.position.copy(farFocus).add(farSunOffset);
-      farShadowCam.lookAt(farFocus);
-      farShadowCam.updateMatrixWorld(true);
-
-      farProjView.multiplyMatrices(farShadowCam.projectionMatrix, farShadowCam.matrixWorldInverse);
-      if (uniforms.uFarShadowMatrix) {
-        uniforms.uFarShadowMatrix.value.multiplyMatrices(SHADOW_BIAS_MATRIX, farProjView);
-      }
       if (uniforms.uFarShadowMap) {
         uniforms.uFarShadowMap.value = farShadowTarget.depthTexture;
       }
@@ -645,12 +653,17 @@ export function createSkyEnvironment(
         uniforms.uHasFarShadow.value = 1;
       }
 
-      // Render ONLY opaque elevated structures (bridges, arches, kickers, camps) into the 2nd cascade;
-      // traverse descendants so nested transparent FX (waterfalls, mist, cave light shafts, campfires) never cast solid shadows!
+      // Render terrain, bridges, arches, monoliths, rock formations & solid tree trunks into the 2-cascade atlas;
+      // skip sky, river, horizon mesas, alpha-cutout leaf cards, tiny pebbles & transparent VFX.
       hiddenTopChildren.length = 0;
       for (let i = 0; i < targetScene.children.length; i++) {
         const ch = targetScene.children[i];
-        if (ch !== macroOnlyGroup && ch.visible && !(ch as THREE.Light).isLight) {
+        if (
+          ch !== macroOnlyGroup &&
+          ch !== extraCastersGroup &&
+          ch.visible &&
+          !(ch as THREE.Light).isLight
+        ) {
           ch.visible = false;
           hiddenTopChildren.push(ch);
         }
@@ -672,18 +685,79 @@ export function createSkyEnvironment(
         }
       };
       hideSkipped(macroOnlyGroup);
+      if (extraCastersGroup) hideSkipped(extraCastersGroup);
 
       const prevTarget = targetRenderer.getRenderTarget();
       const prevOverride = targetScene.overrideMaterial;
       const prevShadowAuto = targetRenderer.shadowMap.autoUpdate;
+      const prevScissorTest = targetRenderer.getScissorTest();
+      targetRenderer.getViewport(savedViewport);
+      targetRenderer.getScissor(savedScissor);
       targetRenderer.shadowMap.autoUpdate = false;
       targetScene.overrideMaterial = farDepthMat;
       targetRenderer.setRenderTarget(farShadowTarget);
-      targetRenderer.clear(false, true, false);
-      targetRenderer.render(targetScene, farShadowCam);
+      targetRenderer.setScissorTest(true);
 
+      const renderTile = (
+        cam: THREE.OrthographicCamera,
+        halfExtent: number,
+        sunDist: number,
+        vpX: number,
+        biasMat: THREE.Matrix4,
+        outMatrix?: { value: THREE.Matrix4 }
+      ) => {
+        farFocus.copy(playerPos);
+        const texel = (2 * halfExtent) / cascadeTileRes;
+        const fx = farFocus.dot(lightX);
+        const fy = farFocus.dot(lightY);
+        const fz = farFocus.dot(lightZ);
+        farFocus
+          .addScaledVector(lightX, Math.round(fx / texel) * texel - fx)
+          .addScaledVector(lightY, Math.round(fy / texel) * texel - fy)
+          .addScaledVector(lightZ, Math.round(fz / texel) * texel - fz);
+
+        farSunOffset.copy(lightZ).multiplyScalar(sunDist);
+        cam.up.copy(lightY);
+        cam.position.copy(farFocus).add(farSunOffset);
+        cam.lookAt(farFocus);
+        cam.updateMatrixWorld(true);
+
+        farProjView.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+        if (outMatrix) {
+          outMatrix.value.multiplyMatrices(biasMat, farProjView);
+        }
+
+        // Write into the tile via target-local viewport/scissor (CSS-pixel-ratio independent!)
+        farShadowTarget!.viewport.set(vpX, 0, cascadeTileRes, cascadeTileRes);
+        farShadowTarget!.scissor.set(vpX, 0, cascadeTileRes, cascadeTileRes);
+        farShadowTarget!.scissorTest = true;
+        targetRenderer.setRenderTarget(farShadowTarget);
+        targetRenderer.clear(false, true, false);
+        targetRenderer.render(targetScene, cam);
+      };
+
+      if (updateMid) {
+        renderTile(midShadowCam, midCascadeHalf, 720, 0, MID_ATLAS_BIAS, uniforms.uFarShadowMatrix);
+      }
+      if (updateFar2) {
+        renderTile(
+          far2ShadowCam,
+          far2CascadeHalf,
+          1120,
+          cascadeTileRes,
+          FAR2_ATLAS_BIAS,
+          uniforms.uFar2ShadowMatrix
+        );
+      }
+
+      farShadowTarget.viewport.set(0, 0, atlasW, atlasH);
+      farShadowTarget.scissor.set(0, 0, atlasW, atlasH);
+      farShadowTarget.scissorTest = false;
       targetScene.overrideMaterial = prevOverride;
       targetRenderer.setRenderTarget(prevTarget);
+      targetRenderer.setViewport(savedViewport);
+      targetRenderer.setScissor(savedScissor);
+      targetRenderer.setScissorTest(prevScissorTest);
       targetRenderer.shadowMap.autoUpdate = prevShadowAuto;
       for (let i = 0; i < hiddenTopChildren.length; i++) {
         hiddenTopChildren[i].visible = true;
