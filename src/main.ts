@@ -68,6 +68,16 @@ import {
 } from './debug/DebugSnapshot';
 import { IS_MOBILE_LITE } from './core/DeviceProfile';
 import { DynamicResolution } from './core/DynamicResolution';
+import {
+  DEFAULT_GRAPHICS_SETTINGS,
+  GRAPHICS_PRESETS,
+  GRAPHICS_STORAGE_KEY,
+  parseAoQuality,
+  parseGraphicsSettings,
+  parseShadowQuality,
+  type GraphicsPreset,
+  type GraphicsSettings,
+} from './core/GraphicsSettings';
 
 const ASSIST_KEY = 'canyonride_assist_v1';
 const AUTO_AIM_KEY = 'canyonride_autoaim_v1';
@@ -130,6 +140,7 @@ class CanyonRideApp {
   private enemiesEnabled = true;
   private motionBlurPct = 100;
   private depthBlurPct = 100;
+  private graphicsSettings: GraphicsSettings = { ...DEFAULT_GRAPHICS_SETTINGS };
   private runTime = 0;
   /** Auto Steering (off by default): holds corners and steers around hazards. */
   private assist = false;
@@ -231,20 +242,34 @@ class CanyonRideApp {
       this.depthBlurPct = 0;
     }
 
-    // Load saved visual blur preferences (overridable via ?motionBlur=0..200&depthBlur=0..200)
+    // Load saved visual blur & graphics preferences (overridable via URL params)
     try {
-      const saved = window.localStorage.getItem('canyonride_graphics_v2');
+      const saved = window.localStorage.getItem(GRAPHICS_STORAGE_KEY);
       if (saved) {
-        const parsed = JSON.parse(saved) as { motionBlurPct?: unknown; depthBlurPct?: unknown };
+        const parsed = JSON.parse(saved) as Record<string, unknown>;
         if (typeof parsed.motionBlurPct === 'number' && Number.isFinite(parsed.motionBlurPct)) {
           this.motionBlurPct = THREE.MathUtils.clamp(Math.round(parsed.motionBlurPct), 0, 200);
         }
         if (typeof parsed.depthBlurPct === 'number' && Number.isFinite(parsed.depthBlurPct)) {
           this.depthBlurPct = THREE.MathUtils.clamp(Math.round(parsed.depthBlurPct), 0, 200);
         }
+        this.graphicsSettings = parseGraphicsSettings(parsed);
       }
     } catch {
       // ignore storage access errors in restricted contexts
+    }
+    const urlPreset = params.get('preset')?.toLowerCase();
+    if (urlPreset === 'ultra' || urlPreset === 'balanced' || urlPreset === 'fast') {
+      this.graphicsSettings = {
+        ...this.graphicsSettings,
+        ...GRAPHICS_PRESETS[urlPreset],
+      };
+    }
+    const urlDynRes = params.get('dynamicRes')?.toLowerCase();
+    if (urlDynRes === 'on' || urlDynRes === 'true' || urlDynRes === '1') {
+      this.graphicsSettings.dynamicRes = true;
+    } else if (urlDynRes === 'off' || urlDynRes === 'false' || urlDynRes === '0') {
+      this.graphicsSettings.dynamicRes = false;
     }
     const urlMotion = params.get('motionBlur');
     const urlDepth = params.get('depthBlur');
@@ -296,6 +321,8 @@ class CanyonRideApp {
     this.hud.setAutoTricksUI(this.autoTricks);
     this.hud.setMutedUI(this.audio.isMuted);
     this.hud.setBlurSettingsUI(this.motionBlurPct, this.depthBlurPct);
+    this.hud.setGraphicsSettingsUI(this.graphicsSettings);
+    this.hud.setRenderScaleUI(1, this.graphicsSettings.dynamicRes);
     this.touchControls = new TouchControls(this.input, this.canvas);
     installZoomGuard(() => this.phase === 'playing');
     this.input.setTouchActivatedListener(() => {
@@ -362,6 +389,8 @@ class CanyonRideApp {
       this.shaderUniforms
     );
     this.post.setBlurSettings(this.motionBlurPct / 100, this.depthBlurPct / 100);
+    this.post.setGraphicsSettings(this.graphicsSettings);
+    this.skyRig.setShadowQuality(this.graphicsSettings.shadows, this.shaderUniforms);
 
     this.bike.bindMacroLighting(this.shaderUniforms);
     this.scene.add(this.bike.root);
@@ -376,6 +405,7 @@ class CanyonRideApp {
     this.currentTheme = createCanyonTheme(this.seed, this.customOptions);
     this.renderer.toneMappingExposure = this.currentTheme.exposure;
     this.skyRig.applyTheme(this.currentTheme, this.renderer, this.scene);
+    this.skyRig.setLiveVolumetricClouds(this.graphicsSettings.liveClouds);
     this.updateBiomePreviewTag(this.currentTheme, this.seed);
 
     this.initTerrainWorker();
@@ -400,7 +430,8 @@ class CanyonRideApp {
     const isDevShot = import.meta.env.DEV && params.has('shot');
     if (!isDevShot && !this.isSoftware && !this.isMobileLite) {
       this.dynamicResolution = new DynamicResolution(
-        this.renderer.getContext() as WebGL2RenderingContext
+        this.renderer.getContext() as WebGL2RenderingContext,
+        this.graphicsSettings.dynamicRes
       );
     }
     if (isDevShot) {
@@ -726,6 +757,7 @@ class CanyonRideApp {
     );
     this.cameraRig.reset(this.physics, path);
     this.worldReady = true;
+    this.dynamicResolution?.pause(performance.now(), 2500);
     this.hud.setStartButtonLoading(false);
     // Pre-compile explosion shaders asynchronously on desktop (skipped on mobile where NUM_POINT_LIGHTS is 0!)
     encounters.prewarm(this.renderer, this.cameraRig.camera, this.scene);
@@ -937,6 +969,36 @@ class CanyonRideApp {
       });
     }
 
+    for (const pill of this.hud.gfxPresetPills) {
+      pill.addEventListener('click', () => {
+        pill.blur();
+        const preset = pill.dataset.gfxPreset as GraphicsPreset | undefined;
+        if (!preset || !(preset in GRAPHICS_PRESETS)) return;
+        this.applyGraphicsSettings({
+          ...this.graphicsSettings,
+          ...GRAPHICS_PRESETS[preset],
+        });
+      });
+    }
+
+    for (const pill of this.hud.gfxSettingPills) {
+      pill.addEventListener('click', () => {
+        pill.blur();
+        const key = pill.dataset.gfxSetting as keyof GraphicsSettings | undefined;
+        const val = pill.dataset.gfxVal;
+        if (!key || !val) return;
+        const next: GraphicsSettings = { ...this.graphicsSettings };
+        if (key === 'gtao') {
+          next.gtao = parseAoQuality(val, next.gtao);
+        } else if (key === 'shadows') {
+          next.shadows = parseShadowQuality(val, next.shadows);
+        } else {
+          next[key] = val === 'on';
+        }
+        this.applyGraphicsSettings(next);
+      });
+    }
+
     this.hud.cameraToggleBtn.addEventListener('click', () => {
       this.hud.cameraToggleBtn.blur();
       this.toggleCameraMode();
@@ -1006,24 +1068,65 @@ class CanyonRideApp {
     });
   }
 
+  private persistGraphicsStorage(): void {
+    try {
+      window.localStorage.setItem(
+        GRAPHICS_STORAGE_KEY,
+        JSON.stringify({
+          motionBlurPct: this.motionBlurPct,
+          depthBlurPct: this.depthBlurPct,
+          ...this.graphicsSettings,
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }
+
   private applyBlurSettings(motionPct: number, depthPct: number, persist = true): void {
     this.motionBlurPct = THREE.MathUtils.clamp(Math.round(motionPct), 0, 200);
     this.depthBlurPct = THREE.MathUtils.clamp(Math.round(depthPct), 0, 200);
     this.hud.setBlurSettingsUI(this.motionBlurPct, this.depthBlurPct);
     this.post.setBlurSettings(this.motionBlurPct / 100, this.depthBlurPct / 100);
-    if (persist) {
-      try {
-        window.localStorage.setItem(
-          'canyonride_graphics_v2',
-          JSON.stringify({
-            motionBlurPct: this.motionBlurPct,
-            depthBlurPct: this.depthBlurPct,
-          })
-        );
-      } catch {
-        // ignore storage errors
+    if (persist) this.persistGraphicsStorage();
+  }
+
+  private applyGraphicsSettings(next: GraphicsSettings, persist = true): void {
+    const prev = this.graphicsSettings;
+    const visualChanged =
+      prev.gtao !== next.gtao ||
+      prev.ssgi !== next.ssgi ||
+      prev.liveClouds !== next.liveClouds ||
+      prev.volumetricFog !== next.volumetricFog ||
+      prev.reflections !== next.reflections ||
+      prev.shadows !== next.shadows ||
+      prev.taa !== next.taa;
+
+    this.graphicsSettings = { ...next };
+    this.hud.setGraphicsSettingsUI(this.graphicsSettings);
+
+    if (!this.isSoftware && !this.isMobileLite) {
+      this.post.setGraphicsSettings(this.graphicsSettings);
+      this.skyRig.setLiveVolumetricClouds(this.graphicsSettings.liveClouds);
+      this.skyRig.setShadowQuality(this.graphicsSettings.shadows, this.shaderUniforms);
+
+      let scaleChanged = false;
+      if (this.dynamicResolution) {
+        if (prev.dynamicRes !== next.dynamicRes) {
+          scaleChanged = this.dynamicResolution.setEnabled(next.dynamicRes) || scaleChanged;
+        }
+        if (visualChanged) {
+          // Immediately restore 100% scale so turning off heavy passes regains native sharpness right away
+          scaleChanged = this.dynamicResolution.reset(performance.now(), 2500) || scaleChanged;
+        }
       }
+      if (scaleChanged) {
+        this.handleResize();
+      }
+      this.hud.setRenderScaleUI(this.dynamicResolution?.scale ?? 1, this.graphicsSettings.dynamicRes);
     }
+
+    if (persist) this.persistGraphicsStorage();
   }
 
   /** Best times, medals & ghosts are kept per canyon, and apart for Assist/Side-guided & Peaceful (no-enemy) runs. */
@@ -1299,6 +1402,11 @@ class CanyonRideApp {
     this.phase = phase;
     this.input.isPlaying = phase === 'playing';
     this.hud.setPhase(phase);
+    if (phase === 'playing') {
+      this.dynamicResolution?.pause(performance.now(), 2000);
+    } else if (phase === 'paused' || phase === 'title') {
+      this.hud.setRenderScaleUI(this.dynamicResolution?.scale ?? 1, this.graphicsSettings.dynamicRes);
+    }
     if (phase === 'title' && this.worldReady) this.refreshChallenge();
     this.touchControls.setPhase(phase);
     if (phase !== 'playing') {
@@ -1431,7 +1539,8 @@ class CanyonRideApp {
     }
 
     this.shaderUniforms.uTime.value = this.elapsed;
-    this.dynamicResolution?.beginFrame();
+    const dynActive = this.phase === 'playing' && this.worldReady;
+    this.dynamicResolution?.beginFrame(dynActive);
 
     if (this.phase === 'playing' && this.worldReady) {
       this.stepPlaying(rawDt);
@@ -1481,8 +1590,9 @@ class CanyonRideApp {
       syncRiverSceneDepth(this.world.riverMesh, this.post.getSceneDepthState());
     }
     this.post.render();
-    if (this.dynamicResolution?.endFrame(nowMs, frameWallMs)) {
+    if (this.dynamicResolution?.endFrame(nowMs, frameWallMs, dynActive)) {
       this.handleResize();
+      this.hud.setRenderScaleUI(this.dynamicResolution.scale, this.graphicsSettings.dynamicRes);
       this.slowFrameStreak = 0;
     }
     if (!this.isSoftware && !this.adaptiveFastMode) {
@@ -2161,6 +2271,7 @@ class CanyonRideApp {
         shaderProgramCount: this.renderer.info.programs?.length ?? 0,
         fps: Math.round(this.fpsAvg),
         renderScale: this.dynamicResolution?.scale ?? 1,
+        graphicsSettings: { ...this.graphicsSettings },
       }),
       startRun: () => {
         this.audio.unlock();
@@ -2188,6 +2299,9 @@ class CanyonRideApp {
         this.input.setTouchMode(Boolean(enabled));
         this.hud.setPhase(this.phase);
         this.touchControls.setPhase(this.phase);
+      },
+      setGraphicsSettings: (patch: Partial<GraphicsSettings>) => {
+        this.applyGraphicsSettings({ ...this.graphicsSettings, ...patch });
       },
       openDebugSnapshot: () => {
         this.openDebugSnapshot();
@@ -2237,6 +2351,7 @@ class CanyonRideApp {
       isSoftware: this.isSoftware,
       isMobileLite: this.isMobileLite,
       renderScale: this.dynamicResolution?.scale ?? 1,
+      graphicsSettings: { ...this.graphicsSettings },
       currentSectionName: null,
       paceNoteText: this.worldReady ? this.currentTrailNote()?.text ?? null : null,
     };

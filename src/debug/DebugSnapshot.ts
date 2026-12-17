@@ -12,6 +12,7 @@ import {
 } from '../world/CanyonTheme';
 import type { CanyonWorldGeometry } from '../world/CanyonGenerator';
 import type { PropInstancerRig } from '../world/PropInstancer';
+import type { GraphicsSettings } from '../core/GraphicsSettings';
 
 export interface DebugErrorEntry {
   time: string;
@@ -141,6 +142,7 @@ export interface DebugSnapshotContext {
   isSoftware: boolean;
   isMobileLite: boolean;
   renderScale: number;
+  graphicsSettings?: GraphicsSettings;
   currentSectionName: string | null;
   paceNoteText: string | null;
 }
@@ -407,6 +409,11 @@ export function buildDebugSnapshot(ctx: DebugSnapshotContext): DebugSnapshotData
     `- Environment: Biome=\`${ctx.theme.biomeId}\` (${ctx.theme.displayName}), Time=\`${ctx.theme.timeOfDayId}\` (${ctx.theme.timeLabel}), Weather=\`${ctx.theme.weatherId}\` (${ctx.theme.weatherLabel})`,
     `- Toggles: AutoThrottle=\`${ctx.autoThrottle ? 'ON' : 'OFF'}\`, AutoSteering=\`${ctx.assist ? 'ON' : 'OFF'}\`, AutoTricks=\`${ctx.autoTricks ? 'ON' : 'OFF'}\`, AutoAim=\`${ctx.autoAim ? 'ON' : 'OFF'}\`, Enemies=\`${ctx.enemiesEnabled ? 'ON' : 'OFF'}\`, Phase=\`${ctx.phaseBeforeDebug}\``,
     `- Runtime: Viewport=\`${window.innerWidth}x${window.innerHeight}\` (DPR ${r2(window.devicePixelRatio || 1)}, renderScale ${r2(ctx.renderScale)}), FPS≈\`${Math.round(ctx.fps)}\`, MobileLite=\`${ctx.isMobileLite}\`, SoftwareWebGL=\`${ctx.isSoftware}\``,
+    ...(ctx.graphicsSettings
+      ? [
+          `- Graphics: DynRes=\`${ctx.graphicsSettings.dynamicRes ? 'ON' : 'OFF'}\`, Clouds=\`${ctx.graphicsSettings.liveClouds ? 'LIVE' : 'BAKED'}\`, GTAO=\`${ctx.graphicsSettings.gtao.toUpperCase()}\`, SSGI=\`${ctx.graphicsSettings.ssgi ? 'ON' : 'OFF'}\`, VolFog=\`${ctx.graphicsSettings.volumetricFog ? 'ON' : 'OFF'}\`, SSR=\`${ctx.graphicsSettings.reflections ? 'ON' : 'OFF'}\`, Shadows=\`${ctx.graphicsSettings.shadows.toUpperCase()}\`, TAA=\`${ctx.graphicsSettings.taa ? 'ON' : 'OFF'}\``,
+        ]
+      : []),
   ];
 
   const riderSectionLines: string[] = [];

@@ -10,9 +10,7 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { VolumetricFogPass } from './VolumetricFogPass';
 import { EyeAdaptationPass, getTaaJitterNdc, TaaResolvePass } from './TemporalAAPass';
 import { SsgiPass } from './SsgiPass';
-
-/** Full-resolution GTAO & view-space normal reconstruction on desktop for razor-sharp crevice grounding. */
-const AO_RES_SCALE = 1.0;
+import { DEFAULT_GRAPHICS_SETTINGS, type GraphicsSettings } from '../core/GraphicsSettings';
 
 /**
  * Renders the 3D scene once into a dedicated 4x MSAA HalfFloat render target so downstream
@@ -66,6 +64,7 @@ class MsaaSceneRenderPass extends Pass {
  */
 class DepthNormalPass extends Pass {
   readonly target: THREE.WebGLRenderTarget;
+  resScale = 1.0;
   private readonly camera: THREE.PerspectiveCamera;
   private readonly material: THREE.ShaderMaterial;
   private readonly quad: FullScreenQuad;
@@ -145,8 +144,8 @@ class DepthNormalPass extends Pass {
 
   override setSize(width: number, height: number): void {
     this.target.setSize(
-      Math.max(1, Math.round(width * AO_RES_SCALE)),
-      Math.max(1, Math.round(height * AO_RES_SCALE))
+      Math.max(1, Math.round(width * this.resScale)),
+      Math.max(1, Math.round(height * this.resScale))
     );
   }
 
@@ -181,6 +180,8 @@ const CanyonDepthCinematicShader = {
     tExposure: { value: null as THREE.Texture | null },
     uAoIntensity: { value: 0.68 },
     uSsgiIntensity: { value: 0.42 },
+    uVolumetricEnabled: { value: 1.0 },
+    uSsrEnabled: { value: 1.0 },
     uWetness: { value: 0.0 },
     uContactShadowStrength: { value: 0.56 },
     uResolution: { value: new THREE.Vector2(1280, 720) },
@@ -227,6 +228,8 @@ const CanyonDepthCinematicShader = {
     uniform sampler2D tExposure;
     uniform float uAoIntensity;
     uniform float uSsgiIntensity;
+    uniform float uVolumetricEnabled;
+    uniform float uSsrEnabled;
     uniform float uWetness;
     uniform float uContactShadowStrength;
     uniform vec2 uResolution;
@@ -398,7 +401,7 @@ const CanyonDepthCinematicShader = {
       }
 
       // --- 0c. MONSOON RAIN PUDDLE SCREEN-SPACE REFLECTIONS (SSR) ---
-      if (!isSky && uWetness > 0.14 && linearDepth > 1.2 && linearDepth < 48.0 && bikeProtect > 0.5) {
+      if (!isSky && uSsrEnabled > 0.5 && uWetness > 0.14 && linearDepth > 1.2 && linearDepth < 48.0 && bikeProtect > 0.5) {
         // Reconstruct world-up alignment from view normal via simple screen-space upward slope heuristic (flat ground)
         vec3 vN = normalize(texture2D(tNormal, baseUv).xyz * 2.0 - 1.0);
         // Flat rain-holding trail surfaces have upward-facing normals and sit lower in screen space
@@ -535,13 +538,13 @@ const CanyonDepthCinematicShader = {
       }
 
       // --- 3. 3D SHADOW-COUPLED VOLUMETRIC FOG & GOD-RAYS + SUBTLE HORIZON CREPUSCULAR GLARE ---
-      {
+      if (uVolumetricEnabled > 0.5) {
         vec4 vol = texture2D(tVolumetric, baseUv);
         // Apply volumetric transmittance gently on non-sky geometry, then add 3D shadowed scattering beams!
         float transWeight = isSky ? 1.0 : mix(1.0, vol.a, 0.45);
         color = color * transWeight + vol.rgb;
       }
-      if (uSunShaftStrength > 0.004) {
+      if (uVolumetricEnabled > 0.5 && uSunShaftStrength > 0.004) {
         vec2 toSunUv = uSunScreenPos - vUv;
         float distToSun = length(toSunUv);
         vec2 rayStep = toSunUv * min(0.54 / max(distToSun, 0.15), 1.0) / 10.0;
@@ -708,6 +711,7 @@ export interface PostPipeline {
     dustIntensity?: number
   ) => void;
   setBlurSettings: (motionBlurIntensity: number, depthBlurIntensity: number) => void;
+  setGraphicsSettings: (settings: GraphicsSettings) => void;
   triggerShockwave: (worldPos: THREE.Vector3, strength?: number) => void;
   /** Resets TAA history & snaps GPU eye adaptation (call on world reload, respawn, or teleport). */
   resetTemporal: () => void;
@@ -755,6 +759,7 @@ export function createPostProcessing(
       isSoftware,
       setLighting() {},
       setBlurSettings() {},
+      setGraphicsSettings() {},
       triggerShockwave() {},
       resetTemporal() {},
       setDust() {},
@@ -818,11 +823,12 @@ export function createPostProcessing(
   gtaoPass.output = GTAOPass.OUTPUT.Off;
   gtaoPass.needsSwap = false;
 
+  let aoResScale = 1.0;
   const setGtaoFullSize = gtaoPass.setSize.bind(gtaoPass);
   gtaoPass.setSize = (fullW: number, fullH: number) => {
     setGtaoFullSize(
-      Math.max(1, Math.round(fullW * AO_RES_SCALE)),
-      Math.max(1, Math.round(fullH * AO_RES_SCALE))
+      Math.max(1, Math.round(fullW * aoResScale)),
+      Math.max(1, Math.round(fullH * aoResScale))
     );
   };
   gtaoPass.setSize(effW, effH);
@@ -930,9 +936,51 @@ export function createPostProcessing(
   let curEffW = effW;
   let curEffH = effH;
   let curIsFirstPerson = false;
+  let currentGfx: GraphicsSettings = { ...DEFAULT_GRAPHICS_SETTINGS };
+
+  const applyGraphicsSettings = (next: GraphicsSettings) => {
+    const prevSsgi = currentGfx.ssgi;
+    const prevTaa = currentGfx.taa;
+    currentGfx = { ...next };
+
+    const gtaoOn = next.gtao !== 'off';
+    const nextAoScale = next.gtao === 'high' ? 1.0 : 0.5;
+    const nextNormalScale = next.gtao === 'high' || next.reflections ? 1.0 : 0.5;
+
+    depthNormalPass.enabled = gtaoOn || next.ssgi || next.reflections;
+    gtaoPass.enabled = gtaoOn;
+    ssgiPass.enabled = next.ssgi;
+    volumetricFogPass.enabled = next.volumetricFog;
+    taaPass.enabled = next.taa;
+
+    if (depthNormalPass.resScale !== nextNormalScale) {
+      depthNormalPass.resScale = nextNormalScale;
+      depthNormalPass.setSize(curEffW, curEffH);
+    }
+    if (aoResScale !== nextAoScale) {
+      aoResScale = nextAoScale;
+      gtaoPass.setSize(curEffW, curEffH);
+    }
+
+    depthCinematicPass.uniforms.uAoIntensity.value = gtaoOn ? 0.68 : 0.0;
+    depthCinematicPass.uniforms.uSsgiIntensity.value = next.ssgi ? 0.42 : 0.0;
+    depthCinematicPass.uniforms.uVolumetricEnabled.value = next.volumetricFog ? 1.0 : 0.0;
+    depthCinematicPass.uniforms.uSsrEnabled.value = next.reflections ? 1.0 : 0.0;
+    depthCinematicPass.uniforms.uContactShadowStrength.value = next.shadows === 'high' ? 0.56 : 0.0;
+
+    if (next.ssgi && !prevSsgi) ssgiPass.resetHistory();
+    if (next.taa && !prevTaa) taaPass.resetHistory();
+    if (!next.taa) {
+      msaaScenePass.jitterX = 0;
+      msaaScenePass.jitterY = 0;
+    }
+  };
 
   return {
     isSoftware: false,
+    setGraphicsSettings(settings: GraphicsSettings) {
+      applyGraphicsSettings(settings);
+    },
     setLighting(
       nextSunDir: THREE.Vector3,
       shaftColor: THREE.Color,
@@ -1051,7 +1099,7 @@ export function createPostProcessing(
       if (directFallback || !hasPrevMatrix) return null;
       return {
         depthTexture: sceneDepthTexture,
-        colorTexture: taaPass.currentHistoryTexture,
+        colorTexture: currentGfx.reflections && taaPass.enabled ? taaPass.currentHistoryTexture : null,
         prevViewProj,
         near: camera.near,
         far: camera.far,
@@ -1082,9 +1130,11 @@ export function createPostProcessing(
       if (directFallback) {
         renderer.render(scene, camera);
       } else {
-        aoClipBox.min.copy(camera.position).sub(aoHalfExtent);
-        aoClipBox.max.copy(camera.position).add(aoHalfExtent);
-        gtaoPass.setSceneClipBox(aoClipBox);
+        if (gtaoPass.enabled) {
+          aoClipBox.min.copy(camera.position).sub(aoHalfExtent);
+          aoClipBox.max.copy(camera.position).add(aoHalfExtent);
+          gtaoPass.setSceneClipBox(aoClipBox);
+        }
 
         // Update view-projection & reprojection matrices for velocity motion blur + DoF
         camera.updateMatrixWorld();
@@ -1115,12 +1165,21 @@ export function createPostProcessing(
         );
 
         frameCounter = (frameCounter + 1) % 1024;
-        const [jx, jy] = getTaaJitterNdc(frameCounter, curEffW, curEffH);
-        msaaScenePass.jitterX = jx;
-        msaaScenePass.jitterY = jy;
+        if (taaPass.enabled) {
+          const [jx, jy] = getTaaJitterNdc(frameCounter, curEffW, curEffH);
+          msaaScenePass.jitterX = jx;
+          msaaScenePass.jitterY = jy;
+        } else {
+          msaaScenePass.jitterX = 0;
+          msaaScenePass.jitterY = 0;
+        }
 
-        ssgiPass.updateFrame(invViewProj, prevViewProj, frameCounter);
-        volumetricFogPass.updateFrame(invViewProj, depthCinematicPass.uniforms.uTime.value, frameCounter);
+        if (ssgiPass.enabled) {
+          ssgiPass.updateFrame(invViewProj, prevViewProj, frameCounter);
+        }
+        if (volumetricFogPass.enabled) {
+          volumetricFogPass.updateFrame(invViewProj, depthCinematicPass.uniforms.uTime.value, frameCounter);
+        }
         eyeAdaptPass.setSceneTexture(msaaSceneTarget.texture);
 
         depthCinematicPass.uniforms.tDiffuse.value = msaaSceneTarget.texture;
@@ -1137,25 +1196,31 @@ export function createPostProcessing(
         depthCinematicPass.uniforms.uCamFar.value = camera.far;
         depthCinematicPass.uniforms.uCamPos.value.copy(camera.position);
 
-        taaPass.updateFrame(
-          invViewProj,
-          prevViewProj,
-          depthCinematicPass.uniforms.uBikeCenter.value,
-          curIsFirstPerson
-        );
+        if (taaPass.enabled) {
+          taaPass.updateFrame(
+            invViewProj,
+            prevViewProj,
+            depthCinematicPass.uniforms.uBikeCenter.value,
+            curIsFirstPerson
+          );
+        }
 
         // Project sun direction to screen UV for subtle horizon crepuscular glare
-        camera.getWorldDirection(camForward);
-        const sunFacing = camForward.dot(sunDirRef);
-        if (sunFacing > 0.05) {
-          sunWorldTarget.copy(camera.position).addScaledVector(sunDirRef, 4000);
-          sunNdc.copy(sunWorldTarget).project(camera);
-          depthCinematicPass.uniforms.uSunScreenPos.value.set(
-            sunNdc.x * 0.5 + 0.5,
-            sunNdc.y * 0.5 + 0.5
-          );
-          depthCinematicPass.uniforms.uSunShaftStrength.value =
-            THREE.MathUtils.smoothstep(sunFacing, 0.05, 0.55) * 0.16 * sunShaftScaleRef;
+        if (volumetricFogPass.enabled) {
+          camera.getWorldDirection(camForward);
+          const sunFacing = camForward.dot(sunDirRef);
+          if (sunFacing > 0.05) {
+            sunWorldTarget.copy(camera.position).addScaledVector(sunDirRef, 4000);
+            sunNdc.copy(sunWorldTarget).project(camera);
+            depthCinematicPass.uniforms.uSunScreenPos.value.set(
+              sunNdc.x * 0.5 + 0.5,
+              sunNdc.y * 0.5 + 0.5
+            );
+            depthCinematicPass.uniforms.uSunShaftStrength.value =
+              THREE.MathUtils.smoothstep(sunFacing, 0.05, 0.55) * 0.16 * sunShaftScaleRef;
+          } else {
+            depthCinematicPass.uniforms.uSunShaftStrength.value = 0.0;
+          }
         } else {
           depthCinematicPass.uniforms.uSunShaftStrength.value = 0.0;
         }

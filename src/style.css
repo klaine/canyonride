@@ -799,7 +799,8 @@ body.playing-cursor:not(.touch-active) .weapon-panel {
   touch-action: pan-x pan-y;
 }
 
-body.mobile-lite .blur-params-grid {
+body.mobile-lite .blur-params-grid,
+body.mobile-lite .graphics-details {
   display: none;
 }
 
@@ -1089,8 +1090,142 @@ body.mobile-lite .blur-params-grid {
 
 .pause-blur-grid {
   margin-top: 0;
-  margin-bottom: 16px;
+  margin-bottom: 12px;
   text-align: left;
+}
+
+.graphics-details {
+  margin-top: 10px;
+  text-align: left;
+  border: 1px solid rgba(244, 185, 66, 0.22);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.035);
+  padding: 7px 10px;
+}
+
+.pause-graphics-details {
+  margin-top: 0;
+  margin-bottom: 14px;
+}
+
+.graphics-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--font-hud);
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  color: var(--sun-gold);
+  cursor: pointer;
+  list-style: none;
+}
+
+.graphics-summary::-webkit-details-marker {
+  display: none;
+}
+
+.graphics-summary-title::before {
+  content: '▸ ';
+  display: inline-block;
+  margin-right: 2px;
+  transition: transform 0.14s ease;
+}
+
+.graphics-details[open] .graphics-summary-title::before {
+  content: '▾ ';
+}
+
+.graphics-summary-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gfx-preset-badge,
+.gfx-res-badge {
+  font-size: 0.58rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 2px 6px;
+  border-radius: 3px;
+  border: 1px solid rgba(244, 185, 66, 0.30);
+  background: rgba(244, 185, 66, 0.10);
+  color: var(--bone-cream);
+}
+
+.gfx-res-badge.is-scaled {
+  border-color: rgba(240, 109, 46, 0.65);
+  background: rgba(217, 93, 36, 0.25);
+  color: #ffd8a8;
+}
+
+.graphics-panel-body {
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(244, 185, 66, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gfx-presets-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.gfx-presets-row .gfx-pills-3 {
+  width: min(214px, 68%);
+}
+
+.gfx-toggles-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px 10px;
+}
+
+.pause-graphics-details .gfx-toggles-grid {
+  grid-template-columns: 1fr;
+  gap: 6px;
+}
+
+.gfx-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 7px;
+  background: rgba(0, 0, 0, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 5px;
+}
+
+.gfx-row .param-label {
+  font-size: 0.58rem;
+  letter-spacing: 0.07em;
+  white-space: nowrap;
+}
+
+.gfx-pills-2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 3px;
+  min-width: 96px;
+}
+
+.gfx-pills-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 3px;
+  min-width: 126px;
+}
+
+.gfx-row .enemy-pill {
+  padding: 4px 5px;
+  font-size: 0.58rem;
 }
 
 .slider-field {
@@ -1171,6 +1306,7 @@ body.mobile-lite .blur-params-grid {
   .custom-params-grid,
   .toggle-params-row,
   .blur-params-grid,
+  .gfx-toggles-grid,
   .circuit-options-row {
     grid-template-columns: 1fr;
   }

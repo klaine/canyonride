@@ -421,6 +421,85 @@
               />
             </label>
           </div>
+          <details class="graphics-details">
+            <summary class="graphics-summary">
+              <span class="graphics-summary-title">GRAPHICS &amp; PERFORMANCE</span>
+              <span class="graphics-summary-meta">
+                <span class="gfx-preset-badge" data-gfx-preset-badge>ULTRA</span>
+                <span class="gfx-res-badge" data-gfx-res-badge>RES 100%</span>
+              </span>
+            </summary>
+            <div class="graphics-panel-body">
+              <div class="gfx-presets-row">
+                <span class="param-label">PRESET</span>
+                <div class="gfx-pills-3" role="group" aria-label="Graphics preset">
+                  <button type="button" class="enemy-pill gfx-preset-pill active" data-gfx-preset="ultra">ULTRA</button>
+                  <button type="button" class="enemy-pill gfx-preset-pill" data-gfx-preset="balanced">BALANCED</button>
+                  <button type="button" class="enemy-pill gfx-preset-pill" data-gfx-preset="fast">FAST</button>
+                </div>
+              </div>
+              <div class="gfx-toggles-grid">
+                <div class="gfx-row" title="Automatically scales render resolution down only if sustained GPU performance drops below ~48 FPS">
+                  <span class="param-label">DYNAMIC RES</span>
+                  <div class="gfx-pills-2" role="group" aria-label="Dynamic resolution">
+                    <button type="button" class="enemy-pill active" data-gfx-setting="dynamicRes" data-gfx-val="on">ON</button>
+                    <button type="button" class="enemy-pill" data-gfx-setting="dynamicRes" data-gfx-val="off">OFF</button>
+                  </div>
+                </div>
+                <div class="gfx-row" title="Live 3D raymarched drifting clouds vs. pre-baked volumetric sky cubemap (high GPU cost)">
+                  <span class="param-label">VOL. CLOUDS</span>
+                  <div class="gfx-pills-2" role="group" aria-label="Volumetric clouds">
+                    <button type="button" class="enemy-pill active" data-gfx-setting="liveClouds" data-gfx-val="on">LIVE</button>
+                    <button type="button" class="enemy-pill" data-gfx-setting="liveClouds" data-gfx-val="off">BAKED</button>
+                  </div>
+                </div>
+                <div class="gfx-row" title="Ground-Truth Ambient Occlusion: High (full-res), Med (half-res, 4x faster), or Off">
+                  <span class="param-label">AMBIENT OCCL.</span>
+                  <div class="gfx-pills-3" role="group" aria-label="Ambient occlusion">
+                    <button type="button" class="enemy-pill active" data-gfx-setting="gtao" data-gfx-val="high">HIGH</button>
+                    <button type="button" class="enemy-pill" data-gfx-setting="gtao" data-gfx-val="med">MED</button>
+                    <button type="button" class="enemy-pill" data-gfx-setting="gtao" data-gfx-val="off">OFF</button>
+                  </div>
+                </div>
+                <div class="gfx-row" title="1-bounce colored canyon wall Screen-Space Global Illumination (high GPU cost)">
+                  <span class="param-label">GLOBAL ILLUM.</span>
+                  <div class="gfx-pills-2" role="group" aria-label="Global illumination">
+                    <button type="button" class="enemy-pill active" data-gfx-setting="ssgi" data-gfx-val="on">ON</button>
+                    <button type="button" class="enemy-pill" data-gfx-setting="ssgi" data-gfx-val="off">OFF</button>
+                  </div>
+                </div>
+                <div class="gfx-row" title="3D shadow-coupled canyon volumetric fog &amp; sun shafts (high GPU cost)">
+                  <span class="param-label">VOL. FOG</span>
+                  <div class="gfx-pills-2" role="group" aria-label="Volumetric fog">
+                    <button type="button" class="enemy-pill active" data-gfx-setting="volumetricFog" data-gfx-val="on">ON</button>
+                    <button type="button" class="enemy-pill" data-gfx-setting="volumetricFog" data-gfx-val="off">OFF</button>
+                  </div>
+                </div>
+                <div class="gfx-row" title="Screen-Space Reflections on the canyon river and Monsoon rain puddles">
+                  <span class="param-label">REFLECTIONS</span>
+                  <div class="gfx-pills-2" role="group" aria-label="Screen-space reflections">
+                    <button type="button" class="enemy-pill active" data-gfx-setting="reflections" data-gfx-val="on">ON</button>
+                    <button type="button" class="enemy-pill" data-gfx-setting="reflections" data-gfx-val="off">OFF</button>
+                  </div>
+                </div>
+                <div class="gfx-row" title="High: 4K + far cascades + contact shadows · Med: 2K + far cascades · Low: 1K near shadows only">
+                  <span class="param-label">SHADOWS</span>
+                  <div class="gfx-pills-3" role="group" aria-label="Shadow quality">
+                    <button type="button" class="enemy-pill active" data-gfx-setting="shadows" data-gfx-val="high">HIGH</button>
+                    <button type="button" class="enemy-pill" data-gfx-setting="shadows" data-gfx-val="med">MED</button>
+                    <button type="button" class="enemy-pill" data-gfx-setting="shadows" data-gfx-val="low">LOW</button>
+                  </div>
+                </div>
+                <div class="gfx-row" title="Temporal Anti-Aliasing resolve pass over 4x MSAA">
+                  <span class="param-label">TEMPORAL AA</span>
+                  <div class="gfx-pills-2" role="group" aria-label="Temporal anti-aliasing">
+                    <button type="button" class="enemy-pill active" data-gfx-setting="taa" data-gfx-val="on">ON</button>
+                    <button type="button" class="enemy-pill" data-gfx-setting="taa" data-gfx-val="off">OFF</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </details>
         </div>
 
         <div class="challenge-panel">
@@ -493,6 +572,85 @@
             />
           </label>
         </div>
+        <details class="graphics-details pause-graphics-details">
+          <summary class="graphics-summary">
+            <span class="graphics-summary-title">GRAPHICS &amp; PERFORMANCE</span>
+            <span class="graphics-summary-meta">
+              <span class="gfx-preset-badge" data-gfx-preset-badge>ULTRA</span>
+              <span class="gfx-res-badge" data-gfx-res-badge>RES 100%</span>
+            </span>
+          </summary>
+          <div class="graphics-panel-body">
+            <div class="gfx-presets-row">
+              <span class="param-label">PRESET</span>
+              <div class="gfx-pills-3" role="group" aria-label="Graphics preset">
+                <button type="button" class="enemy-pill gfx-preset-pill active" data-gfx-preset="ultra">ULTRA</button>
+                <button type="button" class="enemy-pill gfx-preset-pill" data-gfx-preset="balanced">BALANCED</button>
+                <button type="button" class="enemy-pill gfx-preset-pill" data-gfx-preset="fast">FAST</button>
+              </div>
+            </div>
+            <div class="gfx-toggles-grid">
+              <div class="gfx-row" title="Automatically scales render resolution down only if sustained GPU performance drops below ~48 FPS">
+                <span class="param-label">DYNAMIC RES</span>
+                <div class="gfx-pills-2" role="group" aria-label="Dynamic resolution">
+                  <button type="button" class="enemy-pill active" data-gfx-setting="dynamicRes" data-gfx-val="on">ON</button>
+                  <button type="button" class="enemy-pill" data-gfx-setting="dynamicRes" data-gfx-val="off">OFF</button>
+                </div>
+              </div>
+              <div class="gfx-row" title="Live 3D raymarched drifting clouds vs. pre-baked volumetric sky cubemap (high GPU cost)">
+                <span class="param-label">VOL. CLOUDS</span>
+                <div class="gfx-pills-2" role="group" aria-label="Volumetric clouds">
+                  <button type="button" class="enemy-pill active" data-gfx-setting="liveClouds" data-gfx-val="on">LIVE</button>
+                  <button type="button" class="enemy-pill" data-gfx-setting="liveClouds" data-gfx-val="off">BAKED</button>
+                </div>
+              </div>
+              <div class="gfx-row" title="Ground-Truth Ambient Occlusion: High (full-res), Med (half-res, 4x faster), or Off">
+                <span class="param-label">AMBIENT OCCL.</span>
+                <div class="gfx-pills-3" role="group" aria-label="Ambient occlusion">
+                  <button type="button" class="enemy-pill active" data-gfx-setting="gtao" data-gfx-val="high">HIGH</button>
+                  <button type="button" class="enemy-pill" data-gfx-setting="gtao" data-gfx-val="med">MED</button>
+                  <button type="button" class="enemy-pill" data-gfx-setting="gtao" data-gfx-val="off">OFF</button>
+                </div>
+              </div>
+              <div class="gfx-row" title="1-bounce colored canyon wall Screen-Space Global Illumination (high GPU cost)">
+                <span class="param-label">GLOBAL ILLUM.</span>
+                <div class="gfx-pills-2" role="group" aria-label="Global illumination">
+                  <button type="button" class="enemy-pill active" data-gfx-setting="ssgi" data-gfx-val="on">ON</button>
+                  <button type="button" class="enemy-pill" data-gfx-setting="ssgi" data-gfx-val="off">OFF</button>
+                </div>
+              </div>
+              <div class="gfx-row" title="3D shadow-coupled canyon volumetric fog &amp; sun shafts (high GPU cost)">
+                <span class="param-label">VOL. FOG</span>
+                <div class="gfx-pills-2" role="group" aria-label="Volumetric fog">
+                  <button type="button" class="enemy-pill active" data-gfx-setting="volumetricFog" data-gfx-val="on">ON</button>
+                  <button type="button" class="enemy-pill" data-gfx-setting="volumetricFog" data-gfx-val="off">OFF</button>
+                </div>
+              </div>
+              <div class="gfx-row" title="Screen-Space Reflections on the canyon river and Monsoon rain puddles">
+                <span class="param-label">REFLECTIONS</span>
+                <div class="gfx-pills-2" role="group" aria-label="Screen-space reflections">
+                  <button type="button" class="enemy-pill active" data-gfx-setting="reflections" data-gfx-val="on">ON</button>
+                  <button type="button" class="enemy-pill" data-gfx-setting="reflections" data-gfx-val="off">OFF</button>
+                </div>
+              </div>
+              <div class="gfx-row" title="High: 4K + far cascades + contact shadows · Med: 2K + far cascades · Low: 1K near shadows only">
+                <span class="param-label">SHADOWS</span>
+                <div class="gfx-pills-3" role="group" aria-label="Shadow quality">
+                  <button type="button" class="enemy-pill active" data-gfx-setting="shadows" data-gfx-val="high">HIGH</button>
+                  <button type="button" class="enemy-pill" data-gfx-setting="shadows" data-gfx-val="med">MED</button>
+                  <button type="button" class="enemy-pill" data-gfx-setting="shadows" data-gfx-val="low">LOW</button>
+                </div>
+              </div>
+              <div class="gfx-row" title="Temporal Anti-Aliasing resolve pass over 4x MSAA">
+                <span class="param-label">TEMPORAL AA</span>
+                <div class="gfx-pills-2" role="group" aria-label="Temporal anti-aliasing">
+                  <button type="button" class="enemy-pill active" data-gfx-setting="taa" data-gfx-val="on">ON</button>
+                  <button type="button" class="enemy-pill" data-gfx-setting="taa" data-gfx-val="off">OFF</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </details>
         <div class="assist-inline">
           <span class="param-label">CAMERA VIEW</span>
           <div class="camera-mode-pills pause-cam-pills" role="group" aria-label="Camera mode">

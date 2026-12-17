@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { CanyonTheme } from './CanyonTheme';
 import type { CanyonShaderUniforms } from '../shaders/CanyonRockMaterial';
 import { IS_MOBILE_LITE } from '../core/DeviceProfile';
+import type { ShadowQuality } from '../core/GraphicsSettings';
 
 export interface SkyEnvironmentRig {
   skyMesh: THREE.Mesh;
@@ -10,6 +11,8 @@ export interface SkyEnvironmentRig {
   sunDirection: THREE.Vector3;
   baseSunIntensity: number;
   applyTheme: (theme: CanyonTheme, renderer: THREE.WebGLRenderer, scene: THREE.Scene) => void;
+  setLiveVolumetricClouds: (enabled: boolean) => void;
+  setShadowQuality: (quality: ShadowQuality, uniforms?: CanyonShaderUniforms) => void;
   setLanternPositions: (positions: readonly THREE.Vector3[], theme: CanyonTheme) => void;
   renderFarCascade: (
     renderer: THREE.WebGLRenderer,
@@ -657,6 +660,8 @@ export function createSkyEnvironment(
   const savedScissor = new THREE.Vector4();
   const hiddenTopChildren: THREE.Object3D[] = [];
   let farCascadeFrame = 0;
+  let farCascadesEnabled = true;
+  let forceNextCascade = false;
 
   if (!isSoftwareRenderer && !IS_MOBILE_LITE) {
     const depthTex = new THREE.DepthTexture(atlasW, atlasH);
@@ -754,6 +759,36 @@ export function createSkyEnvironment(
       bakeSkyCube(targetRenderer);
       bakePMREM(targetRenderer, targetScene);
     },
+    setLiveVolumetricClouds(enabled: boolean) {
+      if (!bakesSky) return;
+      skyMesh.material = enabled ? liveVolumetricSkyMat : cubeSkyMat;
+    },
+    setShadowQuality(quality: ShadowQuality, uniforms?: CanyonShaderUniforms) {
+      if (isSoftwareRenderer || IS_MOBILE_LITE) return;
+      const nextFarEnabled = quality !== 'low';
+      if (nextFarEnabled && !farCascadesEnabled) {
+        forceNextCascade = true;
+      }
+      farCascadesEnabled = nextFarEnabled;
+      if (!farCascadesEnabled && uniforms?.uHasFarShadow) {
+        uniforms.uHasFarShadow.value = 0;
+      }
+      const targetSize =
+        quality === 'high'
+          ? Math.min(4096, maxGpuTex)
+          : quality === 'med'
+            ? Math.min(2048, maxGpuTex)
+            : Math.min(1024, maxGpuTex);
+      if (sunLight.shadow.mapSize.x !== targetSize || sunLight.shadow.mapSize.y !== targetSize) {
+        sunLight.shadow.mapSize.set(targetSize, targetSize);
+        sunLight.shadow.map?.dispose();
+        sunLight.shadow.map = null;
+      }
+      sunLight.shadow.bias =
+        quality === 'high' ? -0.00014 : quality === 'med' ? -0.0002 : -0.00028;
+      sunLight.shadow.normalBias =
+        quality === 'high' ? 0.058 : quality === 'med' ? 0.08 : 0.11;
+    },
     setLanternPositions(positions: readonly THREE.Vector3[], theme: CanyonTheme) {
       registeredLanterns = positions.map((p) => p.clone());
       const isWarmNightfall =
@@ -794,13 +829,15 @@ export function createSkyEnvironment(
       force = false,
       extraCastersGroup?: THREE.Object3D
     ) {
-      if (!farShadowTarget || !farShadowTarget.depthTexture || isSoftwareRenderer) {
+      if (!farCascadesEnabled || !farShadowTarget || !farShadowTarget.depthTexture || isSoftwareRenderer) {
         if (uniforms.uHasFarShadow) uniforms.uHasFarShadow.value = 0;
         return;
       }
+      const doForce = force || forceNextCascade;
+      forceNextCascade = false;
       farCascadeFrame = (farCascadeFrame + 1) & 3;
-      const updateMid = force || (farCascadeFrame & 1) === 0;
-      const updateFar2 = force || farCascadeFrame === 1;
+      const updateMid = doForce || (farCascadeFrame & 1) === 0;
+      const updateFar2 = doForce || farCascadeFrame === 1;
       if (!updateMid && !updateFar2) return;
 
       if (uniforms.uFarShadowMap) {

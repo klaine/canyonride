@@ -1,6 +1,7 @@
 import { CalloutItem } from '../entities/TrickSystem';
 import { CameraMode } from '../camera/CameraRig';
 import type { GoalState, Medal } from '../core/Goals';
+import { matchGraphicsPreset, type GraphicsSettings } from '../core/GraphicsSettings';
 import type { CanyonPath } from '../world/CanyonPath';
 import type {
   CanyonBiomeId,
@@ -217,6 +218,19 @@ export class HUDController {
   private readonly depthBlurVals = Array.from(
     document.querySelectorAll<HTMLElement>('[data-blur-val="depth"]')
   );
+  readonly gfxPresetPills = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[data-gfx-preset]')
+  );
+  readonly gfxSettingPills = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[data-gfx-setting]')
+  );
+  private readonly gfxPresetBadges = Array.from(
+    document.querySelectorAll<HTMLElement>('[data-gfx-preset-badge]')
+  );
+  private readonly gfxResBadges = Array.from(
+    document.querySelectorAll<HTMLElement>('[data-gfx-res-badge]')
+  );
+  private prevResBadgeKey = '';
   readonly startBtn = document.getElementById('start-run-btn') as HTMLButtonElement;
   readonly dailyBtn = document.getElementById('daily-btn') as HTMLButtonElement;
   readonly randomSeedBtn = document.getElementById('random-seed-btn') as HTMLButtonElement;
@@ -647,6 +661,45 @@ export class HUDController {
     };
     syncSlider(this.motionBlurInputs, this.motionBlurVals, motionBlurPct);
     syncSlider(this.depthBlurInputs, this.depthBlurVals, depthBlurPct);
+  }
+
+  setGraphicsSettingsUI(settings: GraphicsSettings): void {
+    const preset = matchGraphicsPreset(settings);
+    for (const btn of this.gfxPresetPills) {
+      btn.classList.toggle('active', btn.dataset.gfxPreset === preset);
+    }
+    const presetLabel = preset ? preset.toUpperCase() : 'CUSTOM';
+    for (const badge of this.gfxPresetBadges) {
+      badge.textContent = presetLabel;
+    }
+    const serialized: Record<keyof GraphicsSettings, string> = {
+      dynamicRes: settings.dynamicRes ? 'on' : 'off',
+      gtao: settings.gtao,
+      ssgi: settings.ssgi ? 'on' : 'off',
+      liveClouds: settings.liveClouds ? 'on' : 'off',
+      volumetricFog: settings.volumetricFog ? 'on' : 'off',
+      reflections: settings.reflections ? 'on' : 'off',
+      shadows: settings.shadows,
+      taa: settings.taa ? 'on' : 'off',
+    };
+    for (const btn of this.gfxSettingPills) {
+      const key = btn.dataset.gfxSetting as keyof GraphicsSettings | undefined;
+      if (!key || !(key in serialized)) continue;
+      btn.classList.toggle('active', btn.dataset.gfxVal === serialized[key]);
+    }
+  }
+
+  setRenderScaleUI(scale: number, dynamicEnabled: boolean): void {
+    const pct = Math.round(scale * 100);
+    const key = `${pct}|${dynamicEnabled ? 1 : 0}`;
+    if (key === this.prevResBadgeKey) return;
+    this.prevResBadgeKey = key;
+    const isScaled = pct < 100;
+    const label = isScaled ? `RES ${pct}% (DYN)` : dynamicEnabled ? 'RES 100%' : 'RES 100% LOCK';
+    for (const badge of this.gfxResBadges) {
+      badge.textContent = label;
+      badge.classList.toggle('is-scaled', isScaled);
+    }
   }
 
   setBiomePreview(displayName: string, timeLabel: string, weatherLabel?: string): void {
