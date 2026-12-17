@@ -794,21 +794,21 @@ export class BikePhysics {
           1.36
         );
         // Weight transfer: lifting off gas / braking loads the front wheel for sharper bite;
-        // staying pinned on full throttle makes the front light (mild power-understeer).
+        // staying pinned on full throttle makes the front slightly lighter.
         const weightTurnMult =
           1.0 -
-          Math.max(0, this.weightTransfer) * 0.22 +
-          Math.max(0, -this.weightTransfer) * 0.22;
-        const brakeKickMult = input.brake && this.speed > 8 ? 1.18 : 1.0;
+          Math.max(0, this.weightTransfer) * 0.16 +
+          Math.max(0, -this.weightTransfer) * 0.18;
+        const brakeKickMult = input.brake && this.speed > 8 ? 1.14 : 1.0;
 
-        // Caster self-alignment / bounded drift envelope (~35 deg max controlled slide, crisp counter-steering!)
+        // Caster self-alignment / bounded drift envelope (~25 deg max controlled slide, crisp counter-steering!)
         const curSlip = this.speed > 2.5 ? -Math.atan2(this.slideVel, this.speed) : 0;
-        const maxDrift = bridgeNear ? 0.44 : 0.62;
+        const maxDrift = bridgeNear ? 0.32 : 0.44;
         let slipSteerScale = 1.0;
-        if (hasSteer && Math.abs(curSlip) > 0.08) {
+        if (hasSteer && Math.abs(curSlip) > 0.06) {
           if (steerCmd * curSlip > 0) {
-            const used = THREE.MathUtils.clamp((Math.abs(curSlip) - 0.14) / Math.max(0.12, maxDrift - 0.14), 0, 1);
-            slipSteerScale = 1.0 - used * 0.82;
+            const used = THREE.MathUtils.clamp((Math.abs(curSlip) - 0.10) / Math.max(0.10, maxDrift - 0.10), 0, 1);
+            slipSteerScale = 1.0 - used * 0.78;
           } else {
             slipSteerScale = 1.24;
           }
@@ -827,34 +827,36 @@ export class BikePhysics {
             ? steerCmd * baseTurnRate * lowSpeedScale * weightTurnMult * brakeKickMult * slipSteerScale * bounceSteerScale
             : 0;
 
-        // Power-oversteer: pinning gas with rear wheelspin in a bend kicks & holds the tail out in a drift
-        if (input.throttle && !input.brake && this.wheelSpin > 0.14 && this.speed > 7 && !bridgeNear) {
+        // Power-oversteer: pinning gas with strong rear wheelspin in a bend gently kicks & holds the tail out
+        if (input.throttle && !input.brake && this.wheelSpin > 0.20 && this.speed > 7 && !bridgeNear) {
           const driftDir =
-            Math.abs(curSlip) > 0.06 ? Math.sign(curSlip) : Math.abs(steerCmd) > 0.08 ? Math.sign(steerCmd) : 0;
-          if (driftDir !== 0 && Math.abs(curSlip) < maxDrift * 0.92) {
-            const room = 1 - THREE.MathUtils.clamp(Math.abs(curSlip) / (maxDrift * 0.92), 0, 1);
-            targetTurnRate += driftDir * this.wheelSpin * 0.42 * room;
+            Math.abs(curSlip) > 0.05 ? Math.sign(curSlip) : Math.abs(steerCmd) > 0.08 ? Math.sign(steerCmd) : 0;
+          if (driftDir !== 0 && Math.abs(curSlip) < maxDrift * 0.90) {
+            const room = 1 - THREE.MathUtils.clamp(Math.abs(curSlip) / (maxDrift * 0.90), 0, 1);
+            targetTurnRate += driftDir * this.wheelSpin * 0.22 * room;
           }
         }
 
         // Natural fork caster alignment: releasing steering lets the bike smoothly straighten into its travel vector
         if (Math.abs(steerCmd) < 0.12 && Math.abs(curSlip) > 0.02 && this.speed > 3) {
-          const alignRate = (2.1 + 1.4 * this.grip.on(this.surface, localWet)) * (1 - Math.abs(steerCmd) / 0.12);
+          const alignRate = (2.6 + 1.6 * this.grip.on(this.surface, localWet)) * (1 - Math.abs(steerCmd) / 0.12);
           targetTurnRate -= curSlip * alignRate;
         }
 
-        const steerResp = Math.abs(targetTurnRate) > Math.abs(this.steerRateCur) ? 15.5 : 18.5;
+        const steerResp = Math.abs(targetTurnRate) > Math.abs(this.steerRateCur) ? 16.5 : 19.5;
         this.steerRateCur += (targetTurnRate - this.steerRateCur) * (1 - Math.exp(-steerResp * dt));
 
         const prevHeading = this.headingOffset;
         this.headingOffset = THREE.MathUtils.clamp(this.headingOffset + this.steerRateCur * dt, -1.22, 1.22);
         const dYaw = this.headingOffset - prevHeading;
 
-        // Exact 2D inertial rotation: turning the chassis transfers forward momentum into lateral slip
-        // until the tyres' traction-limited lateral grip pulls the velocity vector around!
+        // Inertial slip transfer: part of the steer carves cleanly with tyre bite while the remainder
+        // spills into sideways drift momentum (livelier under braking or heavy rear wheelspin).
         if (Math.abs(dYaw) > 1e-6) {
-          const cY = Math.cos(dYaw);
-          const sY = Math.sin(dYaw);
+          const slipTransfer = 0.72 + (input.brake ? 0.08 : 0) + this.wheelSpin * 0.08;
+          const dYawSlip = dYaw * slipTransfer;
+          const cY = Math.cos(dYawSlip);
+          const sY = Math.sin(dYawSlip);
           const nextFwd = this.speed * cY + this.slideVel * sY;
           const nextLat = -this.speed * sY + this.slideVel * cY;
           this.speed = Math.max(minGroundSpeed, nextFwd);
@@ -1858,28 +1860,28 @@ export class BikePhysics {
     let availLatGrip = this.grip.cornering(this.surface, steerIn, braking, rut, localWet);
     if (throttling && !braking) {
       // Staying pinned on gas shares the tyre's friction circle with drive & wheelspin -> drifts wider!
-      availLatGrip *= Math.max(0.68, 0.85 - this.wheelSpin * 0.18);
+      availLatGrip *= Math.max(0.76, 0.90 - this.wheelSpin * 0.14);
     } else if (!braking) {
       // Lifting off throttle frees 100% of the traction circle + front weight bite -> carves much tighter!
       availLatGrip *= 1.12;
     } else {
       // Trail-braking / brake-slide: strong front bite while the rear steps out smoothly
-      availLatGrip *= 0.98;
+      availLatGrip *= 1.02;
     }
     if (bridgeNear) availLatGrip *= 1.32;
 
     // Progressive slip-angle tyre curve: crisp at small slip (snappy obstacle dodges),
-    // then gently plateaus past peak slip so big sideways drifts hold smoothly instead of snapping!
+    // then gently plateaus past peak slip so drifts hold smoothly without washing out too easily!
     const absLat = Math.abs(this.slideVel);
     const slipTan = absLat / Math.max(4.0, this.speed);
-    const lowSlipRamp = Math.min(1, absLat / 0.65);
-    const peakDropoff = slipTan > 0.25 ? Math.max(0.88, 1 - (slipTan - 0.25) * 0.28) : 1.0;
+    const lowSlipRamp = Math.min(1, absLat / 0.55);
+    const peakDropoff = slipTan > 0.26 ? Math.max(0.92, 1 - (slipTan - 0.26) * 0.20) : 1.0;
     const lowSpeedFloor = this.speed < 5 ? (1 - this.speed / 5) * 10.0 : 0;
     const latForce = (availLatGrip * peakDropoff + lowSpeedFloor) * lowSlipRamp;
     const prevSign = Math.sign(this.slideVel);
     const latApplied = Math.min(absLat, latForce * dt);
     this.slideVel -= prevSign * latApplied;
-    this.slideVel = THREE.MathUtils.clamp(this.slideVel, -16, 16);
+    this.slideVel = THREE.MathUtils.clamp(this.slideVel, -14, 14);
 
     // Track smoothed lateral tyre acceleration (+ turning right) so bike stays leaned through drifts
     const signedLatAccel = -prevSign * (dt > 1e-5 ? latApplied / dt : 0);
@@ -1887,13 +1889,13 @@ export class BikePhysics {
 
     // True physical slip angle (+ = nose right, tail kicked left)
     const rawDrift = this.speed > 2.0 ? -Math.atan2(this.slideVel, this.speed) : 0;
-    this.driftAngle += (THREE.MathUtils.clamp(rawDrift, -0.72, 0.72) - this.driftAngle) * Math.min(1, dt * 16);
+    this.driftAngle += (THREE.MathUtils.clamp(rawDrift, -0.52, 0.52) - this.driftAngle) * Math.min(1, dt * 16);
 
     // Subtle extra tail-whip visual angle on rear brake lock & power-oversteer (headingOffset already holds main drift!)
     const extraWhip =
-      (braking && this.speed > 9 ? steerCmd * 0.085 * this.rearLock : 0) +
-      (throttling && this.wheelSpin > 0.2 ? Math.sign(this.driftAngle || steerCmd) * this.wheelSpin * 0.065 : 0);
-    this.slideYaw += (THREE.MathUtils.clamp(extraWhip, -0.15, 0.15) - this.slideYaw) * Math.min(1, dt * 10);
+      (braking && this.speed > 9 ? steerCmd * 0.06 * this.rearLock : 0) +
+      (throttling && this.wheelSpin > 0.22 ? Math.sign(this.driftAngle || steerCmd) * this.wheelSpin * 0.045 : 0);
+    this.slideYaw += (THREE.MathUtils.clamp(extraWhip, -0.11, 0.11) - this.slideYaw) * Math.min(1, dt * 10);
   }
 
   /** 0..1 how much the tyres are sliding or spinning, for dust, skid marks & sound. */

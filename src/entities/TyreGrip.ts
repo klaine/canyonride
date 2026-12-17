@@ -6,10 +6,10 @@ import type { SurfaceId } from '../world/RunLayout';
  * Coasting/lifting throttle gives full lateral grip; staying pinned on throttle shares
  * this budget with longitudinal drive (traction circle), while sitting in a packed rut adds berm bite.
  */
-const HANDS_OFF = 8.8;
-const STEERING_IN = 5.7;
-const BRAKE_SLIDE = 3.2;
-const RUT_WALL = 3.8;
+const HANDS_OFF = 9.8;
+const STEERING_IN = 6.2;
+const BRAKE_SLIDE = 3.5;
+const RUT_WALL = 4.0;
 
 interface SurfaceFeel {
   dry: number;
@@ -21,12 +21,12 @@ interface SurfaceFeel {
 }
 
 const SURFACES: Record<SurfaceId, SurfaceFeel> = {
-  dirt: { dry: 1.0, wet: 0.80, drag: 0, driveGrip: 1.0 },
+  dirt: { dry: 1.0, wet: 0.82, drag: 0, driveGrip: 1.0 },
   // Loose sand breaks rear traction easily; rain packs it down slightly
-  sand: { dry: 0.68, wet: 0.78, drag: 0.036, driveGrip: 0.82 },
+  sand: { dry: 0.72, wet: 0.80, drag: 0.036, driveGrip: 0.82 },
   // Bare sandstone bites hard when dry, gets glassy when wet
-  slickrock: { dry: 1.16, wet: 0.56, drag: 0, driveGrip: 1.08 },
-  water: { dry: 0.64, wet: 0.64, drag: 0.032, driveGrip: 0.78 },
+  slickrock: { dry: 1.18, wet: 0.62, drag: 0, driveGrip: 1.08 },
+  water: { dry: 0.68, wet: 0.68, drag: 0.032, driveGrip: 0.78 },
 };
 
 export class TyreGrip {
