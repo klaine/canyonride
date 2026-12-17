@@ -51,6 +51,123 @@ export function createFlameMaterial(uniforms: CanyonShaderUniforms): THREE.Shade
   });
 }
 
+const SMOKE_VERT = /* glsl */ `
+uniform float uTime;
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  vec3 centre = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+  vec3 toCam = normalize(vec3(cameraPosition.x - centre.x, 0.0, cameraPosition.z - centre.z));
+  vec3 side = vec3(toCam.z, 0.0, -toCam.x);
+  // Billowing gentle canyon wind sway increasing with smoke plume height
+  float h = uv.y;
+  float swayX = (sin(uTime * 1.1 - h * 5.2) * 0.65 + h * 2.2) * h;
+  float swayZ = cos(uTime * 0.85 - h * 4.1) * 0.45 * h;
+  vec3 wp = centre + side * (position.x * (0.65 + h * 1.9)) + vec3(swayX, position.y, swayZ);
+  gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+}
+`;
+
+const SMOKE_FRAG = /* glsl */ `
+uniform float uTime;
+varying vec2 vUv;
+float shHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float shNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(shHash(i), shHash(i + vec2(1.0, 0.0)), f.x), mix(shHash(i + vec2(0.0, 1.0)), shHash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+void main() {
+  vec2 p = vec2(vUv.x * 2.0 - 1.0, vUv.y);
+  float n1 = shNoise(vec2(p.x * 2.2, p.y * 5.5 - uTime * 0.55));
+  float n2 = shNoise(vec2(p.x * 4.8 + 2.3, p.y * 10.0 - uTime * 1.05));
+  float billow = n1 * 0.65 + n2 * 0.35;
+  float widthMask = 1.0 - smoothstep(0.18, 0.96, abs(p.x) + (billow - 0.5) * 0.55);
+  float vertMask = smoothstep(0.0, 0.14, vUv.y) * (1.0 - smoothstep(0.55, 1.0, vUv.y));
+  float alpha = widthMask * vertMask * (0.14 + 0.22 * billow);
+  if (alpha < 0.005) discard;
+  vec3 smokeCol = mix(vec3(0.42, 0.36, 0.32), vec3(0.76, 0.72, 0.68), smoothstep(0.0, 0.75, vUv.y));
+  gl_FragColor = vec4(smokeCol, alpha);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`;
+
+/** Builds a weathered 8-spoked frontier wagon wheel leaning at y = 0. */
+function createWagonWheelGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const rimR = 0.56;
+  parts.push(new THREE.TorusGeometry(rimR, 0.042, 6, 16));
+  parts.push(new THREE.CylinderGeometry(0.09, 0.09, 0.16, 8).rotateX(Math.PI * 0.5));
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const spoke = new THREE.CylinderGeometry(0.022, 0.026, rimR * 1.9, 5);
+    spoke.rotateZ(a);
+    parts.push(spoke);
+  }
+  const normalized = parts.map((g) => {
+    const ng = g.index ? g.toNonIndexed() : g;
+    ng.computeVertexNormals();
+    return ng;
+  });
+  const merged = mergeGeometries(normalized, false)!;
+  parts.forEach((g) => g.dispose());
+  normalized.forEach((g) => g.dispose());
+  merged.translate(0, rimR, 0);
+  return merged;
+}
+
+/** Builds a cross-braced timber lookout watchtower scaffold (base at y = 0, height ~6.2m). */
+function createWatchtowerGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const baseHalf = 1.05;
+  const topHalf = 0.78;
+  const deckY = 4.6;
+  const roofY = 6.5;
+
+  // 4 tapered angled timber corner posts
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const p0 = new THREE.Vector3(sx * baseHalf, -0.35, sz * baseHalf);
+      const p1 = new THREE.Vector3(sx * topHalf, roofY, sz * topHalf);
+      const dir = new THREE.Vector3().subVectors(p1, p0);
+      const len = dir.length();
+      const post = new THREE.BoxGeometry(0.16, len, 0.16);
+      const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+      post.applyMatrix4(new THREE.Matrix4().compose(p0.clone().lerp(p1, 0.5), q, new THREE.Vector3(1, 1, 1)));
+      parts.push(post);
+    }
+  }
+
+  // Timber deck platform + guardrails + slanted shed roof
+  parts.push(new THREE.BoxGeometry(topHalf * 2 + 0.55, 0.16, topHalf * 2 + 0.55).translate(0, deckY, 0));
+  for (const side of [-1, 1]) {
+    parts.push(new THREE.BoxGeometry(topHalf * 2 + 0.35, 0.10, 0.10).translate(0, deckY + 0.92, side * (topHalf + 0.12)));
+    parts.push(new THREE.BoxGeometry(0.10, 0.10, topHalf * 2 + 0.35).translate(side * (topHalf + 0.12), deckY + 0.92, 0));
+    // Diagonal X-bracing struts along lower bay
+    parts.push(new THREE.BoxGeometry(2.55, 0.09, 0.09).rotateZ(0.88).translate(0, deckY * 0.48, side * 0.92));
+    parts.push(new THREE.BoxGeometry(2.55, 0.09, 0.09).rotateZ(-0.88).translate(0, deckY * 0.48, side * 0.92));
+  }
+  // Slanted plank lookout canopy roof
+  parts.push(new THREE.BoxGeometry(topHalf * 2 + 0.9, 0.12, topHalf * 2 + 0.9).rotateZ(0.14).translate(0, roofY + 0.1, 0));
+
+  // Front wooden ladder rungs climbing up to the platform
+  for (let ly = 0.55; ly < deckY; ly += 0.45) {
+    parts.push(new THREE.BoxGeometry(0.68, 0.06, 0.06).translate(0, ly, topHalf + 0.20));
+  }
+
+  const normalized = parts.map((g) => {
+    const ng = g.index ? g.toNonIndexed() : g;
+    ng.computeVertexNormals();
+    return ng;
+  });
+  const merged = mergeGeometries(normalized, false)!;
+  parts.forEach((g) => g.dispose());
+  normalized.forEach((g) => g.dispose());
+  return merged;
+}
+
 /** Soft round glow, warm like a lamp or fire unless told otherwise. */
 export function createGlowTexture([red, green, blue]: readonly [number, number, number] = [255, 190, 110]): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -185,9 +302,33 @@ export function createCampBuilder(path: CanyonPath, uniforms: CanyonShaderUnifor
   const glowMat = track(
     new THREE.SpriteMaterial({ map: track(createGlowTexture()), blending: THREE.AdditiveBlending, depthWrite: false, opacity: 0.55 })
   );
+  const smokeMat = track(
+    new THREE.ShaderMaterial({
+      vertexShader: SMOKE_VERT,
+      fragmentShader: SMOKE_FRAG,
+      uniforms: { uTime: uniforms.uTime },
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    })
+  );
+  const bannerMat = hazed(
+    new THREE.MeshStandardMaterial({
+      map: canvasPbr.map,
+      normalMap: canvasPbr.normalMap,
+      color: 0x9c2e1c,
+      roughness: 0.92,
+      side: THREE.DoubleSide,
+    })
+  );
 
   const tentGeo = track(createTentGeometry());
   const crateGeo = track(new THREE.BoxGeometry(0.8, 0.64, 0.74));
+  const barrelGeo = track(new THREE.CylinderGeometry(0.32, 0.30, 0.88, 10));
+  const wheelGeo = track(createWagonWheelGeometry());
+  const watchtowerGeo = track(createWatchtowerGeometry());
+  const smokeGeo = track(new THREE.PlaneGeometry(2.6, 26.0, 2, 10).translate(0, 13.0, 0));
+  const bannerGeo = track(new THREE.PlaneGeometry(0.95, 2.2));
   const postGeo = track(new THREE.CylinderGeometry(0.15, 0.2, 6.6, 7));
   const stoneGeo = track(new THREE.IcosahedronGeometry(0.17, 0));
   const emberLogGeo = track(new THREE.CylinderGeometry(0.06, 0.08, 0.95, 6));
@@ -245,7 +386,24 @@ export function createCampBuilder(path: CanyonPath, uniforms: CanyonShaderUnifor
           place(crate, crateS + (c === 2 ? 0.1 : c * 0.95), toeD(crateS, 0.2 - rng.range(0, 0.3)), c === 2 ? 0.95 : 0.32);
           crate.rotation.y = yawAt(crateS) + rng.range(-0.4, 0.4);
         }
+        // Wooden supply barrel & leaning weathered wagon wheel for frontier outpost storytelling
+        const barrel = add(barrelGeo, timberMat);
+        place(barrel, crateS - 1.15, toeD(crateS, 0.35), 0.44);
+        if (i === 1) {
+          const wheel = add(wheelGeo, timberMat);
+          place(wheel, crateS + 1.45, toeD(crateS, 0.15), 0.0);
+          wheel.rotation.set(0.24, yawAt(crateS) + (wall === -1 ? 0.2 : Math.PI - 0.2), 0, 'YXZ');
+        }
       }
+
+      // Timber lookout watchtower scaffold with crimson frontier banner overlooking the camp apron
+      const towerS = camp.sStart + (camp.sEnd - camp.sStart) * 0.58;
+      const tower = add(watchtowerGeo, timberMat);
+      place(tower, towerS, toeD(towerS, -0.45), 0.0);
+      tower.rotation.y = yawAt(towerS) + (wall === -1 ? Math.PI * 0.5 : -Math.PI * 0.5);
+      const banner = add(bannerGeo, bannerMat, false);
+      place(banner, towerS, toeD(towerS, 0.35), 3.6);
+      banner.rotation.y = yawAt(towerS) + (wall === -1 ? Math.PI * 0.5 : -Math.PI * 0.5);
 
       // Campfire
       const fireS = camp.sStart + 14 + spacing * 0.55;
@@ -275,6 +433,15 @@ export function createCampBuilder(path: CanyonPath, uniforms: CanyonShaderUnifor
       place(fireGlow, fireS, fireD, 0.9);
       group.add(fireGlow);
       lanternPositions.push(fireGlow.position.clone());
+
+      // Rising campfire smoke column visible from 400m up the trail!
+      const smoke = add(smokeGeo, smokeMat, false);
+      smoke.receiveShadow = false;
+      smoke.userData.nonBlocking = true;
+      smoke.userData.skipFarCascade = true;
+      smoke.frustumCulled = false;
+      smoke.renderOrder = 6;
+      place(smoke, fireS, fireD, 1.1);
 
       // Lamps strung across the trail
       for (const t of [0.34, 0.72]) {

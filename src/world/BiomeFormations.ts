@@ -5,6 +5,7 @@ import type { CanyonBiomeId, CanyonTheme } from './CanyonTheme';
 import type { CanyonPath } from './CanyonPath';
 import type { CanyonWorldGeometry } from './CanyonGenerator';
 import {
+  applyCanyonAerialHaze,
   CanyonShaderUniforms,
   createCanyonRockMaterial,
 } from '../shaders/CanyonRockMaterial';
@@ -662,8 +663,71 @@ const ALL_ARCHETYPES: readonly FormationArchetype[] = [
 ];
 
 /**
+ * Monumental 19th-century Abandoned Canyon Timber Ore-Tramway / Mining Headframe Tower ("weenie" vista landmark).
+ * Stands ~24m tall on a dramatic canyon overlook spur with spoked pulley sheave wheel & cross-braced A-frame legs.
+ */
+function buildMiningHeadframeGeo(): { woodGeo: THREE.BufferGeometry; ironGeo: THREE.BufferGeometry } {
+  const woodParts: THREE.BufferGeometry[] = [];
+  const ironParts: THREE.BufferGeometry[] = [];
+  const H = 22.0;
+  const baseSpread = 5.4;
+  const topSpread = 1.8;
+
+  // 4 towering battered timber A-frame legs anchored deeply into canyon rock
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const p0 = new THREE.Vector3(sx * baseSpread, -5.0, sz * baseSpread * 0.85);
+      const p1 = new THREE.Vector3(sx * topSpread, H, sz * topSpread * 0.85);
+      const dir = new THREE.Vector3().subVectors(p1, p0);
+      const leg = new THREE.BoxGeometry(0.46, dir.length(), 0.46);
+      const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+      leg.applyMatrix4(new THREE.Matrix4().compose(p0.clone().lerp(p1, 0.5), q, new THREE.Vector3(1, 1, 1)));
+      woodParts.push(leg);
+    }
+  }
+
+  // 3 stepped cross-braced timber truss bays & cantilevered ore-chute platform
+  for (let b = 0; b < 3; b++) {
+    const y = 4.5 + b * 6.0;
+    const t = y / H;
+    const w = baseSpread + (topSpread - baseSpread) * t;
+    for (const side of [-1, 1]) {
+      woodParts.push(new THREE.BoxGeometry(w * 2.05, 0.34, 0.34).translate(0, y, side * w * 0.85));
+      woodParts.push(new THREE.BoxGeometry(0.34, 0.34, w * 1.75).translate(side * w, y, 0));
+      woodParts.push(new THREE.BoxGeometry(w * 2.1, 0.22, 0.22).rotateZ(0.62).translate(0, y - 2.6, side * w * 0.88));
+      woodParts.push(new THREE.BoxGeometry(w * 2.1, 0.22, 0.22).rotateZ(-0.62).translate(0, y - 2.6, side * w * 0.88));
+    }
+  }
+  // Crown pulley house cap beams & angled ore-chute trough
+  woodParts.push(new THREE.BoxGeometry(5.2, 0.44, 4.4).translate(0, H + 0.2, 0));
+  woodParts.push(new THREE.BoxGeometry(9.5, 0.42, 2.2).rotateZ(-0.48).translate(5.2, 7.2, 0));
+
+  // Giant iron spoked headframe sheave wheel crowning the tower
+  const wheelR = 2.4;
+  ironParts.push(new THREE.TorusGeometry(wheelR, 0.16, 8, 20).translate(0, H + 1.8, 0));
+  ironParts.push(new THREE.CylinderGeometry(0.38, 0.38, 1.4, 10).rotateX(Math.PI * 0.5).translate(0, H + 1.8, 0));
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    ironParts.push(new THREE.BoxGeometry(0.14, wheelR * 1.95, 0.14).rotateZ(a).translate(0, H + 1.8, 0));
+  }
+
+  const mergeClean = (list: THREE.BufferGeometry[]) => {
+    const norm = list.map((g) => {
+      const ng = g.index ? g.toNonIndexed() : g;
+      ng.computeVertexNormals();
+      return ng;
+    });
+    const m = mergeGeometries(norm, false)!;
+    list.forEach((g) => g.dispose());
+    norm.forEach((g) => g.dispose());
+    return m;
+  };
+  return { woodGeo: mergeClean(woodParts), ironGeo: mergeClean(ironParts) };
+}
+
+/**
  * Builds instanced biome-specific cliff kitbash buttresses, hoodoo clusters, hexagonal basalt stacks,
- * Navajo fins, badland mounds, marble slot ribs, and grand chasm arches.
+ * Navajo fins, badland mounds, marble slot ribs, grand chasm arches, and hero sightline landmarks.
  */
 export function buildBiomeFormations(
   path: CanyonPath,
@@ -1086,6 +1150,47 @@ export function buildBiomeFormations(
       archMesh.castShadow = true;
       archMesh.receiveShadow = true;
       rootGroup.add(archMesh);
+    }
+  }
+
+  // 5. Hero Sightline Landmark ("Weenie"): Abandoned 19th-Century Canyon Timber Ore-Tramway Headframe perched on a high opposite spur!
+  if (!path.isCircuit && !isMobileLite) {
+    const landmarkS = path.totalLength * 0.42;
+    const dw = path.sampleExtendedDualWall(landmarkS);
+    const ps = path.samplePath(landmarkS, 'main');
+    const oppSide = ps.wallSide === 1 ? -1 : 1;
+    const spurDist = dw.riverHalfWidth + 46;
+    const lx = dw.riverCenter.x + dw.riverRight2D.x * oppSide * spurDist;
+    const lz = dw.riverCenter.z + dw.riverRight2D.z * oppSide * spurDist;
+    const surf = worldGeo ? worldGeo.sampleTerrainSurface(landmarkS, lx, dw.riverY + 6.0, lz, 760.0) : null;
+    if (surf && surf.y > dw.riverY + 24.0 && Math.hypot(lx - ps.trailPos.x, lz - ps.trailPos.z) > ps.halfWidth + 24) {
+      const { woodGeo, ironGeo } = buildMiningHeadframeGeo();
+      const headWoodMat = new THREE.MeshStandardMaterial({
+        map: uniforms.planks.map,
+        normalMap: uniforms.planks.normalMap,
+        color: 0x7b5638,
+        roughness: 0.92,
+      });
+      applyCanyonAerialHaze(headWoodMat, uniforms, 'landmark-headframe-wood');
+      const headIronMat = new THREE.MeshStandardMaterial({
+        color: 0x382820,
+        roughness: 0.62,
+        metalness: 0.72,
+      });
+      applyCanyonAerialHaze(headIronMat, uniforms, 'landmark-headframe-iron');
+      disposables.push(woodGeo, ironGeo, headWoodMat, headIronMat);
+
+      const towerGroup = new THREE.Group();
+      towerGroup.position.set(lx, surf.y - 0.5, lz);
+      towerGroup.rotation.y = Math.atan2(-dw.riverRight2D.y * oppSide, dw.riverRight2D.x * oppSide) + Math.PI;
+      const woodMesh = new THREE.Mesh(woodGeo, headWoodMat);
+      const ironMesh = new THREE.Mesh(ironGeo, headIronMat);
+      woodMesh.castShadow = true;
+      woodMesh.receiveShadow = true;
+      ironMesh.castShadow = true;
+      ironMesh.receiveShadow = true;
+      towerGroup.add(woodMesh, ironMesh);
+      rootGroup.add(towerGroup);
     }
   }
 

@@ -13,7 +13,7 @@ import type { FordDef } from './RunLayout';
 export const FALL_HEIGHT = 34;
 const SPILL_HEIGHT = 48;
 const WATER_DEPTH = 0.2;
-const MIST_PUFFS = 34;
+const MIST_PUFFS = 72;
 
 const WATER_VERT = /* glsl */ `
 attribute vec4 aFlow; // across -1..1, metres along the flow, 0 = falling / 1 = flowing over the trail, strength
@@ -104,14 +104,19 @@ uniform float uPixelsPerUnit;
 attribute vec4 aPuff; // drift direction xz, phase, size (m)
 varying float vAlpha;
 varying vec3 vPos;
+varying float vPhase;
 void main() {
-  float life = fract(uTime * 0.22 + aPuff.z);
-  vec3 p = position + vec3(aPuff.x, 0.0, aPuff.y) * life * 4.6;
-  p.y += life * 2.4;
-  vAlpha = sin(life * 3.14159) * 0.11;
+  float life = fract(uTime * 0.20 + aPuff.z);
+  vec3 p = position + vec3(aPuff.x, 0.0, aPuff.y) * (life * 5.6);
+  p.y += life * 3.4 + sin(life * 6.2831 + aPuff.z * 9.0) * 0.35;
+  vAlpha = sin(life * 3.14159) * 0.14;
   vPos = p;
+  vPhase = aPuff.z;
   vec4 mv = viewMatrix * vec4(p, 1.0);
-  gl_PointSize = min(260.0, aPuff.w * (0.6 + life) * uPixelsPerUnit / max(0.5, -mv.z));
+  // Softly fade mist right as it passes near the camera lens so it never pops into a flat quad
+  float nearFade = smoothstep(0.8, 3.2, -mv.z);
+  vAlpha *= nearFade;
+  gl_PointSize = min(300.0, aPuff.w * (0.65 + life * 1.15) * uPixelsPerUnit / max(0.5, -mv.z));
   gl_Position = projectionMatrix * mv;
 }
 `;
@@ -119,15 +124,57 @@ void main() {
 const MIST_FRAG = /* glsl */ `
 varying float vAlpha;
 varying vec3 vPos;
+varying float vPhase;
 uniform float uMud;
+uniform float uTime;
+uniform vec3 uSunDir;
 ${CANYON_MACRO_PROBE_PARS}
+
+float mHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float mNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mHash(i), mHash(i + vec2(1.0, 0.0)), f.x), mix(mHash(i + vec2(0.0, 1.0)), mHash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
 void main() {
-  float r = length(gl_PointCoord * 2.0 - 1.0);
-  float a = vAlpha * smoothstep(1.0, 0.1, r);
+  vec2 uv = gl_PointCoord * 2.0 - 1.0;
+  float r = length(uv);
+  if (r > 1.0) discard;
+  // Rotating billowy turbulent cloudlet instead of a flat radial disc
+  float ang = vPhase * 6.2831 + uTime * 0.18;
+  mat2 rot = mat2(cos(ang), -sin(ang), sin(ang), cos(ang));
+  vec2 nUv = rot * uv * 2.4 + vec2(vPhase * 7.3, -uTime * 0.22);
+  float billow = mNoise(nUv) * 0.65 + mNoise(nUv * 2.3 + 4.1) * 0.35;
+  float edge = smoothstep(1.0, 0.15, r + (billow - 0.5) * 0.38);
+  float a = vAlpha * edge * (0.65 + 0.55 * billow);
   if (a < 0.004) discard;
+
   vec2 lit = sampleCanyonMacroLight(vPos);
-  vec3 spray = mix(vec3(0.82, 0.88, 0.92), vec3(0.40, 0.30, 0.22), uMud);
-  gl_FragColor = vec4(spray * (0.45 * lit.y + 0.75 * lit.x), a);
+  vec3 viewDir = normalize(vPos - cameraPosition);
+  vec3 sunDir = normalize(uSunDir);
+  // Forward silver-lining mist scatter + physical 42-deg antisolar sunlit rainbow prism optics!
+  float forward = pow(max(0.0, dot(viewDir, sunDir)), 3.0);
+  vec3 spray = mix(vec3(0.84, 0.90, 0.94), vec3(0.42, 0.31, 0.22), uMud);
+  vec3 col = spray * (0.45 * lit.y + (0.78 + 0.45 * forward) * lit.x);
+
+  if (uMud < 0.3 && lit.x > 0.25) {
+    float antiSun = dot(viewDir, -sunDir);
+    // Primary rainbow peak sits around cos(42 deg) = 0.743 (span ~0.71..0.775)
+    float bowT = (antiSun - 0.705) / 0.072;
+    float bowEnv = smoothstep(0.0, 0.18, bowT) * (1.0 - smoothstep(0.82, 1.0, bowT));
+    if (bowEnv > 0.01) {
+      vec3 spectrum = clamp(vec3(
+        smoothstep(0.45, 0.85, bowT),
+        sin(bowT * 3.14159),
+        1.0 - smoothstep(0.15, 0.55, bowT)
+      ), 0.0, 1.0);
+      col += spectrum * (bowEnv * lit.x * (1.0 - uMud) * 0.46);
+    }
+  }
+
+  gl_FragColor = vec4(col, a);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }

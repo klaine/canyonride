@@ -9,9 +9,10 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { VolumetricFogPass } from './VolumetricFogPass';
 import { EyeAdaptationPass, getTaaJitterNdc, TaaResolvePass } from './TemporalAAPass';
+import { SsgiPass } from './SsgiPass';
 
-/** GTAO (and its normal reconstruction) run at this fraction of the render resolution. */
-const AO_RES_SCALE = 0.5;
+/** Full-resolution GTAO & view-space normal reconstruction on desktop for razor-sharp crevice grounding. */
+const AO_RES_SCALE = 1.0;
 
 /**
  * Renders the 3D scene once into a dedicated 4x MSAA HalfFloat render target so downstream
@@ -174,9 +175,13 @@ const CanyonDepthCinematicShader = {
     tDiffuse: { value: null as THREE.Texture | null },
     tDepth: { value: null as THREE.Texture | null },
     tAo: { value: null as THREE.Texture | null },
+    tSsgi: { value: null as THREE.Texture | null },
+    tNormal: { value: null as THREE.Texture | null },
     tVolumetric: { value: null as THREE.Texture | null },
     tExposure: { value: null as THREE.Texture | null },
-    uAoIntensity: { value: 0.66 },
+    uAoIntensity: { value: 0.68 },
+    uSsgiIntensity: { value: 0.42 },
+    uWetness: { value: 0.0 },
     uContactShadowStrength: { value: 0.56 },
     uResolution: { value: new THREE.Vector2(1280, 720) },
     uViewProj: { value: new THREE.Matrix4() },
@@ -216,9 +221,13 @@ const CanyonDepthCinematicShader = {
     uniform sampler2D tDiffuse;
     uniform sampler2D tDepth;
     uniform sampler2D tAo;
+    uniform sampler2D tSsgi;
+    uniform sampler2D tNormal;
     uniform sampler2D tVolumetric;
     uniform sampler2D tExposure;
     uniform float uAoIntensity;
+    uniform float uSsgiIntensity;
+    uniform float uWetness;
     uniform float uContactShadowStrength;
     uniform vec2 uResolution;
     uniform mat4 uViewProj;
@@ -342,6 +351,14 @@ const CanyonDepthCinematicShader = {
       float linearDepth = isSky ? 10500.0 : length(toFrag);
       vec3 viewRay = normalize(toFrag);
 
+      // Protect the bike & rider body in 3rd-person using a tight 3D ellipsoid centered on the rider/chassis
+      // (starts above tire contact so bridge planks underneath still get crisp motion blur & puddles!)
+      float bikeProtect = 1.0;
+      if (uIsFirstPerson < 0.5 && !isSky) {
+        vec3 rel = (worldPos - uBikeCenter) / vec3(1.15, 0.88, 1.35);
+        bikeProtect = smoothstep(0.82, 1.38, length(rel));
+      }
+
       // --- 0. SCREEN-SPACE CONTACT SHADOWS (8-step jittered depth march toward sun for micro-grounding) ---
       if (!isSky && uContactShadowStrength > 0.01 && linearDepth > 0.45 && linearDepth < 56.0 && peakLuma < 1.35) {
         float csDistFade = (1.0 - smoothstep(32.0, 56.0, linearDepth)) * smoothstep(0.45, 1.15, linearDepth);
@@ -371,12 +388,56 @@ const CanyonDepthCinematicShader = {
         color *= 1.0 - csOcc * uContactShadowStrength * csDistFade * csEmissiveGuard * 0.44;
       }
 
-      // Protect the bike & rider body in 3rd-person using a tight 3D ellipsoid centered on the rider/chassis
-      // (starts above tire contact so bridge planks underneath still get crisp motion blur!)
-      float bikeProtect = 1.0;
-      if (uIsFirstPerson < 0.5 && !isSky) {
-        vec3 rel = (worldPos - uBikeCenter) / vec3(1.15, 0.88, 1.35);
-        bikeProtect = smoothstep(0.82, 1.38, length(rel));
+      // --- 0b. 1-BOUNCE COLORED CANYON SSGI (illuminates shadowed gorges, alcoves & overhangs with real wall bounce) ---
+      if (!isSky && uSsgiIntensity > 0.01 && peakLuma < 1.6) {
+        vec3 giBounce = max(texture2D(tSsgi, baseUv).rgb, vec3(0.0));
+        // Concentrate radiosity inside shaded rock/trails while protecting bright direct sunlight from washing out
+        float shadowBoost = mix(0.42, 0.10, smoothstep(0.16, 0.95, peakLuma));
+        vec3 albedoTint = clamp(baseSample.rgb / max(peakLuma, 0.18), vec3(0.25), vec3(1.0));
+        color += giBounce * albedoTint * (shadowBoost * uSsgiIntensity * centerAo);
+      }
+
+      // --- 0c. MONSOON RAIN PUDDLE SCREEN-SPACE REFLECTIONS (SSR) ---
+      if (!isSky && uWetness > 0.14 && linearDepth > 1.2 && linearDepth < 48.0 && bikeProtect > 0.5) {
+        // Reconstruct world-up alignment from view normal via simple screen-space upward slope heuristic (flat ground)
+        vec3 vN = normalize(texture2D(tNormal, baseUv).xyz * 2.0 - 1.0);
+        // Flat rain-holding trail surfaces have upward-facing normals and sit lower in screen space
+        float puddleMask = smoothstep(0.14, 0.65, uWetness) * (1.0 - smoothstep(26.0, 48.0, linearDepth)) * bikeProtect;
+        // Match the trail puddle basin distribution from CanyonRockMaterial.ts
+        float pNoise = dustNoise(vec3(worldPos.xz * 0.095 + vec2(3.7, 9.1), 0.5));
+        float flatGround = smoothstep(0.50, 0.78, pNoise) * smoothstep(0.15, 0.55, vN.y) * (1.0 - smoothstep(0.55, 0.85, baseUv.y));
+        float ssrWeight = puddleMask * flatGround;
+        if (ssrWeight > 0.04) {
+          vec3 reflW = normalize(reflect(viewRay, vec3(0.0, 1.0, 0.0)));
+          if (reflW.y > 0.02) {
+            float ssrJitter = temporalBlueNoise(gl_FragCoord.xy + vec2(11.0, 53.0), uFrameSeed);
+            vec3 hitCol = vec3(0.0);
+            float hitAlpha = 0.0;
+            for (int ri = 0; ri < 10; ri++) {
+              float rf = (float(ri) + 0.35 + ssrJitter * 0.65) / 10.0;
+              vec3 rp = worldPos + reflW * (rf * rf * 26.0 + 0.25);
+              vec4 rClip = uViewProj * vec4(rp, 1.0);
+              if (rClip.w <= 0.1) break;
+              vec3 rNdc = rClip.xyz / rClip.w;
+              vec2 rUv = rNdc.xy * 0.5 + 0.5;
+              if (rUv.x < 0.01 || rUv.x > 0.99 || rUv.y < 0.01 || rUv.y > 0.99) break;
+              float rD = texture2D(tDepth, rUv).r;
+              float rSceneZ = linearizeDepth(rD);
+              float rRayZ = linearizeDepth(rNdc.z * 0.5 + 0.5);
+              if (rRayZ > rSceneZ + 0.05 && rRayZ < rSceneZ + 2.6) {
+                float edgeFade = smoothstep(0.01, 0.10, rUv.x) * (1.0 - smoothstep(0.90, 0.99, rUv.x))
+                               * smoothstep(0.01, 0.10, rUv.y) * (1.0 - smoothstep(0.90, 0.99, rUv.y));
+                hitCol = min(texture2D(tDiffuse, rUv).rgb, vec3(2.2));
+                hitAlpha = edgeFade;
+                break;
+              }
+            }
+            if (hitAlpha > 0.01) {
+              float fres = 0.04 + 0.96 * pow(1.0 - clamp(-viewRay.y, 0.0, 1.0), 4.0);
+              color = mix(color, hitCol, clamp(ssrWeight * hitAlpha * fres * 0.72, 0.0, 0.62));
+            }
+          }
+        }
       }
 
       // --- 1. CONFIGURABLE DEPTH BLUR / DEPTH OF FIELD ---
@@ -631,6 +692,7 @@ const CanyonGradeVignetteShader = {
 
 export interface SceneDepthState {
   depthTexture: THREE.Texture | null;
+  colorTexture: THREE.Texture | null;
   prevViewProj: THREE.Matrix4;
   near: number;
   far: number;
@@ -766,11 +828,11 @@ export function createPostProcessing(
   gtaoPass.setSize(effW, effH);
 
   gtaoPass.updateGtaoMaterial({
-    radius: 1.25,
+    radius: 1.4,
     distanceExponent: 1.2,
-    thickness: 1.3,
+    thickness: 1.35,
     scale: 1.0,
-    samples: 10,
+    samples: 12,
     distanceFallOff: 1.0,
   });
   gtaoPass.updatePdMaterial({
@@ -783,6 +845,16 @@ export function createPostProcessing(
   });
   composer.addPass(gtaoPass);
 
+  // Temporally accumulated 1-bounce colored canyon SSGI pass
+  const ssgiPass = new SsgiPass(
+    camera,
+    msaaSceneTarget.texture,
+    sceneDepthTexture,
+    depthNormalPass.target.texture
+  );
+  ssgiPass.setSize(effW, effH);
+  composer.addPass(ssgiPass);
+
   // Half-resolution 3D shadow-coupled volumetric fog & god-rays pass (works from any camera angle!)
   const volumetricFogPass = new VolumetricFogPass(camera, sceneDepthTexture, canyonUniforms);
   volumetricFogPass.setSize(effW, effH);
@@ -792,15 +864,17 @@ export function createPostProcessing(
   const eyeAdaptPass = new EyeAdaptationPass(msaaSceneTarget.texture);
   composer.addPass(eyeAdaptPass);
 
-  // Unified HDR depth-driven GTAO, Contact Shadows, 3D Volumetric Fog, Motion Blur, DoF & Eye Adaptation
+  // Unified HDR depth-driven GTAO, Contact Shadows, SSGI, Monsoon SSR, 3D Volumetric Fog, Motion Blur, DoF & Eye Adaptation
   // Empty textureID keeps tDiffuse bound directly to the resolved 4x MSAA scene color buffer
   const depthCinematicPass = new ShaderPass(CanyonDepthCinematicShader, '');
   depthCinematicPass.uniforms.tDiffuse.value = msaaSceneTarget.texture;
   depthCinematicPass.uniforms.tDepth.value = sceneDepthTexture;
   depthCinematicPass.uniforms.tAo.value = gtaoPass.gtaoMap;
+  depthCinematicPass.uniforms.tNormal.value = depthNormalPass.target.texture;
+  ssgiPass.bindOutputUniform(depthCinematicPass.uniforms.tSsgi);
   depthCinematicPass.uniforms.tVolumetric.value = volumetricFogPass.texture;
   eyeAdaptPass.bindOutputUniform(depthCinematicPass.uniforms.tExposure);
-  depthCinematicPass.uniforms.uAoIntensity.value = 0.66;
+  depthCinematicPass.uniforms.uAoIntensity.value = 0.68;
   depthCinematicPass.uniforms.uResolution.value.set(effW, effH);
   if (sunDirection) {
     depthCinematicPass.uniforms.uSunDir.value.copy(sunDirection).normalize();
@@ -875,6 +949,7 @@ export function createPostProcessing(
     },
     resetTemporal() {
       hasPrevMatrix = false;
+      ssgiPass.resetHistory();
       taaPass.resetHistory();
       eyeAdaptPass.reset();
     },
@@ -976,6 +1051,7 @@ export function createPostProcessing(
       if (directFallback || !hasPrevMatrix) return null;
       return {
         depthTexture: sceneDepthTexture,
+        colorTexture: taaPass.currentHistoryTexture,
         prevViewProj,
         near: camera.near,
         far: camera.far,
@@ -989,6 +1065,7 @@ export function createPostProcessing(
         const ph = Math.max(1, Math.floor(h * pr));
         curEffW = pw;
         curEffH = ph;
+        ssgiPass.setSize(pw, ph);
         volumetricFogPass.setSize(pw, ph);
         taaPass.setSize(pw, ph);
         bloomPass.resolution.set(pw, ph);
@@ -1025,6 +1102,7 @@ export function createPostProcessing(
         const camTurn = camera.quaternion.angleTo(prevCamQuat);
         if (camJump > 3.5 || camTurn > 0.6) {
           prevViewProj.copy(currViewProj);
+          ssgiPass.resetHistory();
           taaPass.resetHistory();
           eyeAdaptPass.reset();
         }
@@ -1041,14 +1119,17 @@ export function createPostProcessing(
         msaaScenePass.jitterX = jx;
         msaaScenePass.jitterY = jy;
 
+        ssgiPass.updateFrame(invViewProj, prevViewProj, frameCounter);
         volumetricFogPass.updateFrame(invViewProj, depthCinematicPass.uniforms.uTime.value, frameCounter);
         eyeAdaptPass.setSceneTexture(msaaSceneTarget.texture);
 
         depthCinematicPass.uniforms.tDiffuse.value = msaaSceneTarget.texture;
         depthCinematicPass.uniforms.tDepth.value = sceneDepthTexture;
         depthCinematicPass.uniforms.tAo.value = gtaoPass.gtaoMap;
+        depthCinematicPass.uniforms.tNormal.value = depthNormalPass.target.texture;
         depthCinematicPass.uniforms.tVolumetric.value = volumetricFogPass.texture;
         depthCinematicPass.uniforms.tExposure.value = eyeAdaptPass.exposureTexture;
+        depthCinematicPass.uniforms.uWetness.value = canyonUniforms?.uWetness?.value ?? 0.0;
         depthCinematicPass.uniforms.uViewProj.value.copy(currViewProj);
         depthCinematicPass.uniforms.uInvViewProj.value.copy(invViewProj);
         depthCinematicPass.uniforms.uPrevViewProj.value.copy(prevViewProj);
@@ -1095,6 +1176,7 @@ export function createPostProcessing(
       composerTarget.dispose();
       depthNormalPass.dispose();
       gtaoPass.dispose();
+      ssgiPass.dispose();
       volumetricFogPass.dispose();
       eyeAdaptPass.dispose();
       depthCinematicPass.dispose();

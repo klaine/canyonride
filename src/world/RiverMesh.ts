@@ -71,6 +71,8 @@ uniform vec3 uSkyHorizWarm;
 uniform vec3 uSunGlowColor;
 uniform sampler2D tSceneDepth;
 uniform float uHasSceneDepth;
+uniform sampler2D tSceneColor;
+uniform float uHasSceneColor;
 uniform mat4 uPrevViewProj;
 uniform float uCamNear;
 uniform float uCamFar;
@@ -288,6 +290,37 @@ void main() {
   // Subtle reflected cliff shadow darkening right near steep gorge edges
   float bankShadowEdge = smoothstep(2.4, 0.15, effDepth) * 0.30;
   vec3 envRefl = mix(skyRefl, wallCol, wallMask * 0.90) * (1.0 - bankShadowEdge);
+
+  // --- 1b. REAL SCREEN-SPACE REFLECTIONS (SSR) OF CLIFFS, BRIDGES, ARCHES, COTTONWOODS & LIVE CLOUDS ---
+  if (uHasSceneDepth > 0.5 && uHasSceneColor > 0.5 && camDist < 420.0) {
+    float ssrDistFade = 1.0 - smoothstep(240.0, 420.0, camDist);
+    float ssrJitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    float maxStepDist = mix(18.0, 145.0, smoothstep(15.0, 220.0, camDist));
+    float ssrThickness = mix(1.4, 16.0, smoothstep(15.0, 240.0, camDist));
+    vec3 ssrCol = vec3(0.0);
+    float ssrAlpha = 0.0;
+    for (int ri = 0; ri < 10; ri++) {
+      float rf = (float(ri) + 0.35 + ssrJitter * 0.65) / 10.0;
+      vec3 sp = vCanyonWorldPos + reflDir * (rf * rf * maxStepDist + 0.8);
+      vec4 sClip = uPrevViewProj * vec4(sp, 1.0);
+      if (sClip.w <= 0.25) break;
+      vec3 sNdc = sClip.xyz / sClip.w;
+      vec2 sUv = sNdc.xy * 0.5 + 0.5;
+      if (sUv.x < 0.015 || sUv.x > 0.985 || sUv.y < 0.015 || sUv.y > 0.985) break;
+      float rawZ = texture2D(tSceneDepth, sUv).r;
+      float sceneZ = (uCamNear * uCamFar) / ((uCamNear - uCamFar) * rawZ + uCamFar);
+      float rayZ = sClip.w;
+      bool hitSky = rawZ >= 0.9998 && ri >= 8;
+      if (hitSky || (rayZ > sceneZ + 0.15 && rayZ < sceneZ + ssrThickness)) {
+        float edge = smoothstep(0.015, 0.10, sUv.x) * (1.0 - smoothstep(0.90, 0.985, sUv.x))
+                   * smoothstep(0.015, 0.10, sUv.y) * (1.0 - smoothstep(0.90, 0.985, sUv.y));
+        ssrCol = min(texture2D(tSceneColor, sUv).rgb, vec3(2.4));
+        ssrAlpha = edge * ssrDistFade * (1.0 - rapid * 0.45);
+        break;
+      }
+    }
+    envRefl = mix(envRefl, ssrCol, clamp(ssrAlpha * 0.82, 0.0, 0.82));
+  }
 
   // --- 2. BIOME RIVER VOLUME SCATTER & SUBSURFACE WAVE GLOW (LINEAR HDR) ---
   vec3 shallowScatter = uWaterShallow;
@@ -522,6 +555,8 @@ export function createRiverMesh(
       uSunGlowColor: { value: (theme?.sunGlowColor ?? new THREE.Color(1.0, 0.89, 0.72)).clone() },
       tSceneDepth: { value: null as THREE.Texture | null },
       uHasSceneDepth: { value: 0 },
+      tSceneColor: { value: null as THREE.Texture | null },
+      uHasSceneColor: { value: 0 },
       uPrevViewProj: { value: new THREE.Matrix4() },
       uCamNear: { value: 0.25 },
       uCamFar: { value: 11000 },
@@ -545,6 +580,7 @@ export function syncRiverSceneDepth(
   riverMesh: THREE.Mesh,
   depthState: {
     depthTexture: THREE.Texture | null;
+    colorTexture?: THREE.Texture | null;
     prevViewProj: THREE.Matrix4;
     near: number;
     far: number;
@@ -555,10 +591,16 @@ export function syncRiverSceneDepth(
   if (!depthState || !depthState.depthTexture) {
     mat.uniforms.uHasSceneDepth.value = 0;
     mat.uniforms.tSceneDepth.value = null;
+    if (mat.uniforms.uHasSceneColor) mat.uniforms.uHasSceneColor.value = 0;
+    if (mat.uniforms.tSceneColor) mat.uniforms.tSceneColor.value = null;
     return;
   }
   mat.uniforms.tSceneDepth.value = depthState.depthTexture;
   mat.uniforms.uHasSceneDepth.value = 1;
+  if (mat.uniforms.tSceneColor && mat.uniforms.uHasSceneColor) {
+    mat.uniforms.tSceneColor.value = depthState.colorTexture ?? null;
+    mat.uniforms.uHasSceneColor.value = depthState.colorTexture ? 1 : 0;
+  }
   mat.uniforms.uPrevViewProj.value.copy(depthState.prevViewProj);
   mat.uniforms.uCamNear.value = depthState.near;
   mat.uniforms.uCamFar.value = depthState.far;

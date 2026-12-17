@@ -198,10 +198,25 @@ export function createRoofDresser(
 
   const dressGallery = (zone: RoofZone, group: THREE.Group, _roofGroup: THREE.Group) => {
     const rng = new SeededRandom(`${path.seed}-ruins-${Math.round(zone.sStart)}`);
-    const parts: Record<'adobe' | 'dark' | 'wood', THREE.BufferGeometry[]> = { adobe: [], dark: [], wood: [] };
+    const parts: Record<'adobe' | 'dark' | 'wood' | 'pottery', THREE.BufferGeometry[]> = {
+      adobe: [],
+      dark: [],
+      wood: [],
+      pottery: [],
+    };
     const box = (into: THREE.BufferGeometry[], frame: THREE.Matrix4, size: [number, number, number], at: [number, number, number]) => {
       into.push(new THREE.BoxGeometry(...size).translate(...at).applyMatrix4(frame));
     };
+    // Weathered Anasazi terracotta clay jar (olla) silhouette
+    const jarOutline = [
+      [0.0, 0.0],
+      [0.14, 0.02],
+      [0.24, 0.18],
+      [0.21, 0.36],
+      [0.11, 0.44],
+      [0.14, 0.50],
+    ].map(([x, y]) => new THREE.Vector2(x, y));
+    const jarBaseGeo = new THREE.LatheGeometry(jarOutline, 8);
     const zoneWall = path.samplePath((zone.sStart + zone.sEnd) / 2, 'main').wallSide || -1;
     for (let s = zone.sStart + 11; s < zone.sEnd - 9; s += rng.range(0.85, 1.15) * RUINS_EVERY) {
       const ps = path.samplePath(s, 'main');
@@ -214,25 +229,59 @@ export function createRoofDresser(
         .setPosition(path.toWorld(s, wall * (ps.halfWidth + 0.65), ps.ledgeY));
       const house = (x: number, y: number, width: number, height: number, depth: number, hasDoor: boolean) => {
         box(parts.adobe, frame, [width, height, depth], [x, y + height / 2 - 0.2, 0]);
-        // A crumbled corner, so the roofline isn't ruler straight
-        box(parts.adobe, frame, [width * 0.34, rng.range(0.25, 0.6), depth * 0.9], [x + width * rng.range(-0.3, 0.3), y + height, 0]);
-        const front = depth / 2 + 0.012;
+        // Stepped masonry parapet corners & weathered adobe buttress piers
+        box(parts.adobe, frame, [width * 0.34, rng.range(0.28, 0.65), depth * 0.92], [x + width * rng.range(-0.3, 0.3), y + height, 0]);
+        box(parts.adobe, frame, [0.36, height * 0.72, depth * 1.06], [x - width * 0.48, y + height * 0.32, 0.04]);
+        box(parts.adobe, frame, [0.36, height * 0.66, depth * 1.06], [x + width * 0.48, y + height * 0.29, 0.04]);
+        const front = depth / 2 + 0.014;
         if (hasDoor) {
           const doorX = x + width * rng.range(-0.2, 0.2);
-          box(parts.dark, frame, [0.62, 1.25, 0.03], [doorX, y + 0.62, front]);
-          box(parts.wood, frame, [0.95, 0.13, 0.12], [doorX, y + 1.32, front]);
+          // Classic Pueblo T-shaped doorway recess + heavy timber lintel + stone threshold sill
+          box(parts.dark, frame, [0.64, 1.28, 0.04], [doorX, y + 0.62, front]);
+          box(parts.wood, frame, [1.02, 0.14, 0.16], [doorX, y + 1.32, front + 0.02]);
+          box(parts.adobe, frame, [0.96, 0.12, 0.20], [doorX, y + 0.02, front + 0.04]);
         } else {
-          for (const wx of [-0.27, 0.27]) box(parts.dark, frame, [0.4, 0.46, 0.03], [x + wx * width, y + height * 0.55, front]);
+          for (const wx of [-0.27, 0.27]) {
+            box(parts.dark, frame, [0.42, 0.48, 0.04], [x + wx * width, y + height * 0.55, front]);
+            box(parts.wood, frame, [0.62, 0.08, 0.12], [x + wx * width, y + height * 0.55 + 0.27, front + 0.02]);
+          }
         }
-        // Roof beams poking out through the wall
-        for (let b = -0.38; b <= 0.39; b += 0.19) box(parts.wood, frame, [0.1, 0.1, 0.5], [x + b * width, y + height - 0.42, front + 0.14]);
+        // Exposed cedar roof vigas poking through the adobe wall
+        for (let b = -0.38; b <= 0.39; b += 0.19) {
+          box(parts.wood, frame, [0.11, 0.11, 0.56], [x + b * width, y + height - 0.42, front + 0.16]);
+        }
       };
       const width = rng.range(2.9, 3.9);
-      const height = rng.range(2, 2.5);
+      const height = rng.range(2.1, 2.6);
       house(0, 0, width, height, 2.5, true);
-      if (rng.chance(0.75)) house(rng.range(-0.4, 0.4), height - 0.1, width * 0.66, rng.range(1.5, 1.9), 1.7, false);
+      if (rng.chance(0.75)) {
+        house(rng.range(-0.4, 0.4), height - 0.1, width * 0.66, rng.range(1.5, 1.9), 1.7, false);
+        // Classic leaning wooden Pueblo roof ladder climbing to the second story!
+        const ladX = width * 0.24;
+        const ladH = height + 0.75;
+        const ladMat = new THREE.Matrix4()
+          .makeRotationX(-0.24)
+          .premultiply(new THREE.Matrix4().makeTranslation(ladX, ladH * 0.45, 1.55))
+          .premultiply(frame);
+        for (const px of [-0.22, 0.22]) {
+          parts.wood.push(new THREE.CylinderGeometry(0.036, 0.042, ladH, 5).translate(px, 0, 0).applyMatrix4(ladMat));
+        }
+        for (let ry = -ladH * 0.40; ry <= ladH * 0.36; ry += 0.36) {
+          parts.wood.push(new THREE.BoxGeometry(0.50, 0.05, 0.05).translate(0, ry, 0).applyMatrix4(ladMat));
+        }
+      }
       if (rng.chance(0.6)) house(width * 0.5 + 1.15, 0, 2.2, rng.range(1.3, 1.8), 2.1, false);
+      // Clustered terracotta clay storage jars resting by the doorway apron
+      for (let j = 0; j < 2; j++) {
+        const jScale = rng.range(0.85, 1.35);
+        const jMat = new THREE.Matrix4()
+          .makeScale(jScale, jScale * rng.range(0.9, 1.15), jScale)
+          .premultiply(new THREE.Matrix4().makeTranslation(-width * 0.35 + j * 0.42, -0.05, 1.48 + j * 0.16))
+          .premultiply(frame);
+        parts.pottery.push(jarBaseGeo.clone().applyMatrix4(jMat));
+      }
     }
+    jarBaseGeo.dispose();
     const stone = path.theme.groundBounceColor.clone().lerp(new THREE.Color(0.72, 0.55, 0.38), 0.6);
     const materials = {
       // Sandstone blocks & mud with full PBR normal/roughness relief
@@ -246,8 +295,9 @@ export function createRoofDresser(
       }),
       dark: hazed({ color: 0x0c0806, roughness: 1 }),
       wood: hazed({ map: uniforms.planks.map, normalMap: uniforms.planks.normalMap, color: 0x5c412e, roughness: 0.92 }),
+      pottery: hazed({ color: 0x9c4d30, roughness: 0.82 }),
     };
-    for (const kind of ['adobe', 'dark', 'wood'] as const) {
+    for (const kind of ['adobe', 'dark', 'wood', 'pottery'] as const) {
       if (parts[kind].length === 0) continue;
       const mesh = new THREE.Mesh(track(mergeGeometries(parts[kind])!), materials[kind]);
       parts[kind].forEach((g) => g.dispose());
@@ -261,7 +311,12 @@ export function createRoofDresser(
     const branch = zone.branch ?? 'main';
     const isAltCrystal = branch === 'alt';
     const ironMat = hazed({ color: 0x26211e, roughness: 0.55, metalness: 0.78 });
-    const timberMat = hazed({ color: 0x5c3c24, roughness: 0.92 });
+    const timberMat = hazed({
+      map: uniforms.planks.map,
+      normalMap: uniforms.planks.normalMap,
+      color: 0x6b472b,
+      roughness: 0.92,
+    });
     const lampMat = hazed({
       color: isAltCrystal ? 0x8ef7ec : 0xffc66e,
       emissive: isAltCrystal ? 0x2cd8c5 : 0xff8424,
@@ -280,13 +335,24 @@ export function createRoofDresser(
       const yaw = Math.atan2(-ps.tangent2D.x, -ps.tangent2D.z);
       const q = new THREE.Quaternion().setFromAxisAngle(up, yaw);
 
-      // Heavy frontier mine-shoring timber arch ribs framing the bore tunnel
+      // Heavy frontier mine-shoring timber arch ribs with 45-deg knee braces & bolted iron gusset plates
       const ribH = 6.2;
       const ribHalf = ps.halfWidth + 0.12;
       for (const side of [-1, 1]) {
         const postPos = path.toWorld(s, side * ribHalf, ps.ledgeY + ribH * 0.5, branch);
         const postM = new THREE.Matrix4().compose(postPos, q, new THREE.Vector3(1, 1, 1));
         timberParts.push(new THREE.BoxGeometry(0.32, ribH, 0.32).applyMatrix4(postM));
+
+        // 45-deg timber knee brace locking vertical post into overhead cap beam
+        const bracePos = path.toWorld(s, side * (ribHalf - 0.52), ps.ledgeY + ribH - 0.56, branch);
+        const braceQ = q.clone().multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), side * 0.785));
+        const braceM = new THREE.Matrix4().compose(bracePos, braceQ, new THREE.Vector3(1, 1, 1));
+        timberParts.push(new THREE.BoxGeometry(0.22, 1.48, 0.22).applyMatrix4(braceM));
+
+        // Bolted iron corner bracket plate at post-header joint
+        const platePos = path.toWorld(s, side * (ribHalf - 0.18), ps.ledgeY + ribH + 0.04, branch);
+        const plateM = new THREE.Matrix4().compose(platePos, q, new THREE.Vector3(1, 1, 1));
+        ironParts.push(new THREE.BoxGeometry(0.46, 0.42, 0.38).applyMatrix4(plateM));
       }
       const headerPos = path.toWorld(s, 0, ps.ledgeY + ribH + 0.1, branch);
       const headerM = new THREE.Matrix4().compose(headerPos, q, new THREE.Vector3(1, 1, 1));

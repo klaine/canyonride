@@ -296,6 +296,152 @@ void main() {
 }
 `;
 
+/**
+ * Live temporally-jittered 3D volumetric cloud sky (desktop):
+ * - Drawn LAST with clip depth 1.0 so Early-Z rejects 65-85% occluded canyon pixels
+ * - Clouds genuinely drift, billow, and evolve in 3D synced with CloudShadows.ts wind velocity
+ * - Temporal golden-ratio blue-noise jitter resolves smoothly through TaaResolvePass!
+ */
+const SKY_LIVE_VOLUMETRIC_FRAG = /* glsl */ `
+uniform vec3 uSunDir;
+uniform float uTime;
+uniform float uFrameSeed;
+uniform vec3 uSkyZenith;
+uniform vec3 uSkyMid;
+uniform vec3 uSkyHorizCool;
+uniform vec3 uSkyHorizWarm;
+uniform vec3 uSunGlowColor;
+uniform vec3 uGroundBounce;
+uniform float uCloudCoverage;
+uniform vec3 uCloudTint;
+uniform float uSunDiscScale;
+varying vec3 vWorldDir;
+
+const float CLOUD_BASE = 1500.0;
+const float CLOUD_TOP = 3000.0;
+
+float hash31(vec3 p) {
+  p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+  p += dot(p, p.yxz + 33.33);
+  return fract((p.x + p.y) * p.z);
+}
+float noise3(vec3 x) {
+  vec3 i = floor(x);
+  vec3 f = fract(x);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(mix(hash31(i), hash31(i + vec3(1, 0, 0)), f.x), mix(hash31(i + vec3(0, 1, 0)), hash31(i + vec3(1, 1, 0)), f.x), f.y),
+    mix(mix(hash31(i + vec3(0, 0, 1)), hash31(i + vec3(1, 0, 1)), f.x), mix(hash31(i + vec3(0, 1, 1)), hash31(i + vec3(1, 1, 1)), f.x), f.y),
+    f.z
+  );
+}
+
+float liveCloudDensity(vec3 p, bool fine) {
+  float h = (p.y - CLOUD_BASE) / (CLOUD_TOP - CLOUD_BASE);
+  if (h <= 0.0 || h >= 1.0) return 0.0;
+  // Sync drift with CloudShadows.ts CLOUD_WIND (7.0, 3.2 m/s) + gentle upward convective evolution
+  vec3 windP = p + vec3(7.0 * uTime, -0.45 * uTime, 3.2 * uTime);
+  vec3 q = windP * 0.00078 + vec3(3.1, 0.0, 7.7);
+  float shape = noise3(q) * 0.56 + noise3(q * 2.3 + 4.1) * 0.29 + noise3(q * 5.1 + 9.2) * 0.15;
+  float profile = smoothstep(0.0, 0.08, h) * (1.0 - smoothstep(0.26, 1.0, h) * 0.85);
+  float threshold = mix(0.70, 0.33, clamp(uCloudCoverage, 0.0, 1.0));
+  float nearSun = smoothstep(0.93, 0.995, dot(normalize(p), normalize(uSunDir)));
+  threshold += nearSun * 0.14 * (1.0 - smoothstep(0.7, 0.95, uCloudCoverage));
+  float d = smoothstep(threshold, threshold + 0.16, shape * mix(0.72, 1.08, profile));
+  d *= smoothstep(0.0, 0.07, h);
+  if (fine && d > 0.0) {
+    float detail = noise3(windP * 0.0062 + vec3(0.0, uTime * 0.015, 0.0)) * 0.62 + noise3(windP * 0.0145 + 2.7) * 0.38;
+    d = clamp(d - detail * 0.42 * (1.0 - d), 0.0, 1.0);
+  }
+  return d;
+}
+
+float henyey(float c, float g) {
+  float g2 = g * g;
+  return (1.0 - g2) / pow(max(0.05, 1.0 + g2 - 2.0 * g * c), 1.5) * 0.0796;
+}
+
+void main() {
+  vec3 dir = normalize(vWorldDir);
+  vec3 sunDir = normalize(uSunDir);
+  float elev = clamp(dir.y, -0.35, 1.0);
+  float sunDot = max(dot(dir, sunDir), 0.0);
+
+  vec3 horizonPale = mix(uSkyHorizCool, uSkyHorizWarm, pow(sunDot, 2.1) * 0.80 + 0.14);
+  vec3 skyCol = mix(uSkyMid, uSkyZenith, smoothstep(0.06, 0.62, elev));
+  skyCol = mix(skyCol, horizonPale, exp(-max(elev, 0.0) * 4.5) * 0.92);
+  float sunThrough = 1.0;
+
+  if (dir.y > 0.015) {
+    // High-altitude drifting cirrus streaks
+    vec2 cuv = dir.xz / (dir.y + 0.18) * vec2(0.9, 2.4) + vec2(uTime * 0.0022, uTime * 0.0010);
+    vec3 cp = vec3(cuv.x + noise3(vec3(cuv * 0.8, 1.0)) * 1.4, cuv.y, 3.0);
+    float cirrus = noise3(cp) * 0.5 + noise3(cp * 2.7) * 0.3 + noise3(cp * 7.1) * 0.2;
+    cirrus = smoothstep(0.50, 0.88, cirrus) * smoothstep(0.03, 0.22, dir.y) * (0.16 + 0.34 * uCloudCoverage);
+    skyCol = mix(skyCol, mix(uSkyHorizCool, uSunGlowColor, 0.45 + 0.4 * pow(sunDot, 4.0)) * uCloudTint * 1.05, cirrus);
+    sunThrough *= 1.0 - cirrus * 0.5;
+
+    if (uCloudCoverage > 0.03) {
+      float tNear = CLOUD_BASE / dir.y;
+      float tFar = min(CLOUD_TOP / dir.y, tNear + 8600.0);
+      const int STEPS = 28;
+      float stepLen = (tFar - tNear) / float(STEPS);
+      // Spatio-temporal golden-ratio blue-noise jitter resolved cleanly by TAA!
+      float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))) + uFrameSeed * 0.61803398875);
+      float t = tNear + stepLen * ign;
+      float cosSun = dot(dir, sunDir);
+      float phase = mix(henyey(cosSun, 0.74), henyey(cosSun, -0.22), 0.42) * 12.56;
+      vec3 sunCol = uSunGlowColor * uCloudTint * mix(1.85, 0.78, smoothstep(0.6, 1.0, uCloudCoverage));
+      vec3 skyAmbient = mix(uSkyMid, uSkyHorizCool, 0.55) * uCloudTint;
+      vec3 light = vec3(0.0);
+      float trans = 1.0;
+
+      for (int i = 0; i < STEPS; i++) {
+        vec3 p = dir * t;
+        float d = liveCloudDensity(p, true);
+        if (d > 0.01) {
+          float toSun = 0.0;
+          float ls = 85.0;
+          vec3 lp = p;
+          for (int j = 0; j < 4; j++) {
+            lp += sunDir * ls;
+            toSun += liveCloudDensity(lp, false) * ls;
+            ls *= 1.85;
+          }
+          // Beer-Powder self-shadowing + luminous silver lining around cloud edges
+          float beer = exp(-toSun * 0.0072);
+          float powder = 0.58 + 0.42 * (1.0 - exp(-toSun * 0.018));
+          float beam = beer * powder * (0.55 + 0.52 * phase) + 0.36 * exp(-toSun * 0.0016);
+          float heightIn = clamp((p.y - CLOUD_BASE) / (CLOUD_TOP - CLOUD_BASE), 0.0, 1.0);
+          vec3 lit = sunCol * beam * 0.66 + skyAmbient * mix(0.42, 0.90, heightIn);
+          float absorb = 1.0 - exp(-d * stepLen * 0.0115);
+          light += lit * absorb * trans;
+          trans *= 1.0 - absorb;
+          if (trans < 0.02) break;
+        }
+        t += stepLen;
+      }
+      float haze = 1.0 - exp(-tNear / 15000.0);
+      float cover = (1.0 - trans) * smoothstep(0.015, 0.07, dir.y);
+      light = mix(light / max(1.0 - trans, 1e-3), horizonPale, haze);
+      skyCol = mix(skyCol, light, cover);
+      sunThrough *= 1.0 - cover;
+    }
+  }
+  if (dir.y < 0.0) {
+    skyCol = mix(horizonPale * 0.82, uGroundBounce, smoothstep(0.0, -0.28, dir.y));
+  }
+
+  float glow = (pow(sunDot, 9.0) * 0.26 + pow(sunDot, 64.0) * 0.76) * (0.20 + 0.80 * uSunDiscScale);
+  float disc = smoothstep(0.9982, 0.9994, sunDot) * 4.4 * uSunDiscScale;
+  skyCol += uSunGlowColor * (glow * mix(0.45, 1.0, sunThrough) + disc * sunThrough * sunThrough);
+
+  gl_FragColor = vec4(skyCol, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`;
+
 /** Shows the baked sky, with the sun disc & glare added live so they stay sharp and hide behind clouds. */
 const SKY_CUBE_FRAG = /* glsl */ `
 uniform samplerCube uSkyCube;
@@ -327,6 +473,7 @@ export function createSkyEnvironment(
   const skyUniforms = {
     uSunDir: { value: sunDirection.clone().normalize() },
     uTime: { value: 0 },
+    uFrameSeed: { value: 0 },
     uSkyZenith: { value: new THREE.Color(0.14, 0.32, 0.58) },
     uSkyMid: { value: new THREE.Color(0.39, 0.59, 0.80) },
     uSkyHorizCool: { value: new THREE.Color(0.76, 0.82, 0.88) },
@@ -370,10 +517,20 @@ export function createSkyEnvironment(
     depthFunc: THREE.LessEqualDepth,
     fog: false,
   });
+  const liveVolumetricSkyMat = new THREE.ShaderMaterial({
+    vertexShader: SKY_VERT,
+    fragmentShader: SKY_LIVE_VOLUMETRIC_FRAG,
+    uniforms: skyUniforms,
+    side: THREE.BackSide,
+    depthTest: true,
+    depthWrite: false,
+    depthFunc: THREE.LessEqualDepth,
+    fog: false,
+  });
   let bakedSkyKey = '';
   const bakeSkyCube = (targetRenderer: THREE.WebGLRenderer): void => {
     if (!skyCube) return;
-    const { uTime: _time, uSunDiscScale: _disc, ...look } = skyUniforms;
+    const { uTime: _time, uFrameSeed: _fs, uSunDiscScale: _disc, ...look } = skyUniforms;
     const key = JSON.stringify(Object.values(look).map((u) => u.value));
     if (key === bakedSkyKey) return;
     bakedSkyKey = key;
@@ -397,7 +554,7 @@ export function createSkyEnvironment(
     bakeMat.dispose();
   };
 
-  const skyMesh = new THREE.Mesh(skyGeo, bakesSky ? cubeSkyMat : skyMat);
+  const skyMesh = new THREE.Mesh(skyGeo, bakesSky ? liveVolumetricSkyMat : skyMat);
   skyMesh.frustumCulled = false;
   // Draw sky AFTER opaque canyon geometry so early-Z rejects 65-85% occluded sky pixels!
   skyMesh.renderOrder = 1000;
@@ -765,6 +922,7 @@ export function createSkyEnvironment(
     },
     update(playerPos: THREE.Vector3, forwardDir: THREE.Vector3, time: number) {
       skyUniforms.uTime.value = time;
+      skyUniforms.uFrameSeed.value = (skyUniforms.uFrameSeed.value + 1) % 1024;
       skyMesh.position.copy(playerPos);
 
       // Focus shadow map 14m ahead of rider so cliff overhangs, outcrops & grass cast crisp trail shadows
@@ -818,6 +976,7 @@ export function createSkyEnvironment(
       skyGeo.dispose();
       skyMat.dispose();
       cubeSkyMat.dispose();
+      liveVolumetricSkyMat.dispose();
       skyCube?.dispose();
       farDepthMat.dispose();
       if (farShadowTarget) {

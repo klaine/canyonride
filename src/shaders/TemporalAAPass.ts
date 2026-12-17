@@ -376,6 +376,10 @@ export class TaaResolvePass extends Pass {
     this.copyQuad = new FullScreenQuad(this.copyMat);
   }
 
+  get currentHistoryTexture(): THREE.Texture {
+    return this.historyTargets[this.histIdx].texture;
+  }
+
   resetHistory(): void {
     this.resetNext = true;
   }
