@@ -300,7 +300,8 @@ export class GliderPhysics {
       input.isDown('KeyW') || input.isDown('ArrowUp') || input.touchAirFrontflip || input.touchThrottle;
     const climbPressed =
       input.isDown('KeyS') || input.isDown('ArrowDown') || input.touchAirBackflip || input.touchBrake;
-    const rawPitchCmd = (climbPressed ? 1 : 0) - (divePressed ? 1 : 0);
+    const digitalPitchCmd = (climbPressed ? 1 : 0) - (divePressed ? 1 : 0);
+    const rawPitchCmd = Math.abs(input.touchPitchAxis) > 0.01 ? input.touchPitchAxis : digitalPitchCmd;
     const rawRollCmd = input.steerAxis; // -1 left, +1 right
 
     this.flaring = input.jumpHeld;

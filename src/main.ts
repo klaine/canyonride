@@ -375,7 +375,8 @@ class CanyonRideApp {
     const urlAutoAim = params.get('autoaim');
     this.autoAim.enabled = this.loadSwitch(AUTO_AIM_KEY, urlAutoAim, this.input.isTouchActive);
     const urlAutoGas = params.get('autothrottle') ?? params.get('autogas');
-    this.autoThrottlePref = this.loadSwitch(AUTO_GAS_KEY, urlAutoGas, false);
+    // Phones use a single-thumb + 2-button layout: Auto Throttle ON by default on touch (pull thumb down to brake)
+    this.autoThrottlePref = this.loadSwitch(AUTO_GAS_KEY, urlAutoGas, this.input.isTouchActive);
     this.input.autoThrottle = this.autoThrottlePref;
     this.autoTricks = this.loadSwitch(AUTO_TRICKS_KEY, params.get('autotricks'), true);
     this.tricks.autoTricks = this.autoTricks;
@@ -527,12 +528,15 @@ class CanyonRideApp {
     this.hud.setRenderScaleUI(1, this.graphicsSettings.dynamicRes);
     this.touchControls = new TouchControls(this.input, this.canvas);
     this.touchControls.setGliderMode(this.isGliderMode);
+    this.hud.syncTouchSetupState(this.input.isTouchActive);
     installZoomGuard(() => this.phase === 'playing');
     this.input.setTouchActivatedListener(() => {
-      // Lazy touch activation (tablets / 2-in-1s): auto-enable Auto-Aim if not explicitly saved/overridden
+      // Lazy touch activation (tablets / 2-in-1s): auto-enable Auto-Aim & Auto-Throttle if not explicitly saved/overridden
       let hasSavedAutoAim = false;
+      let hasSavedAutoGas = false;
       try {
         hasSavedAutoAim = window.localStorage.getItem(AUTO_AIM_KEY) !== null;
+        hasSavedAutoGas = window.localStorage.getItem(AUTO_GAS_KEY) !== null;
       } catch {
         // ignore storage errors
       }
@@ -540,7 +544,14 @@ class CanyonRideApp {
         this.autoAim.enabled = true;
         this.hud.setAutoAimUI(true);
       }
+      if (!urlAutoGas && !hasSavedAutoGas && !this.autoThrottlePref) {
+        this.autoThrottlePref = true;
+        this.input.autoThrottle = true;
+        if (this.physics) this.physics.autoThrottle = true;
+        this.hud.setAutoGasUI(true);
+      }
       this.input.autoThrottle = this.autoThrottlePref;
+      this.hud.syncTouchSetupState(true);
       this.hud.setPhase(this.phase);
       this.touchControls.setPhase(this.phase);
     });
@@ -1816,11 +1827,11 @@ class CanyonRideApp {
       this.setPhase('title');
     });
 
-    this.hud.touchZoomInBtn?.addEventListener('click', () => {
-      this.cameraRig.adjustTopDistance(-2.0);
-    });
-    this.hud.touchZoomOutBtn?.addEventListener('click', () => {
-      this.cameraRig.adjustTopDistance(2.0);
+    this.hud.mobilePauseBtn?.addEventListener('click', () => {
+      this.audio.unlock();
+      this.hud.mobilePauseBtn?.blur();
+      if (this.phase === 'playing') this.setPhase('paused');
+      else if (this.phase === 'paused') this.setPhase('playing');
     });
 
     for (const slider of this.hud.motionBlurInputs) {
@@ -3433,11 +3444,14 @@ class CanyonRideApp {
         this.world.path.totalLength
       : (this.physics.s - 16) / (this.world.path.totalLength - 58);
     this.touchControls.update(
+      dt,
       this.physics.grounded,
       this.physics.preload,
       this.combat.ammo,
       this.combat.maxAmmo,
-      this.combat.isReloading
+      this.combat.isReloading,
+      this.combat.reloadProgress,
+      this.autoAim.locked
     );
     this.hud.update({
       elevation: this.physics.y,
@@ -4387,11 +4401,14 @@ class CanyonRideApp {
 
     const progress = (gp.s - 16) / Math.max(1, this.world.path.totalLength - 58);
     this.touchControls.update(
+      dt,
       false,
       gp.boostCharge,
       this.combat.ammo,
       this.combat.maxAmmo,
-      this.combat.isReloading
+      this.combat.isReloading,
+      this.combat.reloadProgress,
+      this.autoAim.locked
     );
     this.hud.update({
       elevation: gp.y,
@@ -4724,7 +4741,9 @@ class CanyonRideApp {
         return this.cameraRig.setTopDistance(dist);
       },
       setTouchMode: (enabled: boolean) => {
-        this.input.setTouchMode(Boolean(enabled));
+        const on = Boolean(enabled);
+        this.input.setTouchMode(on);
+        this.hud.syncTouchSetupState(on);
         this.hud.setPhase(this.phase);
         this.touchControls.setPhase(this.phase);
       },

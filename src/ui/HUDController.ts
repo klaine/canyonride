@@ -203,7 +203,16 @@ export class HUDController {
   private readonly hitMarker = document.getElementById('hit-marker')!;
   private readonly hudModeBadges = document.getElementById('hud-mode-badges');
   private readonly hudToast = document.getElementById('hud-toast');
-  private readonly touchZoomBar = document.getElementById('touch-zoom-bar');
+  private readonly mHudSpeed = document.getElementById('m-hud-speed');
+  private readonly mHudProgress = document.getElementById('m-hud-progress');
+  private readonly mHudTimer = document.getElementById('m-hud-timer');
+  private readonly mDescentFill = document.getElementById('m-descent-fill');
+  private readonly mGritFill = document.getElementById('m-grit-fill');
+  private readonly mHudScore = document.getElementById('m-hud-score');
+  private readonly mHudMult = document.getElementById('m-hud-mult');
+  private readonly mComboFill = document.getElementById('m-combo-fill');
+  readonly mobilePauseBtn = document.getElementById('mobile-pause-btn') as HTMLButtonElement | null;
+  private readonly setupAdvancedDetails = document.getElementById('setup-advanced-details') as HTMLDetailsElement | null;
 
   private readonly hudTop = document.getElementById('hud-top')!;
   private readonly hudBottom = document.getElementById('hud-bottom')!;
@@ -323,8 +332,6 @@ export class HUDController {
   readonly autoTricksPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.autotricks-pill'));
   readonly pauseMuteBtn = document.getElementById('pause-mute-btn') as HTMLButtonElement | null;
   readonly finishMenuBtn = document.getElementById('finish-menu-btn') as HTMLButtonElement | null;
-  readonly touchZoomInBtn = document.getElementById('touch-zoom-in') as HTMLButtonElement | null;
-  readonly touchZoomOutBtn = document.getElementById('touch-zoom-out') as HTMLButtonElement | null;
   readonly motionBlurInputs = Array.from(
     document.querySelectorAll<HTMLInputElement>('input[data-blur-input="motion"]')
   );
@@ -465,7 +472,7 @@ export class HUDController {
   private prevPreloading: boolean | null = null;
   private prevOverdrive: boolean | null = null;
   private prevModeBadges = '';
-  private prevTouchZoomVisible: boolean | null = null;
+  private prevMobileProgress = '';
   private prevGoalTextsKey = '';
   private prevHitActive: boolean | null = null;
   private prevHitCritical: boolean | null = null;
@@ -1515,12 +1522,19 @@ export class HUDController {
     }, 65);
   }
 
+  syncTouchSetupState(isTouch: boolean): void {
+    if (this.setupAdvancedDetails) {
+      this.setupAdvancedDetails.open = !isTouch;
+    }
+  }
+
   pushCallout(item: CalloutItem): void {
     const li = document.createElement('li');
     li.className = `callout-item kind-${item.kind}`;
     li.textContent = item.points > 0 ? `${item.label} +${item.points}` : item.label;
     this.calloutFeed.prepend(li);
-    while (this.calloutFeed.children.length > 4) {
+    const maxItems = document.body.classList.contains('touch-active') ? 2 : 4;
+    while (this.calloutFeed.children.length > maxItems) {
       this.calloutFeed.lastElementChild?.remove();
     }
     window.setTimeout(() => {
@@ -1626,6 +1640,7 @@ export class HUDController {
     if (timerStr !== this.prevTimer) {
       this.prevTimer = timerStr;
       this.hudTimer.textContent = timerStr;
+      if (this.mHudTimer) this.mHudTimer.textContent = timerStr;
     }
 
     const pct = Math.max(0, Math.min(100, snap.progress * 100));
@@ -1634,6 +1649,19 @@ export class HUDController {
       this.prevPctBar = pctBar;
       this.descentFill.style.width = pctBar;
       this.descentMarker.style.left = pctBar;
+      if (this.mDescentFill) this.mDescentFill.style.width = pctBar;
+    }
+
+    const mobileProgress = snap.isGlider
+      ? `${snap.ringsPassed ?? 0}/${snap.totalRings ?? 0} RINGS`
+      : snap.isCircuit
+        ? snap.infiniteLaps
+          ? `L${snap.lap ?? 1} · ${Math.round(pct)}%`
+          : `L${snap.lap ?? 1}/${snap.totalLaps ?? 3} · ${Math.round(pct)}%`
+        : `${Math.round(pct)}%`;
+    if (mobileProgress !== this.prevMobileProgress) {
+      this.prevMobileProgress = mobileProgress;
+      if (this.mHudProgress) this.mHudProgress.textContent = mobileProgress;
     }
 
     const seedBadge = `${snap.seed} · ${snap.biomeLabel}`;
@@ -1721,41 +1749,55 @@ export class HUDController {
     const scoreRound = Math.round(snap.score);
     if (scoreRound !== this.prevScore) {
       this.prevScore = scoreRound;
-      this.hudScore.textContent = scoreRound.toLocaleString();
+      const scoreFormatted = scoreRound.toLocaleString();
+      this.hudScore.textContent = scoreFormatted;
+      if (this.mHudScore) this.mHudScore.textContent = scoreFormatted;
     }
 
     if (snap.multiplier !== this.prevMultiplier) {
       this.prevMultiplier = snap.multiplier;
-      this.hudMultiplier.textContent = `x${snap.multiplier}`;
+      const multStr = `x${snap.multiplier}`;
+      this.hudMultiplier.textContent = multStr;
+      if (this.mHudMult) {
+        this.mHudMult.textContent = multStr;
+        this.mHudMult.classList.toggle('hot', snap.multiplier > 1);
+      }
     }
 
     const comboWidth = `${Math.max(0, Math.min(100, snap.comboRatio * 100)).toFixed(1)}%`;
     if (comboWidth !== this.prevComboWidth) {
       this.prevComboWidth = comboWidth;
       this.comboBarFill.style.width = comboWidth;
+      if (this.mComboFill) this.mComboFill.style.width = comboWidth;
     }
 
     const hpRound = Math.round(snap.hp);
     if (hpRound !== this.prevHpRound) {
       this.prevHpRound = hpRound;
       this.hudHpNum.textContent = `${hpRound}`;
-      this.gritFill.style.width = `${Math.max(0, Math.min(100, hpRound))}%`;
+      const hpPct = `${Math.max(0, Math.min(100, hpRound))}%`;
+      this.gritFill.style.width = hpPct;
+      if (this.mGritFill) this.mGritFill.style.width = hpPct;
     }
     const hpLow = snap.hp <= 30;
     if (hpLow !== this.prevHpLow) {
       this.prevHpLow = hpLow;
       this.gritFill.classList.toggle('low', hpLow);
+      if (this.mGritFill) this.mGritFill.classList.toggle('low', hpLow);
     }
 
     const speedRound = Math.round(snap.speedKmh);
     if (speedRound !== this.prevSpeedRound) {
       this.prevSpeedRound = speedRound;
-      this.hudSpeed.textContent = `${speedRound}`;
+      const speedStr = `${speedRound}`;
+      this.hudSpeed.textContent = speedStr;
+      if (this.mHudSpeed) this.mHudSpeed.textContent = speedStr;
     }
     const overdrive = Boolean(snap.overdrive);
     if (overdrive !== this.prevOverdrive) {
       this.prevOverdrive = overdrive;
       this.hudSpeed.classList.toggle('overdrive', overdrive);
+      if (this.mHudSpeed) this.mHudSpeed.classList.toggle('overdrive', overdrive);
     }
 
     const airState = snap.isGlider
@@ -1810,14 +1852,6 @@ export class HUDController {
     const muteLabel = snap.muted ? 'MUTED' : 'AUDIO ON';
     if (muteLabel !== this.prevMuteLabel) {
       this.setMutedUI(snap.muted);
-    }
-
-    if (this.touchZoomBar) {
-      const showZoom = Boolean(snap.isTouch && snap.cameraMode === 'top');
-      if (showZoom !== this.prevTouchZoomVisible) {
-        this.prevTouchZoomVisible = showZoom;
-        this.touchZoomBar.classList.toggle('hidden', !showZoom);
-      }
     }
 
     if (this.hudModeBadges) {

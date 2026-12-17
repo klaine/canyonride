@@ -53,6 +53,46 @@
 
     <!-- Active Ride HUD -->
     <header id="hud-top" class="hud-top hidden">
+      <!-- Minimal Single-Row Mobile Telemetry Bar (shown only on touch devices) -->
+      <div id="mobile-hud-bar" class="mobile-hud-bar" aria-label="Mobile gameplay telemetry">
+        <div class="m-hud-pill m-hud-ride">
+          <div class="m-hud-row">
+            <span class="m-speed">
+              <strong id="m-hud-speed">0</strong>
+              <small>KM/H</small>
+            </span>
+            <span id="m-hud-progress" class="m-progress">0%</span>
+            <span id="m-hud-timer" class="m-timer">00:00.0</span>
+          </div>
+          <div class="m-bars">
+            <div class="m-bar-track m-progress-track">
+              <div id="m-descent-fill" class="m-bar-fill m-descent-fill"></div>
+            </div>
+            <div class="m-bar-track m-grit-track">
+              <div id="m-grit-fill" class="m-bar-fill m-grit-fill"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="m-hud-right">
+          <div class="m-hud-pill m-hud-score-pill">
+            <div class="m-score-top">
+              <span id="m-hud-mult" class="m-mult">x1</span>
+              <span id="m-hud-score" class="m-score">0</span>
+            </div>
+            <div class="m-bar-track m-combo-track">
+              <div id="m-combo-fill" class="m-bar-fill m-combo-fill"></div>
+            </div>
+          </div>
+          <button type="button" id="mobile-pause-btn" class="m-pause-btn" aria-label="Pause game">
+            <svg viewBox="0 0 24 24" class="m-pause-icon" aria-hidden="true">
+              <rect x="6" y="5" width="4" height="14" rx="1.2" />
+              <rect x="14" y="5" width="4" height="14" rx="1.2" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
       <div class="hud-top-left">
         <div class="hud-panel descent-panel">
           <div class="descent-labels">
@@ -147,15 +187,12 @@
       </div>
     </footer>
 
-    <!-- Multi-Touch Virtual Controls (Phones & Tablets) -->
+    <!-- Minimal Single-Thumb + 2-Button Virtual Controls (Phones & Tablets) -->
     <div id="touch-controls" class="touch-controls hidden" aria-label="Touch gameplay controls">
       <div id="touch-stick-zone" class="touch-stick-zone">
         <div id="touch-stick-base" class="touch-stick-base">
-          <span class="stick-hint stick-up">▲ GAS / FLIP</span>
-          <span class="stick-hint stick-down">▼ BRK / FLIP</span>
-          <span class="stick-hint stick-left">◀</span>
-          <span class="stick-hint stick-right">▶</span>
           <div class="touch-stick-ring"></div>
+          <div class="stick-brake-arc" aria-hidden="true"></div>
           <div id="touch-stick-knob" class="touch-stick-knob"></div>
         </div>
       </div>
@@ -163,50 +200,19 @@
       <div id="touch-actions" class="touch-actions">
         <button
           type="button"
-          id="touch-whip-btn"
-          class="touch-btn touch-stunt-btn stunt-whip"
-          data-stunt-kind="whip"
-          aria-label="Motocross Tailwhip"
-        >
-          <span>WHIP</span>
-        </button>
-        <button
-          type="button"
-          id="touch-nac-btn"
-          class="touch-btn touch-stunt-btn stunt-nac"
-          data-stunt-kind="nac"
-          aria-label="One-Handed Nac-Nac"
-        >
-          <span>NAC</span>
-        </button>
-        <button
-          type="button"
-          id="touch-super-btn"
-          class="touch-btn touch-stunt-btn stunt-super"
-          data-stunt-kind="super"
-          aria-label="Superman Grab"
-        >
-          <span>SUPER</span>
-        </button>
-
-        <button
-          type="button"
-          id="touch-reload-btn"
-          class="touch-btn touch-reload-btn"
-          aria-label="Reload pistol"
-        >
-          <strong id="touch-reload-ammo">8</strong>
-          <small id="touch-reload-sub">RLD</small>
-        </button>
-
-        <button
-          type="button"
           id="touch-fire-btn"
           class="touch-btn touch-fire-btn"
-          aria-label="Fire and drag to aim pistol"
+          aria-label="Shoot pistol (auto-aim enabled, drag to fine aim)"
         >
-          <span class="fire-crosshair">⊕</span>
-          <small>FIRE</small>
+          <svg viewBox="0 0 76 76" class="touch-ring-svg" aria-hidden="true">
+            <circle cx="38" cy="38" r="34" class="touch-ring-bg" />
+            <circle cx="38" cy="38" r="34" id="touch-ammo-ring" class="touch-ammo-ring" />
+          </svg>
+          <span class="fire-crosshair" aria-hidden="true">⊕</span>
+          <span class="fire-meta">
+            <strong id="touch-ammo-count">8</strong>
+            <small id="touch-fire-label">SHOOT</small>
+          </span>
         </button>
 
         <button
@@ -215,17 +221,13 @@
           class="touch-btn touch-jump-btn"
           aria-label="Hold to preload suspension, release to pop jump"
         >
-          <svg viewBox="0 0 76 76" class="touch-preload-svg" aria-hidden="true">
-            <circle cx="38" cy="38" r="34" class="touch-preload-bg" />
+          <svg viewBox="0 0 76 76" class="touch-ring-svg" aria-hidden="true">
+            <circle cx="38" cy="38" r="34" class="touch-ring-bg" />
             <circle cx="38" cy="38" r="34" id="touch-preload-ring" class="touch-preload-ring" />
           </svg>
-          <strong id="touch-jump-label">POP</strong>
-          <small>HOLD</small>
+          <strong id="touch-jump-label">JUMP</strong>
+          <small id="touch-jump-sub">HOLD</small>
         </button>
-      </div>
-      <div id="touch-zoom-bar" class="touch-zoom-bar hidden" aria-label="Overhead camera zoom">
-        <button type="button" id="touch-zoom-in" class="touch-zoom-btn" aria-label="Zoom closer">+</button>
-        <button type="button" id="touch-zoom-out" class="touch-zoom-btn" aria-label="Zoom wider">−</button>
       </div>
     </div>
 
@@ -301,46 +303,16 @@
             <button type="button" id="random-seed-btn" class="secondary-btn">RANDOMIZE</button>
             <button type="button" id="daily-btn" class="secondary-btn" title="A new canyon every day, the same for everyone">DAILY</button>
           </div>
-          <div class="custom-params-grid">
-            <label class="param-field" for="theme-select">
-              <span class="param-label">CANYON THEME</span>
-              <select id="theme-select" class="param-select">
-                <option value="auto">Auto (Seed)</option>
-                <option value="kaibab">Grand Kaibab</option>
-                <option value="vermilion">Zion Sunset</option>
-                <option value="black_gorge">Black Gorge</option>
-                <option value="bryce">Bryce Dawn</option>
-                <option value="painted">Painted Badlands</option>
-                <option value="marble">Marble Chasm</option>
-                <option value="alpine_gorge">Alpine Gorge</option>
-                <option value="himalaya">Himalayan Pass</option>
-              </select>
-            </label>
-            <label class="param-field" for="time-select">
-              <span class="param-label">TIME OF DAY</span>
-              <select id="time-select" class="param-select">
-                <option value="auto">Auto (Biome)</option>
-                <option value="dawn">Apricot Dawn</option>
-                <option value="morning">Desert Morning</option>
-                <option value="noon">Alpine Noon</option>
-                <option value="golden">Golden Hour</option>
-                <option value="sunset">Crimson Sunset</option>
-              </select>
-            </label>
-            <label class="param-field" for="weather-select">
-              <span class="param-label">WEATHER</span>
-              <select id="weather-select" class="param-select">
-                <option value="auto">Auto (Seed)</option>
-                <option value="clear">Clear Skies</option>
-                <option value="partly_cloudy">Partly Cloudy</option>
-                <option value="overcast">Storm Clouds</option>
-                <option value="dust_storm">Sirocco Dust</option>
-                <option value="monsoon">Monsoon Rain</option>
-                <option value="snowfall">Highland Snow</option>
-              </select>
-            </label>
-          </div>
           <div class="route-row">
+            <span class="param-label">ROUTE</span>
+            <div class="route-pills" role="group" aria-label="Route">
+              <button type="button" class="enemy-pill route-pill active" data-route="descent">RIM TO RIVER</button>
+              <button type="button" class="enemy-pill route-pill" data-route="climb">CLIMB TO RIM</button>
+              <button type="button" class="enemy-pill route-pill" data-route="circuit">CIRCUIT</button>
+              <button type="button" class="enemy-pill route-pill" data-route="glider">GLIDER FLIGHT</button>
+            </div>
+          </div>
+          <div class="route-row player-mode-row">
             <span class="param-label">PLAYERS</span>
             <div class="route-pills" role="group" aria-label="Player count">
               <button type="button" class="enemy-pill player-mode-pill active" data-players="1">1P SOLO</button>
@@ -382,16 +354,52 @@
               </div>
             </div>
           </div>
-          <div class="route-row">
-            <span class="param-label">ROUTE</span>
-            <div class="route-pills" role="group" aria-label="Route">
-              <button type="button" class="enemy-pill route-pill active" data-route="descent">RIM TO RIVER</button>
-              <button type="button" class="enemy-pill route-pill" data-route="climb">CLIMB TO RIM</button>
-              <button type="button" class="enemy-pill route-pill" data-route="circuit">CIRCUIT</button>
-              <button type="button" class="enemy-pill route-pill" data-route="glider">GLIDER FLIGHT</button>
-            </div>
-          </div>
-          <div id="linear-options-row" class="circuit-options-row">
+          <details id="setup-advanced-details" class="setup-advanced-details" open>
+            <summary class="setup-advanced-summary">
+              <span>CUSTOMIZE CANYON, CAMERA &amp; ASSISTS</span>
+              <span class="setup-advanced-chevron" aria-hidden="true">▾</span>
+            </summary>
+            <div class="setup-advanced-body">
+              <div class="custom-params-grid">
+                <label class="param-field" for="theme-select">
+                  <span class="param-label">CANYON THEME</span>
+                  <select id="theme-select" class="param-select">
+                    <option value="auto">Auto (Seed)</option>
+                    <option value="kaibab">Grand Kaibab</option>
+                    <option value="vermilion">Zion Sunset</option>
+                    <option value="black_gorge">Black Gorge</option>
+                    <option value="bryce">Bryce Dawn</option>
+                    <option value="painted">Painted Badlands</option>
+                    <option value="marble">Marble Chasm</option>
+                    <option value="alpine_gorge">Alpine Gorge</option>
+                    <option value="himalaya">Himalayan Pass</option>
+                  </select>
+                </label>
+                <label class="param-field" for="time-select">
+                  <span class="param-label">TIME OF DAY</span>
+                  <select id="time-select" class="param-select">
+                    <option value="auto">Auto (Biome)</option>
+                    <option value="dawn">Apricot Dawn</option>
+                    <option value="morning">Desert Morning</option>
+                    <option value="noon">Alpine Noon</option>
+                    <option value="golden">Golden Hour</option>
+                    <option value="sunset">Crimson Sunset</option>
+                  </select>
+                </label>
+                <label class="param-field" for="weather-select">
+                  <span class="param-label">WEATHER</span>
+                  <select id="weather-select" class="param-select">
+                    <option value="auto">Auto (Seed)</option>
+                    <option value="clear">Clear Skies</option>
+                    <option value="partly_cloudy">Partly Cloudy</option>
+                    <option value="overcast">Storm Clouds</option>
+                    <option value="dust_storm">Sirocco Dust</option>
+                    <option value="monsoon">Monsoon Rain</option>
+                    <option value="snowfall">Highland Snow</option>
+                  </select>
+                </label>
+              </div>
+              <div id="linear-options-row" class="circuit-options-row">
             <label class="param-field circuit-arch-field" for="linear-select">
               <span class="param-label">RUN STYLE</span>
               <select id="linear-select" class="param-select">
@@ -607,6 +615,8 @@
               </div>
             </div>
           </details>
+            </div>
+          </details>
         </div>
 
         <div class="challenge-panel">
@@ -635,22 +645,16 @@
           <div class="ctrl-item"><strong>MOUSE / V</strong><span>Aim &amp; Shoot Pistol In Flight · V Cam · Backspace Retry</span></div>
         </div>
 
-        <div class="controls-grid controls-grid-touch bike-only-controls">
-          <div class="ctrl-item"><strong>LEFT STICK</strong><span>Analog Carve · Gas / Brake · Flips &amp; 360s</span></div>
-          <div class="ctrl-item"><strong>TAP / DRAG VIEW</strong><span>Pick a Target &amp; Shoot · Auto-Aim Takes Over</span></div>
-          <div class="ctrl-item"><strong>HOLD POP</strong><span>Preload Suspension · Release to Launch</span></div>
-          <div class="ctrl-item"><strong>WHIP / NAC / SUPER</strong><span>Hold or Slide Stunt Arc Mid-Air</span></div>
-          <div class="ctrl-item"><strong>FIRE PAD / RLD</strong><span>Drag-Aim Fire · Airborne Trick Reload</span></div>
-          <div class="ctrl-item"><strong>CAM / PAUSE</strong><span>3rd · Side · From Above · Helmet View</span></div>
+        <div class="controls-grid controls-grid-touch controls-grid-touch-3 bike-only-controls">
+          <div class="ctrl-item"><strong>LEFT THUMB</strong><span>Steer · Pull Back to Brake (Auto-Gas On)</span></div>
+          <div class="ctrl-item"><strong>JUMP</strong><span>Hold to Preload · Release to Pop</span></div>
+          <div class="ctrl-item"><strong>SHOOT</strong><span>Auto-Aim Fire · Auto-Reload</span></div>
         </div>
 
-        <div class="controls-grid controls-grid-touch glider-only-controls">
-          <div class="ctrl-item"><strong>LEFT STICK</strong><span>Up Dive · Down Climb · Left / Right Bank</span></div>
-          <div class="ctrl-item"><strong>FLARE / TUCK</strong><span>Hold Flare to Slow &amp; Lift · Hold Tuck to Boost</span></div>
-          <div class="ctrl-item"><strong>ROLL L / ROLL R</strong><span>Tap for 360° Aerobatic Barrel Rolls</span></div>
-          <div class="ctrl-item"><strong>FIRE PAD / VIEW</strong><span>Shoot Targets &amp; Barrels Mid-Flight</span></div>
-          <div class="ctrl-item"><strong>RINGS &amp; THERMALS</strong><span>Chase Golden Rings &amp; Rising Updraft Columns</span></div>
-          <div class="ctrl-item"><strong>CAM / PAUSE</strong><span>Chase · Wingman · Birds-Eye · Cockpit View</span></div>
+        <div class="controls-grid controls-grid-touch controls-grid-touch-3 glider-only-controls">
+          <div class="ctrl-item"><strong>LEFT THUMB</strong><span>Bank Left / Right · Dive / Climb</span></div>
+          <div class="ctrl-item"><strong>BOOST / ROLL</strong><span>Hold to Speed Tuck · Tap for Barrel Roll</span></div>
+          <div class="ctrl-item"><strong>SHOOT</strong><span>Auto-Aim Fire · Auto-Reload</span></div>
         </div>
 
         <div class="controls-grid controls-grid-desktop two-player-only-controls">
@@ -940,17 +944,15 @@
             <div class="ctrl-item"><strong>LMB / RMB / R</strong><span>Shoot · Reload In Flight</span></div>
             <div class="ctrl-item"><strong>T / V / M / F9</strong><span>Auto-Aim · Cam · Mute · Bug Snapshot (`)</span></div>
           </div>
-          <div class="controls-grid controls-grid-touch pause-controls-grid bike-only-controls">
-            <div class="ctrl-item"><strong>STICK</strong><span>Carve · Brake · Air Tricks</span></div>
-            <div class="ctrl-item"><strong>TAP / DRAG</strong><span>Aim &amp; Fire · Auto-Aim</span></div>
-            <div class="ctrl-item"><strong>POP / STUNTS</strong><span>Preload Jump · Whip/Nac/Super</span></div>
-            <div class="ctrl-item"><strong>RLD</strong><span>Tap Reload · Fast in Air</span></div>
+          <div class="controls-grid controls-grid-touch controls-grid-touch-3 pause-controls-grid bike-only-controls">
+            <div class="ctrl-item"><strong>LEFT THUMB</strong><span>Steer · Pull Down to Brake</span></div>
+            <div class="ctrl-item"><strong>JUMP</strong><span>Hold Preload · Release Pop</span></div>
+            <div class="ctrl-item"><strong>SHOOT</strong><span>Auto-Aim Fire · Auto-Reload</span></div>
           </div>
-          <div class="controls-grid controls-grid-touch pause-controls-grid glider-only-controls">
-            <div class="ctrl-item"><strong>STICK</strong><span>Dive · Climb · Bank</span></div>
-            <div class="ctrl-item"><strong>FLARE / TUCK</strong><span>Airbrake Lift · Speed Boost</span></div>
-            <div class="ctrl-item"><strong>ROLL L / R</strong><span>360° Barrel Rolls</span></div>
-            <div class="ctrl-item"><strong>FIRE / RLD</strong><span>Shoot &amp; Reload In Flight</span></div>
+          <div class="controls-grid controls-grid-touch controls-grid-touch-3 pause-controls-grid glider-only-controls">
+            <div class="ctrl-item"><strong>LEFT THUMB</strong><span>Bank · Dive / Climb</span></div>
+            <div class="ctrl-item"><strong>BOOST / ROLL</strong><span>Hold Boost · Tap Barrel Roll</span></div>
+            <div class="ctrl-item"><strong>SHOOT</strong><span>Auto-Aim Fire · Auto-Reload</span></div>
           </div>
           <div class="controls-grid controls-grid-desktop pause-controls-grid two-player-only-controls">
             <div class="ctrl-item ctrl-p1"><strong>P1 (#42)</strong><span>WASD · Space Pop · F/LMB Shoot · R Rld · V Cam</span></div>

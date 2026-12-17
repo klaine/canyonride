@@ -219,6 +219,7 @@ export class InputManager implements PlayerInput {
 
   // Continuous & discrete virtual touch control states (updated by TouchControls)
   touchSteerAxis = 0;
+  touchPitchAxis = 0;
   touchThrottle = false;
   touchBrake = false;
   touchAirFrontflip = false;
@@ -865,6 +866,7 @@ export class InputManager implements PlayerInput {
 
   clearTouchInputs(): void {
     this.touchSteerAxis = 0;
+    this.touchPitchAxis = 0;
     this.touchThrottle = false;
     this.touchBrake = false;
     this.touchAirFrontflip = false;
@@ -890,7 +892,7 @@ export class InputManager implements PlayerInput {
     if (!(target instanceof HTMLElement)) return false;
     return Boolean(
       target.closest(
-        'button, input, textarea, select, .overlay-card, .hud-action-btn, .touch-controls, .weapon-panel'
+        'button, input, textarea, select, .overlay-card, .hud-action-btn, .touch-controls, .weapon-panel, .mobile-hud-bar, .m-pause-btn'
       )
     );
   }
