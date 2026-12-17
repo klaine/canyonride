@@ -4,8 +4,12 @@ import {
   CanyonTheme,
   CircuitArchetype,
   createCanyonTheme,
+  ElevationProfileId,
+  LinearArchetype,
   resolveCircuitArchetype,
+  resolveLinearArchetype,
   Route,
+  RunModifierId,
 } from './CanyonTheme';
 import { TrailRelief } from './TrailRelief';
 import { BankZone, HallDef, planRun, RoofStyle, RoofZone, RunLayout, SurfaceId, TrailSection, TrestleDef } from './RunLayout';
@@ -16,8 +20,10 @@ import {
   JumpCrossingDef,
   PortalCutoutDef,
 } from './CircuitBuilder';
+import { BoostPadDef, computeStuntArcLength, StuntDef } from './StuntTrack';
 
 export type { CircuitMonolithDef, JumpCrossingDef, PortalCutoutDef } from './CircuitBuilder';
+export type { BoostPadDef, StuntDef, StuntKind } from './StuntTrack';
 
 /** Shared cliff-toe dirt berm height (m) so terrain mesh, physics, and loose stones agree 1:1. */
 export function evalInnerBerm(lat: number, hw: number, wallSide: -1 | 1): number {
@@ -293,6 +299,11 @@ export class CanyonPath {
   /** Endless hot-lap session (loops indefinitely chasing best lap time & live ghost). */
   readonly infiniteLaps: boolean;
   readonly circuitArchetype: CircuitArchetype | null;
+  readonly linearArchetype: LinearArchetype | null;
+  readonly elevationProfile: ElevationProfileId;
+  readonly runModifier: RunModifierId;
+  /** Which canyon wall linear runs start on: -1 = Left (West) wall, +1 = Right (East) wall. */
+  readonly startSide: -1 | 1;
   /** When false (default), multi-level gap/step-up jumps have no lower bailout bridge or bypass ramp. */
   readonly forgivingGaps: boolean;
   readonly totalLaps: number;
@@ -305,11 +316,13 @@ export class CanyonPath {
   readonly mesaCenter: THREE.Vector3 | null;
   readonly mesaCapY: number;
   readonly jumpCrossings: JumpCrossingDef[] = [];
+  readonly stunts: StuntDef[] = [];
+  readonly boostPads: BoostPadDef[] = [];
   readonly portals: PortalCutoutDef[] = [];
   readonly monoliths: CircuitMonolithDef[] = [];
   readonly mutatingBridgeId: number | null;
   readonly lap2RockfallS: number | null;
-  /** Bridges whose decks have collapsed on an earlier circuit lap (turns into broken-bridge jump on next lap!). */
+  /** Bridges whose decks have collapsed (on Circuit Lap 3 OR pre-collapsed on linear Bridges-Out/Abyss/Cataclysm runs). */
   readonly collapsedBridgeIds = new Set<number>();
   /** Destructible quarry barricades whose TNT barrels have been detonated during this run. */
   readonly breachedBarricades = new Set<number>();
@@ -359,7 +372,12 @@ export class CanyonPath {
     canyonSeed: string,
     theme?: CanyonTheme,
     route: Route = 'descent',
-    circuitOpts?: { archetype?: CircuitArchetype | 'auto'; forgivingGaps?: boolean; infiniteLaps?: boolean }
+    circuitOpts?: {
+      archetype?: CircuitArchetype | 'auto';
+      linearArchetype?: LinearArchetype | 'auto';
+      forgivingGaps?: boolean;
+      infiniteLaps?: boolean;
+    }
   ) {
     this.climbs = route === 'climb';
     this.isCircuit = route === 'circuit';
@@ -372,6 +390,10 @@ export class CanyonPath {
     if (this.isCircuit) {
       const archetype = resolveCircuitArchetype(canyonSeed, this.theme.biomeId, circuitOpts?.archetype);
       this.circuitArchetype = archetype;
+      this.linearArchetype = null;
+      this.elevationProfile = 'terraced';
+      this.runModifier = 'none';
+      this.startSide = -1;
       const seed = `${canyonSeed}-CIRCUIT-${archetype.toUpperCase()}`;
       this.seed = seed;
       this.rng = new SeededRandom(seed);
@@ -428,17 +450,57 @@ export class CanyonPath {
     this.seed = seed;
     this.rng = new SeededRandom(seed);
     this.noise = new SimplexNoise(`${seed}-path`);
-    this.isCanonicalSeed = seed.trim().toUpperCase() === 'KAIBAB-402';
+    this.isCanonicalSeed =
+      seed.trim().toUpperCase() === 'KAIBAB-402' &&
+      (!circuitOpts?.linearArchetype || circuitOpts.linearArchetype === 'auto');
+
+    this.linearArchetype = this.isGlider
+      ? null
+      : resolveLinearArchetype(canyonSeed, this.theme.biomeId, this.climbs, circuitOpts?.linearArchetype);
+
     const lengthRng = new SeededRandom(`${seed}-length-v1`);
     this.totalLength = this.isCanonicalSeed
       ? 2400
       : Math.round(lengthRng.range(MIN_RUN_LENGTH, MAX_RUN_LENGTH) / 10) * 10;
     this.canyonLength = this.totalLength;
 
-    const layoutRng = new SeededRandom(`${seed}-layout-v2`);
+    const layoutRng = new SeededRandom(`${seed}-layout-v3-${this.linearArchetype ?? 'base'}`);
 
-    // Seed-varied river meander harmonics with strict curvature/slope caps (min radius >= 465m)
-    // so every seed carves unique sweeping S-bends & reversals without ever folding an inner canyon wall!
+    // Seeded starting canyon wall: 50% of runs begin on the Right Wall (cliff on right, gorge on left)!
+    this.startSide = this.isCanonicalSeed || this.isGlider ? -1 : layoutRng.chance(0.5) ? -1 : 1;
+
+    // Seeded macro elevation profile & flavor modifier so every seed carves a distinct vertical & structural rhythm
+    if (this.isCanonicalSeed || this.isGlider) {
+      this.elevationProfile = 'terraced';
+      this.runModifier = 'none';
+    } else {
+      const epRoll = layoutRng.next();
+      if (this.linearArchetype === 'river_slalom') {
+        this.elevationProfile = epRoll < 0.62 ? 'early_plunge' : epRoll < 0.86 ? 'rollercoaster' : 'terraced';
+      } else if (this.linearArchetype === 'stunt_canyon' || this.linearArchetype === 'cataclysm') {
+        this.elevationProfile = epRoll < 0.45 ? 'rollercoaster' : epRoll < 0.78 ? 'rim_hugger' : 'terraced';
+      } else if (this.linearArchetype === 'abyss_crossings') {
+        this.elevationProfile = epRoll < 0.50 ? 'rim_hugger' : epRoll < 0.78 ? 'terraced' : 'rollercoaster';
+      } else {
+        this.elevationProfile =
+          epRoll < 0.30 ? 'terraced' : epRoll < 0.56 ? 'rim_hugger' : epRoll < 0.80 ? 'early_plunge' : 'rollercoaster';
+      }
+
+      const modRoll = layoutRng.next();
+      if (modRoll < 0.42) {
+        this.runModifier = 'none';
+      } else if (this.linearArchetype === 'abyss_crossings' || this.linearArchetype === 'cataclysm') {
+        this.runModifier = modRoll < 0.70 ? 'bridges_out' : modRoll < 0.86 ? 'mega_air' : 'high_speed';
+      } else if (this.linearArchetype === 'stunt_canyon') {
+        this.runModifier = modRoll < 0.72 ? 'mega_air' : modRoll < 0.88 ? 'high_speed' : 'bridges_out';
+      } else if (this.linearArchetype === 'switchback_pass' || this.linearArchetype === 'underworld') {
+        this.runModifier = modRoll < 0.70 ? 'tight_gorge' : modRoll < 0.86 ? 'high_speed' : 'bridges_out';
+      } else {
+        this.runModifier = modRoll < 0.62 ? 'high_speed' : modRoll < 0.80 ? 'mega_air' : 'tight_gorge';
+      }
+    }
+
+    // Seed-varied river meander harmonics (amplified for switchback_pass & river_slalom, gentle for stunt_canyon)
     if (this.isCanonicalSeed) {
       this.meanderAmp1 = 142.0;
       this.meanderFreq1 = 0.0021;
@@ -453,26 +515,32 @@ export class CanyonPath {
     } else {
       const sign1 = layoutRng.chance(0.5) ? 1 : -1;
       const sign2 = layoutRng.chance(0.5) ? 1 : -1;
-      this.meanderFreq1 = layoutRng.range(0.0016, 0.0026);
-      this.meanderFreq2 = layoutRng.range(0.0038, 0.0055);
+      const archMeanderBoost =
+        this.linearArchetype === 'switchback_pass'
+          ? 1.24
+          : this.linearArchetype === 'river_slalom'
+            ? 1.15
+            : this.linearArchetype === 'stunt_canyon'
+              ? 0.88
+              : 1.0;
+      this.meanderFreq1 = layoutRng.range(0.0016, 0.0028) * (this.linearArchetype === 'switchback_pass' ? 1.12 : 1.0);
+      this.meanderFreq2 = layoutRng.range(0.0038, 0.0058);
       this.meanderPhase1 = layoutRng.range(0, Math.PI * 2);
       this.meanderPhase2 = layoutRng.range(0, Math.PI * 2);
-      const rawA1 = layoutRng.range(108, 175) * this.theme.meanderScale;
-      const rawA2 = layoutRng.range(34, 72) * this.theme.meanderScale;
+      const rawA1 = layoutRng.range(108, 178) * this.theme.meanderScale * archMeanderBoost;
+      const rawA2 = layoutRng.range(36, 76) * this.theme.meanderScale * archMeanderBoost;
       const maxCurv = rawA1 * this.meanderFreq1 * this.meanderFreq1 + rawA2 * this.meanderFreq2 * this.meanderFreq2;
       const maxSlope = rawA1 * this.meanderFreq1 + rawA2 * this.meanderFreq2;
-      const safeScale = Math.min(1.0, 0.00215 / Math.max(1e-6, maxCurv), 0.66 / Math.max(1e-6, maxSlope));
+      const safeScale = Math.min(1.0, 0.00235 / Math.max(1e-6, maxCurv), 0.70 / Math.max(1e-6, maxSlope));
       this.meanderAmp1 = rawA1 * safeScale * sign1;
       this.meanderAmp2 = rawA2 * safeScale * sign2;
-      this.riverNoiseAmp = layoutRng.range(52, 92) * Math.min(1.15, this.theme.meanderScale);
+      this.riverNoiseAmp = layoutRng.range(54, 96) * Math.min(1.18, this.theme.meanderScale);
       this.riverNoiseOffset = layoutRng.range(4, 140);
       this.alcovePhaseL = layoutRng.range(0, Math.PI * 2);
       this.alcovePhaseR = layoutRng.range(0, Math.PI * 2);
     }
 
-    // Seed-varied fork & mandatory crossing positions:
-    // Every seed has a distinct track rhythm — early vs late Y-fork, short vs extended Right-Wall ride,
-    // varied bridge lengths & styles — while strictly respecting abutment & gallery clearances.
+    // Seed-varied fork & mandatory crossing positions (generalized for BOTH Left-Wall and Right-Wall starts!)
     let sForkSplit: number;
     let sMainCross: number;
     let sMandCross: number;
@@ -484,10 +552,13 @@ export class CanyonPath {
       br0Len = Math.round(layoutRng.range(78, 98));
       br1Len = Math.round(layoutRng.range(78, 98));
       br2Len = Math.round(layoutRng.range(78, 98));
-      // Short runs pull everything forward; long ones leave their extra distance for after the crossings
-      const scale = Math.max(0.74, Math.min(1.2, this.totalLength / 2300));
-      sForkSplit = Math.round(layoutRng.range(480, 760) * scale);
-      const altSpan = Math.round(layoutRng.range(Math.max(280, br0Len + 195), 280 + 130 * scale));
+      const scale = Math.max(0.74, Math.min(1.22, this.totalLength / 2300));
+      // Vary whether the Y-fork arrives early (~380m) or deep mid-run (~920m) so run pacing diverges seed to seed
+      const earlyFork = this.linearArchetype === 'abyss_crossings' || layoutRng.chance(0.45);
+      sForkSplit = Math.round(
+        (earlyFork ? layoutRng.range(360, 560) : layoutRng.range(620, 920)) * scale
+      );
+      const altSpan = Math.round(layoutRng.range(Math.max(270, br0Len + 185), 290 + 150 * scale));
       sMainCross = sForkSplit + altSpan;
       const mergeEndEst = sMainCross + br1Len + 28;
       const mandMin = mergeEndEst + 170;
@@ -495,16 +566,18 @@ export class CanyonPath {
       sMandCross = Math.round(layoutRng.range(mandMin, Math.max(mandMin + 12, Math.min(mandMax, mandMin + 420 * scale))));
     }
 
+    const otherSide: -1 | 1 = this.startSide === -1 ? 1 : -1;
     this.forkZone = {
       sWidenStart: sForkSplit - 42,
       sSplitDecision: sForkSplit,
       sMergeEnd: sMainCross + br1Len + 28,
+      // Peel toward the open gorge: +1 right when starting on Left Wall (-1), -1 left when starting on Right Wall (+1)!
+      forkSide: otherSide,
     };
 
     const styleA: BridgeStyle = this.rng.chance(0.5) ? 'rope_suspension' : 'rock_arch';
     const styleB: BridgeStyle = styleA === 'rope_suspension' ? 'rock_arch' : 'rope_suspension';
     const styleC: BridgeStyle = this.rng.chance(0.55) ? 'rope_suspension' : 'rock_arch';
-    // Guarantee both bridge archetypes appear on the main path OR fork in every seed
     const finalStyleC: BridgeStyle = styleB === styleC ? styleA : styleC;
 
     this.bridges.push(
@@ -515,8 +588,8 @@ export class CanyonPath {
         role: 'optional_fork',
         sStart: sForkSplit + 2,
         sEnd: sForkSplit + 2 + br0Len,
-        fromSide: -1,
-        toSide: 1,
+        fromSide: this.startSide,
+        toSide: otherSide,
         deckHalfWidth: styleA === 'rope_suspension' ? 2.85 : 3.05,
         midVerticalOffset: styleA === 'rope_suspension' ? -2.35 : 2.75,
       },
@@ -527,8 +600,8 @@ export class CanyonPath {
         role: 'main_merge',
         sStart: sMainCross,
         sEnd: sMainCross + br1Len,
-        fromSide: -1,
-        toSide: 1,
+        fromSide: this.startSide,
+        toSide: otherSide,
         deckHalfWidth: styleB === 'rope_suspension' ? 2.95 : 3.15,
         midVerticalOffset: styleB === 'rope_suspension' ? -2.45 : 2.85,
       },
@@ -539,8 +612,8 @@ export class CanyonPath {
         role: 'mandatory_crossing',
         sStart: sMandCross,
         sEnd: sMandCross + br2Len,
-        fromSide: 1,
-        toSide: -1,
+        fromSide: otherSide,
+        toSide: this.startSide,
         deckHalfWidth: finalStyleC === 'rope_suspension' ? 2.95 : 3.15,
         midVerticalOffset: finalStyleC === 'rope_suspension' ? -2.55 : 2.65,
       }
@@ -554,18 +627,48 @@ export class CanyonPath {
     const waveGain = this.elevationWaves.reduce((sum, w) => sum + Math.max(0, w.height), 0);
 
     this.layout = planRun({
-      rng: new SeededRandom(`${seed}-run-v4`),
+      rng: new SeededRandom(`${seed}-run-v5-${this.linearArchetype ?? 'base'}`),
       theme: this.theme,
       totalLength: this.totalLength,
       bridges: this.bridges,
       forkZone: this.forkZone,
-      wallSideAt: (at) => this.mainWallSide(at) || -1,
+      hasFork: this.hasFork,
+      wallSideAt: (at) => this.mainWallSide(at) || this.startSide,
       climbs: this.climbs,
+      archetype: this.linearArchetype ?? undefined,
+      modifier: this.runModifier,
+      forgivingGaps: this.forgivingGaps,
       extraDropBudget: Math.round(waveGain * 0.65),
     });
+
+    // Pre-collapsed broken-bridge gap jumps on Bridges-Out / Abyss Crossings / Cataclysm / Stunt linear runs!
+    if (!this.isCanonicalSeed && !this.isGlider) {
+      const mainRopes = this.bridges.filter(
+        (br) =>
+          br.branch === 'main' &&
+          br.style === 'rope_suspension' &&
+          br.id !== this.layout.collapsingBridge?.id
+      );
+      const wantBrokenBridge =
+        this.runModifier === 'bridges_out' ||
+        ((this.linearArchetype === 'abyss_crossings' ||
+          this.linearArchetype === 'cataclysm' ||
+          this.linearArchetype === 'stunt_canyon') &&
+          layoutRng.chance(0.55));
+      if (wantBrokenBridge && mainRopes.length > 0) {
+        const picked = layoutRng.pick(mainRopes);
+        this.collapsedBridgeIds.add(picked.id);
+        if (this.runModifier === 'bridges_out' && mainRopes.length > 1) {
+          const second = mainRopes.find((r) => r.id !== picked.id);
+          if (second) this.collapsedBridgeIds.add(second.id);
+        }
+      }
+    }
+
     this.kickers.push(...this.layout.kickers);
     this.drops.push(...this.layout.drops);
     this.encounters.push(...this.layout.encounters);
+    this.boostPads.push(...this.layout.boostPads);
     this.addForkAndBridgeFeatures();
     this.bakePathSamples();
     this.findTurns();
@@ -578,7 +681,7 @@ export class CanyonPath {
 
   /** Cliff wall side on the main line at s, or 0 on a bridge. */
   private mainWallSide(s: number): -1 | 0 | 1 {
-    let side: -1 | 1 = -1;
+    let side: -1 | 1 = this.startSide;
     for (const br of this.mainCrossings) {
       if (s < br.sStart) return side;
       if (s <= br.sEnd) return 0;
@@ -587,24 +690,30 @@ export class CanyonPath {
     return side;
   }
 
-  /** Long runs cross the gorge and back once or twice more to keep both canyon walls active. */
+  /** Long runs (or Abyss Crossings) cross the gorge and back once or twice more to keep both canyon walls active. */
   private addLateCrossings(rng: SeededRandom, after: number): void {
     let cursor = after;
-    const maxPairs = this.totalLength >= 4100 ? 2 : 1;
+    const otherSide: -1 | 1 = this.startSide === -1 ? 1 : -1;
+    const maxPairs =
+      this.linearArchetype === 'abyss_crossings'
+        ? 2
+        : this.totalLength >= 3800
+          ? 2
+          : 1;
     for (let pair = 0; pair < maxPairs; pair++) {
       const remainingPairs = maxPairs - pair;
       const room = this.totalLength - 300 - cursor;
-      if (room < 760) return;
+      if (room < 720) return;
       const pairRoom = pair < maxPairs - 1 ? room / remainingPairs : room;
       const span = () => Math.round(rng.range(78, 98));
       const [lenA, lenB] = [span(), span()];
-      const maxA = Math.max(250, pairRoom - 460 - lenA - lenB);
-      const sA = Math.round(cursor + rng.range(230, Math.max(240, maxA)));
+      const maxA = Math.max(240, pairRoom - 440 - lenA - lenB);
+      const sA = Math.round(cursor + rng.range(220, Math.max(230, maxA)));
       const sB = Math.round(
-        sA + lenA + rng.range(240, Math.max(250, cursor + pairRoom - lenB - (sA + lenA)))
+        sA + lenA + rng.range(230, Math.max(240, cursor + pairRoom - lenB - (sA + lenA)))
       );
       if (sB + lenB > this.totalLength - 300) return;
-      for (const [sStart, len, fromSide] of [[sA, lenA, -1], [sB, lenB, 1]] as const) {
+      for (const [sStart, len, fromSide] of [[sA, lenA, this.startSide], [sB, lenB, otherSide]] as const) {
         const style: BridgeStyle = rng.chance(0.5) ? 'rope_suspension' : 'rock_arch';
         const rope = style === 'rope_suspension';
         this.bridges.push({
@@ -634,25 +743,30 @@ export class CanyonPath {
     // Short climb runs already ascend steeply (~0.28 grade); reserve climb dip-waves for medium/long runs
     if (this.climbs && L < 2600) return;
 
-    // Longer runs always get undulating climbs; shorter descent runs sometimes wind up & down for variety
+    // Longer runs always get undulating climbs; rollercoaster profile adds extra pronounced canyon swells!
+    const roller = this.elevationProfile === 'rollercoaster';
     const waveCount =
       L >= 4200
-        ? rng.int(2, 3)
+        ? rng.int(roller ? 3 : 2, roller ? 4 : 3)
         : L >= 3000
-          ? 2
+          ? roller
+            ? 3
+            : 2
           : L >= 2200
-            ? this.isCanonicalSeed || rng.chance(0.72)
-              ? 1
+            ? this.isCanonicalSeed || roller || rng.chance(0.76)
+              ? roller
+                ? 2
+                : 1
               : 0
-            : rng.chance(0.45)
+            : roller || rng.chance(0.55)
               ? 1
               : 0;
     if (waveCount <= 0) return;
 
-    const usableStart = 340;
-    const usableEnd = L - 360;
+    const usableStart = 320;
+    const usableEnd = L - 340;
     const span = usableEnd - usableStart;
-    if (span < 520) return;
+    if (span < 480) return;
 
     const slotW = span / waveCount;
     const avgDescentSlope = (START_ELEVATION - FINISH_ELEVATION) / Math.max(1800, L);
@@ -662,11 +776,15 @@ export class CanyonPath {
       const center = this.isCanonicalSeed ? slotCenter : slotCenter + rng.range(-jitter, jitter);
       const halfWidth = this.isCanonicalSeed
         ? 320
-        : Math.min(slotW * 0.46, rng.range(300, 420));
+        : Math.min(slotW * 0.46, roller ? rng.range(240, 340) : rng.range(300, 420));
       // Raised-cosine peak derivative is |h| * (pi / 2) / halfWidth; cap so net uphill grade stays fast & rideable!
-      const maxWaveSlope = this.climbs ? 0.115 : Math.min(0.24, 0.175 + avgDescentSlope * 0.45);
+      const maxWaveSlope = this.climbs
+        ? roller
+          ? 0.145
+          : 0.115
+        : Math.min(roller ? 0.28 : 0.24, (roller ? 0.215 : 0.175) + avgDescentSlope * 0.45);
       const maxH = (halfWidth * maxWaveSlope) / (Math.PI * 0.5);
-      const minH = Math.min(maxH * 0.72, this.climbs ? 24 : 34);
+      const minH = Math.min(maxH * 0.72, this.climbs ? 26 : roller ? 42 : 34);
       const rawH = this.isCanonicalSeed ? Math.min(44, maxH) : rng.range(minH, maxH);
       // On climb runs, waves dip down into a side gorge and then ramp back up toward the rim;
       // on descent runs, waves climb back up over a headland and plunge down again!
@@ -783,6 +901,45 @@ export class CanyonPath {
       return 26.0 * enter * exit;
     }
     return 0;
+  }
+
+  /** Active 3D stunt structure (Death Loop or Corkscrew) covering s on the given branch, or null. */
+  stuntAt(s: number, branch: PathBranch = 'main'): StuntDef | null {
+    const ws = this.wrapS(s);
+    for (const st of this.stunts) {
+      if (st.branch !== branch) continue;
+      if (ws >= st.sStart && ws <= st.sEnd) return st;
+    }
+    return null;
+  }
+
+  /** Active speed-boost strip (rail boost or geothermal jet bed) at (s, d) on the given branch, or null. */
+  boostPadAt(s: number, d: number, branch: PathBranch = 'main'): BoostPadDef | null {
+    const ws = this.wrapS(s);
+    for (const bp of this.boostPads) {
+      if (bp.branch !== branch) continue;
+      if (ws >= bp.sStart && ws <= bp.sEnd && Math.abs(d - bp.dCenter) <= bp.halfWidth) return bp;
+    }
+    return null;
+  }
+
+  /**
+   * Deep perpendicular tributary ravine carved cleanly through the trail shelf beneath a linear open-air
+   * `side_chasm` or `step_up` jump crossing, so jumping looks down into a genuine 26m deep canyon chasm!
+   */
+  linearJumpChasmDrop(s: number): number {
+    if (this.isCircuit || this.jumpCrossings.length === 0) return 0;
+    const ws = this.wrapS(s);
+    let drop = 0;
+    for (const jc of this.jumpCrossings) {
+      if (jc.branch !== 'main') continue;
+      if (ws <= jc.sTakeoff - 0.5 || ws >= jc.sLand + 0.5) continue;
+      const enter = smoothstep(jc.sTakeoff - 0.2, jc.sTakeoff + 2.8, ws);
+      const exit = 1 - smoothstep(jc.sLand - 2.8, jc.sLand + 0.2, ws);
+      const depth = jc.kind === 'step_up' ? 16.0 : 26.0;
+      drop = Math.max(drop, depth * enter * exit);
+    }
+    return drop;
   }
 
   /** Active trestle viaduct at s on the main line, or null. */
@@ -971,18 +1128,39 @@ export class CanyonPath {
 
   private computeMainLedgeY(s: number): number {
     const totalDrops = this.drops.reduce((acc, d) => acc + d.dropHeight, 0);
+    const totalStepRises = this.layout.linearJumps.reduce((acc, j) => acc + Math.max(0, j.stepRise), 0);
     const totalVertical = START_ELEVATION - FINISH_ELEVATION;
-    const slopeDescent = Math.max(220, totalVertical - totalDrops);
+    const slopeDescent = Math.max(220, totalVertical - totalDrops + totalStepRises);
 
     const u = Math.max(0, Math.min(1, (s - 25) / (this.totalLength - 115)));
     const smoothU = u * 0.88 + u * u * (3 - 2 * u) * 0.12;
     const biasExp = Math.pow(2.0, -this.theme.descentCurveBias);
     const valleyFlare = 1.0 - Math.pow(1.0 - u, 1.28);
-    const easeU = smoothU * 0.46 + Math.pow(u, biasExp) * 0.30 + valleyFlare * 0.24;
-    // Going up, every ledge dropped off along the way has to be climbed again
-    const climbU = u * 0.6 + Math.pow(u, 1.4) * 0.25 + u * u * (3 - 2 * u) * 0.15;
+    let easeU = smoothU * 0.46 + Math.pow(u, biasExp) * 0.30 + valleyFlare * 0.24;
+
+    // 4 macro elevation profiles so two seeds never share the exact same rim-to-river curve!
+    if (this.elevationProfile === 'rim_hugger') {
+      // Stays high on dramatic rim overlooks for the first ~55% of the run, then plunges steeply in the back half
+      easeU = easeU * 0.25 + Math.pow(u, 1.82) * 0.75;
+    } else if (this.elevationProfile === 'early_plunge') {
+      // Drops rapidly into the lower gorge early, spending the middle racing right above foaming rapids!
+      easeU = easeU * 0.25 + (1.0 - Math.pow(1.0 - u, 2.05)) * 0.75;
+    } else if (this.elevationProfile === 'rollercoaster') {
+      easeU = easeU * 0.65 + u * 0.35;
+    }
+
+    // Going up, every ledge dropped off along the way has to be climbed again (while step-ups help lift you!)
+    let climbU = u * 0.6 + Math.pow(u, 1.4) * 0.25 + u * u * (3 - 2 * u) * 0.15;
+    if (this.elevationProfile === 'early_plunge') {
+      // Stays low along the roaring river floor for longer before a dramatic final climb to the rim!
+      climbU = climbU * 0.35 + Math.pow(u, 1.85) * 0.65;
+    } else if (this.elevationProfile === 'rim_hugger') {
+      // Climbs fast out of the river gorge early, then races along high cliff overlooks
+      climbU = climbU * 0.35 + (1.0 - Math.pow(1.0 - u, 1.85)) * 0.65;
+    }
+    const climbTotal = Math.max(220, totalVertical + totalDrops - totalStepRises);
     let y = this.climbs
-      ? FINISH_ELEVATION + climbU * (totalVertical + totalDrops)
+      ? FINISH_ELEVATION + climbU * climbTotal
       : START_ELEVATION - easeU * slopeDescent;
 
     for (const dr of this.drops) {
@@ -994,6 +1172,14 @@ export class CanyonPath {
       if (s > dr.sLipStart + 2.0 && s < dr.sSlopeEnd) {
         const lt = (s - (dr.sLipStart + 2.0)) / (dr.sSlopeEnd - (dr.sLipStart + 2.0));
         y -= Math.sin(lt * Math.PI) * 1.1;
+      }
+    }
+
+    // Vertical step-up rises for linear `step_up` open-air jumps!
+    for (const lj of this.layout.linearJumps) {
+      if (lj.stepRise > 0 && s > lj.sTakeoff + 1.5) {
+        const t = smoothstep(lj.sTakeoff + 1.5, lj.sLand - 1.5, s);
+        y += lj.stepRise * t;
       }
     }
 
@@ -1116,13 +1302,13 @@ export class CanyonPath {
       this.riverCache.push(this.computeRiverPoint(i * this.sampleStep));
     }
 
-    const br0 = this.bridges[0]; // alt: Left -> Right (optional fork)
-    const br1 = this.bridges[1]; // main: Left -> Right (merge)
+    const br0 = this.bridges[0]; // alt: startSide -> otherSide (optional fork)
+    const br1 = this.bridges[1]; // main: startSide -> otherSide (merge)
 
-    // Where each wall has a rideable ledge: the left from the start, the right from the fork bridge's landing
-    const leftShelves: [number, number][] = [[-100, br1.sStart]];
+    // Where each wall has a rideable ledge: startSide from the start, otherSide from the fork bridge's landing!
     const toTheEnd = this.totalLength + 1000;
-    const rightShelves: [number, number][] = [[br0.sEnd, toTheEnd]];
+    const leftShelves: [number, number][] = this.startSide === -1 ? [[-100, br1.sStart]] : [[br0.sEnd, toTheEnd]];
+    const rightShelves: [number, number][] = this.startSide === 1 ? [[-100, br1.sStart]] : [[br0.sEnd, toTheEnd]];
     for (const br of this.mainCrossings.slice(1)) {
       const [leaving, landing] = br.fromSide === 1 ? [rightShelves, leftShelves] : [leftShelves, rightShelves];
       leaving[leaving.length - 1][1] = br.sStart;
@@ -1145,11 +1331,9 @@ export class CanyonPath {
       dr.yLower = baseMainY[iLo];
     }
 
-    // Smooth 'alt' shelf elevation between br0.sEnd and br1.sStart so 'alt' bypasses any Left-Wall cliff drop
-    // via a fast smooth slickrock chute on the Right Wall and matches baseMainY identically by br1.sStart - 25!
+    // Smooth 'alt' shelf elevation between br0.sEnd and br1.sStart so 'alt' bypasses any start-wall cliff drop
+    // via a fast smooth slickrock chute on the opposite wall and matches baseMainY identically by br1.sStart - 25!
     const altBaseY: number[] = new Array(count);
-    // Weight of baseMainY inside altBaseY (1 outside the alt smoothing chute) so drop-retreat smoothing
-    // only applies where the right shelf actually carries the strata drop step.
     const altMainWeight: number[] = new Array(count);
     const sAltSmoothStart = br0.sStart;
     const sAltSmoothEnd = br1.sStart - 24;
@@ -1172,11 +1356,12 @@ export class CanyonPath {
 
     // 2. Precompute per-row shelf half-width + Left Wall & Right Wall shelf 3D anchor positions at every row s
     const baseHWArr: number[] = new Array(count);
+    const tightBias = this.runModifier === 'tight_gorge' ? -0.35 : 0;
     for (let i = 0; i < count; i++) {
       const s = i * this.sampleStep;
       let bhw = Math.max(
-        3.55,
-        Math.min(5.15, 4.25 + this.theme.trailWidthBias + this.noise.noise2D(s * 0.018, 9.2) * 0.72)
+        3.4,
+        Math.min(5.15, 4.25 + this.theme.trailWidthBias + tightBias + this.noise.noise2D(s * 0.018, 9.2) * 0.72)
       );
       if (s < 40) bhw = 7.0 - (s / 40) * 2.4;
       const flare = this.totalLength - 130;
@@ -1225,24 +1410,18 @@ export class CanyonPath {
       riverRightArr[i] = rRight;
 
       const rc = riverPt(s);
-      // Left wall uses mainY; Right wall uses altBaseY (which equals mainY from br1.sStart - 24 onward!)
-      const ly = baseMainY[i];
-      const ry = altBaseY[i];
+      // Start wall uses mainY; Opposite wall uses altBaseY (which equals mainY from br1.sStart - 24 onward!)
+      const ly = this.startSide === -1 ? baseMainY[i] : altBaseY[i];
+      const ry = this.startSide === 1 ? baseMainY[i] : altBaseY[i];
       leftWallY[i] = ly;
       rightWallY[i] = ry;
 
       const bhw = baseHWArr[i];
       const retreatCorr = dropRetreatCorrection(s);
-      distLArr[i] = this.computeWallDistanceFromRiver(s, ly, -1, rc.hw, rc.y, bhw, ly + retreatCorr);
-      distRArr[i] = this.computeWallDistanceFromRiver(
-        s,
-        ry,
-        1,
-        rc.hw,
-        rc.y,
-        bhw,
-        ry + retreatCorr * altMainWeight[i]
-      );
+      const lWeight = this.startSide === -1 ? 1 : altMainWeight[i];
+      const rWeight = this.startSide === 1 ? 1 : altMainWeight[i];
+      distLArr[i] = this.computeWallDistanceFromRiver(s, ly, -1, rc.hw, rc.y, bhw, ly + retreatCorr * lWeight);
+      distRArr[i] = this.computeWallDistanceFromRiver(s, ry, 1, rc.hw, rc.y, bhw, ry + retreatCorr * rWeight);
     }
 
     const maxCurvature = baseMainY.map((_, i) => this.maxCurvatureAt(i * this.sampleStep));
@@ -1260,7 +1439,13 @@ export class CanyonPath {
       toWorld(dists, side, heights).forEach((p, i) => (target[i] = p));
     }
 
-    // 3. Build raw 3D spline positions & bridge metadata for 'main' and 'alt' branches
+    // 3. Build raw 3D spline positions & bridge metadata for 'main' and 'alt' branches (generalized for startSide!)
+    const startWallPos = this.startSide === -1 ? leftWallPos : rightWallPos;
+    const startWallY = this.startSide === -1 ? leftWallY : rightWallY;
+    const otherWallPos = this.startSide === -1 ? rightWallPos : leftWallPos;
+    const otherWallY = this.startSide === -1 ? rightWallY : leftWallY;
+    const peelSign: -1 | 1 = this.startSide === -1 ? 1 : -1;
+
     const mainPos: THREE.Vector3[] = new Array(count);
     const mainY: number[] = new Array(count);
     const altPos: THREE.Vector3[] = new Array(count);
@@ -1270,21 +1455,19 @@ export class CanyonPath {
       const s = i * this.sampleStep;
       const rRight = riverRightArr[i];
 
-      // --- MAIN BRANCH: Left Wall -> Bridge 1 (br1) -> Right Wall -> Bridge 2 (br2) -> Left Wall ---
+      // --- MAIN BRANCH: Start Wall -> Bridge 1 (br1) -> Opposite Wall -> Bridge 2 (br2) -> ... ---
       if (s < br1.sStart) {
-        mainPos[i] = leftWallPos[i].clone();
-        mainY[i] = leftWallY[i];
+        mainPos[i] = startWallPos[i].clone();
+        mainY[i] = startWallY[i];
       } else if (s <= br1.sEnd) {
         const u = (s - br1.sStart) / (br1.sEnd - br1.sStart);
-        // Stay clear over the gorge until near br1.sEnd so rope-suspension br1 never clips wide Right Wall shelves
         const su = smoothstep(0, 1, Math.pow(u, 1.44));
-        const p = new THREE.Vector3().lerpVectors(leftWallPos[i], rightWallPos[i], su);
-        // Chord between exact takeoff & landing shelf heights (matching rightWallY flush before touching lip) + sag/arch
+        const p = new THREE.Vector3().lerpVectors(startWallPos[i], otherWallPos[i], su);
         const i0 = Math.round(br1.sStart);
         const i1 = Math.round(br1.sEnd);
-        const chordY = leftWallY[i0] + (rightWallY[i1] - leftWallY[i0]) * u;
+        const chordY = startWallY[i0] + (otherWallY[i1] - startWallY[i0]) * u;
         const landMatch = smoothstep(0.66, 0.86, u);
-        const baseY = chordY * (1.0 - landMatch) + rightWallY[i] * landMatch;
+        const baseY = chordY * (1.0 - landMatch) + otherWallY[i] * landMatch;
         const y = baseY + this.bridgeVerticalCurve(br1, u);
         p.y = y;
         mainPos[i] = p;
@@ -1312,38 +1495,37 @@ export class CanyonPath {
         }
       }
 
-      // Compute exact trail-perpendicular vector on Left Wall so alt's Y-fork spur peels cleanly OUTSIDE main's lane!
-      const iL0 = Math.max(0, i - 3);
-      const iL1 = Math.min(count - 1, i + 3);
-      const ltx = leftWallPos[iL1].x - leftWallPos[iL0].x;
-      const ltz = leftWallPos[iL1].z - leftWallPos[iL0].z;
-      const ltLen = Math.hypot(ltx, ltz) || 1;
-      const leftTrailRight = new THREE.Vector3(-ltz / ltLen, 0, ltx / ltLen);
+      // Compute exact trail-perpendicular vector on Start Wall so alt's Y-fork spur peels cleanly toward the gorge!
+      const iS0 = Math.max(0, i - 3);
+      const iS1 = Math.min(count - 1, i + 3);
+      const stx = startWallPos[iS1].x - startWallPos[iS0].x;
+      const stz = startWallPos[iS1].z - startWallPos[iS0].z;
+      const stLen = Math.hypot(stx, stz) || 1;
+      const startTrailRight = new THREE.Vector3(-stz / stLen, 0, stx / stLen);
 
-      // --- ALT BRANCH: Peels cleanly 7.4m outside main's lane on the widened Y-fork headland -> Bridge 0 -> Right Wall ---
+      // --- ALT BRANCH: Peels cleanly 7.4m toward the gorge on the widened Y-fork headland -> Bridge 0 -> Opposite Wall ---
       if (s < this.forkZone.sWidenStart) {
         altPos[i] = mainPos[i].clone();
         altY[i] = mainY[i];
       } else if (s < br0.sStart) {
-        const peel = smootherstep(this.forkZone.sWidenStart, br0.sStart, s) * 7.4;
-        altPos[i] = leftWallPos[i].clone().addScaledVector(leftTrailRight, peel);
-        altY[i] = leftWallY[i];
+        const peel = smootherstep(this.forkZone.sWidenStart, br0.sStart, s) * 7.4 * peelSign;
+        altPos[i] = startWallPos[i].clone().addScaledVector(startTrailRight, peel);
+        altY[i] = startWallY[i];
       } else if (s <= br0.sEnd) {
         const u = (s - br0.sStart) / (br0.sEnd - br0.sStart);
-        // Separate cleanly away from the Left Wall early so Bridge 0 never touches main's lane
         const su = smoothstep(0, 1, Math.pow(u, 0.85));
-        const startSpur = leftWallPos[i].clone().addScaledVector(leftTrailRight, 7.4 * (1.0 - su));
-        const p = new THREE.Vector3().lerpVectors(startSpur, rightWallPos[i], su);
+        const startSpur = startWallPos[i].clone().addScaledVector(startTrailRight, 7.4 * peelSign * (1.0 - su));
+        const p = new THREE.Vector3().lerpVectors(startSpur, otherWallPos[i], su);
         const i0 = Math.round(br0.sStart);
         const i1 = Math.round(br0.sEnd);
-        const chordY = leftWallY[i0] + (rightWallY[i1] - leftWallY[i0]) * u;
+        const chordY = startWallY[i0] + (otherWallY[i1] - startWallY[i0]) * u;
         const y = chordY + this.bridgeVerticalCurve(br0, u);
         p.y = y;
         altPos[i] = p;
         altY[i] = y;
       } else if (s <= this.forkZone.sMergeEnd) {
-        altPos[i] = rightWallPos[i].clone();
-        altY[i] = rightWallY[i];
+        altPos[i] = otherWallPos[i].clone();
+        altY[i] = otherWallY[i];
       } else {
         altPos[i] = mainPos[i].clone();
         altY[i] = mainY[i];
@@ -1351,25 +1533,20 @@ export class CanyonPath {
 
       // --- 4. Store Dual-Wall Terrain Row Metadata for CanyonGenerator ---
       const baseHW = baseHWArr[i];
-
-      // Flare Left Wall headland outward at the Y-fork to frame Bridge 0's right tower post (+7.4 + 2.9 = +10.3m)
-      // cleanly with zero phantom extra ledge sticking out past the bridge!
       const forkFlare =
         smootherstep(this.forkZone.sWidenStart - 10, br0.sStart - 4, s) *
         (1.0 - smoothstep(br0.sStart + 1, br0.sStart + 11, s)) *
         6.3;
-
-      // Each wall carries a ledge from just before a bridge lands on it to just after the next one leaves it
       const leftShelfWeight = shelfWeight(leftShelves, s);
       const rightShelfWeight = shelfWeight(rightShelves, s);
-
-      // Slight landing flare right at br1.sEnd where Bridge 1 meets Right Wall so merge is roomy without intruding early
       const mergeFlare =
         smoothstep(br1.sEnd - 3, br1.sEnd + 5, s) * (1.0 - smoothstep(br1.sEnd + 16, br1.sEnd + 36, s)) * 2.4;
 
-      // Keep the alt high-line shelf roomy during the split so main-line narrows never crush the alt kicker!
       const inAltForkSpan = s >= br0.sEnd - 8 && s <= this.forkZone.sMergeEnd + 8;
-      const rightHW = inAltForkSpan ? Math.max(baseHW, 4.45) : baseHW;
+      const leftHW = this.startSide === 1 && inAltForkSpan ? Math.max(baseHW, 4.45) : baseHW;
+      const rightHW = this.startSide === -1 && inAltForkSpan ? Math.max(baseHW, 4.45) : baseHW;
+      const leftExtraOuterWidth = this.startSide === -1 ? forkFlare : mergeFlare;
+      const rightExtraInnerWidth = this.startSide === -1 ? mergeFlare : forkFlare;
 
       const rc = riverPt(s);
       this.dualWallRows.push({
@@ -1380,13 +1557,13 @@ export class CanyonPath {
         riverHalfWidth: rc.hw,
         leftPos: leftWallPos[i],
         leftY: leftWallY[i],
-        leftHalfWidth: baseHW,
-        leftExtraOuterWidth: forkFlare,
+        leftHalfWidth: leftHW,
+        leftExtraOuterWidth,
         leftShelfWeight,
         rightPos: rightWallPos[i],
         rightY: rightWallY[i],
         rightHalfWidth: rightHW,
-        rightExtraInnerWidth: mergeFlare,
+        rightExtraInnerWidth,
         rightShelfWeight,
       });
     }
@@ -1394,12 +1571,91 @@ export class CanyonPath {
     // 5. Bake full PathSample arrays for both 'main' and 'alt' + downstream scenic river-bend continuation
     this.bakeBranchArray('main', mainPos, mainY, this.samples);
     this.bakeBranchArray('alt', altPos, altY, this.altSamples);
+
+    // 5b. Resolve linear open-air gap jumps (`side_chasm` & `step_up`) into JumpCrossingDef!
+    for (const lj of this.layout.linearJumps) {
+      const iTake = Math.max(0, Math.min(count - 1, Math.round(lj.sTakeoff)));
+      const iLand = Math.max(0, Math.min(count - 1, Math.round(lj.sLand)));
+      this.jumpCrossings.push({
+        id: this.jumpCrossings.length,
+        branch: 'main',
+        kind: lj.kind,
+        sTakeoff: lj.sTakeoff,
+        sLand: lj.sLand,
+        yTakeoff: mainY[iTake],
+        yLand: mainY[iLand],
+        minClearSpeed: lj.minClearSpeed,
+        kickerHeight: lj.kickerHeight,
+        kickerLength: lj.kickerLength,
+        landingHalfWidth: lj.landingHalfWidth,
+        hasBailout: this.forgivingGaps,
+        label: lj.label,
+      });
+    }
+
+    // 5c. Resolve 3D gravity-defying stunt structures (Death Loops & Corkscrews) into world-space StuntDefs!
+    for (const sp of this.layout.stunts) {
+      const i0 = Math.max(0, Math.min(count - 1, Math.round(sp.sStart)));
+      const i1 = Math.max(0, Math.min(count - 1, Math.round(sp.sEnd)));
+      const p0 = mainPos[i0];
+      const p1 = mainPos[i1];
+      const dx = p1.x - p0.x;
+      const dz = p1.z - p0.z;
+      const spanLength = Math.max(12, Math.hypot(dx, dz));
+      const forward = new THREE.Vector3(dx / spanLength, 0, dz / spanLength);
+      const right = new THREE.Vector3(-forward.z, 0, forward.x);
+      const wallAtMid = this.mainWallSide((sp.sStart + sp.sEnd) * 0.5) || this.startSide;
+      // Push loop exit helix outward over the open gorge side (-wallAtMid) so it NEVER clips the cliff wall!
+      const gorgeSign: -1 | 1 = wallAtMid === 1 ? -1 : 1;
+      const latShift = sp.kind === 'death_loop' ? gorgeSign * 6.2 : gorgeSign;
+      const stunt: StuntDef = {
+        id: sp.id,
+        kind: sp.kind,
+        branch: 'main',
+        sStart: sp.sStart,
+        sEnd: sp.sEnd,
+        anchorPos: p0.clone(),
+        forward,
+        right,
+        deltaY: p1.y - p0.y,
+        spanLength,
+        arcLength: spanLength,
+        radius: sp.radius,
+        latShift,
+        halfWidth: sp.halfWidth,
+        minEntrySpeed: sp.minEntrySpeed,
+        hasBypass: sp.hasBypass,
+        bypassSide: wallAtMid === 1 ? 1 : -1,
+        label: sp.label,
+      };
+      stunt.arcLength = computeStuntArcLength(stunt);
+      this.stunts.push(stunt);
+    }
+
+    // 5d. Resolve freestanding river-floor monolith spires for River Slalom sections
+    for (const rm of this.layout.riverMonoliths) {
+      const ps = this.samplePath(rm.s, 'main');
+      const pos = new THREE.Vector3(
+        ps.trailPos.x + ps.right2D.x * rm.d,
+        ps.ledgeY,
+        ps.trailPos.z + ps.right2D.z * rm.d
+      );
+      this.monoliths.push({
+        pos,
+        radius: rm.radius,
+        height: rm.height,
+        baseY: ps.ledgeY - 4.0,
+      });
+    }
+
     this.bakeDownstreamContinuation();
     this.relief = this.createTrailRelief();
   }
 
-  /** How sharply (1/m) the trail may bend at s: tight in switchback chutes, gentle where you have jumps to line up. */
+  /** How sharply (1/m) the trail may bend at s: tight in switchback chutes, straight through 3D stunts & gaps. */
   private maxCurvatureAt(s: number): number {
+    if (this.layout.stunts.some((st) => s > st.sStart - 22 && s < st.sEnd + 22)) return 1 / 260;
+    if (this.layout.linearJumps.some((lj) => s > lj.sTakeoff - 24 && s < lj.sLand + 20)) return 1 / 160;
     if (this.layout.corners.some((c) => c.amp > 4 && s > c.sStart - 10 && s < c.sEnd + 10)) return 1 / 27;
     if (this.bridges.some((br) => s > br.sStart - 70 && s < br.sEnd + 70)) return 1 / 34;
     return 1 / 55;
@@ -1416,6 +1672,15 @@ export class CanyonPath {
         .filter((dr) => dr.branch === branch)
         .map((dr): [number, number] => [dr.sLipStart - 3, dr.sLipEnd + 5]),
       ...this.bridges.map((br): [number, number] => [br.sStart - 4, br.sEnd + 4]),
+      ...this.jumpCrossings
+        .filter((jc) => jc.branch === branch)
+        .map((jc): [number, number] => [jc.sTakeoff - jc.kickerLength - 4, jc.sLand + 8]),
+      ...this.stunts
+        .filter((st) => st.branch === branch)
+        .map((st): [number, number] => [st.sStart - 8, st.sEnd + 8]),
+      ...this.boostPads
+        .filter((bp) => bp.branch === branch)
+        .map((bp): [number, number] => [bp.sStart - 2, bp.sEnd + 2]),
       ...this.layout.hazards
         .filter((h) => h.kind === 'washout' && branch === 'main')
         .map((h): [number, number] => [h.s - h.length / 2 - 2, h.s + h.length / 2 + 2]),
@@ -1475,7 +1740,8 @@ export class CanyonPath {
     if (s <= 0 || s >= this.totalLength) return null;
     const ps = this.samplePath(s, 'main');
     if (!ps.onBridge && ps.wallSide === side) return 'main';
-    return side === 1 && this.bridges.length >= 2 && s > this.bridges[0].sEnd && s < this.bridges[1].sStart ? 'alt' : null;
+    const altSide: -1 | 1 = this.startSide === -1 ? 1 : -1;
+    return side === altSide && this.bridges.length >= 2 && s > this.bridges[0].sEnd && s < this.bridges[1].sStart ? 'alt' : null;
   }
 
   /**
@@ -1602,7 +1868,7 @@ export class CanyonPath {
         bridgeU = (s - crossing.sStart) / (crossing.sEnd - crossing.sStart);
         wallSide = 0;
       } else {
-        wallSide = ownAlt ? 1 : this.mainWallSide(s);
+        wallSide = ownAlt ? (this.startSide === -1 ? 1 : -1) : this.mainWallSide(s);
       }
 
       let leftBound: BoundaryType;
@@ -1628,7 +1894,11 @@ export class CanyonPath {
         halfWidth = dw.rightHalfWidth;
       }
 
-      if (branch === 'main' && !onBridge && this.layout.tunnels.some((t) => t.style !== 'gallery' && s > t.sStart && s < t.sEnd)) {
+      if (
+        branch === 'main' &&
+        !onBridge &&
+        this.layout.tunnels.some((t) => t.style !== 'gallery' && t.style !== 'bore_gallery' && s > t.sStart && s < t.sEnd)
+      ) {
         const hall = this.hallAt(s);
         if (hall && s > hall.chasmStart + 2 && s < hall.chasmEnd - 2) {
           // Chamber II: The Bridge of Khazad-dum — genuine subterranean abyss drops on BOTH sides!
@@ -1916,7 +2186,13 @@ export class CanyonPath {
           extraRight = Math.max(0, dw.leftExtraOuterWidth - peel);
         }
       } else if (ps.wallSide === 1) {
-        extraLeft = dw.rightExtraInnerWidth;
+        if (branch === 'main') {
+          extraLeft = dw.rightExtraInnerWidth;
+        } else {
+          const peel = Math.hypot(ps.trailPos.x - dw.rightPos.x, ps.trailPos.z - dw.rightPos.z);
+          extraRight = peel;
+          extraLeft = Math.max(0, dw.rightExtraInnerWidth - peel);
+        }
       }
     } else if (this.hasFork && ws >= this.forkZone.sWidenStart - 6 && ws <= this.forkZone.sSplitDecision + 14) {
       const fSide = this.forkZone.forkSide ?? 1;
@@ -2032,7 +2308,13 @@ export class CanyonPath {
     let isKicker = false;
     let isDropLip = false;
 
-    if (takeoffJump && !takeoffJump.hasBailout) {
+    if (activeJump && activeJump.hasBailout && !this.isCircuit) {
+      // Forgiving mode: flat timber catwalk chord connecting takeoff lip to landing apron cleanly over the chasm
+      const span = Math.max(1, activeJump.sLand - activeJump.sTakeoff);
+      const uCat = Math.max(0, Math.min(1, (ws - activeJump.sTakeoff) / span));
+      groundY = activeJump.yTakeoff + (activeJump.yLand - activeJump.yTakeoff) * uCat;
+      slopeTan = (activeJump.yLand - activeJump.yTakeoff) / span;
+    } else if (takeoffJump && !takeoffJump.hasBailout) {
       // Dedicated clean upward kicker ramp leading into a multi-level jump (immune to chord plunge past sTakeoff!)
       const uRamp = Math.max(0, Math.min(1, (ws - (takeoffJump.sTakeoff - takeoffJump.kickerLength)) / Math.max(1, takeoffJump.kickerLength)));
       const rampY = takeoffJump.kickerHeight * Math.pow(uRamp, 1.6);

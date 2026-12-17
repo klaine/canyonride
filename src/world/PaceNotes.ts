@@ -31,6 +31,14 @@ const SECTION_CALLS: Partial<Record<SectionType, string>> = {
   trestle: 'ORE TRESTLE · STAY ON THE RAILS',
   geysers: 'BOILING BASIN · TIME THE STEAM',
   quarry: 'POWDER QUARRY · SHOOT THE KEGS',
+  death_loop: 'THE DEATH LOOP · PIN THE THROTTLE!',
+  corkscrew: 'CANYON CORKSCREW · HOLD SPEED!',
+  side_chasm: 'CHASM CLEAVE · FULL GAS!',
+  step_up: 'SKY STEP-UP · HIT THE BOOST!',
+  bore_spiral: 'CLIFF BORE SPIRAL · CARVE CLEAN',
+  river_run: 'RIVER MONOLITHS · WEAVE THE SPIRES',
+  vert_bowl: 'MEGA VERT BOWL · RIDE THE HIGH WALLS',
+  over_under: 'SKY VIADUCT · RAIL BOOST AHEAD',
 };
 
 /** Bends gentler than this aren't worth a call (m). */
@@ -41,6 +49,18 @@ const BIG_DROP = 18;
 
 export function buildPaceNotes(path: CanyonPath): PaceNote[] {
   const notes: PaceNote[] = [];
+  for (const st of path.stunts) {
+    const text =
+      st.kind === 'death_loop'
+        ? 'DEATH LOOP AHEAD · FULL GAS!'
+        : 'CORKSCREW AHEAD · HOLD SPEED!';
+    notes.push({
+      sStart: Math.max(0, st.sStart - 22),
+      sEnd: st.sStart + 6,
+      text,
+      priority: 6,
+    });
+  }
   for (const jc of path.jumpCrossings) {
     const suffix = path.forgivingGaps
       ? ' · BAILOUT AVAILABLE'

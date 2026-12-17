@@ -3,15 +3,90 @@ import { CameraMode } from '../camera/CameraRig';
 import type { GoalState, Medal } from '../core/Goals';
 import { matchGraphicsPreset, type GraphicsSettings } from '../core/GraphicsSettings';
 import type { CanyonPath } from '../world/CanyonPath';
+import type { SplitLayout } from '../shaders/SplitScreenRenderer';
+import {
+  formatAssignmentShort,
+  formatKeyList,
+  MAX_PLAYERS,
+  PLAYER_META,
+  type ControlProfile,
+  type PlayerCount,
+  type PlayerIndex,
+} from '../core/ControlBindings';
 import type {
   CanyonBiomeId,
   CanyonCustomOptions,
   CircuitArchetype,
   CircuitMode,
+  LinearArchetype,
   Route,
   TimeOfDayId,
   WeatherId,
 } from '../world/CanyonTheme';
+
+export interface SplitPlayerHudSnap {
+  place: number;
+  progress: number;
+  elevation: number;
+  score: number;
+  multiplier: number;
+  comboRatio: number;
+  hp: number;
+  speedKmh: number;
+  overdrive: boolean;
+  grounded: boolean;
+  airTime: number;
+  preload: number;
+  ammo: number;
+  maxAmmo: number;
+  isReloading: boolean;
+  reloadProgress: number;
+  hitMarkerActive: boolean;
+  hitMarkerCritical: boolean;
+  cameraMode: CameraMode;
+  aimLocked: boolean;
+  reticleX: number;
+  reticleY: number;
+  isRespawning: boolean;
+  isSpunOut: boolean;
+  spinoutReason?: 'shot' | 'barrel';
+  finished: boolean;
+  wipedOut: boolean;
+  damageFlash: number;
+  isCircuit: boolean;
+  infiniteLaps: boolean;
+  lap: number;
+  totalLaps: number;
+}
+
+export interface SplitHudSnapshot {
+  runTime: number;
+  muted: boolean;
+  collideOn: boolean;
+  shootOn: boolean;
+  finishCountdown: number | null;
+  players: SplitPlayerHudSnap[];
+}
+
+export interface SplitPlayerFinishStats {
+  playerIndex: PlayerIndex;
+  place: number;
+  statusLabel: string;
+  score: number;
+  timeSeconds: number | null;
+  bestMultiplier: number;
+  tricksLanded: number;
+  pvpSpinouts: number;
+  accuracyPct: number;
+}
+
+export interface SplitFinishSummary {
+  playerCount: 2 | 3 | 4;
+  winnerIndex: number; // -1 = draw / all wiped out
+  headline: string;
+  eyebrow: string;
+  players: SplitPlayerFinishStats[];
+}
 
 export type GamePhase = 'title' | 'playing' | 'paused' | 'debug' | 'finished' | 'gameover';
 
@@ -109,6 +184,17 @@ export interface FinishSummary {
   totalRings?: number;
 }
 
+export interface LoadingUIState {
+  active: boolean;
+  percent: number;
+  stage: string;
+  detail?: string;
+  eyebrow?: string;
+  heading?: string;
+  showModal?: boolean;
+  launchQueued?: boolean;
+}
+
 export class HUDController {
   private readonly reticle = document.getElementById('reticle')!;
   private readonly damageVignette = document.getElementById('damage-vignette');
@@ -161,6 +247,22 @@ export class HUDController {
   private readonly pauseOverlay = document.getElementById('pause-overlay')!;
   private readonly finishOverlay = document.getElementById('finish-overlay')!;
 
+  private readonly titleLoadPanel = document.getElementById('title-load-panel');
+  private readonly titleLoadStage = document.getElementById('title-load-stage');
+  private readonly titleLoadDetail = document.getElementById('title-load-detail');
+  private readonly titleLoadPct = document.getElementById('title-load-pct');
+  private readonly titleLoadTrack = document.getElementById('title-load-track');
+  private readonly titleLoadFill = document.getElementById('title-load-fill');
+
+  private readonly loadingOverlay = document.getElementById('loading-overlay');
+  private readonly loadingEyebrow = document.getElementById('loading-eyebrow');
+  private readonly loadingHeading = document.getElementById('loading-heading');
+  private readonly loadingStage = document.getElementById('loading-stage');
+  private readonly loadingDetail = document.getElementById('loading-detail');
+  private readonly loadingPct = document.getElementById('loading-pct');
+  private readonly loadingTrack = document.getElementById('loading-track');
+  private readonly loadingFill = document.getElementById('loading-fill');
+
   private readonly finishEyebrow = document.getElementById('finish-eyebrow')!;
   private readonly finishTitle = document.getElementById('finish-title')!;
   private readonly finishRank = document.getElementById('finish-rank')!;
@@ -178,6 +280,8 @@ export class HUDController {
   readonly camPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.cam-pill'));
   readonly enemyPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.enemy-pill[data-enemies]'));
   readonly routePills = Array.from(document.querySelectorAll<HTMLButtonElement>('.route-pill'));
+  readonly linearOptionsRow = document.getElementById('linear-options-row');
+  readonly linearSelect = document.getElementById('linear-select') as HTMLSelectElement | null;
   readonly circuitOptionsRow = document.getElementById('circuit-options-row');
   readonly pauseGapsRow = document.getElementById('pause-gaps-row');
   readonly circuitSelect = document.getElementById('circuit-select') as HTMLSelectElement | null;
@@ -199,6 +303,8 @@ export class HUDController {
   private circuitMode: CircuitMode = 'race';
   private climbing = false;
   private startLoading = false;
+  private startLoadPct = 0;
+  private startLaunchQueued = false;
   private minimapTransform: {
     minX: number;
     minZ: number;
@@ -258,6 +364,73 @@ export class HUDController {
   readonly retrySeedBtn = document.getElementById('retry-seed-btn') as HTMLButtonElement;
   readonly newCanyonBtn = document.getElementById('new-canyon-btn') as HTMLButtonElement;
 
+  // Local 2–4 Player Split-Screen UI & HUD references
+  readonly playerModePills = Array.from(document.querySelectorAll<HTMLButtonElement>('.player-mode-pill'));
+  readonly pvpCollidePills = Array.from(document.querySelectorAll<HTMLButtonElement>('.pvp-collide-pill'));
+  readonly pvpShootPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.pvp-shoot-pill'));
+  readonly splitLayoutPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.split-layout-pill'));
+  readonly twoPlayerOptionsRow = document.getElementById('two-player-options-row');
+  private readonly splitLayoutOption = document.getElementById('split-layout-option');
+  readonly pausePvpCollideRow = document.getElementById('pause-pvp-collide-row');
+  readonly pausePvpShootRow = document.getElementById('pause-pvp-shoot-row');
+  readonly splitHud = document.getElementById('split-hud');
+  private readonly splitPanesContainer = document.getElementById('split-panes-container');
+  private readonly splitQuadTelemetry = document.getElementById('split-quad-telemetry');
+  private readonly splitQuadStandings = document.getElementById('split-quad-standings');
+  private readonly splitQuadRules = document.getElementById('split-quad-rules');
+  readonly splitMuteBtn = document.getElementById('split-mute-btn') as HTMLButtonElement | null;
+  readonly splitPauseBtn = document.getElementById('split-pause-btn') as HTMLButtonElement | null;
+  readonly titleControlsBtn = document.getElementById('title-controls-btn') as HTMLButtonElement | null;
+  readonly pauseControlsBtn = document.getElementById('pause-controls-btn') as HTMLButtonElement | null;
+  private readonly titlePadStatusBadge = document.getElementById('title-pad-status-badge');
+  private readonly summarySpans = [
+    document.getElementById('summary-p0'),
+    document.getElementById('summary-p1'),
+    document.getElementById('summary-p2'),
+    document.getElementById('summary-p3'),
+  ];
+  private readonly summaryRowP2 = document.getElementById('summary-row-p2');
+  private readonly summaryRowP3 = document.getElementById('summary-row-p3');
+  private prevPadCountBadge = -1;
+  private prevControlsSig = '';
+  private readonly splitMuteLabel = document.getElementById('split-mute-label');
+  private readonly splitTimer = document.getElementById('split-timer');
+  private readonly splitCountdown = document.getElementById('split-countdown');
+  private readonly splitRuleCollide = document.getElementById('split-rule-collide');
+  private readonly splitRuleShoot = document.getElementById('split-rule-shoot');
+  private readonly finishPvpSection = document.getElementById('finish-pvp-section');
+  private readonly finishPvpWinner = document.getElementById('finish-pvp-winner');
+  private readonly finishPvpGrid = document.getElementById('finish-pvp-grid');
+  private playerCount: PlayerCount = 1;
+  private splitRecoilTimeouts: number[] = [0, 0, 0, 0];
+  private readonly splitPanes: Array<{
+    root: HTMLElement | null;
+    damage: HTMLElement | null;
+    reticle: HTMLElement | null;
+    reloadArc: SVGCircleElement | null;
+    preloadArc: SVGCircleElement | null;
+    hitMarker: HTMLElement | null;
+    place: HTMLElement | null;
+    prog: HTMLElement | null;
+    progFill: HTMLElement | null;
+    elev: HTMLElement | null;
+    spinBadge: HTMLElement | null;
+    score: HTMLElement | null;
+    mult: HTMLElement | null;
+    comboFill: HTMLElement | null;
+    callouts: HTMLElement | null;
+    banner: HTMLElement | null;
+    hp: HTMLElement | null;
+    gritFill: HTMLElement | null;
+    speed: HTMLElement | null;
+    air: HTMLElement | null;
+    preload: HTMLElement | null;
+    ammoText: HTMLElement | null;
+    ammoPips: HTMLElement | null;
+    pipEls: HTMLElement[];
+    cam: HTMLElement | null;
+  }> = [];
+
   private pipElements: HTMLElement[] = [];
   private recoilTimeout = 0;
 
@@ -300,6 +473,233 @@ export class HUDController {
 
   constructor() {
     this.buildAmmoPips(8);
+    this.initSplitPanes();
+  }
+
+  private formatPlaceLabel(place: number): string {
+    return place === 1 ? '1ST' : place === 2 ? '2ND' : place === 3 ? '3RD' : `${place}TH`;
+  }
+
+  private initSplitPanes(): void {
+    const container = this.splitPanesContainer;
+    if (container) {
+      container.innerHTML = '';
+      for (let idx = 0; idx < MAX_PLAYERS; idx++) {
+        const meta = PLAYER_META[idx];
+        const tag = meta.tagClass;
+        const paneEl = document.createElement('div');
+        paneEl.id = `split-pane-${idx}`;
+        paneEl.className = `split-pane split-pane-${tag}${idx >= 2 ? ' hidden' : ''}`;
+        paneEl.innerHTML = `
+          <div id="split-damage-${idx}" class="split-damage-vignette" aria-hidden="true"></div>
+          <div id="split-reticle-${idx}" class="reticle split-reticle split-reticle-${tag} hidden" aria-hidden="true">
+            <svg viewBox="0 0 64 64" class="reticle-svg">
+              <circle cx="32" cy="32" r="26" class="reticle-preload-arc" id="split-reticle-preload-${idx}" />
+              <circle cx="32" cy="32" r="14" class="reticle-ring" />
+              <circle cx="32" cy="32" r="21" class="reticle-reload-arc" id="split-reticle-reload-${idx}" />
+              <line x1="32" y1="6" x2="32" y2="15" class="reticle-tick" />
+              <line x1="32" y1="49" x2="32" y2="58" class="reticle-tick" />
+              <line x1="6" y1="32" x2="15" y2="32" class="reticle-tick" />
+              <line x1="49" y1="32" x2="58" y2="32" class="reticle-tick" />
+              <circle cx="32" cy="32" r="2.2" class="reticle-dot" />
+              <g id="split-hit-marker-${idx}" class="hit-marker">
+                <line x1="20" y1="20" x2="26" y2="26" />
+                <line x1="44" y1="20" x2="38" y2="26" />
+                <line x1="20" y1="44" x2="26" y2="38" />
+                <line x1="44" y1="44" x2="38" y2="38" />
+              </g>
+            </svg>
+          </div>
+          <div class="split-pane-top">
+            <div class="hud-panel split-id-panel">
+              <div class="split-id-row">
+                <span class="split-player-tag ${tag}">${meta.shortLabel} · ${meta.plateNumber}</span>
+                <span id="split-place-${idx}" class="split-place-badge">${this.formatPlaceLabel(idx + 1)}</span>
+                <span id="split-prog-${idx}" class="split-prog-text">0%</span>
+              </div>
+              <div class="descent-track split-prog-track">
+                <div id="split-prog-fill-${idx}" class="descent-fill split-fill-${tag}"></div>
+              </div>
+              <div class="split-meta-row">
+                <span id="split-elev-${idx}">ALT 535m</span>
+                <span id="split-spin-badge-${idx}" class="split-spin-badge hidden">SPUN OUT!</span>
+              </div>
+            </div>
+            <div class="hud-panel split-score-panel">
+              <div class="split-score-row">
+                <span id="split-mult-${idx}" class="multiplier-value">x1</span>
+                <span id="split-score-${idx}" class="score-value">0</span>
+              </div>
+              <div class="combo-bar-track split-combo-track">
+                <div id="split-combo-fill-${idx}" class="combo-bar-fill"></div>
+              </div>
+              <ul id="split-callouts-${idx}" class="callout-feed split-callout-feed"></ul>
+            </div>
+          </div>
+          <div id="split-banner-${idx}" class="split-center-banner hidden">RECOVERING ON LEDGE...</div>
+          <div class="split-pane-bottom">
+            <div class="hud-panel split-rider-panel">
+              <div class="grit-header">
+                <span class="tag-label">GRIT</span>
+                <span id="split-hp-${idx}" class="grit-num">100</span>
+              </div>
+              <div class="grit-track">
+                <div id="split-grit-fill-${idx}" class="grit-fill"></div>
+              </div>
+              <div class="speed-row">
+                <div class="speed-block">
+                  <span id="split-speed-${idx}" class="speed-num">0</span>
+                  <span class="speed-unit">KM/H</span>
+                </div>
+                <div class="air-block">
+                  <span id="split-air-${idx}" class="air-tag">ON LEDGE</span>
+                  <div class="preload-track">
+                    <div id="split-preload-${idx}" class="preload-fill"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="hud-panel split-weapon-panel">
+              <div class="weapon-header">
+                <span class="tag-label">PISTOL</span>
+                <span id="split-ammo-text-${idx}" class="ammo-text">8 / 8</span>
+              </div>
+              <div id="split-ammo-pips-${idx}" class="ammo-pips"></div>
+              <div class="split-cam-row">
+                <span class="split-cam-tag">[V] <span id="split-cam-${idx}">3RD PERSON</span></span>
+              </div>
+            </div>
+          </div>
+        `;
+        container.appendChild(paneEl);
+      }
+    }
+
+    for (let idx = 0; idx < MAX_PLAYERS; idx++) {
+      const ammoPips = document.getElementById(`split-ammo-pips-${idx}`);
+      const pipEls: HTMLElement[] = [];
+      if (ammoPips) {
+        ammoPips.innerHTML = '';
+        for (let k = 0; k < 8; k++) {
+          const pip = document.createElement('div');
+          pip.className = 'ammo-pip';
+          ammoPips.appendChild(pip);
+          pipEls.push(pip);
+        }
+      }
+      this.splitPanes.push({
+        root: document.getElementById(`split-pane-${idx}`),
+        damage: document.getElementById(`split-damage-${idx}`),
+        reticle: document.getElementById(`split-reticle-${idx}`),
+        reloadArc: document.getElementById(`split-reticle-reload-${idx}`) as unknown as SVGCircleElement | null,
+        preloadArc: document.getElementById(`split-reticle-preload-${idx}`) as unknown as SVGCircleElement | null,
+        hitMarker: document.getElementById(`split-hit-marker-${idx}`),
+        place: document.getElementById(`split-place-${idx}`),
+        prog: document.getElementById(`split-prog-${idx}`),
+        progFill: document.getElementById(`split-prog-fill-${idx}`),
+        elev: document.getElementById(`split-elev-${idx}`),
+        spinBadge: document.getElementById(`split-spin-badge-${idx}`),
+        score: document.getElementById(`split-score-${idx}`),
+        mult: document.getElementById(`split-mult-${idx}`),
+        comboFill: document.getElementById(`split-combo-fill-${idx}`),
+        callouts: document.getElementById(`split-callouts-${idx}`),
+        banner: document.getElementById(`split-banner-${idx}`),
+        hp: document.getElementById(`split-hp-${idx}`),
+        gritFill: document.getElementById(`split-grit-fill-${idx}`),
+        speed: document.getElementById(`split-speed-${idx}`),
+        air: document.getElementById(`split-air-${idx}`),
+        preload: document.getElementById(`split-preload-${idx}`),
+        ammoText: document.getElementById(`split-ammo-text-${idx}`),
+        ammoPips,
+        pipEls,
+        cam: document.getElementById(`split-cam-${idx}`),
+      });
+    }
+  }
+
+  setSplitScreenUI(playerCount: PlayerCount, collideOn: boolean, shootOn: boolean, layout: SplitLayout): void {
+    this.playerCount = playerCount;
+    const isSplit = playerCount > 1;
+    const isQuad = playerCount >= 3;
+    document.body.classList.toggle('mode-two-player', isSplit);
+    for (const btn of this.playerModePills) {
+      btn.classList.toggle('active', btn.dataset.players === String(playerCount));
+    }
+    this.twoPlayerOptionsRow?.classList.toggle('hidden', !isSplit);
+    this.splitLayoutOption?.classList.toggle('hidden', isQuad);
+    this.pausePvpCollideRow?.classList.toggle('hidden', !isSplit);
+    this.pausePvpShootRow?.classList.toggle('hidden', !isSplit);
+    this.summaryRowP2?.classList.toggle('hidden', playerCount < 3);
+    this.summaryRowP3?.classList.toggle('hidden', playerCount < 4);
+
+    const colVal = collideOn ? 'on' : 'off';
+    for (const btn of this.pvpCollidePills) {
+      btn.classList.toggle('active', btn.dataset.pvpCollide === colVal);
+    }
+    const shootVal = shootOn ? 'on' : 'off';
+    for (const btn of this.pvpShootPills) {
+      btn.classList.toggle('active', btn.dataset.pvpShoot === shootVal);
+    }
+    for (const btn of this.splitLayoutPills) {
+      btn.classList.toggle('active', btn.dataset.splitLayout === layout);
+    }
+    if (this.splitHud) {
+      this.splitHud.classList.toggle('layout-side', !isQuad && layout === 'side');
+      this.splitHud.classList.toggle('layout-stack', !isQuad && layout === 'stack');
+      this.splitHud.classList.toggle('layout-quad', isQuad);
+    }
+    for (let idx = 0; idx < this.splitPanes.length; idx++) {
+      this.splitPanes[idx].root?.classList.toggle('hidden', idx >= playerCount);
+    }
+    this.splitQuadTelemetry?.classList.toggle('hidden', playerCount !== 3);
+
+    if (this.splitRuleCollide) {
+      this.splitRuleCollide.textContent = collideOn ? 'COLLIDE ON' : 'COLLIDE OFF';
+      this.splitRuleCollide.classList.toggle('active', collideOn);
+    }
+    if (this.splitRuleShoot) {
+      this.splitRuleShoot.textContent = shootOn ? 'PVP SHOT ON' : 'PVP SHOT OFF';
+      this.splitRuleShoot.classList.toggle('active', shootOn);
+    }
+    if (!this.startLoading) {
+      this.startBtn.textContent = this.getReadyStartButtonLabel();
+    }
+  }
+
+  updateControlsSummary(profile: ControlProfile, connectedPads: number): void {
+    const sig =
+      `${connectedPads}|` +
+      profile.players
+        .map((p) => `${p.gamepad}:${p.keys.throttle[0] ?? ''}:${p.keys.fire[0] ?? ''}:${p.keys.camera[0] ?? ''}`)
+        .join('|');
+    if (sig === this.prevControlsSig) return;
+    this.prevControlsSig = sig;
+
+    if (this.titlePadStatusBadge && connectedPads !== this.prevPadCountBadge) {
+      this.prevPadCountBadge = connectedPads;
+      this.titlePadStatusBadge.textContent =
+        connectedPads === 0
+          ? '0 PADS'
+          : connectedPads === 1
+            ? '1 PAD READY'
+            : `${connectedPads} PADS READY`;
+      this.titlePadStatusBadge.classList.toggle('has-pads', connectedPads > 0);
+    }
+
+    for (let i = 0; i < MAX_PLAYERS; i++) {
+      const p = profile.players[i];
+      const span = this.summarySpans[i];
+      if (span) {
+        span.textContent = `${formatKeyList(p.keys.throttle)}/${formatKeyList(p.keys.brake)}/${formatKeyList(p.keys.steerLeft)}/${formatKeyList(p.keys.steerRight)} · ${formatKeyList(p.keys.jump)} Pop · ${formatKeyList(p.keys.fire)} Shoot · ${formatAssignmentShort(p.gamepad)}`;
+      }
+      const camTag = this.splitPanes[i]?.cam?.parentElement;
+      if (camTag && this.splitPanes[i]?.cam) {
+        const k = formatKeyList(p.keys.camera);
+        if (camTag.firstChild && camTag.firstChild.nodeType === Node.TEXT_NODE) {
+          camTag.firstChild.textContent = `[${k}] `;
+        }
+      }
+    }
   }
 
   private buildAmmoPips(maxAmmo: number): void {
@@ -371,8 +771,9 @@ export class HUDController {
     const isHotLap = isCircuit && this.circuitMode === 'hotlap';
     document.body.classList.toggle('mode-glider', isGlider);
     for (const btn of this.routePills) btn.classList.toggle('active', btn.dataset.route === route);
+    this.linearOptionsRow?.classList.toggle('hidden', isCircuit || isGlider);
     this.circuitOptionsRow?.classList.toggle('hidden', !isCircuit);
-    this.pauseGapsRow?.classList.toggle('hidden', !isCircuit);
+    this.pauseGapsRow?.classList.toggle('hidden', isGlider);
     this.pauseFinishHotlapBtn?.classList.toggle('hidden', !isHotLap);
     this.circuitMinimap?.classList.toggle('hidden', !isCircuit);
     this.respawnBanner.textContent = isGlider ? 'RECOVERING IN FLIGHT...' : 'RECOVERING ON LEDGE...';
@@ -395,15 +796,7 @@ export class HUDController {
           ? 'RACE A CANYON CIRCUIT'
           : 'CLIMB BACK TO THE RIM';
     if (!this.startLoading) {
-      this.startBtn.textContent = isGlider
-        ? 'LAUNCH GLIDER'
-        : isCircuit
-          ? isHotLap
-            ? 'START HOT LAP ∞'
-            : 'RACE THE CIRCUIT'
-          : this.climbing
-            ? 'CLIMB THE CANYON'
-            : 'DROP INTO CANYON';
+      this.startBtn.textContent = this.getReadyStartButtonLabel();
     }
   }
 
@@ -413,6 +806,12 @@ export class HUDController {
       btn.classList.toggle('active', btn.dataset.circuitMode === mode);
     }
     this.setRouteUI(this.route);
+  }
+
+  setLinearArchetypeUI(archetype: LinearArchetype | 'auto'): void {
+    if (!this.linearSelect) return;
+    this.linearSelect.value = archetype;
+    this.linearSelect.classList.toggle('is-custom', archetype !== 'auto');
   }
 
   setCircuitArchetypeUI(archetype: CircuitArchetype | 'auto'): void {
@@ -663,6 +1062,9 @@ export class HUDController {
     const label = muted ? 'MUTED' : 'AUDIO ON';
     this.prevMuteLabel = label;
     this.hudMuteLabel.textContent = label;
+    if (this.splitMuteLabel) {
+      this.splitMuteLabel.textContent = label;
+    }
     if (this.pauseMuteBtn) {
       this.pauseMuteBtn.textContent = label;
       this.pauseMuteBtn.classList.toggle('active', !muted);
@@ -738,28 +1140,108 @@ export class HUDController {
     }
   }
 
+  private getReadyStartButtonLabel(): string {
+    if (this.playerCount > 1) {
+      const tag = `${this.playerCount}P`;
+      return this.route === 'circuit'
+        ? `START ${tag} CIRCUIT RACE`
+        : this.climbing
+          ? `START ${tag} CLIMB RACE`
+          : `START ${tag} CANYON RACE`;
+    }
+    return this.route === 'glider'
+      ? 'LAUNCH GLIDER'
+      : this.route === 'circuit'
+        ? this.circuitMode === 'hotlap'
+          ? 'START HOT LAP ∞'
+          : 'RACE THE CIRCUIT'
+        : this.climbing
+          ? 'CLIMB THE CANYON'
+          : 'DROP INTO CANYON';
+  }
+
   setStartButtonLoading(loading: boolean): void {
     this.startLoading = loading;
-    this.startBtn.textContent = loading
-      ? 'PREPARING CANYON...'
-      : this.route === 'glider'
-        ? 'LAUNCH GLIDER'
-        : this.route === 'circuit'
-          ? this.circuitMode === 'hotlap'
-            ? 'START HOT LAP ∞'
-            : 'RACE THE CIRCUIT'
-          : this.climbing
-            ? 'CLIMB THE CANYON'
-            : 'DROP INTO CANYON';
+    this.startBtn.classList.toggle('is-loading', loading);
+    if (!loading) {
+      this.startLaunchQueued = false;
+      this.startLoadPct = 0;
+      this.startBtn.classList.remove('launch-queued');
+      this.startBtn.style.removeProperty('--load-pct');
+      this.startBtn.textContent = this.getReadyStartButtonLabel();
+      this.titleLoadPanel?.classList.add('hidden');
+      this.titleLoadPanel?.classList.remove('launch-queued');
+      this.loadingOverlay?.classList.add('hidden');
+      return;
+    }
+    const pct = Math.max(0, Math.min(100, Math.round(this.startLoadPct)));
+    this.startBtn.style.setProperty('--load-pct', `${pct}%`);
+    this.startBtn.classList.toggle('launch-queued', this.startLaunchQueued);
+    this.startBtn.textContent = this.startLaunchQueued
+      ? `LAUNCHING WHEN READY · ${pct}%`
+      : `PREPARING CANYON · ${pct}%`;
+  }
+
+  setLoadingProgress(state: LoadingUIState): void {
+    if (!state.active) {
+      this.setStartButtonLoading(false);
+      return;
+    }
+    const clampedPct = Math.max(0, Math.min(100, Math.round(state.percent)));
+    const pctStr = `${clampedPct}%`;
+    const stageText = state.stage || 'PREPARING CANYON';
+    const detailText = state.detail ?? '';
+
+    this.startLoading = true;
+    this.startLoadPct = clampedPct;
+    this.startLaunchQueued = Boolean(state.launchQueued);
+    this.startBtn.classList.add('is-loading');
+    this.startBtn.classList.toggle('launch-queued', this.startLaunchQueued);
+    this.startBtn.style.setProperty('--load-pct', pctStr);
+    this.startBtn.textContent = this.startLaunchQueued
+      ? `LAUNCHING WHEN READY · ${pctStr}`
+      : `PREPARING CANYON · ${pctStr}`;
+
+    if (this.titleLoadPanel) {
+      this.titleLoadPanel.classList.remove('hidden');
+      this.titleLoadPanel.classList.toggle('launch-queued', this.startLaunchQueued);
+    }
+    if (this.titleLoadStage) this.titleLoadStage.textContent = stageText;
+    if (this.titleLoadDetail) this.titleLoadDetail.textContent = detailText;
+    if (this.titleLoadPct) this.titleLoadPct.textContent = pctStr;
+    if (this.titleLoadTrack) this.titleLoadTrack.setAttribute('aria-valuenow', `${clampedPct}`);
+    if (this.titleLoadFill) this.titleLoadFill.style.width = pctStr;
+
+    const showModal = Boolean(state.showModal);
+    if (this.loadingOverlay) {
+      this.loadingOverlay.classList.toggle('hidden', !showModal);
+    }
+    if (showModal) {
+      if (this.loadingEyebrow && state.eyebrow) this.loadingEyebrow.textContent = state.eyebrow;
+      if (this.loadingHeading && state.heading) this.loadingHeading.textContent = state.heading;
+      if (this.loadingStage) this.loadingStage.textContent = stageText;
+      if (this.loadingDetail) this.loadingDetail.textContent = detailText;
+      if (this.loadingPct) this.loadingPct.textContent = pctStr;
+      if (this.loadingTrack) this.loadingTrack.setAttribute('aria-valuenow', `${clampedPct}`);
+      if (this.loadingFill) this.loadingFill.style.width = pctStr;
+    }
   }
 
   setPhase(phase: GamePhase): void {
     const isPlaying = phase === 'playing';
+    const isSplit = this.playerCount > 1;
     const hideMouseCursor = isPlaying && !document.body.classList.contains('touch-active');
     document.body.classList.toggle('playing-cursor', hideMouseCursor);
-    this.hudTop.classList.toggle('hidden', phase === 'title');
-    this.hudBottom.classList.toggle('hidden', phase === 'title');
-    this.reticle.classList.toggle('hidden', !isPlaying);
+    const show1pHud = !isSplit && phase !== 'title';
+    const showSplitHud = isSplit && phase !== 'title';
+    this.hudTop.classList.toggle('hidden', !show1pHud);
+    this.hudBottom.classList.toggle('hidden', !show1pHud);
+    this.reticle.classList.toggle('hidden', isSplit || !isPlaying);
+    this.splitHud?.classList.toggle('hidden', !showSplitHud);
+    for (let idx = 0; idx < this.splitPanes.length; idx++) {
+      this.splitPanes[idx].reticle?.classList.toggle('hidden', !isSplit || !isPlaying || idx >= this.playerCount);
+    }
+    this.finishPvpSection?.classList.toggle('hidden', !isSplit);
 
     this.titleOverlay.classList.toggle('hidden', phase !== 'title');
     this.pauseOverlay.classList.toggle('hidden', phase !== 'paused');
@@ -773,6 +1255,255 @@ export class HUDController {
         this.prevDamageOpacity = '0';
         this.damageVignette.style.opacity = '0';
       }
+      for (const pane of this.splitPanes) {
+        if (pane.damage) pane.damage.style.opacity = '0';
+      }
+    }
+  }
+
+  pulseSplitReticleRecoil(playerIdx: PlayerIndex): void {
+    const ret = this.splitPanes[playerIdx]?.reticle;
+    if (!ret) return;
+    ret.classList.add('recoil');
+    window.clearTimeout(this.splitRecoilTimeouts[playerIdx]);
+    this.splitRecoilTimeouts[playerIdx] = window.setTimeout(() => {
+      ret.classList.remove('recoil');
+    }, 65);
+  }
+
+  pushSplitCallout(playerIdx: PlayerIndex, item: CalloutItem): void {
+    const feed = this.splitPanes[playerIdx]?.callouts;
+    if (!feed) return;
+    const li = document.createElement('li');
+    li.className = `callout-item kind-${item.kind}`;
+    li.textContent = item.points > 0 ? `${item.label} +${item.points}` : item.label;
+    feed.prepend(li);
+    while (feed.children.length > 3) {
+      feed.lastElementChild?.remove();
+    }
+    window.setTimeout(() => {
+      li.remove();
+    }, 2200);
+  }
+
+  clearSplitCallouts(): void {
+    for (const pane of this.splitPanes) {
+      if (pane.callouts) pane.callouts.innerHTML = '';
+    }
+  }
+
+  updateSplitHud(snap: SplitHudSnapshot): void {
+    if (this.splitTimer) {
+      this.splitTimer.textContent = formatTime(snap.runTime);
+    }
+    if (this.splitCountdown) {
+      if (snap.finishCountdown !== null) {
+        this.splitCountdown.textContent = `FINISH IN ${Math.max(0, snap.finishCountdown).toFixed(1)}S`;
+        this.splitCountdown.classList.remove('hidden');
+      } else {
+        this.splitCountdown.classList.add('hidden');
+      }
+    }
+    if (this.splitRuleCollide) {
+      this.splitRuleCollide.textContent = snap.collideOn ? 'COLLIDE ON' : 'COLLIDE OFF';
+      this.splitRuleCollide.classList.toggle('active', snap.collideOn);
+    }
+    if (this.splitRuleShoot) {
+      this.splitRuleShoot.textContent = snap.shootOn ? 'PVP SHOT ON' : 'PVP SHOT OFF';
+      this.splitRuleShoot.classList.toggle('active', snap.shootOn);
+    }
+    const muteLabel = snap.muted ? 'MUTED' : 'AUDIO ON';
+    if (muteLabel !== this.prevMuteLabel) {
+      this.setMutedUI(snap.muted);
+    }
+
+    const count = Math.min(snap.players.length, this.splitPanes.length);
+    for (let idx = 0; idx < count; idx++) {
+      const p = snap.players[idx];
+      const pane = this.splitPanes[idx];
+      if (!pane) continue;
+
+      if (pane.place) {
+        pane.place.textContent = this.formatPlaceLabel(p.place);
+        pane.place.classList.toggle('second', p.place === 2);
+        pane.place.classList.toggle('third', p.place === 3);
+        pane.place.classList.toggle('fourth', p.place >= 4);
+      }
+      const pct = Math.max(0, Math.min(100, p.progress * 100));
+      if (pane.prog) {
+        pane.prog.textContent = p.isCircuit
+          ? p.infiniteLaps
+            ? `LAP ${p.lap} · ${Math.round(pct)}%`
+            : `LAP ${p.lap}/${p.totalLaps} · ${Math.round(pct)}%`
+          : `${Math.round(pct)}%`;
+      }
+      if (pane.progFill) {
+        pane.progFill.style.width = `${pct.toFixed(1)}%`;
+      }
+      if (pane.elev) {
+        pane.elev.textContent = `ALT ${Math.round(p.elevation)}m`;
+      }
+      if (pane.spinBadge) {
+        pane.spinBadge.classList.toggle('hidden', !p.isSpunOut);
+      }
+      if (pane.score) {
+        pane.score.textContent = Math.round(p.score).toLocaleString();
+      }
+      if (pane.mult) {
+        pane.mult.textContent = `x${p.multiplier}`;
+      }
+      if (pane.comboFill) {
+        pane.comboFill.style.width = `${Math.max(0, Math.min(100, p.comboRatio * 100)).toFixed(1)}%`;
+      }
+      const hpRound = Math.round(p.hp);
+      if (pane.hp) {
+        pane.hp.textContent = `${hpRound}`;
+      }
+      if (pane.gritFill) {
+        pane.gritFill.style.width = `${Math.max(0, Math.min(100, hpRound))}%`;
+        pane.gritFill.classList.toggle('low', p.hp <= 30);
+      }
+      if (pane.speed) {
+        pane.speed.textContent = `${Math.round(p.speedKmh)}`;
+        pane.speed.classList.toggle('overdrive', p.overdrive);
+      }
+      if (pane.air) {
+        pane.air.textContent = p.isSpunOut
+          ? 'SPUN OUT!'
+          : p.grounded
+            ? p.preload > 0.08
+              ? 'PRELOADING'
+              : 'ON LEDGE'
+            : `AIR ${p.airTime.toFixed(1)}S`;
+      }
+      if (pane.preload) {
+        pane.preload.style.width = `${Math.round(p.preload * 100)}%`;
+      }
+      if (pane.ammoText) {
+        pane.ammoText.textContent = p.isReloading ? 'RELOADING' : `${p.ammo} / ${p.maxAmmo}`;
+      }
+      for (let k = 0; k < pane.pipEls.length; k++) {
+        pane.pipEls[k].classList.toggle('spent', k >= p.ammo);
+      }
+      if (pane.cam) {
+        pane.cam.textContent = this.formatCameraModeLabel(p.cameraMode);
+      }
+      if (pane.banner) {
+        let bannerText = '';
+        let bannerCls = 'split-center-banner';
+        if (p.finished) {
+          bannerText = `FINISHED · ${this.formatPlaceLabel(p.place)}!`;
+          bannerCls += ' finished';
+        } else if (p.wipedOut) {
+          bannerText = 'WIPED OUT!';
+          bannerCls += ' spinout';
+        } else if (p.isRespawning) {
+          bannerText = 'RECOVERING ON LEDGE...';
+        } else if (p.isSpunOut) {
+          bannerText = p.spinoutReason === 'barrel' ? 'BLASTED · SPINNING OUT!' : 'SHOT · SPINNING OUT!';
+          bannerCls += ' spinout';
+        }
+        if (bannerText) {
+          pane.banner.textContent = bannerText;
+          pane.banner.className = bannerCls;
+        } else {
+          pane.banner.classList.add('hidden');
+        }
+      }
+      if (pane.damage) {
+        pane.damage.style.opacity = p.damageFlash > 0.01 ? Math.min(0.85, p.damageFlash * 0.78).toFixed(2) : '0';
+      }
+      if (pane.reticle) {
+        pane.reticle.style.transform = `translate3d(${p.reticleX}px, ${p.reticleY}px, 0)`;
+        pane.reticle.classList.toggle('locked', p.aimLocked);
+        pane.reticle.classList.toggle('reloading', p.isReloading);
+        if (p.isReloading && pane.reloadArc) {
+          pane.reloadArc.style.strokeDashoffset = (132 * (1 - Math.max(0, Math.min(1, p.reloadProgress)))).toFixed(1);
+        }
+        const preloading = p.grounded && p.preload > 0.04;
+        pane.reticle.classList.toggle('preloading', preloading);
+        if (preloading && pane.preloadArc) {
+          pane.preloadArc.style.strokeDashoffset = (163.4 * (1 - Math.max(0, Math.min(1, p.preload)))).toFixed(1);
+        }
+      }
+      if (pane.hitMarker) {
+        pane.hitMarker.classList.toggle('active', p.hitMarkerActive);
+        pane.hitMarker.classList.toggle('critical', p.hitMarkerCritical);
+      }
+    }
+
+    // Update 3-Player Mode live standings board in bottom-right quadrant
+    if (count === 3 && this.splitQuadStandings) {
+      const ranked = snap.players
+        .map((p, idx) => ({ p, idx }))
+        .sort((a, b) => a.p.place - b.p.place || a.idx - b.idx);
+      this.splitQuadStandings.innerHTML = ranked
+        .map(({ p, idx }) => {
+          const meta = PLAYER_META[idx];
+          const pct = Math.max(0, Math.min(100, p.progress * 100));
+          return `
+            <div class="split-quad-row">
+              <span class="split-quad-row-place">${this.formatPlaceLabel(p.place)}</span>
+              <span class="split-player-tag ${meta.tagClass}">${meta.shortLabel} · ${meta.plateNumber}</span>
+              <div class="split-quad-row-bar"><div class="split-fill-${meta.tagClass}" style="width:${pct.toFixed(1)}%"></div></div>
+              <div class="split-quad-row-stats">
+                <span>${Math.round(pct)}%</span>
+                <span>${Math.round(p.score).toLocaleString()}</span>
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+      if (this.splitQuadRules) {
+        this.splitQuadRules.textContent = `${snap.collideOn ? 'COLLIDE ON' : 'COLLIDE OFF'} · ${snap.shootOn ? 'PVP SHOT ON' : 'PVP SHOT OFF'} · BARREL BLASTS`;
+      }
+    }
+  }
+
+  showSplitSummary(summary: SplitFinishSummary): void {
+    this.setPhase('finished');
+    this.finishEyebrow.textContent = summary.eyebrow;
+    this.finishTitle.textContent = `${summary.playerCount}P SPLIT-SCREEN RESULTS`;
+    this.otherWayBtn.classList.add('hidden');
+    this.finishLapsRow?.classList.add('hidden');
+
+    if (this.finishPvpSection) {
+      this.finishPvpSection.classList.remove('hidden');
+    }
+    if (this.finishPvpWinner) {
+      this.finishPvpWinner.textContent = summary.headline;
+      const winCls =
+        summary.winnerIndex >= 0 && summary.winnerIndex < MAX_PLAYERS
+          ? ` ${PLAYER_META[summary.winnerIndex].tagClass}`
+          : '';
+      this.finishPvpWinner.className = `finish-pvp-winner${winCls}`;
+    }
+
+    if (this.finishPvpGrid) {
+      const sorted = [...summary.players].sort((a, b) => a.place - b.place || a.playerIndex - b.playerIndex);
+      this.finishPvpGrid.innerHTML = sorted
+        .map((st) => {
+          const meta = PLAYER_META[st.playerIndex];
+          const isWin = summary.winnerIndex === st.playerIndex;
+          const timeStr = st.timeSeconds !== null ? formatTime(st.timeSeconds) : 'DNF';
+          return `
+            <div class="finish-pvp-card ${meta.tagClass}${isWin ? ' winner' : ''}">
+              <div class="finish-pvp-card-head">
+                <span class="split-player-tag ${meta.tagClass}">PLAYER ${st.playerIndex + 1} · ${meta.plateNumber}</span>
+                <span class="finish-pvp-status">${st.statusLabel}</span>
+              </div>
+              <div class="finish-pvp-stats">
+                <div><span>SCORE</span><strong>${Math.round(st.score).toLocaleString()}</strong></div>
+                <div><span>TIME</span><strong>${timeStr}</strong></div>
+                <div><span>PEAK COMBO</span><strong>x${st.bestMultiplier}</strong></div>
+                <div><span>TRICKS</span><strong>${st.tricksLanded}</strong></div>
+                <div><span>PVP SPINOUTS</span><strong>${st.pvpSpinouts}</strong></div>
+                <div><span>ACCURACY</span><strong>${st.accuracyPct}%</strong></div>
+              </div>
+            </div>
+          `;
+        })
+        .join('');
     }
   }
 
@@ -1102,7 +1833,7 @@ export class HUDController {
       if (snap.isCircuit && snap.mutationBadge) {
         badges.push({ text: snap.mutationBadge, cls: 'mode-badge mutation' });
       }
-      if (snap.isCircuit && snap.forgivingGaps) {
+      if (!snap.isGlider && snap.forgivingGaps) {
         badges.push({ text: 'FORGIVING GAPS', cls: 'mode-badge forgiving' });
       }
       if (snap.overdrive) badges.push({ text: snap.isGlider ? 'AIR BOOST' : 'OVERDRIVE', cls: 'mode-badge overdrive' });

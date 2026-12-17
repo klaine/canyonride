@@ -31,6 +31,7 @@ import { IS_MOBILE_LITE } from '../core/DeviceProfile';
 import { createCliffProbe } from './CliffProbe';
 import { buildSectionLandmarks } from './SectionLandmarks';
 import { createWarningBoardTexture } from './TurnSigns';
+import { FrameBudget, LoadingProgressCallback } from '../core/LoadingProgress';
 
 interface CanyonChunk {
   sStart: number;
@@ -158,13 +159,13 @@ export function buildCanyonWorld(
  * Wraps precomputed TypedArray terrain & DEM shadow buffers (from either CanyonTerrainWorker.ts
  * or synchronous boot) into Three.js BufferGeometries, bridges, kickers, outlaw camps & mesas.
  */
-export function assembleCanyonWorldFromPayload(
+function createCanyonWorldAssembler(
   payload: CanyonTerrainPayload,
   path: CanyonPath,
   uniforms: CanyonShaderUniforms,
   effTheme: CanyonTheme,
   strataCol: StrataColumn
-): CanyonWorldGeometry {
+) {
   const group = new THREE.Group();
   const rockMaterial = createCanyonRockMaterial(uniforms, {
     hasTrailInfo: true,
@@ -216,8 +217,14 @@ export function assembleCanyonWorldFromPayload(
   const chunks: CanyonChunk[] = [];
   const terrainColliders: TerrainChunkColliderData[] = [];
   const colliderRowStripBounds: Float32Array[] = [];
+  let bridges!: CanyonBridgesRig;
+  const solidStructures: SolidStructureColliderData[] = [];
+  let prevStructCount = 0;
+  const campLanternPositions: THREE.Vector3[] = [];
+  let lapMutationRig!: ReturnType<typeof buildLapMutationProps>;
+  let landmarks!: ReturnType<typeof buildSectionLandmarks>;
 
-  for (let i = 0; i < payload.chunks.length; i++) {
+  const addChunk = (i: number) => {
     const ch = payload.chunks[i];
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(ch.positions, 3));
@@ -288,67 +295,91 @@ export function assembleCanyonWorldFromPayload(
       }
       colliderRowStripBounds.push(stripBounds);
     }
-  }
+  };
 
-  const bridges = buildCanyonBridges(path, rockMaterial, uniforms);
-  group.add(bridges.group);
+  const buildBridgesStep = () => {
+    bridges = buildCanyonBridges(path, rockMaterial, uniforms);
+    group.add(bridges.group);
+    solidStructures.push(...bridges.solidObjects);
+    prevStructCount = solidStructures.length;
+  };
 
-  const solidStructures: SolidStructureColliderData[] = [...bridges.solidObjects];
-  const prevStructCount = solidStructures.length;
-  const campLanternPositions: THREE.Vector3[] = [];
-  buildKickerMeshes(path, rockMaterial, uniforms, group, solidStructures, disposables, sampleMacroLighting);
-  buildDropLipMeshes(path, rockMaterial, uniforms, group, solidStructures, disposables, sampleMacroLighting);
-  buildStartAndFinishLandmarks(
-    path,
-    uniforms,
-    effTheme,
-    group,
-    solidStructures,
-    campLanternPositions,
-    disposables
-  );
-  if (path.isCircuit) {
-    buildJumpCrossingLandmarks(
+  const buildTrailStructuresStep = () => {
+    buildKickerMeshes(path, rockMaterial, uniforms, group, solidStructures, disposables, sampleMacroLighting);
+    buildDropLipMeshes(path, rockMaterial, uniforms, group, solidStructures, disposables, sampleMacroLighting);
+    buildStartAndFinishLandmarks(
       path,
-      rockMaterial,
       uniforms,
+      effTheme,
       group,
       solidStructures,
       campLanternPositions,
       disposables
     );
-    buildCircuitMonoliths(path, rockMaterial, group, solidStructures, strataCol, disposables);
-  }
-  const lapMutationRig = buildLapMutationProps(path, rockMaterial, uniforms, group, disposables);
-  const landmarks = buildSectionLandmarks(path, rockMaterial, uniforms, createCliffProbe(path, terrainColliders));
-  disposables.push(landmarks);
-  campLanternPositions.push(...landmarks.lanternPositions);
-  for (const st of landmarks.structures) group.add(st.object);
-  solidStructures.push(...landmarks.structures);
-  const tmpBox = new THREE.Box3();
-  const tmpCenter = new THREE.Vector3();
-  const tmpSize = new THREE.Vector3();
-  for (let i = prevStructCount; i < solidStructures.length; i++) {
-    const st = solidStructures[i];
-    const shadowCasters: THREE.Object3D[] = [];
-    st.object.traverse((ch) => {
-      if (ch.castShadow) shadowCasters.push(ch);
-    });
-    tmpBox.setFromObject(st.object);
-    tmpBox.getCenter(tmpCenter);
-    tmpBox.getSize(tmpSize);
-    featureVis.push({
-      sStart: st.sStart,
-      sEnd: st.sEnd,
-      cx: tmpCenter.x,
-      cz: tmpCenter.z,
-      radius: Math.hypot(tmpSize.x, tmpSize.z) * 0.5 + 14,
-      object: st.object,
-      shadowCasters,
-      inShadow: true,
-    });
-  }
-  buildHorizonMesas(path, mesaMaterial, uniforms, group, effTheme, strataCol, disposables);
+    if (path.jumpCrossings.length > 0) {
+      buildJumpCrossingLandmarks(
+        path,
+        rockMaterial,
+        uniforms,
+        group,
+        solidStructures,
+        campLanternPositions,
+        disposables
+      );
+    }
+    if (path.monoliths.length > 0) {
+      buildCircuitMonoliths(path, rockMaterial, group, solidStructures, strataCol, disposables);
+    }
+    lapMutationRig = buildLapMutationProps(path, rockMaterial, uniforms, group, disposables);
+  };
+
+  const buildLandmarksStep = () => {
+    landmarks = buildSectionLandmarks(path, rockMaterial, uniforms, createCliffProbe(path, terrainColliders));
+    disposables.push(landmarks);
+    campLanternPositions.push(...landmarks.lanternPositions);
+    for (const st of landmarks.structures) group.add(st.object);
+    solidStructures.push(...landmarks.structures);
+    const tmpBox = new THREE.Box3();
+    const tmpCenter = new THREE.Vector3();
+    const tmpSize = new THREE.Vector3();
+    for (let i = prevStructCount; i < solidStructures.length; i++) {
+      const st = solidStructures[i];
+      const shadowCasters: THREE.Object3D[] = [];
+      st.object.traverse((ch) => {
+        if (ch.castShadow) shadowCasters.push(ch);
+      });
+      tmpBox.setFromObject(st.object);
+      tmpBox.getCenter(tmpCenter);
+      tmpBox.getSize(tmpSize);
+      featureVis.push({
+        sStart: st.sStart,
+        sEnd: st.sEnd,
+        cx: tmpCenter.x,
+        cz: tmpCenter.z,
+        radius: Math.hypot(tmpSize.x, tmpSize.z) * 0.5 + 14,
+        object: st.object,
+        shadowCasters,
+        inShadow: true,
+      });
+    }
+  };
+
+  const buildMesasStep = () => {
+    buildHorizonMesas(path, mesaMaterial, uniforms, group, effTheme, strataCol, disposables);
+  };
+
+  const disposePartial = () => {
+    for (const c of chunks) {
+      c.mesh.geometry.dispose();
+      c.farMesh.geometry.dispose();
+    }
+    for (const d of disposables) d.dispose();
+    if (bridges) bridges.dispose();
+    rockMaterial.dispose();
+    mesaMaterial.dispose();
+  };
+
+  const finalize = (): CanyonWorldGeometry => {
 
   const sampleBedYFromProfile = (pts: { d: number; y: number }[], signedD: number): number => {
     if (signedD <= pts[0].d) return pts[0].y;
@@ -697,16 +728,110 @@ export function assembleCanyonWorldFromPayload(
       for (const roof of landmarks.roofs) roof.visible = visible;
     },
     dispose() {
-      for (const c of chunks) {
-        c.mesh.geometry.dispose();
-        c.farMesh.geometry.dispose();
-      }
-      for (const d of disposables) d.dispose();
-      bridges.dispose();
-      rockMaterial.dispose();
-      mesaMaterial.dispose();
+      disposePartial();
     },
   };
+  };
+
+  return {
+    chunkCount: payload.chunks.length,
+    addChunk,
+    buildBridgesStep,
+    buildTrailStructuresStep,
+    buildLandmarksStep,
+    buildMesasStep,
+    disposePartial,
+    finalize,
+  };
+}
+
+export function assembleCanyonWorldFromPayload(
+  payload: CanyonTerrainPayload,
+  path: CanyonPath,
+  uniforms: CanyonShaderUniforms,
+  effTheme: CanyonTheme,
+  strataCol: StrataColumn
+): CanyonWorldGeometry {
+  const assembler = createCanyonWorldAssembler(payload, path, uniforms, effTheme, strataCol);
+  for (let i = 0; i < assembler.chunkCount; i++) assembler.addChunk(i);
+  assembler.buildBridgesStep();
+  assembler.buildTrailStructuresStep();
+  assembler.buildLandmarksStep();
+  assembler.buildMesasStep();
+  return assembler.finalize();
+}
+
+/**
+ * Time-sliced async version of assembleCanyonWorldFromPayload that yields between terrain
+ * chunk wrapping, bridges, trail structures, section landmarks, and horizon mesas.
+ */
+export async function assembleCanyonWorldFromPayloadAsync(
+  payload: CanyonTerrainPayload,
+  path: CanyonPath,
+  uniforms: CanyonShaderUniforms,
+  effTheme: CanyonTheme,
+  strataCol: StrataColumn,
+  onProgress?: LoadingProgressCallback,
+  isCancelled?: () => boolean
+): Promise<CanyonWorldGeometry | null> {
+  const budget = new FrameBudget(12);
+  const assembler = createCanyonWorldAssembler(payload, path, uniforms, effTheme, strataCol);
+
+  onProgress?.(0.05, 'BUILDING TERRAIN MESHES');
+  for (let i = 0; i < assembler.chunkCount; i++) {
+    if (isCancelled?.()) {
+      assembler.disposePartial();
+      return null;
+    }
+    assembler.addChunk(i);
+    if (budget.shouldYield()) {
+      onProgress?.(
+        0.05 + ((i + 1) / Math.max(1, assembler.chunkCount)) * 0.30,
+        'BUILDING TERRAIN MESHES',
+        `CHUNK ${i + 1} / ${assembler.chunkCount}`
+      );
+      await budget.yieldNow();
+    }
+  }
+  if (isCancelled?.()) {
+    assembler.disposePartial();
+    return null;
+  }
+
+  onProgress?.(0.38, 'CONSTRUCTING BRIDGES');
+  await budget.yieldNow();
+  if (isCancelled?.()) {
+    assembler.disposePartial();
+    return null;
+  }
+  assembler.buildBridgesStep();
+
+  onProgress?.(0.56, 'BUILDING RAMPS & STRUCTURES');
+  await budget.yieldNow();
+  if (isCancelled?.()) {
+    assembler.disposePartial();
+    return null;
+  }
+  assembler.buildTrailStructuresStep();
+
+  onProgress?.(0.72, 'BUILDING CANYON LANDMARKS');
+  await budget.yieldNow();
+  if (isCancelled?.()) {
+    assembler.disposePartial();
+    return null;
+  }
+  assembler.buildLandmarksStep();
+
+  onProgress?.(0.88, 'SCULPTING HORIZON MESAS');
+  await budget.yieldNow();
+  if (isCancelled?.()) {
+    assembler.disposePartial();
+    return null;
+  }
+  assembler.buildMesasStep();
+
+  onProgress?.(1.0, 'CANYON GEOMETRY READY');
+  return assembler.finalize();
 }
 
 function buildKickerMeshes(
@@ -1545,6 +1670,78 @@ function buildJumpCrossingLandmarks(
     const psTake = path.samplePath(jc.sTakeoff, jc.branch);
     const psLand = path.samplePath(jc.sLand, jc.branch);
 
+    // On linear runs, build the dedicated takeoff kicker ramp mesh (matching getSurfaceInfo's exact u^1.6 curve)
+    // and, when forgivingGaps is ON, a solid timber bailout catwalk spanning the open ravine!
+    if (!path.isCircuit) {
+      if (!jc.hasBailout) {
+        const segs = 12;
+        const rampPositions: number[] = [];
+        const rampTrailInfos: number[] = [];
+        const rampIndices: number[] = [];
+        const rampHW = Math.min(psTake.halfWidth * 0.92, 4.6);
+        for (let i = 0; i <= segs; i++) {
+          const u = i / segs;
+          const s = jc.sTakeoff - jc.kickerLength + u * jc.kickerLength;
+          const psR = path.samplePath(s, jc.branch);
+          const rampY = jc.yTakeoff + jc.kickerHeight * Math.pow(u, 1.6);
+          const baseY = psR.ledgeY - 2.4;
+          const pLx = psR.trailPos.x - psR.right2D.x * rampHW;
+          const pLz = psR.trailPos.z - psR.right2D.z * rampHW;
+          const pRx = psR.trailPos.x + psR.right2D.x * rampHW;
+          const pRz = psR.trailPos.z + psR.right2D.z * rampHW;
+          rampPositions.push(pLx, rampY, pLz, pRx, rampY, pRz, pLx, baseY, pLz, pRx, baseY, pRz);
+          rampTrailInfos.push(-0.4, 0.72, 0.4, 0.72, -1.0, 0.0, 1.0, 0.0);
+        }
+        for (let i = 0; i < segs; i++) {
+          const i0 = i * 4;
+          const i1 = (i + 1) * 4;
+          rampIndices.push(i0, i0 + 1, i1, i0 + 1, i1 + 1, i1);
+          rampIndices.push(i0 + 2, i0, i1 + 2, i0, i1, i1 + 2);
+          rampIndices.push(i0 + 1, i0 + 3, i1 + 1, i0 + 3, i1 + 3, i1 + 1);
+        }
+        const last = segs * 4;
+        const capBase = rampPositions.length / 3;
+        for (let k = 0; k < 4; k++) {
+          const vi = (last + k) * 3;
+          const ti = (last + k) * 2;
+          rampPositions.push(rampPositions[vi], rampPositions[vi + 1], rampPositions[vi + 2]);
+          rampTrailInfos.push(rampTrailInfos[ti], 0.0);
+        }
+        rampIndices.push(capBase, capBase + 1, capBase + 2, capBase + 1, capBase + 3, capBase + 2);
+        const rGeo = new THREE.BufferGeometry();
+        rGeo.setAttribute('position', new THREE.Float32BufferAttribute(rampPositions, 3));
+        rGeo.setAttribute('aTrailInfo', new THREE.Float32BufferAttribute(rampTrailInfos, 2));
+        rGeo.setAttribute('aGeoMeta', new THREE.BufferAttribute(new Float32Array((rampPositions.length / 3) * 3), 3));
+        rGeo.setIndex(rampIndices);
+        rGeo.computeVertexNormals();
+        disposables.push(rGeo);
+        const rMesh = new THREE.Mesh(rGeo, rockMaterial);
+        rMesh.castShadow = true;
+        rMesh.receiveShadow = true;
+        group.add(rMesh);
+        solidStructures.push({ sStart: jc.sTakeoff - jc.kickerLength - 3, sEnd: jc.sTakeoff + 3, object: rMesh });
+      } else {
+        // Forgiving mode: solid timber catwalk deck bridging the side chasm / step-up
+        const pA = psTake.trailPos.clone();
+        const pB = psLand.trailPos.clone();
+        const spanVec = new THREE.Vector3().subVectors(pB, pA);
+        const spanLen = Math.max(4, spanVec.length() + 2.5);
+        const midPt = new THREE.Vector3().addVectors(pA, pB).multiplyScalar(0.5);
+        const catGeo = new THREE.BoxGeometry(5.2, 0.36, spanLen);
+        disposables.push(catGeo);
+        const catMesh = new THREE.Mesh(catGeo, timberMat);
+        catMesh.position.set(midPt.x, midPt.y - 0.18, midPt.z);
+        const yaw = Math.atan2(-spanVec.x, -spanVec.z);
+        const horiz = Math.max(1, Math.hypot(spanVec.x, spanVec.z));
+        const pitch = Math.atan2(spanVec.y, horiz);
+        catMesh.rotation.set(pitch, yaw, 0, 'YXZ');
+        catMesh.castShadow = true;
+        catMesh.receiveShadow = true;
+        group.add(catMesh);
+        solidStructures.push({ sStart: jc.sTakeoff - 3, sEnd: jc.sLand + 3, object: catMesh });
+      }
+    }
+
     // Takeoff flank pylons + crimson JUMP warning boards
     const takeGrp = new THREE.Group();
     takeGrp.position.copy(psTake.trailPos);
@@ -1691,26 +1888,36 @@ function buildLapMutationProps(
     group.add(lap2Group);
   }
 
+  const collapsedIdsToBuild: number[] = [];
   if (path.isCircuit && path.mutatingBridgeId !== null) {
-    const br = path.bridges.find((b) => b.id === path.mutatingBridgeId);
-    if (br) {
-      const timberMat = new THREE.MeshStandardMaterial({
-        map: uniforms.planks.map,
-        normalMap: uniforms.planks.normalMap,
-        color: 0xb8865c,
-        roughness: 0.9,
-      });
-      applyCanyonAerialHaze(timberMat, uniforms, 'mut-ramp-timber');
-      const warnTex = createWarningBoardTexture('BRIDGE OUT!', '#c92a1e');
-      const warnMat = new THREE.MeshStandardMaterial({ map: warnTex, roughness: 0.72 });
-      applyCanyonAerialHaze(warnMat, uniforms, 'mut-warn');
+    collapsedIdsToBuild.push(path.mutatingBridgeId);
+  } else if (!path.isCircuit && path.collapsedBridgeIds.size > 0) {
+    for (const id of path.collapsedBridgeIds) collapsedIdsToBuild.push(id);
+    lap3Group.visible = true;
+  }
 
+  if (collapsedIdsToBuild.length > 0) {
+    const timberMat = new THREE.MeshStandardMaterial({
+      map: uniforms.planks.map,
+      normalMap: uniforms.planks.normalMap,
+      color: 0xb8865c,
+      roughness: 0.9,
+    });
+    applyCanyonAerialHaze(timberMat, uniforms, 'mut-ramp-timber');
+    const warnTex = createWarningBoardTexture('BRIDGE OUT!', '#c92a1e');
+    const warnMat = new THREE.MeshStandardMaterial({ map: warnTex, roughness: 0.72 });
+    applyCanyonAerialHaze(warnMat, uniforms, 'mut-warn');
+    const signGeo = new THREE.BoxGeometry(2.6, 0.95, 0.12);
+    disposables.push(timberMat, warnTex, warnMat, signGeo);
+
+    for (const brId of collapsedIdsToBuild) {
+      const br = path.bridges.find((b) => b.id === brId);
+      if (!br) continue;
       const { sRampStart, sGapStart, sGapEnd } = path.getCollapsedBridgeGap(br);
       const rampLen = Math.max(6, sGapStart - sRampStart);
       const psRamp = path.samplePath((sRampStart + sGapStart) * 0.5, br.branch);
       const rampGeo = new THREE.BoxGeometry(br.deckHalfWidth * 1.9, 0.35, rampLen);
-      const signGeo = new THREE.BoxGeometry(2.6, 0.95, 0.12);
-      disposables.push(timberMat, warnTex, warnMat, rampGeo, signGeo);
+      disposables.push(rampGeo);
 
       if (!path.forgivingGaps) {
         const ramp = new THREE.Mesh(rampGeo, timberMat);
@@ -1738,14 +1945,14 @@ function buildLapMutationProps(
       sign.position.set(psWarn.trailPos.x, psWarn.ledgeY + 3.4, psWarn.trailPos.z);
       sign.rotation.y = Math.atan2(-psWarn.tangent2D.x, -psWarn.tangent2D.z);
       lap3Group.add(sign);
-      group.add(lap3Group);
     }
+    group.add(lap3Group);
   }
 
   return {
     setLap(lap: number) {
       lap2Group.visible = lap >= 2;
-      lap3Group.visible = lap >= 3 && path.collapsedBridgeIds.size > 0;
+      lap3Group.visible = (!path.isCircuit || lap >= 3) && path.collapsedBridgeIds.size > 0;
     },
   };
 }

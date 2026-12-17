@@ -48,6 +48,8 @@ interface BarrelEntity {
 interface PendingChainBlast {
   barrel: BarrelEntity;
   timer: number;
+  ownerTricks?: TrickSystem;
+  ownerPlayerIdx?: number;
 }
 
 interface BanditEntity {
@@ -337,12 +339,24 @@ export interface RidingState {
 const RIDING_IDLE: RidingState = { braking: false, throttle: false, sliding: 0, surface: 'dirt' };
 const SURFACE_DUST: Record<SurfaceId, number> = { dirt: 1, sand: 1.6, slickrock: 0.3, water: 1.5 };
 
+export interface ExtraRiderInfo {
+  s: number;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  grounded: boolean;
+  onWoodBridge: boolean;
+  riding: RidingState;
+  active: boolean;
+}
+
 export interface EncounterUpdateResult {
   playerHitDamage: number;
+  extraHitDamages?: number[];
   explosionShake: number;
   targetHitCombo: boolean;
   barrelExploded: boolean;
   explosionPos?: THREE.Vector3;
+  chainExplosions?: Array<{ pos: THREE.Vector3; ownerPlayerIdx?: number }>;
   enemyFired?: boolean;
   bulletWhiz?: boolean;
 }
@@ -371,6 +385,12 @@ export class EncounterManager {
   private readonly dustPuffs: SoftDustPuff[] = [];
   private dustCursor = 0;
   private tireDustAccum = 0;
+  private readonly extraDustAccum: number[] = [0, 0, 0];
+  private readonly tmpExtraChests: THREE.Vector3[] = [
+    new THREE.Vector3(),
+    new THREE.Vector3(),
+    new THREE.Vector3(),
+  ];
   private readonly dustGeo: THREE.BufferGeometry;
   private readonly dustMat: THREE.ShaderMaterial;
   private readonly dustPosArr = new Float32Array(MAX_DUST_PUFFS * 3);
@@ -1572,8 +1592,11 @@ export class EncounterManager {
   handlePlayerShotHit(
     hit: ShotHitResult,
     isAirborne: boolean,
-    obstacles?: WorldObstacleIndex
+    obstacles?: WorldObstacleIndex,
+    tricksOverride?: TrickSystem,
+    ownerPlayerIdx?: number
   ): EncounterUpdateResult {
+    const tricks = tricksOverride ?? this.tricks;
     const res: EncounterUpdateResult = {
       playerHitDamage: 0,
       explosionShake: 0,
@@ -1599,10 +1622,10 @@ export class EncounterManager {
         b.target.active = false;
         b.group.visible = false;
         this.targetsHit++;
-        this.tricks.bumpMultiplier(1);
+        tricks.bumpMultiplier(1);
         const pts = isAirborne ? 350 : 150;
         const label = isAirborne ? 'AIRBORNE DEADEYE' : 'BULLSEYE';
-        this.tricks.pushCallout(label, pts, 'target', true);
+        tricks.pushCallout(label, pts, 'target', true);
         this.spawnBurst(hit.hitPoint, 10, 0xf2522e, 7.5);
         res.targetHitCombo = true;
       }
@@ -1612,7 +1635,7 @@ export class EncounterManager {
     if (t.kind === 'barrel') {
       const br = this.barrels.find((x) => x.id === t.id);
       if (br && br.alive) {
-        this.detonateBarrel(br, obstacles);
+        this.detonateBarrel(br, obstacles, false, tricks, ownerPlayerIdx);
         res.explosionShake = 0.82;
         res.barrelExploded = true;
         res.explosionPos = br.mesh.position.clone();
@@ -1625,7 +1648,7 @@ export class EncounterManager {
       const bandit = this.bandits.find((x) => x.id === t.id);
       if (bandit && bandit.alive) {
         const headshot = t.kind === 'bandit_head';
-        this.killBandit(bandit, headshot, isAirborne, hit.hitPoint);
+        this.killBandit(bandit, headshot, isAirborne, hit.hitPoint, tricks);
         res.targetHitCombo = true;
       }
     }
@@ -1633,7 +1656,14 @@ export class EncounterManager {
     return res;
   }
 
-  private detonateBarrel(br: BarrelEntity, obstacles?: WorldObstacleIndex, isChain = false): void {
+  private detonateBarrel(
+    br: BarrelEntity,
+    obstacles?: WorldObstacleIndex,
+    isChain = false,
+    tricksOverride?: TrickSystem,
+    ownerPlayerIdx?: number
+  ): void {
+    const tricks = tricksOverride ?? this.tricks;
     if (!br.alive) return;
     br.alive = false;
     br.target.active = false;
@@ -1641,8 +1671,8 @@ export class EncounterManager {
 
     const origin = br.mesh.position.clone();
     const blastOrigin = new THREE.Vector3(origin.x, origin.y + 0.55, origin.z);
-    this.tricks.bumpMultiplier(1);
-    this.tricks.pushCallout(isChain ? 'CHAIN BLAST' : 'BARREL BLAST', isChain ? 400 : 300, 'bonus', true);
+    tricks.bumpMultiplier(1);
+    tricks.pushCallout(isChain ? 'CHAIN BLAST' : 'BARREL BLAST', isChain ? 400 : 300, 'bonus', true);
 
     // Multi-stage volumetric FBM fireball, HDR core flash, dual 3D shockwave dome + ground ring, embers & shrapnel
     this.explosionFX.spawnExplosion(origin, br.groundY, (x, y, z, vx, vy, vz, s0, s1, ml, a) => {
@@ -1657,7 +1687,7 @@ export class EncounterManager {
       if (barPos.distanceTo(origin) < 11.5) {
         this.path.breachedBarricades.add(bar.id);
         this.onBarricadeBreach?.(bar.id);
-        this.tricks.pushCallout('BARRICADE BREACHED', 350, 'bonus', true);
+        tricks.pushCallout('BARRICADE BREACHED', 350, 'bonus', true);
         this.spawnBurst(barPos, 16, 0x8b6238, 12.5);
         this.spawnBurst(barPos, 10, 0x9b8c7a, 9.5);
       }
@@ -1677,6 +1707,8 @@ export class EncounterManager {
         this.pendingChainBlasts.push({
           barrel: other,
           timer: 0.11 + Math.random() * 0.08,
+          ownerTricks: tricksOverride,
+          ownerPlayerIdx,
         });
       }
     }
@@ -1687,7 +1719,7 @@ export class EncounterManager {
         if (obstacles && !obstacles.hasLineOfSight(blastOrigin, bandit.bodyTarget.worldPos, br.s, 0.45, 0.45)) {
           continue;
         }
-        this.killBandit(bandit, false, false, bandit.bodyTarget.worldPos);
+        this.killBandit(bandit, false, false, bandit.bodyTarget.worldPos, tricks);
       }
     }
     // Also splash-eliminate external enemies (Outlaw Riders!) within 13.5m
@@ -1716,7 +1748,7 @@ export class EncounterManager {
         b.target.active = false;
         b.group.visible = false;
         this.targetsHit++;
-        this.tricks.pushCallout('BLAST TARGET', 150, 'target', true);
+        tricks.pushCallout('BLAST TARGET', 150, 'target', true);
       }
     }
   }
@@ -1725,8 +1757,10 @@ export class EncounterManager {
     bandit: BanditEntity,
     headshot: boolean,
     isAirborne: boolean,
-    hitPos: THREE.Vector3
+    hitPos: THREE.Vector3,
+    tricksOverride?: TrickSystem
   ): void {
+    const tricks = tricksOverride ?? this.tricks;
     bandit.alive = false;
     bandit.dying = true;
     bandit.headTarget.active = false;
@@ -1734,7 +1768,7 @@ export class EncounterManager {
     bandit.aimLine.visible = false;
 
     this.banditsEliminated++;
-    this.tricks.bumpMultiplier(1);
+    tricks.bumpMultiplier(1);
 
     let pts = headshot ? 300 : 175;
     let label = headshot ? 'HEADSHOT' : 'OUTLAW DOWN';
@@ -1742,7 +1776,7 @@ export class EncounterManager {
       pts += 150;
       label = headshot ? 'AIRBORNE HEADSHOT' : 'AIRBORNE OUTLAW';
     }
-    this.tricks.pushCallout(label, pts, 'kill', true);
+    tricks.pushCallout(label, pts, 'kill', true);
 
     // Launch bandit backward & slightly outward (local RNG preserves path determinism)
     bandit.deathVel.set(
@@ -1936,6 +1970,10 @@ export class EncounterManager {
     );
   }
 
+  spawnSparkBurst(point: THREE.Vector3, count = 10, colorHex = 0xffc65c): void {
+    this.spawnBurst(point, count, colorHex, 7.2);
+  }
+
   update(
     dt: number,
     time: number,
@@ -1945,16 +1983,24 @@ export class EncounterManager {
     grounded = true,
     onWoodBridge = false,
     obstacles?: WorldObstacleIndex,
-    { braking, throttle, sliding, surface }: RidingState = RIDING_IDLE
+    { braking, throttle, sliding, surface }: RidingState = RIDING_IDLE,
+    extraRiders?: readonly ExtraRiderInfo[]
   ): EncounterUpdateResult {
+    const extraCount = extraRiders ? Math.min(extraRiders.length, this.tmpExtraChests.length) : 0;
+    const extraHitDamages = extraCount > 0 ? new Array<number>(extraCount).fill(0) : undefined;
     const res: EncounterUpdateResult = {
       playerHitDamage: 0,
+      extraHitDamages,
       explosionShake: 0,
       targetHitCombo: false,
       barrelExploded: false,
     };
 
     const riderChest = this.tmpRiderChest.set(playerPos.x, playerPos.y + 1.15, playerPos.z);
+    for (let e = 0; e < extraCount; e++) {
+      const er = extraRiders![e];
+      this.tmpExtraChests[e].set(er.pos.x, er.pos.y + 1.15, er.pos.z);
+    }
 
     const isCircuit = this.path.isCircuit;
 
@@ -1962,8 +2008,15 @@ export class EncounterManager {
     for (let i = 0; i < this.barrels.length; i++) {
       const br = this.barrels[i];
       if (!br.alive) continue;
-      const absDs = Math.abs(this.path.wrapDelta(br.s, playerS));
-      const vis = absDs < 240 || (isCircuit && br.mesh.position.distanceTo(playerPos) < 190);
+      let absDs = Math.abs(this.path.wrapDelta(br.s, playerS));
+      let nearCircuit = isCircuit && br.mesh.position.distanceTo(playerPos) < 190;
+      for (let e = 0; e < extraCount; e++) {
+        const er = extraRiders![e];
+        const dse = Math.abs(this.path.wrapDelta(br.s, er.s));
+        if (dse < absDs) absDs = dse;
+        if (isCircuit && !nearCircuit && br.mesh.position.distanceTo(er.pos) < 190) nearCircuit = true;
+      }
+      const vis = absDs < 240 || nearCircuit;
       br.mesh.visible = vis;
       const wantShadow = vis && absDs < 82;
       if (wantShadow !== br.inShadow) {
@@ -1976,8 +2029,15 @@ export class EncounterManager {
     for (let i = 0; i < this.bullseyes.length; i++) {
       const b = this.bullseyes[i];
       if (!b.alive) continue;
-      const absDs = Math.abs(this.path.wrapDelta(b.s, playerS));
-      const inRange = absDs < 220 || (isCircuit && b.group.position.distanceTo(playerPos) < 180);
+      let absDs = Math.abs(this.path.wrapDelta(b.s, playerS));
+      let nearCircuit = isCircuit && b.group.position.distanceTo(playerPos) < 180;
+      for (let e = 0; e < extraCount; e++) {
+        const er = extraRiders![e];
+        const dse = Math.abs(this.path.wrapDelta(b.s, er.s));
+        if (dse < absDs) absDs = dse;
+        if (isCircuit && !nearCircuit && b.group.position.distanceTo(er.pos) < 180) nearCircuit = true;
+      }
+      const inRange = absDs < 220 || nearCircuit;
       b.group.visible = inRange;
       const wantShadow = inRange && absDs < 82;
       if (wantShadow !== b.inShadow) {
@@ -1999,7 +2059,12 @@ export class EncounterManager {
         bandit.group.position.addScaledVector(bandit.deathVel, dt);
         bandit.group.rotation.x += 5.5 * dt;
         bandit.group.rotation.z += 3.2 * dt;
-        if (bandit.group.position.y < playerPos.y - 35) {
+        let minY = playerPos.y;
+        for (let e = 0; e < extraCount; e++) {
+          const ey = extraRiders![e].pos.y;
+          if (ey < minY) minY = ey;
+        }
+        if (bandit.group.position.y < minY - 35) {
           bandit.dying = false;
           bandit.group.visible = false;
         }
@@ -2008,8 +2073,30 @@ export class EncounterManager {
 
       if (!bandit.alive) continue;
 
-      const ds = this.path.wrapDelta(bandit.s, playerS);
-      const absDs = Math.abs(ds);
+      const ds1 = this.path.wrapDelta(bandit.s, playerS);
+      let absDs = Math.abs(ds1);
+      let bestInWin = ds1 >= -10 && ds1 <= 110;
+      let targetChest = riderChest;
+      let targetVel = playerVel;
+      let ds = ds1;
+      let nearCircuit = isCircuit && bandit.group.position.distanceTo(playerPos) < 180;
+
+      for (let e = 0; e < extraCount; e++) {
+        const er = extraRiders![e];
+        const dse = this.path.wrapDelta(bandit.s, er.s);
+        const absDse = Math.abs(dse);
+        if (absDse < absDs) absDs = absDse;
+        if (isCircuit && !nearCircuit && bandit.group.position.distanceTo(er.pos) < 180) nearCircuit = true;
+        if (er.active && dse >= -10 && dse <= 110) {
+          if (!bestInWin || absDse < Math.abs(ds)) {
+            bestInWin = true;
+            targetChest = this.tmpExtraChests[e];
+            targetVel = er.vel;
+            ds = dse;
+          }
+        }
+      }
+
       const wantShadow = absDs < 82;
       if (wantShadow !== bandit.inShadow) {
         bandit.inShadow = wantShadow;
@@ -2018,15 +2105,15 @@ export class EncounterManager {
         }
       }
 
-      if (ds < -10 || ds > 110) {
+      if (!bestInWin) {
         bandit.aimLine.visible = false;
-        bandit.group.visible = absDs < 220 || (isCircuit && bandit.group.position.distanceTo(playerPos) < 180);
+        bandit.group.visible = absDs < 220 || nearCircuit;
         continue;
       }
       bandit.group.visible = true;
 
       // Turn smoothly toward incoming rider + pitch rifle arms cleanly along elevation!
-      const toPlayer = this.tmpToPlayer.subVectors(riderChest, bandit.group.position);
+      const toPlayer = this.tmpToPlayer.subVectors(targetChest, bandit.group.position);
       const dist = toPlayer.length();
       const horizDist = Math.hypot(toPlayer.x, toPlayer.z) || 0.001;
       bandit.group.rotation.y = Math.atan2(-toPlayer.x, -toPlayer.z);
@@ -2047,7 +2134,7 @@ export class EncounterManager {
       if (dist < 78 && ds > 4) {
         // Bandits must have genuine unobstructed line-of-sight (no aiming or firing through cliffs, boulders, or bridges!)
         const hasLOS =
-          !obstacles || obstacles.hasLineOfSight(bandit.gunMuzzle, riderChest, bandit.s, 0.25, 0.45);
+          !obstacles || obstacles.hasLineOfSight(bandit.gunMuzzle, targetChest, bandit.s, 0.25, 0.45);
         if (!hasLOS) {
           bandit.aimLine.visible = false;
           bandit.aimTimer = Math.max(0, bandit.aimTimer - dt * 1.6);
@@ -2061,7 +2148,7 @@ export class EncounterManager {
           // Update visible amber/crimson telegraph sightline via pooled materials (zero per-frame Color mutation!)
           const posAttr = bandit.aimLine.geometry.getAttribute('position') as THREE.BufferAttribute;
           posAttr.setXYZ(0, bandit.gunMuzzle.x, bandit.gunMuzzle.y, bandit.gunMuzzle.z);
-          posAttr.setXYZ(1, riderChest.x, riderChest.y, riderChest.z);
+          posAttr.setXYZ(1, targetChest.x, targetChest.y, targetChest.z);
           posAttr.needsUpdate = true;
           bandit.aimLine.material =
             bandit.aimTimer > 0.72 ? this.aimLineRedMat : this.aimLineAmberMat;
@@ -2075,7 +2162,7 @@ export class EncounterManager {
             bandit.muzzleFlashTimer = 0.075;
             bandit.muzzleFlash.visible = true;
 
-            this.fireAtRider(bandit.gunMuzzle, riderChest, playerVel, bandit.s);
+            this.fireAtRider(bandit.gunMuzzle, targetChest, targetVel, bandit.s);
             res.enemyFired = true;
           }
         }
@@ -2095,33 +2182,61 @@ export class EncounterManager {
       prevPos.copy(eb.pos);
       eb.pos.addScaledVector(eb.vel, dt);
       const stepDist = prevPos.distanceTo(eb.pos);
-      // Track approximate bullet arc-length s toward player so obstacle raycasts never skip chunks 46..78m ahead
-      const dbs = this.path.wrapDelta(playerS, eb.s);
+      // Track approximate bullet arc-length s toward closest player so obstacle raycasts never skip chunks
+      let dbs = this.path.wrapDelta(playerS, eb.s);
+      for (let e = 0; e < extraCount; e++) {
+        const dbse = this.path.wrapDelta(extraRiders![e].s, eb.s);
+        if (Math.abs(dbse) < Math.abs(dbs)) dbs = dbse;
+      }
       eb.s = this.path.advanceS(eb.s, Math.sign(dbs) * Math.min(Math.abs(dbs), stepDist));
 
       let blockedByObstacle = false;
-      let hitPlayer = false;
+      let hitRiderIdx = -1; // 0 = P1, 1..3 = extraRiders[0..2]
       if (stepDist > 1e-4) {
         stepDir.subVectors(eb.pos, prevPos).multiplyScalar(1 / stepDist);
         toRider.subVectors(riderChest, prevPos);
-        const proj = THREE.MathUtils.clamp(toRider.dot(stepDir), 0, stepDist);
-        closestPt.copy(prevPos).addScaledVector(stepDir, proj);
-        const distToRider = closestPt.distanceTo(riderChest);
+        const proj1 = THREE.MathUtils.clamp(toRider.dot(stepDir), 0, stepDist);
+        closestPt.copy(prevPos).addScaledVector(stepDir, proj1);
+        let minRiderDist = closestPt.distanceTo(riderChest);
+        let hitProj = proj1;
+        let closestRiderIdx = 0;
+
+        for (let e = 0; e < extraCount; e++) {
+          if (!extraRiders![e].active) continue;
+          const ec = this.tmpExtraChests[e];
+          toRider.subVectors(ec, prevPos);
+          const pe = THREE.MathUtils.clamp(toRider.dot(stepDir), 0, stepDist);
+          closestPt.copy(prevPos).addScaledVector(stepDir, pe);
+          const distE = closestPt.distanceTo(ec);
+          if (distE < minRiderDist) {
+            minRiderDist = distE;
+            hitProj = pe;
+            closestRiderIdx = e + 1;
+          }
+        }
+
         const obsHit = obstacles
           ? obstacles.castRay(prevPos, stepDir, stepDist + 0.08, eb.s, 0.01)
           : null;
 
-        if (obsHit && (distToRider >= 1.15 || obsHit.distance < proj)) {
+        if (obsHit && (minRiderDist >= 1.15 || obsHit.distance < hitProj)) {
           blockedByObstacle = true;
           this.spawnObstacleImpact(obsHit.point, obsHit.normal);
-        } else if (distToRider < 1.15) {
-          hitPlayer = true;
-        } else if (!eb.whizzed && distToRider < 4.5 && proj > 0 && proj < stepDist) {
+        } else if (minRiderDist < 1.15) {
+          hitRiderIdx = closestRiderIdx;
+        } else if (!eb.whizzed && minRiderDist < 4.5 && hitProj > 0 && hitProj < stepDist) {
           eb.whizzed = true;
           res.bulletWhiz = true;
         }
       } else if (eb.pos.distanceTo(riderChest) < 1.15) {
-        hitPlayer = true;
+        hitRiderIdx = 0;
+      } else {
+        for (let e = 0; e < extraCount; e++) {
+          if (extraRiders![e].active && eb.pos.distanceTo(this.tmpExtraChests[e]) < 1.15) {
+            hitRiderIdx = e + 1;
+            break;
+          }
+        }
       }
 
       if (blockedByObstacle) {
@@ -2130,8 +2245,14 @@ export class EncounterManager {
         continue;
       }
 
-      if (hitPlayer) {
+      if (hitRiderIdx === 0) {
         res.playerHitDamage += 14;
+        this.group.remove(eb.mesh);
+        this.enemyBullets.splice(i, 1);
+        continue;
+      }
+      if (hitRiderIdx > 0 && extraHitDamages) {
+        extraHitDamages[hitRiderIdx - 1] += 14;
         this.group.remove(eb.mesh);
         this.enemyBullets.splice(i, 1);
         continue;
@@ -2266,6 +2387,44 @@ export class EncounterManager {
       }
     }
 
+    // Emit soft desert dust / spray for extra split-screen riders (P2..P4)
+    const extraDustScale = extraCount > 1 ? 0.65 : 1.0;
+    for (let e = 0; e < extraCount; e++) {
+      const er = extraRiders![e];
+      if (!er.grounded) continue;
+      const spe = er.vel.length();
+      if (spe <= 7.5) continue;
+      const isWetE = wetness > 0.2 || er.riding.surface === 'water';
+      const looseE = SURFACE_DUST[er.riding.surface];
+      const bridgeScaleE = er.onWoodBridge ? (isWetE ? 0.65 : 0.46) : 1.0;
+      const brakeRoostE = Math.max(er.riding.braking ? 1.45 : 1.0, 1 + er.riding.sliding) * looseE;
+      const rateE =
+        THREE.MathUtils.clamp((spe - 7.0) * (isWetE ? 1.4 : 3.0), 5, isWetE ? 32 : 62) *
+        bridgeScaleE *
+        brakeRoostE *
+        extraDustScale;
+      this.extraDustAccum[e] += dt * rateE;
+      const fwdXE = er.vel.x / Math.max(0.1, spe);
+      const fwdZE = er.vel.z / Math.max(0.1, spe);
+      while (this.extraDustAccum[e] >= 1.0) {
+        this.extraDustAccum[e] -= 1.0;
+        const sne = Math.min(1, spe / 30);
+        this.emitSoftDustPuff(
+          er.pos.x - fwdXE * 0.92 + (Math.random() - 0.5) * 0.22,
+          er.pos.y + (er.onWoodBridge ? 0.26 : 0.48) + Math.random() * 0.16,
+          er.pos.z - fwdZE * 0.92 + (Math.random() - 0.5) * 0.22,
+          -fwdXE * (1.1 + Math.random() * 1.2) + (Math.random() - 0.5) * 0.85,
+          (isWetE ? 1.65 : 0.72) + Math.random() * 0.7,
+          -fwdZE * (1.1 + Math.random() * 1.2) + (Math.random() - 0.5) * 0.85,
+          0.22 + sne * 0.15,
+          (isWetE ? 0.56 : 1.45) + sne * 1.1,
+          isWetE ? 0.36 + Math.random() * 0.18 : 1.2 + Math.random() * 1.1,
+          (0.22 + sne * 0.18) * (er.riding.braking ? 1.3 : 1.0),
+          isWetE
+        );
+      }
+    }
+
     // Update Soft Volumetric Dust Billboards (skip loop & 4 GPU bufferSubData uploads when idle!)
     if (this.activeDustCount > 0) {
       let liveAfter = 0;
@@ -2317,10 +2476,13 @@ export class EncounterManager {
       if (cb.timer <= 0) {
         this.pendingChainBlasts.splice(i, 1);
         if (cb.barrel.alive) {
-          this.detonateBarrel(cb.barrel, obstacles, true);
+          this.detonateBarrel(cb.barrel, obstacles, true, cb.ownerTricks, cb.ownerPlayerIdx);
           res.barrelExploded = true;
           res.explosionShake = Math.max(res.explosionShake, 0.78);
-          res.explosionPos = cb.barrel.mesh.position.clone();
+          const pos = cb.barrel.mesh.position.clone();
+          res.explosionPos = pos;
+          if (!res.chainExplosions) res.chainExplosions = [];
+          res.chainExplosions.push({ pos, ownerPlayerIdx: cb.ownerPlayerIdx });
         }
       }
     }

@@ -8,6 +8,7 @@ import { buildBoreFloorGeometry, buildRoofGeometry } from './RockTunnel';
 import { createRoofDresser } from './RoofDressing';
 import { buildMoriaHall } from './MoriaHallBuilder';
 import { buildQuarryLandmarks } from './QuarryProps';
+import { buildStuntStructures } from './StuntBuilder';
 import { buildThermalVents } from './ThermalVents';
 import { buildTrestle } from './TrestleBuilder';
 import { buildWaterfall, createWaterMaterials } from './Waterfall';
@@ -144,6 +145,11 @@ export function buildSectionLandmarks(
   const quarryRig = buildQuarryLandmarks(path, uniforms);
   disposables.push(quarryRig);
   structures.push(...quarryRig.structures);
+
+  const stuntsRig = buildStuntStructures(path, uniforms);
+  disposables.push(stuntsRig);
+  structures.push(...stuntsRig.structures);
+  lanternPositions.push(...stuntsRig.lanternPositions);
 
   return {
     structures,

@@ -138,7 +138,7 @@
             <span class="kbd-hint">[V] </span><span id="hud-cam-label">3RD PERSON</span>
           </button>
           <button type="button" id="mute-btn" class="hud-action-btn">
-            <span class="kbd-hint">[M] </span><span id="hud-mute-label">AUDIO ON</span>
+            <span class="kbd-hint">[M] </span><span id="hud-mute-label">MUTED</span>
           </button>
           <button type="button" id="pause-btn" class="hud-action-btn" aria-label="Pause game">
             <span class="kbd-hint">[P] </span>PAUSE
@@ -237,6 +237,43 @@
     </div>
     <div id="respawn-banner" class="respawn-banner hidden">RECOVERING ON LEDGE...</div>
 
+    <!-- Local 2–4 Player Split-Screen HUD -->
+    <div id="split-hud" class="split-hud layout-side hidden" aria-label="Split-screen multiplayer HUD">
+      <div id="split-divider-v" class="split-divider split-divider-v" aria-hidden="true"></div>
+      <div id="split-divider-h" class="split-divider split-divider-h" aria-hidden="true"></div>
+
+      <div id="split-top-bar" class="hud-panel split-top-bar">
+        <span id="split-timer" class="timer-readout">00:00.0</span>
+        <span id="split-countdown" class="split-countdown hidden">10.0S</span>
+        <div class="split-rule-pills">
+          <span id="split-rule-collide" class="split-rule-pill active">COLLIDE ON</span>
+          <span id="split-rule-shoot" class="split-rule-pill active">PVP SHOT ON</span>
+        </div>
+        <div class="split-top-actions">
+          <button type="button" id="split-mute-btn" class="hud-action-btn" title="Toggle Audio [M]">
+            <span id="split-mute-label">MUTED</span>
+          </button>
+          <button type="button" id="split-pause-btn" class="hud-action-btn" title="Pause [P]">PAUSE</button>
+        </div>
+      </div>
+
+      <!-- Dynamically populated with up to 4 player viewport HUD panes -->
+      <div id="split-panes-container"></div>
+
+      <!-- 3-Player Mode Bottom-Right Quadrant Live Standings & Rules Board -->
+      <div id="split-quad-telemetry" class="split-quad-telemetry hidden" aria-label="3-player race standings">
+        <div class="split-quad-card">
+          <div class="split-quad-eyebrow">3-PLAYER CANYON RACE</div>
+          <div class="split-quad-title">LIVE STANDINGS</div>
+          <div id="split-quad-standings" class="split-quad-standings"></div>
+          <div class="split-quad-footer">
+            <span id="split-quad-rules">COLLIDE ON · PVP SHOT ON · BARREL BLASTS</span>
+            <span>PRESS [P] OR [ESC] TO PAUSE</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- Title / Start Overlay -->
     <main id="title-overlay" class="overlay-screen">
       <section class="overlay-card title-card">
@@ -304,12 +341,78 @@
             </label>
           </div>
           <div class="route-row">
+            <span class="param-label">PLAYERS</span>
+            <div class="route-pills" role="group" aria-label="Player count">
+              <button type="button" class="enemy-pill player-mode-pill active" data-players="1">1P SOLO</button>
+              <button type="button" class="enemy-pill player-mode-pill" data-players="2">2P SPLIT</button>
+              <button type="button" class="enemy-pill player-mode-pill" data-players="3">3P SPLIT</button>
+              <button type="button" class="enemy-pill player-mode-pill" data-players="4">4P SPLIT</button>
+            </div>
+          </div>
+          <div id="two-player-options-row" class="circuit-options-row two-player-options-row hidden">
+            <div
+              class="enemies-toggle-row"
+              title="ON: Bikes physically bang bars, bump, and transfer momentum. OFF: Bikes pass through each other cleanly."
+            >
+              <span class="param-label">BIKE COLLISION</span>
+              <div class="enemies-pills" role="group" aria-label="Toggle player bike collisions">
+                <button type="button" class="enemy-pill pvp-collide-pill active" data-pvp-collide="on">ON</button>
+                <button type="button" class="enemy-pill pvp-collide-pill" data-pvp-collide="off">OFF</button>
+              </div>
+            </div>
+            <div
+              class="enemies-toggle-row"
+              title="ON: Players can shoot each other — getting shot spins their bike 360° and breaks their speed!"
+            >
+              <span class="param-label">PVP SHOOTING</span>
+              <div class="enemies-pills" role="group" aria-label="Toggle player versus player shooting">
+                <button type="button" class="enemy-pill pvp-shoot-pill active" data-pvp-shoot="on">ON</button>
+                <button type="button" class="enemy-pill pvp-shoot-pill" data-pvp-shoot="off">OFF</button>
+              </div>
+            </div>
+            <div
+              id="split-layout-option"
+              class="enemies-toggle-row"
+              title="2P Split screen left/right (Side by Side) or top/bottom (Stacked). 3P &amp; 4P automatically use a 2×2 quad grid."
+            >
+              <span class="param-label">SPLIT VIEW</span>
+              <div class="enemies-pills" role="group" aria-label="Split screen layout">
+                <button type="button" class="enemy-pill split-layout-pill active" data-split-layout="side">SIDE</button>
+                <button type="button" class="enemy-pill split-layout-pill" data-split-layout="stack">STACK</button>
+              </div>
+            </div>
+          </div>
+          <div class="route-row">
             <span class="param-label">ROUTE</span>
             <div class="route-pills" role="group" aria-label="Route">
               <button type="button" class="enemy-pill route-pill active" data-route="descent">RIM TO RIVER</button>
               <button type="button" class="enemy-pill route-pill" data-route="climb">CLIMB TO RIM</button>
               <button type="button" class="enemy-pill route-pill" data-route="circuit">CIRCUIT</button>
               <button type="button" class="enemy-pill route-pill" data-route="glider">GLIDER FLIGHT</button>
+            </div>
+          </div>
+          <div id="linear-options-row" class="circuit-options-row">
+            <label class="param-field circuit-arch-field" for="linear-select">
+              <span class="param-label">RUN STYLE</span>
+              <select id="linear-select" class="param-select">
+                <option value="auto">Auto (Seed &amp; Biome)</option>
+                <option value="stunt_canyon">Daredevil Express (Loops &amp; Gaps)</option>
+                <option value="switchback_pass">Switchback Pass (Hairpins &amp; Vert)</option>
+                <option value="abyss_crossings">Abyss Crossings (Chasms &amp; Bridges)</option>
+                <option value="underworld">Deep Underworld (Halls &amp; Bores)</option>
+                <option value="river_slalom">River Slalom (Monoliths &amp; Rapids)</option>
+                <option value="cataclysm">Cataclysm Run (High-Chaos Stunts)</option>
+              </select>
+            </label>
+            <div
+              class="enemies-toggle-row"
+              title="Strict (default): chasm jumps, broken bridges &amp; death loops require speed and commitment. Forgiving: adds bailout catwalks &amp; loop bypasses."
+            >
+              <span class="param-label">GAP JUMPS</span>
+              <div class="enemies-pills" role="group" aria-label="Toggle forgiving gap jumps">
+                <button type="button" class="enemy-pill gap-pill active" data-gaps="strict">STRICT</button>
+                <button type="button" class="enemy-pill gap-pill" data-gaps="forgiving">FORGIVING</button>
+              </div>
             </div>
           </div>
           <div id="circuit-options-row" class="circuit-options-row hidden">
@@ -550,9 +653,93 @@
           <div class="ctrl-item"><strong>CAM / PAUSE</strong><span>Chase · Wingman · Birds-Eye · Cockpit View</span></div>
         </div>
 
-        <button type="button" id="start-run-btn" class="primary-btn">DROP INTO CANYON</button>
+        <div class="controls-grid controls-grid-desktop two-player-only-controls">
+          <div class="ctrl-item ctrl-p1"><strong>P1 (#42)</strong><span id="summary-p0">W/S/A/D · SPACE Pop · F/LMB Shoot · AUTO PAD</span></div>
+          <div class="ctrl-item ctrl-p2"><strong>P2 (#07)</strong><span id="summary-p1">Arrows · R-SHIFT Pop · ENTER Shoot · AUTO PAD</span></div>
+          <div id="summary-row-p2" class="ctrl-item ctrl-p3 hidden"><strong>P3 (#88)</strong><span id="summary-p2">I/K/J/L · U Pop · O Shoot · AUTO PAD</span></div>
+          <div id="summary-row-p3" class="ctrl-item ctrl-p4 hidden"><strong>P4 (#19)</strong><span id="summary-p3">NUM 8/5/4/6 · NUM + Pop · NUM 7 Shoot · AUTO PAD</span></div>
+          <div class="ctrl-item"><strong>PVP &amp; BARRELS</strong><span>Direct Shots &amp; Nearby Fuel Barrel Blasts Spin Rivals 360°</span></div>
+          <div class="ctrl-item"><strong>SHARED</strong><span>T Auto-Aim · P / ESC Pause · M Mute · Backspace Retry</span></div>
+        </div>
+
+        <div class="controls-config-bar">
+          <button type="button" id="title-controls-btn" class="secondary-btn controls-open-btn">
+            <span>MAP CONTROLS &amp; ASSIGN CONTROLLERS</span>
+            <span id="title-pad-status-badge" class="controls-pad-count-badge">0 PADS</span>
+          </button>
+        </div>
+
+        <div
+          id="title-load-panel"
+          class="load-progress-panel"
+          role="status"
+          aria-live="polite"
+        >
+          <div class="load-progress-head">
+            <span class="load-stage-wrap">
+              <span class="load-pulse-dot" aria-hidden="true"></span>
+              <span id="title-load-stage" class="load-stage-text">INITIALIZING ENGINE</span>
+            </span>
+            <span class="load-meta-wrap">
+              <span id="title-load-detail" class="load-detail-text"></span>
+              <span id="title-load-pct" class="load-pct-text">2%</span>
+            </span>
+          </div>
+          <div
+            id="title-load-track"
+            class="load-progress-track"
+            role="progressbar"
+            aria-label="Canyon loading progress"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="2"
+          >
+            <div id="title-load-fill" class="load-progress-fill" style="width: 2%"></div>
+          </div>
+        </div>
+
+        <button type="button" id="start-run-btn" class="primary-btn is-loading" style="--load-pct: 2%">
+          PREPARING CANYON · 2%
+        </button>
       </section>
     </main>
+
+    <!-- Full-Screen Transition Loading Overlay (for Pause / Finish -> New Canyon transitions) -->
+    <section
+      id="loading-overlay"
+      class="overlay-screen loading-overlay hidden"
+      role="status"
+      aria-live="polite"
+      aria-label="Loading canyon"
+    >
+      <div class="overlay-card compact-card loading-card">
+        <div id="loading-eyebrow" class="eyebrow">KAIBAB-402 · GRAND KAIBAB</div>
+        <h2 id="loading-heading" class="modal-heading">GENERATING CANYON</h2>
+        <div class="load-progress-panel load-progress-panel-modal">
+          <div class="load-progress-head">
+            <span class="load-stage-wrap">
+              <span class="load-pulse-dot" aria-hidden="true"></span>
+              <span id="loading-stage" class="load-stage-text">SCULPTING CANYON TERRAIN</span>
+            </span>
+            <span class="load-meta-wrap">
+              <span id="loading-detail" class="load-detail-text"></span>
+              <span id="loading-pct" class="load-pct-text">0%</span>
+            </span>
+          </div>
+          <div
+            id="loading-track"
+            class="load-progress-track"
+            role="progressbar"
+            aria-label="Canyon loading progress"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="0"
+          >
+            <div id="loading-fill" class="load-progress-fill" style="width: 0%"></div>
+          </div>
+        </div>
+      </div>
+    </section>
 
     <!-- Pause Overlay -->
     <section id="pause-overlay" class="overlay-screen hidden">
@@ -710,6 +897,20 @@
             <button type="button" class="enemy-pill autoaim-pill active" data-autoaim="off">OFF</button>
           </div>
         </div>
+        <div id="pause-pvp-collide-row" class="assist-inline hidden">
+          <span class="param-label">BIKE COLLISION · BUMP &amp; RUB BARS</span>
+          <div class="enemies-pills" role="group" aria-label="Toggle player bike collisions">
+            <button type="button" class="enemy-pill pvp-collide-pill active" data-pvp-collide="on">ON</button>
+            <button type="button" class="enemy-pill pvp-collide-pill" data-pvp-collide="off">OFF</button>
+          </div>
+        </div>
+        <div id="pause-pvp-shoot-row" class="assist-inline hidden">
+          <span class="param-label">PVP SHOOTING · SPINOUT &amp; SPEED BREAK</span>
+          <div class="enemies-pills" role="group" aria-label="Toggle player versus player shooting">
+            <button type="button" class="enemy-pill pvp-shoot-pill active" data-pvp-shoot="on">ON</button>
+            <button type="button" class="enemy-pill pvp-shoot-pill" data-pvp-shoot="off">OFF</button>
+          </div>
+        </div>
         <div id="pause-gaps-row" class="assist-inline hidden">
           <span class="param-label">MULTI-LEVEL GAPS · STRICT VS BAILOUT</span>
           <div class="enemies-pills" role="group" aria-label="Toggle forgiving multi-level gap jumps">
@@ -719,7 +920,7 @@
         </div>
         <div class="assist-inline">
           <span class="param-label">AUDIO</span>
-          <button type="button" id="pause-mute-btn" class="enemy-pill active">AUDIO ON</button>
+          <button type="button" id="pause-mute-btn" class="enemy-pill">MUTED</button>
         </div>
         <details class="pause-controls-details">
           <summary>CONTROLS REFERENCE</summary>
@@ -751,11 +952,22 @@
             <div class="ctrl-item"><strong>ROLL L / R</strong><span>360° Barrel Rolls</span></div>
             <div class="ctrl-item"><strong>FIRE / RLD</strong><span>Shoot &amp; Reload In Flight</span></div>
           </div>
+          <div class="controls-grid controls-grid-desktop pause-controls-grid two-player-only-controls">
+            <div class="ctrl-item ctrl-p1"><strong>P1 (#42)</strong><span>WASD · Space Pop · F/LMB Shoot · R Rld · V Cam</span></div>
+            <div class="ctrl-item ctrl-p2"><strong>P2 (#07)</strong><span>Arrows · RShift Pop · Enter Shoot · . Rld · C Cam</span></div>
+            <div class="ctrl-item ctrl-p3"><strong>P3 (#88)</strong><span>IJKL · U Pop · O Shoot · H Rld · 7 Cam</span></div>
+            <div class="ctrl-item ctrl-p4"><strong>P4 (#19)</strong><span>Num 8546 · Num+ Pop · Num7 Shoot · Num9 Rld · 8 Cam</span></div>
+            <div class="ctrl-item"><strong>GAMEPADS</strong><span>Up to 4 Controllers Auto-Assigned (Right Stick Aims)</span></div>
+            <div class="ctrl-item"><strong>SHARED</strong><span>T Auto-Aim · M Mute · Backspace Retry</span></div>
+          </div>
         </details>
         <div class="modal-buttons">
           <button type="button" id="resume-btn" class="primary-btn">RESUME RIDE</button>
           <button type="button" id="pause-restart-btn" class="secondary-btn">RESTART SEED</button>
         </div>
+        <button type="button" id="pause-controls-btn" class="secondary-btn pause-menu-btn">
+          MAP CONTROLS &amp; ASSIGN CONTROLLERS
+        </button>
         <button type="button" id="pause-finish-hotlap-btn" class="secondary-btn pause-menu-btn pause-hotlap-btn hidden">
           END HOT LAP SESSION
         </button>
@@ -786,6 +998,11 @@
         </div>
 
         <ul class="goal-list goal-list-card"></ul>
+
+        <div id="finish-pvp-section" class="finish-pvp-section hidden">
+          <div id="finish-pvp-winner" class="finish-pvp-winner">PLAYER 1 WINS!</div>
+          <div id="finish-pvp-grid" class="finish-pvp-grid"></div>
+        </div>
 
         <div class="stats-grid">
           <div class="stat-box"><span>TOTAL SCORE</span><strong id="stat-score">0</strong></div>
@@ -915,6 +1132,95 @@
         <div class="debug-footer">
           <button type="button" id="debug-resume-btn" class="primary-btn">RESUME RIDE</button>
           <button type="button" id="debug-pause-menu-btn" class="secondary-btn">PAUSE MENU</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Controls & Game Controller Mapping Modal -->
+    <section
+      id="controls-overlay"
+      class="overlay-screen hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="controls-modal-title"
+    >
+      <div class="overlay-card controls-modal-card">
+        <div class="debug-header">
+          <div>
+            <div class="eyebrow">KEYBOARD · MOUSE · GAME CONTROLLERS</div>
+            <h2 id="controls-modal-title" class="modal-heading controls-modal-heading">CONTROLS &amp; CONTROLLERS</h2>
+          </div>
+          <button type="button" id="controls-close-x" class="debug-close-btn" aria-label="Close controls setup">
+            ×
+          </button>
+        </div>
+
+        <div class="controls-section-label">CONNECTED GAME CONTROLLERS</div>
+        <div id="controls-pads-strip" class="controls-pads-strip"></div>
+
+        <div class="controls-presets-row">
+          <span class="param-label">QUICK SETUP</span>
+          <div class="controls-presets-btns">
+            <button type="button" class="enemy-pill" data-ctrl-preset="auto-all">ALL AUTO PADS</button>
+            <button type="button" class="enemy-pill" data-ctrl-preset="kb-pads">P1 KB · P2–P4 PADS</button>
+            <button type="button" class="enemy-pill" data-ctrl-preset="all-pads">PADS 1–4</button>
+            <button type="button" class="enemy-pill" data-ctrl-preset="shared-kb">SHARED KEYBOARD</button>
+          </div>
+        </div>
+
+        <div class="controls-tabs-row" role="tablist" aria-label="Select player to configure">
+          <button type="button" class="controls-player-tab p1 active" data-player-tab="0" role="tab">
+            <span>P1 · #42</span>
+            <span class="tab-pad-badge">AUTO PAD</span>
+          </button>
+          <button type="button" class="controls-player-tab p2" data-player-tab="1" role="tab">
+            <span>P2 · #07</span>
+            <span class="tab-pad-badge">AUTO PAD</span>
+          </button>
+          <button type="button" class="controls-player-tab p3" data-player-tab="2" role="tab">
+            <span>P3 · #88</span>
+            <span class="tab-pad-badge">AUTO PAD</span>
+          </button>
+          <button type="button" class="controls-player-tab p4" data-player-tab="3" role="tab">
+            <span>P4 · #19</span>
+            <span class="tab-pad-badge">AUTO PAD</span>
+          </button>
+        </div>
+
+        <div class="controls-assign-bar">
+          <label class="param-field controls-pad-select-field" for="controls-pad-select">
+            <span class="param-label">ASSIGNED CONTROLLER</span>
+            <select id="controls-pad-select" class="param-select"></select>
+          </label>
+          <button type="button" id="controls-detect-pad-btn" class="secondary-btn controls-detect-btn">
+            PRESS PAD TO ASSIGN
+          </button>
+          <div class="enemies-toggle-row controls-mouse-aim-box" title="Allow mouse cursor to aim this player's pistol">
+            <span class="param-label">MOUSE AIM</span>
+            <div class="enemies-pills" role="group" aria-label="Toggle mouse aim for player">
+              <button type="button" class="enemy-pill active" data-ctrl-mouse-aim="on">ON</button>
+              <button type="button" class="enemy-pill" data-ctrl-mouse-aim="off">OFF</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="controls-capture-status" class="controls-capture-status hidden" aria-live="polite"></div>
+
+        <div class="controls-bind-table">
+          <div class="controls-bind-head">
+            <span>ACTION</span>
+            <span>KEYBOARD / MOUSE</span>
+            <span>CONTROLLER</span>
+          </div>
+          <div id="controls-bindings-body" class="controls-bindings-body"></div>
+        </div>
+
+        <div class="controls-modal-footer">
+          <div class="controls-reset-group">
+            <button type="button" id="controls-reset-player-btn" class="secondary-btn">RESET P1 DEFAULTS</button>
+            <button type="button" id="controls-reset-all-btn" class="secondary-btn">RESET ALL</button>
+          </div>
+          <button type="button" id="controls-done-btn" class="primary-btn">DONE</button>
         </div>
       </div>
     </section>

@@ -357,16 +357,20 @@ export function computeCanyonTerrainPayload(
     theme: CanyonTheme;
     strataCol: StrataColumn;
   },
-  mobileLite = false
+  mobileLite = false,
+  onProgress?: (fraction: number, stage: string, detail?: string) => void
 ): CanyonTerrainPayload {
+  onProgress?.(0.02, 'TRACING CANYON PATH');
   const effTheme = existing?.theme ?? createCanyonTheme(seed, customOptions);
   const strataCol = existing?.strataCol ?? createStrataColumn(effTheme.formations, seed);
   const path =
     existing?.path ??
     new CanyonPath(seed, effTheme, customOptions.route, {
       archetype: customOptions.circuitArchetype,
+      linearArchetype: customOptions.linearArchetype,
       forgivingGaps: customOptions.forgivingGaps,
     });
+  onProgress?.(0.07, 'SCULPTING CANYON TERRAIN');
 
   const playableStep = mobileLite ? 3.1 : 2.1;
   const vistaStep = mobileLite ? 8.8 : 6.2;
@@ -565,28 +569,29 @@ export function computeCanyonTerrainPayload(
         if (ts >= sHi) break;
       }
     }
-    // 1c. All 360-deg bored cliff tunnels ('bore' & 'bore_gallery' on main and alt branches)
-    for (const rz of path.layout.tunnels) {
-      if (rz.style !== 'bore' && rz.style !== 'bore_gallery') continue;
-      const branch = rz.branch ?? 'main';
-      const isAltBore = branch === 'alt';
-      const sPad = isAltBore ? 2.5 : 5.0;
-      for (let ts = rz.sStart - sPad; ts <= rz.sEnd + sPad; ts += 1.6) {
-        const bps = path.samplePath(ts, branch);
-        const sl: BoreApertureSlice = {
-          posX: bps.trailPos.x,
-          posZ: bps.trailPos.z,
-          tangX: bps.tangent2D.x,
-          tangZ: bps.tangent2D.z,
-          rightX: bps.right2D.x,
-          rightZ: bps.right2D.z,
-          floorY: bps.ledgeY,
-          // Keep alt-branch cliff portals tight so their carved opening stays 100% enclosed by the tunnel rock collar!
-          halfW: bps.halfWidth + (isAltBore ? 0.8 : 2.6),
-          ceilH: isAltBore ? 6.6 : 8.0,
-        };
-        addToGrid(boreGrid, sl, sl.halfW + 4.5);
-      }
+  }
+
+  // 1c. All 360-deg bored cliff tunnels ('bore' & 'bore_gallery' on both circuits and linear runs)
+  for (const rz of path.layout.tunnels) {
+    if (rz.style !== 'bore' && rz.style !== 'bore_gallery') continue;
+    const branch = rz.branch ?? 'main';
+    const isAltBore = branch === 'alt';
+    const sPad = isAltBore ? 2.5 : 5.0;
+    for (let ts = rz.sStart - sPad; ts <= rz.sEnd + sPad; ts += 1.6) {
+      const bps = path.samplePath(ts, branch);
+      const sl: BoreApertureSlice = {
+        posX: bps.trailPos.x,
+        posZ: bps.trailPos.z,
+        tangX: bps.tangent2D.x,
+        tangZ: bps.tangent2D.z,
+        rightX: bps.right2D.x,
+        rightZ: bps.right2D.z,
+        floorY: bps.ledgeY,
+        // Keep alt-branch cliff portals tight so their carved opening stays 100% enclosed by the tunnel rock collar!
+        halfW: bps.halfWidth + (isAltBore ? 0.8 : 2.6),
+        ceilH: isAltBore ? 6.6 : 8.0,
+      };
+      addToGrid(boreGrid, sl, sl.halfW + 4.5);
     }
   }
 
@@ -1378,7 +1383,8 @@ export function computeCanyonTerrainPayload(
           ? Math.max(
               path.pitDepth(leftTrackS, lat * leftDir),
               path.trestleUndercut(leftTrackS, lat * leftDir),
-              path.hallChasmDrop(leftTrackS, lat * leftDir)
+              path.hallChasmDrop(leftTrackS, lat * leftDir),
+              path.linearJumpChasmDrop(leftTrackS)
             ) * wL
           : 0;
       for (let i = 0; i < leftTrailCols; i++) {
@@ -1479,7 +1485,8 @@ export function computeCanyonTerrainPayload(
           ? Math.max(
               path.pitDepth(rightTrackS, lat * rightDir),
               path.trestleUndercut(rightTrackS, lat * rightDir),
-              path.hallChasmDrop(rightTrackS, lat * rightDir)
+              path.hallChasmDrop(rightTrackS, lat * rightDir),
+              path.linearJumpChasmDrop(rightTrackS)
             ) * wR
           : 0;
       const rightOuterLat = -(effRightHW + effRightFlare + rightPadIn);
@@ -1780,8 +1787,14 @@ export function computeCanyonTerrainPayload(
     }
 
     pendingChunks.push({ sStart, sEnd, numRows, positions, trailInfos, geoMetas, uvs, indices, rowCover });
+    onProgress?.(
+      0.08 + ((ci + 1) / Math.max(1, chunkSpecs.length)) * 0.40,
+      'SCULPTING CANYON TERRAIN',
+      `CHUNK ${ci + 1} / ${chunkSpecs.length}`
+    );
   }
 
+  onProgress?.(0.49, 'BUILDING ELEVATION MAP');
   // Build the DEM grid (420x720 for a 2.3 km run) & bake macro canyon shadows + an RGBA16F GPU probe texture
   let minX = Infinity,
     maxX = -Infinity,
@@ -1879,7 +1892,9 @@ export function computeCanyonTerrainPayload(
   const sunDir = effTheme.sunDir;
   const evalLighting = createMacroLightingSamplerFromDem(demGrid, sunDir, mobileLite);
 
-  for (const ch of pendingChunks) {
+  onProgress?.(0.56, 'BAKING CANYON SHADOWS', `CHUNK 1 / ${pendingChunks.length}`);
+  for (let chIdx = 0; chIdx < pendingChunks.length; chIdx++) {
+    const ch = pendingChunks[chIdx];
     const pos = ch.positions;
     const meta = ch.geoMetas;
     const vStart = totalCols;
@@ -1895,8 +1910,14 @@ export function computeCanyonTerrainPayload(
         meta[v * 3 + 2] = Math.max(meta[v * 3 + 2], cover * TUNNEL_DARKNESS);
       }
     }
+    onProgress?.(
+      0.56 + ((chIdx + 1) / Math.max(1, pendingChunks.length)) * 0.22,
+      'BAKING CANYON SHADOWS',
+      `CHUNK ${chIdx + 1} / ${pendingChunks.length}`
+    );
   }
 
+  onProgress?.(0.79, 'BAKING LIGHTING PROBES');
   // Bake RGBA16F GPU Macro Shadow-Ceiling & Horizon-Elevation Probe Grid
   const sampleDem = (wx: number, wz: number): number => {
     const fx = (wx - minX) * invSpanX;
@@ -1997,11 +2018,13 @@ export function computeCanyonTerrainPayload(
     }
   }
 
+  onProgress?.(0.85, 'BAKING BOUNCE LIGHT & NORMALS', `CHUNK 1 / ${pendingChunks.length}`);
   const bakeBounce = createBounceBaker(demGrid, sunDir, effTheme.sunLightIntensity / 4.1);
 
   // Compute seamless vertex normals & trim overlap skirts for all chunks
   const chunks: SerializedChunkPayload[] = [];
-  for (const pc of pendingChunks) {
+  for (let pcIdx = 0; pcIdx < pendingChunks.length; pcIdx++) {
+    const pc = pendingChunks[pcIdx];
     const extGeo = new THREE.BufferGeometry();
     extGeo.setAttribute('position', new THREE.BufferAttribute(pc.positions, 3));
     extGeo.setIndex(pc.indices);
@@ -2068,8 +2091,14 @@ export function computeCanyonTerrainPayload(
       uvs: trim(pc.uvs, 2),
       indices: idxArr,
     });
+    onProgress?.(
+      0.85 + ((pcIdx + 1) / Math.max(1, pendingChunks.length)) * 0.14,
+      'BAKING BOUNCE LIGHT & NORMALS',
+      `CHUNK ${pcIdx + 1} / ${pendingChunks.length}`
+    );
   }
 
+  onProgress?.(1.0, 'TERRAIN READY');
   return {
     seed,
     chunks,

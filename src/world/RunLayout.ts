@@ -1,6 +1,7 @@
 import type { SeededRandom } from '../core/SeededRandom';
 import type { BridgeDef, DropDef, EncounterDef, ForkZoneDef, KickerDef, PathBranch } from './CanyonPath';
-import type { CanyonBiomeId, CanyonTheme } from './CanyonTheme';
+import type { CanyonBiomeId, CanyonTheme, LinearArchetype, RunModifierId } from './CanyonTheme';
+import type { BoostPadDef, StuntKind } from './StuntTrack';
 
 /**
  * Decides what a run is made of: a sequence of named trail sections, each asking something different of the
@@ -8,7 +9,7 @@ import type { CanyonBiomeId, CanyonTheme } from './CanyonTheme';
  */
 
 /** Bump whenever the same seed would lay out a different run: old best times & ghosts no longer fit then. */
-export const LAYOUT_VERSION = 8;
+export const LAYOUT_VERSION = 9;
 
 export type SurfaceId = 'dirt' | 'sand' | 'slickrock' | 'water';
 
@@ -36,6 +37,14 @@ export type SectionType =
   | 'trestle'
   | 'geysers'
   | 'quarry'
+  | 'death_loop'
+  | 'corkscrew'
+  | 'side_chasm'
+  | 'step_up'
+  | 'bore_spiral'
+  | 'river_run'
+  | 'vert_bowl'
+  | 'over_under'
   | MomentSection;
 
 /** Stretches of trail kept clear for something big to happen on (see BigMoments.ts). */
@@ -160,6 +169,42 @@ export interface HallDef extends Stretch {
   vaultHeight: number;
 }
 
+/** Planned 3D stunt structure along a straight/gentle trail span; resolved into world StuntDef during path baking. */
+export interface StuntPlan {
+  id: number;
+  kind: StuntKind;
+  sStart: number;
+  sEnd: number;
+  radius: number;
+  halfWidth: number;
+  minEntrySpeed: number;
+  hasBypass: boolean;
+  label: string;
+}
+
+/** Planned open-air gap jump on the linear shelf (side-canyon cleave or uphill tier step-up). */
+export interface LinearJumpPlan {
+  id: number;
+  kind: 'gorge_gap' | 'step_up';
+  sTakeoff: number;
+  sLand: number;
+  /** Vertical rise (+m) at sLand relative to sTakeoff for step-ups, or 0 for level/downhill chasm cleaves. */
+  stepRise: number;
+  kickerHeight: number;
+  kickerLength: number;
+  minClearSpeed: number;
+  landingHalfWidth: number;
+  label: string;
+}
+
+/** Freestanding river-floor sandstone spire landmark for River Slalom sections. */
+export interface RiverMonolithPlan {
+  s: number;
+  d: number;
+  radius: number;
+  height: number;
+}
+
 export interface RunLayout {
   sections: TrailSection[];
   corners: CornerZone[];
@@ -174,6 +219,10 @@ export interface RunLayout {
   trestles: TrestleDef[];
   vents: ThermalVentDef[];
   barricades: BarricadeDef[];
+  stunts: StuntPlan[];
+  boostPads: BoostPadDef[];
+  linearJumps: LinearJumpPlan[];
+  riverMonoliths: RiverMonolithPlan[];
   /** The rope bridge that comes apart behind the rider, if this run has one. */
   collapsingBridge: BridgeDef | null;
   kickers: KickerDef[];
@@ -187,10 +236,17 @@ export interface RunLayoutInput {
   totalLength: number;
   bridges: readonly BridgeDef[];
   forkZone: ForkZoneDef;
+  hasFork?: boolean;
   /** Which side the cliff wall is on at s (the gorge is on the other). */
   wallSideAt: (s: number) => -1 | 1;
   /** Heading up from the river rather than down to it. */
   climbs: boolean;
+  /** Linear run archetype shaping curated spotlight deck & 3-act pacing. */
+  archetype?: LinearArchetype;
+  /** Seed flavor modifier (e.g. bridges_out, mega_air, tight_gorge, high_speed). */
+  modifier?: RunModifierId;
+  /** True when forgivingGaps mode is enabled (adds bypass lanes alongside loops & gap catwalks). */
+  forgivingGaps?: boolean;
   /** Extra vertical drop budget earned by undulating mid-run climbs on long non-circuit runs (m). */
   extraDropBudget?: number;
 }
@@ -219,6 +275,14 @@ export const SECTION_NAMES: Record<SectionType, string> = {
   trestle: 'ORE TRESTLE',
   geysers: 'BOILING BASIN',
   quarry: 'POWDER QUARRY',
+  death_loop: 'THE DEATH LOOP',
+  corkscrew: 'CANYON CORKSCREW',
+  side_chasm: 'CHASM CLEAVE',
+  step_up: 'SKY STEP-UP',
+  bore_spiral: 'CLIFF BORE SPIRAL',
+  river_run: 'RIVER MONOLITHS',
+  vert_bowl: 'MEGA VERT BOWL',
+  over_under: 'SKY VIADUCT',
   rockslide: 'ROCKSLIDE!',
   flood: 'FLASH FLOOD!',
   storm: 'DUST WALL!',
@@ -255,6 +319,10 @@ class LayoutBuilder {
     trestles: [],
     vents: [],
     barricades: [],
+    stunts: [],
+    boostPads: [],
+    linearJumps: [],
+    riverMonoliths: [],
     collapsingBridge: null,
     kickers: [],
     drops: [],
@@ -262,6 +330,9 @@ class LayoutBuilder {
   };
   readonly rng: SeededRandom;
   readonly theme: CanyonTheme;
+  readonly climbs: boolean;
+  readonly forgivingGaps: boolean;
+  readonly modifier: RunModifierId;
   private readonly input: RunLayoutInput;
   private dropBudget = 190;
 
@@ -269,8 +340,24 @@ class LayoutBuilder {
     this.input = input;
     this.rng = input.rng;
     this.theme = input.theme;
+    this.climbs = input.climbs;
+    this.forgivingGaps = Boolean(input.forgivingGaps);
+    this.modifier = input.modifier ?? 'none';
     // Scale drop height budget with biome dropCount (5..9 -> 175..215m) plus undulating mid-run climb gain
     this.dropBudget = Math.round(125 + input.theme.dropCount * 10 + (input.extraDropBudget ?? 0));
+  }
+
+  boostPad(sStart: number, sEnd: number, opts: Partial<BoostPadDef> = {}): void {
+    this.out.boostPads.push({
+      id: this.out.boostPads.length,
+      branch: 'main',
+      sStart,
+      sEnd,
+      dCenter: opts.dCenter ?? 0,
+      halfWidth: opts.halfWidth ?? 3.1,
+      targetSpeed: opts.targetSpeed ?? 32.0,
+      style: opts.style ?? 'rail_boost',
+    });
   }
 
   /** 0 at the rim, 1 at the river: later sections hit harder. */
@@ -1004,6 +1091,275 @@ const SECTION_SPECS: Record<Exclude<SectionType, MomentSection>, SectionSpec> = 
       }
     },
   },
+
+  // 360-degree vertical daredevil timber & iron loop cantilevered over the gorge edge
+  death_loop: {
+    weight: 0.95,
+    air: true,
+    length: [130, 165],
+    build(b, s0, s1) {
+      const { rng } = b;
+      const mid = (s0 + s1) * 0.5;
+      const span = 52;
+      const loopStart = Math.round(mid - span * 0.5 + 8);
+      const loopEnd = loopStart + span;
+      const radius = rng.range(11.2, 13.0);
+      // Generous flared approach & exit apron so riders line up cleanly and never scrape the cliff wall
+      b.out.widths.push({ sStart: s0 + 4, sEnd: s1 - 4, halfWidth: 6.4 });
+      b.surface(s0 + 6, s1 - 6, 'slickrock');
+      // Always place a grounded steel rail / steam boost strip on the approach so climbs & recoveries hit loop speed!
+      b.boostPad(loopStart - 34, loopStart - 4, {
+        dCenter: 0,
+        halfWidth: 3.2,
+        targetSpeed: b.climbs ? 33.5 : 31.8,
+        style: b.climbs ? 'steam_jet' : 'rail_boost',
+      });
+      b.out.stunts.push({
+        id: b.out.stunts.length,
+        kind: 'death_loop',
+        sStart: loopStart,
+        sEnd: loopEnd,
+        radius,
+        halfWidth: 2.75,
+        minEntrySpeed: 23.5,
+        hasBypass: b.forgivingGaps || rng.chance(0.28),
+        label: 'DEATH LOOP',
+      });
+      // Celebratory kicker or aerial bullseye on the exit straight
+      b.encounter(loopEnd + 16, { hasAerialTarget: true, targetCount: 1 });
+    },
+  },
+
+  // 360-degree axial barrel-roll timber & iron corkscrew ribbon!
+  corkscrew: {
+    weight: 0.9,
+    air: true,
+    length: [135, 170],
+    build(b, s0, s1) {
+      const { rng } = b;
+      const mid = (s0 + s1) * 0.5;
+      const span = 68;
+      const csStart = Math.round(mid - span * 0.5 + 6);
+      const csEnd = csStart + span;
+      b.out.widths.push({ sStart: s0 + 4, sEnd: s1 - 4, halfWidth: 6.2 });
+      b.surface(s0 + 6, s1 - 6, 'slickrock');
+      b.boostPad(csStart - 30, csStart - 4, {
+        dCenter: 0,
+        halfWidth: 3.1,
+        targetSpeed: b.climbs ? 33.0 : 31.0,
+        style: 'rail_boost',
+      });
+      b.out.stunts.push({
+        id: b.out.stunts.length,
+        kind: 'corkscrew',
+        sStart: csStart,
+        sEnd: csEnd,
+        radius: rng.range(4.1, 4.9),
+        halfWidth: 2.7,
+        minEntrySpeed: 21.0,
+        hasBypass: b.forgivingGaps,
+        label: 'CANYON CORKSCREW',
+      });
+      b.encounter(csEnd + 14, { hasAerialTarget: true, targetCount: 2 });
+    },
+  },
+
+  // Deep perpendicular tributary side-canyon slicing completely across the shelf: full-gas open-air gap jump!
+  side_chasm: {
+    weight: 1.05,
+    air: true,
+    length: [135, 175],
+    build(b, s0, s1) {
+      const { rng } = b;
+      const mid = (s0 + s1) * 0.5;
+      const gapSpan = rng.range(20, 29) * (b.modifier === 'mega_air' ? 1.15 : 1.0);
+      const sTakeoff = Math.round(mid - gapSpan * 0.5 + 4);
+      const sLand = Math.round(sTakeoff + gapSpan);
+      const kickerLength = 10.5;
+      const kickerHeight = rng.range(2.6, 3.3);
+      b.out.widths.push({ sStart: s0 + 4, sEnd: sTakeoff + 2, halfWidth: 5.4 });
+      b.out.widths.push({ sStart: sLand - 2, sEnd: s1 - 4, halfWidth: 7.4 });
+      b.surface(s0 + 6, sTakeoff, 'slickrock');
+      if (b.climbs) {
+        b.boostPad(sTakeoff - kickerLength - 26, sTakeoff - kickerLength - 2, {
+          dCenter: 0,
+          halfWidth: 3.2,
+          targetSpeed: 31.5,
+          style: 'steam_jet',
+        });
+      }
+      b.out.linearJumps.push({
+        id: b.out.linearJumps.length,
+        kind: 'gorge_gap',
+        sTakeoff,
+        sLand,
+        stepRise: 0,
+        kickerHeight,
+        kickerLength,
+        minClearSpeed: b.climbs ? 21.5 : 20.0,
+        landingHalfWidth: 7.2,
+        label: 'SIDE-CHASM GAP',
+      });
+      b.encounter((sTakeoff + sLand) * 0.5, { hasAerialTarget: true, targetCount: 1 });
+    },
+  },
+
+  // Uphill / ridge tier step-up: launch skyward onto a higher rock shelf (+5..8m)!
+  step_up: {
+    weight: 1.0,
+    air: true,
+    length: [135, 175],
+    build(b, s0, s1) {
+      const { rng } = b;
+      const mid = (s0 + s1) * 0.5;
+      const gapSpan = rng.range(17, 23);
+      const sTakeoff = Math.round(mid - gapSpan * 0.5 + 6);
+      const sLand = Math.round(sTakeoff + gapSpan);
+      const stepRise = b.climbs ? rng.range(4.8, 7.2) : rng.range(3.6, 5.4);
+      const kickerLength = 11.0;
+      const kickerHeight = rng.range(3.2, 4.1);
+      b.out.widths.push({ sStart: s0 + 4, sEnd: sTakeoff + 2, halfWidth: 5.4 });
+      b.out.widths.push({ sStart: sLand - 2, sEnd: s1 - 4, halfWidth: 7.4 });
+      b.surface(s0 + 6, s1 - 6, 'slickrock');
+      // Always feed a boost strip into a Step-Up so both climb and descent riders clear the vertical rise crisply
+      b.boostPad(sTakeoff - kickerLength - 28, sTakeoff - kickerLength - 2, {
+        dCenter: 0,
+        halfWidth: 3.2,
+        targetSpeed: 32.5,
+        style: b.climbs ? 'steam_jet' : 'rail_boost',
+      });
+      b.out.linearJumps.push({
+        id: b.out.linearJumps.length,
+        kind: 'step_up',
+        sTakeoff,
+        sLand,
+        stepRise,
+        kickerHeight,
+        kickerLength,
+        minClearSpeed: 22.5,
+        landingHalfWidth: 7.2,
+        label: 'SKY STEP-UP',
+      });
+      b.encounter((sTakeoff + sLand) * 0.5, { hasAerialTarget: true, targetCount: 1 });
+    },
+  },
+
+  // Sweeping curved 360-deg cliff-bore tunnel with arched sunlit windows looking straight out over the abyss
+  bore_spiral: {
+    weight: 1.0,
+    length: [155, 220],
+    build(b, s0, s1) {
+      const { rng } = b;
+      const halfWidth = 4.9;
+      b.out.tunnels.push({ style: 'bore_gallery', sStart: s0 + 12, sEnd: s1 - 12 });
+      b.out.widths.push({ sStart: s0 + 4, sEnd: s1 - 4, halfWidth });
+      b.bends(s0, s1, rng.range(44, 58), rng.range(115, 145));
+      b.surface(s0 + 8, s1 - 8, 'slickrock');
+      if (b.climbs) {
+        b.boostPad(s0 + 26, s0 + 52, { dCenter: 0, halfWidth: 2.6, targetSpeed: 30.5, style: 'rail_boost' });
+      }
+      b.encounter(s0 + (s1 - s0) * 0.45, { type: 'bandit_outpost', banditCount: 1, barrelCount: 2, targetCount: 1 });
+      b.encounter(s1 - 24, { hasAerialTarget: true, targetCount: 1 });
+    },
+  },
+
+  // Low-canyon riverbed monolith slalom: wide wet stone & sandbar flats weaving between towering rock spires
+  river_run: {
+    weight: 0.95,
+    air: true,
+    length: [175, 240],
+    build(b, s0, s1) {
+      const { rng } = b;
+      const halfWidth = 7.8;
+      b.out.widths.push({ sStart: s0 + 6, sEnd: s1 - 6, halfWidth });
+      b.surface(s0 + 10, s1 - 10, rng.chance(0.55) ? 'slickrock' : 'sand');
+      b.bends(s0, s1, rng.range(78, 108), rng.range(120, 155));
+      let side = rng.chance(0.5) ? 1 : -1;
+      for (let s = s0 + 34; s < s1 - 36; s += rng.range(44, 56)) {
+        const dMon = side * rng.range(2.2, 3.4);
+        const rad = rng.range(1.35, 1.85);
+        b.out.riverMonoliths.push({ s, d: dMon, radius: rad, height: rng.range(24, 38) });
+        b.hazard({ kind: 'pillar', s, d: dMon, halfSpan: rad * 0.92, length: rad * 1.8, height: 28 });
+        // Fast kicker tucked on the open side opposite the spire!
+        b.kicker(s - 6, {
+          length: 8.4,
+          height: rng.range(1.7, 2.2),
+          halfWidth: 2.1,
+          dCenter: -side * 3.5,
+        });
+        side = -side;
+      }
+      const fordS = (s0 + s1) * 0.5;
+      b.out.fords.push({ s: fordS, halfLength: 5.5 });
+      b.surface(fordS - 5.5, fordS + 5.5, 'water');
+      b.encounter(fordS + 14, { hasAerialTarget: true, targetCount: 2, barrelCount: 1 });
+    },
+  },
+
+  // Massive steeply-banked sandstone halfpipe amphitheater with big transfer kickers & high-G carving walls
+  vert_bowl: {
+    weight: 0.95,
+    air: true,
+    length: [155, 205],
+    build(b, s0, s1) {
+      const { rng } = b;
+      const halfWidth = 8.4;
+      b.out.widths.push({ sStart: s0 + 6, sEnd: s1 - 6, halfWidth });
+      b.surface(s0 + 6, s1 - 6, 'slickrock');
+      b.bends(s0, s1, rng.range(52, 68), rng.range(115, 145));
+      b.out.banks.push({ sStart: s0 + 8, sEnd: s1 - 8, width: 4.8, height: 4.4, side: 'both' });
+      b.kicker(s0 + 38, { length: 10.5, height: rng.range(3.0, 3.6), halfWidth: 2.4, dCenter: 0 });
+      b.kicker(s0 + (s1 - s0) * 0.62, { length: 10.5, height: rng.range(3.1, 3.8), halfWidth: 2.4, dCenter: 0 });
+      b.encounter(s0 + 62, { hasAerialTarget: true, targetCount: 2 });
+      b.encounter(s0 + (s1 - s0) * 0.76, { hasAerialTarget: true, targetCount: 2 });
+    },
+  },
+
+  // Elevated cantilevered trestle viaduct paired with twin boost rails & a dramatic plunge ramp off the end!
+  over_under: {
+    weight: 0.95,
+    air: true,
+    length: [165, 220],
+    build(b, s0, s1) {
+      const { rng } = b;
+      const halfWidth = 6.6;
+      const wall = b.wallSide((s0 + s1) / 2);
+      const tStart = s0 + 10;
+      const tEnd = s1 - 24;
+      b.out.trestles.push({ sStart: tStart, sEnd: tEnd, railSide: wall });
+      b.out.widths.push({ sStart: s0 + 4, sEnd: s1 - 4, halfWidth });
+      // Fast iron rail boost strip along the cliff-side rail deck
+      b.boostPad(tStart + 18, tStart + 58, {
+        dCenter: wall * (halfWidth - 1.5),
+        halfWidth: 1.8,
+        targetSpeed: 33.5,
+        style: 'rail_boost',
+      });
+      // Outer-deck gap jump mid-viaduct + big finale launch ramp off the trestle end
+      const midGap = (tStart + tEnd) * 0.5;
+      const gapLen = rng.range(11.5, 14.0);
+      const strip = 2.6;
+      const inner = wall * (halfWidth - strip);
+      const outer = -wall * (halfWidth + 0.8);
+      b.hazard({
+        kind: 'washout',
+        s: midGap,
+        d: (inner + outer) * 0.5,
+        halfSpan: Math.abs(inner - outer) * 0.5,
+        length: gapLen,
+        height: 7.5,
+      });
+      b.kicker(midGap - gapLen * 0.5 - 8.2, {
+        length: 7.8,
+        height: 1.95,
+        halfWidth: 2.1,
+        dCenter: -wall * 2.4,
+      });
+      b.kicker(tEnd - 12, { length: 10.5, height: 2.9, halfWidth: 3.4, dCenter: 0 });
+      b.encounter(midGap + 4, { hasAerialTarget: true, banditCount: 1, barrelCount: 1, targetCount: 1 });
+      b.encounter(tEnd + 10, { hasAerialTarget: true, targetCount: 2 });
+    },
+  },
 };
 
 /** Open, gently winding trail with nothing else on it. */
@@ -1022,28 +1378,87 @@ function momentOdds(input: RunLayoutInput): [MomentSection | 'collapse', number]
   const raining = rainIntensity > 0.3;
   const dusty = weatherId === 'dust_storm' && !isColdMountain;
   const ropeBridge = input.bridges.some((br) => br.branch === 'main' && br.style === 'rope_suspension');
+  const collapseBoost = input.archetype === 'abyss_crossings' || input.archetype === 'cataclysm' ? 1.8 : 1.0;
   return [
-    ['flood', raining ? 4 : 0],
+    ['flood', raining ? 4 : input.archetype === 'river_slalom' ? 1.4 : 0],
     ['storm', isColdMountain ? 0 : dusty ? 4 : raining ? 0 : 0.35 * Math.min(2, dustIntensity)],
-    ['rockslide', biomeId === 'himalaya' ? 2.1 : 1.3],
-    ['chase', 1.3],
-    ['collapse', ropeBridge ? 1 : 0],
+    ['rockslide', biomeId === 'himalaya' ? 2.1 : input.archetype === 'switchback_pass' ? 2.0 : 1.3],
+    ['chase', input.archetype === 'cataclysm' ? 2.0 : 1.3],
+    ['collapse', ropeBridge ? collapseBoost : 0],
   ];
 }
 
 /** What each canyon is known for. Anything not listed keeps its normal odds. */
 const BIOME_TASTE: Record<CanyonBiomeId, Partial<Record<SectionType, number>>> = {
-  kaibab: { classic: 1.5, ledges: 1.5, narrows: 1.3, gallery: 1.4, sand: 0.5, halls: 1.3, slot: 1.4, trestle: 1.5, quarry: 1.4 },
-  vermilion: { tunnel: 1.7, gallery: 1.8, ford: 1.8, chute: 1.4, rhythm: 0.5, slot: 2.1, trestle: 1.4, quarry: 1.3, halls: 0.9 },
-  black_gorge: { boulders: 1.8, tunnel: 1.5, cave: 1.7, narrows: 1.6, sand: 0.2, bowl: 0.5, halls: 2.3, trestle: 1.6, geysers: 1.3, quarry: 1.1 },
-  bryce: { gallery: 1.6, wallride: 2, rhythm: 1.8, logs: 1.5, camp: 1.3, slot: 1.9, trestle: 1.5, quarry: 1.5, geysers: 1.1 },
-  painted: { sand: 2.2, rhythm: 1.7, bowl: 1.8, ford: 0.4, tunnel: 0.5, cave: 0.6, geysers: 2.2, slot: 1.6, quarry: 1.4, halls: 0.7 },
-  marble: { cave: 2.2, ford: 2, ledges: 1.6, washout: 1.5, sand: 0.4, halls: 2.0, geysers: 1.8, slot: 1.2, trestle: 1.0 },
-  alpine_gorge: { ford: 2.6, gallery: 2.1, tunnel: 1.7, logs: 1.9, trestle: 1.6, boulders: 1.5, ledges: 1.5, chute: 1.3, sand: 0.05, geysers: 0.1 },
-  himalaya: { narrows: 2.2, halls: 2.3, boulders: 1.9, megadrop: 1.7, chute: 1.6, sand: 1.2, tunnel: 1.4, ledges: 1.5, logs: 0.15, geysers: 0.0, ford: 0.5 },
+  kaibab: { classic: 1.5, ledges: 1.5, narrows: 1.3, gallery: 1.4, sand: 0.5, halls: 1.3, slot: 1.4, trestle: 1.5, quarry: 1.4, death_loop: 1.3, side_chasm: 1.4 },
+  vermilion: { tunnel: 1.7, gallery: 1.8, ford: 1.8, chute: 1.4, rhythm: 0.5, slot: 2.1, trestle: 1.4, quarry: 1.3, halls: 0.9, bore_spiral: 1.7, vert_bowl: 1.4 },
+  black_gorge: { boulders: 1.8, tunnel: 1.5, cave: 1.7, narrows: 1.6, sand: 0.2, bowl: 0.5, halls: 2.3, trestle: 1.6, geysers: 1.3, quarry: 1.1, bore_spiral: 1.9, side_chasm: 1.6 },
+  bryce: { gallery: 1.6, wallride: 2, rhythm: 1.8, logs: 1.5, camp: 1.3, slot: 1.9, trestle: 1.5, quarry: 1.5, geysers: 1.1, death_loop: 1.6, corkscrew: 1.6, vert_bowl: 1.7 },
+  painted: { sand: 2.2, rhythm: 1.7, bowl: 1.8, ford: 0.4, tunnel: 0.5, cave: 0.6, geysers: 2.2, slot: 1.6, quarry: 1.4, halls: 0.7, death_loop: 1.8, corkscrew: 1.7, vert_bowl: 1.8 },
+  marble: { cave: 2.2, ford: 2, ledges: 1.6, washout: 1.5, sand: 0.4, halls: 2.0, geysers: 1.8, slot: 1.2, trestle: 1.0, river_run: 2.0, bore_spiral: 1.5 },
+  alpine_gorge: { ford: 2.6, gallery: 2.1, tunnel: 1.7, logs: 1.9, trestle: 1.6, boulders: 1.5, ledges: 1.5, chute: 1.3, sand: 0.05, geysers: 0.1, river_run: 1.9, over_under: 1.6, bore_spiral: 1.6 },
+  himalaya: { narrows: 2.2, halls: 2.3, boulders: 1.9, megadrop: 1.7, chute: 1.6, sand: 1.2, tunnel: 1.4, ledges: 1.5, logs: 0.15, geysers: 0.0, ford: 0.5, side_chasm: 1.9, step_up: 1.7, bore_spiral: 1.8 },
 };
 
-/** Sections gentle enough to start a run with. */
+interface ArchetypeDeckProfile {
+  /** Guaranteed/signature sections heavily boosted so the seed immediately reads as a distinct track! */
+  signature: readonly SectionType[];
+  /** Supporting spotlight sections that match this archetype's rhythm. */
+  favored: readonly SectionType[];
+  /** Archetype-matched openers for Act I (first section sets the tone right out of the gate). */
+  openers: readonly SectionType[];
+  /** Archetype-matched finales for Act III. */
+  finales: readonly [SectionType, number][];
+  /** Guaranteed hero section forced into Act II (mid-run) if space allows. */
+  guaranteedHero: readonly SectionType[];
+}
+
+const ARCHETYPE_PROFILES: Record<LinearArchetype, ArchetypeDeckProfile> = {
+  stunt_canyon: {
+    signature: ['death_loop', 'corkscrew', 'vert_bowl', 'side_chasm', 'step_up'],
+    favored: ['bowl', 'rhythm', 'classic', 'over_under', 'ledges', 'geysers'],
+    openers: ['rhythm', 'classic', 'vert_bowl', 'step_up', 'geysers'],
+    finales: [['death_loop', 2.4], ['megadrop', 1.8], ['vert_bowl', 1.5], ['bowl', 1.2]],
+    guaranteedHero: ['death_loop', 'corkscrew'],
+  },
+  switchback_pass: {
+    signature: ['chute', 'bore_spiral', 'wallride', 'vert_bowl', 'split'],
+    favored: ['narrows', 'boulders', 'slot', 'ledges', 'step_up', 'logs'],
+    openers: ['chute', 'ledges', 'slot', 'boulders', 'classic'],
+    finales: [['wallride', 1.8], ['vert_bowl', 1.7], ['megadrop', 1.6], ['corkscrew', 1.1]],
+    guaranteedHero: ['bore_spiral', 'vert_bowl'],
+  },
+  abyss_crossings: {
+    signature: ['side_chasm', 'over_under', 'trestle', 'washout', 'corkscrew'],
+    favored: ['narrows', 'split', 'gallery', 'step_up', 'ledges', 'death_loop'],
+    openers: ['trestle', 'over_under', 'classic', 'side_chasm', 'ledges'],
+    finales: [['megadrop', 2.2], ['side_chasm', 1.7], ['death_loop', 1.4], ['over_under', 1.3]],
+    guaranteedHero: ['side_chasm', 'over_under'],
+  },
+  underworld: {
+    signature: ['halls', 'bore_spiral', 'cave', 'tunnel', 'quarry'],
+    favored: ['gallery', 'slot', 'boulders', 'geysers', 'step_up', 'death_loop'],
+    openers: ['quarry', 'tunnel', 'bore_spiral', 'gallery', 'camp'],
+    finales: [['halls', 2.6], ['megadrop', 1.3], ['death_loop', 1.2], ['vert_bowl', 1.0]],
+    guaranteedHero: ['halls', 'bore_spiral'],
+  },
+  river_slalom: {
+    signature: ['river_run', 'ford', 'geysers', 'sand', 'slot'],
+    favored: ['logs', 'rhythm', 'camp', 'split', 'vert_bowl', 'side_chasm'],
+    openers: ['river_run', 'ford', 'sand', 'geysers', 'rhythm'],
+    finales: [['megadrop', 1.5], ['bowl', 1.6], ['river_run', 1.4], ['vert_bowl', 1.3]],
+    guaranteedHero: ['river_run', 'ford'],
+  },
+  cataclysm: {
+    signature: ['death_loop', 'side_chasm', 'corkscrew', 'quarry', 'washout'],
+    favored: ['split', 'wallride', 'over_under', 'boulders', 'trestle', 'step_up', 'halls'],
+    openers: ['quarry', 'side_chasm', 'classic', 'over_under', 'step_up'],
+    finales: [['death_loop', 2.2], ['megadrop', 2.2], ['corkscrew', 1.5], ['halls', 1.1]],
+    guaranteedHero: ['death_loop', 'side_chasm'],
+  },
+};
+
+/** Fallback openers when no archetype is provided. */
 const OPENERS: readonly SectionType[] = ['classic', 'ledges', 'rhythm', 'ford', 'camp', 'sand', 'geysers', 'quarry'];
 
 /** Runs at least this long (m) get a second big moment. */
@@ -1051,7 +1466,9 @@ const TWO_MOMENTS_FROM = 2700;
 
 const FINALES: readonly [SectionType, number][] = [
   ['megadrop', 2],
+  ['death_loop', 1.3],
   ['bowl', 1],
+  ['vert_bowl', 1],
   ['halls', 0.9],
   ['wallride', 0.7],
 ];
@@ -1069,13 +1486,15 @@ const SECTION_GAP: readonly [number, number] = [16, 28];
 const START_CLEAR = 92;
 const FINISH_CLEAR = 135;
 
-function freeSpans({ totalLength, bridges, forkZone }: RunLayoutInput): [number, number][] {
+function freeSpans({ totalLength, bridges, forkZone, hasFork = true }: RunLayoutInput): [number, number][] {
   const blocked: [number, number][] = [
     ...bridges
       .filter((br) => br.branch === 'main')
       .map((br): [number, number] => [br.sStart - 32, br.sEnd + 30]),
-    [forkZone.sWidenStart - 14, forkZone.sSplitDecision + 26],
   ];
+  if (hasFork) {
+    blocked.push([forkZone.sWidenStart - 14, forkZone.sSplitDecision + 26]);
+  }
   blocked.sort((a, b) => a[0] - b[0]);
   const spans: [number, number][] = [];
   let from = START_CLEAR;
@@ -1089,11 +1508,51 @@ function freeSpans({ totalLength, bridges, forkZone }: RunLayoutInput): [number,
 
 export function planRun(input: RunLayoutInput): RunLayout {
   const b = new LayoutBuilder(input);
-  const { rng } = input;
+  const { rng, archetype, climbs, modifier = 'none' } = input;
   const types = Object.keys(SECTION_SPECS) as SectionType[];
-  // Each use makes a type much less likely, so a run works through the deck instead of repeating itself
   const taste = BIOME_TASTE[input.theme.biomeId];
-  const appetite = new Map(types.map((t) => [t, SPECS[t].weight * (taste[t] ?? 1)]));
+  const profile = archetype ? ARCHETYPE_PROFILES[archetype] : null;
+
+  // Curated seed spotlight deck: heavily favors this seed's archetype signature & supporting sections
+  // while sharply suppressing off-theme sections so every seed has a distinct personality instead of a uniform soup!
+  const spotlightSet = new Set<SectionType>();
+  if (profile) {
+    for (const t of profile.signature) spotlightSet.add(t);
+    for (const t of profile.favored) spotlightSet.add(t);
+    // Add 2–3 random wildcard sections unique to this seed so even two seeds of the same archetype diverge
+    const outside = types.filter((t) => !spotlightSet.has(t) && SPECS[t].weight > 0);
+    for (let w = 0; w < 3 && outside.length > 0; w++) {
+      const idx = rng.int(0, outside.length - 1);
+      spotlightSet.add(outside.splice(idx, 1)[0]);
+    }
+  }
+
+  const appetite = new Map<SectionType, number>();
+  for (const t of types) {
+    let w = SPECS[t].weight * (taste[t] ?? 1);
+    if (profile) {
+      if (profile.signature.includes(t)) w *= 3.8;
+      else if (profile.favored.includes(t)) w *= 1.85;
+      else if (spotlightSet.has(t)) w *= 1.05;
+      else w *= 0.16;
+    }
+    // Climb runs favor vertical launches, step-ups, loops, bores & boosts rather than pure downhill drop staircases
+    if (climbs) {
+      if (t === 'step_up') w *= 2.8;
+      else if (t === 'death_loop' || t === 'corkscrew' || t === 'bore_spiral' || t === 'geysers' || t === 'over_under') w *= 1.45;
+      else if (t === 'ledges') w *= 0.55;
+    }
+    // Seed modifier tilts the track texture further
+    if (modifier === 'mega_air' && (SPECS[t].air || t === 'death_loop' || t === 'corkscrew' || t === 'side_chasm' || t === 'step_up')) {
+      w *= 1.75;
+    } else if (modifier === 'tight_gorge' && (t === 'narrows' || t === 'slot' || t === 'chute' || t === 'bore_spiral' || t === 'wallride')) {
+      w *= 1.85;
+    } else if (modifier === 'high_speed' && (t === 'rhythm' || t === 'death_loop' || t === 'over_under' || t === 'vert_bowl')) {
+      w *= 1.65;
+    }
+    appetite.set(t, w);
+  }
+
   let previous: SectionType | null = null;
   let groundSections = 0;
 
@@ -1103,10 +1562,11 @@ export function planRun(input: RunLayoutInput): RunLayout {
   };
 
   const spans = freeSpans(input);
-  // The finale gets its place first, then everything else fills in before it
+  // 1. Act III Finale gets its place first (archetype-matched!)
   const last = spans[spans.length - 1];
   const finaleRoom = last[1] - last[0];
-  const finales = FINALES.filter(([t]) => SPECS[t].length[0] <= finaleRoom);
+  const rawFinales = profile ? profile.finales : FINALES;
+  const finales = rawFinales.filter(([t]) => SPECS[t].length[0] <= finaleRoom);
   let finalePick = rng.next() * finales.reduce((sum, [t, w]) => sum + w * (taste[t] ?? 1), 0);
   const finale = (finales.find(([t, w]) => (finalePick -= w * (taste[t] ?? 1)) <= 0) ?? finales[finales.length - 1])?.[0];
   const finaleLength = finale ? Math.min(finaleRoom, rng.range(...SPECS[finale].length)) : 0;
@@ -1115,26 +1575,59 @@ export function planRun(input: RunLayoutInput): RunLayout {
     // Built first so its cliff gets first call on the canyon's height
     add(finale, finaleStart, finaleStart + finaleLength, true);
     last[1] = finaleStart - SECTION_GAP[0];
-    appetite.set(finale, appetite.get(finale)! * 0.2);
+    appetite.set(finale, (appetite.get(finale) ?? 0.2) * 0.25);
   }
 
-  // Then the big moments, each on the roomiest stretch still free
+  // 2. Guarantee this archetype's signature hero set-piece in Act II (e.g. Death Loop, Corkscrew, Chasm Cleave, Deep Halls, River Monoliths)
+  if (profile && profile.guaranteedHero.length > 0) {
+    const heroCandidates = profile.guaranteedHero.filter((t) => t !== finale);
+    const heroType = rng.pick(heroCandidates.length > 0 ? heroCandidates : profile.guaranteedHero);
+    const heroSpec = SPECS[heroType];
+    const heroLen = rng.range(heroSpec.length[0], heroSpec.length[1]);
+    // Prefer a mid-run span (25%..78% of totalLength) roomy enough for the hero set-piece
+    const midTarget = input.totalLength * 0.48;
+    const viableSpans = spans
+      .filter(([from, to]) => to - from >= heroSpec.length[0])
+      .sort((a, c) => Math.abs((a[0] + a[1]) * 0.5 - midTarget) - Math.abs((c[0] + c[1]) * 0.5 - midTarget));
+    const chosenSpan = viableSpans[0];
+    if (chosenSpan) {
+      const spanLen = chosenSpan[1] - chosenSpan[0];
+      const clampedLen = Math.min(spanLen, heroLen);
+      const maxStart = chosenSpan[1] - clampedLen;
+      const sStart = chosenSpan[0] + (maxStart > chosenSpan[0] ? rng.range(0, maxStart - chosenSpan[0]) : 0);
+      add(heroType, sStart, sStart + clampedLen, false);
+      appetite.set(heroType, (appetite.get(heroType) ?? 0.3) * 0.35);
+      const splitSpans: [number, number][] = [];
+      if (sStart - SECTION_GAP[0] - chosenSpan[0] >= 95) splitSpans.push([chosenSpan[0], sStart - SECTION_GAP[0]]);
+      if (chosenSpan[1] - (sStart + clampedLen + SECTION_GAP[0]) >= 95) {
+        splitSpans.push([sStart + clampedLen + SECTION_GAP[0], chosenSpan[1]]);
+      }
+      spans.splice(spans.indexOf(chosenSpan), 1, ...splitSpans);
+    }
+  }
+
+  // 3. Big moments on the roomiest stretches still free (Cataclysm always gets 2 moments on medium+ runs!)
   const odds = momentOdds(input);
-  for (let i = 0; i < (input.totalLength >= TWO_MOMENTS_FROM ? 2 : 1); i++) {
+  const momentTargetCount =
+    archetype === 'cataclysm' || input.totalLength >= TWO_MOMENTS_FROM ? 2 : 1;
+  for (let i = 0; i < momentTargetCount; i++) {
     let pick = rng.next() * odds.reduce((sum, [, w]) => sum + w, 0);
     const chosen = odds.find(([, w]) => w > 0 && (pick -= w) <= 0);
     if (!chosen) break;
     chosen[1] = 0;
     if (chosen[0] === 'collapse') {
       const ropes = input.bridges.filter((br) => br.branch === 'main' && br.style === 'rope_suspension');
-      b.out.collapsingBridge = rng.pick(ropes);
+      if (ropes.length > 0) b.out.collapsingBridge = rng.pick(ropes);
       continue;
     }
     const length = rng.range(...MOMENT_STAGE.length);
     // Not right out of the gate, and not on the parallel main wall bypassed by the alt Y-fork
     const forkStart = input.forkZone.sSplitDecision - 25;
     const forkEnd = input.forkZone.sMergeEnd + 25;
-    const momentSpans = spans.filter(([from, to]) => to <= forkStart || from >= forkEnd);
+    const momentSpans =
+      input.hasFork === false
+        ? spans
+        : spans.filter(([from, to]) => to <= forkStart || from >= forkEnd);
     const candidateSpans = momentSpans.length > 0 ? momentSpans : spans;
     const room = ([from, to]: [number, number]) => to - Math.max(from, START_CLEAR + 170);
     const span = [...candidateSpans].sort((x, y) => room(y) - room(x))[0];
@@ -1145,22 +1638,26 @@ export function planRun(input: RunLayoutInput): RunLayout {
     spans.splice(spans.indexOf(span), 1, [span[0], sStart - SECTION_GAP[0]], [sStart + length + SECTION_GAP[0], span[1]]);
   }
 
+  // 4. Fill remaining spans using the curated spotlight deck (Act I starts with an archetype opener!)
+  const openerPool = profile ? profile.openers : OPENERS;
   for (const [from, to] of spans) {
     let s = from;
     while (to - s >= 95) {
       const room = to - s;
-      const pool: readonly SectionType[] = previous ? types : OPENERS;
-      const fits = pool.filter((t) => t !== previous && SPECS[t].length[0] <= room);
+      const pool: readonly SectionType[] = previous ? types : openerPool;
+      const fits = pool.filter((t) => t !== previous && SPECS[t].length[0] <= room && (appetite.get(t) ?? 0) > 0);
       const jumps = fits.filter((t) => SPECS[t].air);
       const options = groundSections >= 2 && jumps.length > 0 ? jumps : fits;
       if (options.length === 0) break;
-      let pick = rng.next() * options.reduce((sum, t) => sum + appetite.get(t)!, 0);
-      const type = options.find((t) => (pick -= appetite.get(t)!) <= 0) ?? options[options.length - 1];
+      let pick = rng.next() * options.reduce((sum, t) => sum + (appetite.get(t) ?? 0), 0);
+      const type = options.find((t) => (pick -= appetite.get(t) ?? 0) <= 0) ?? options[options.length - 1];
       const spec = SPECS[type];
       const length = Math.min(room, rng.range(spec.length[0], spec.length[1]));
       const sEnd = s + length;
       add(type, s, sEnd, false);
-      appetite.set(type, appetite.get(type)! * 0.3);
+      // Signature sections decay less aggressively (0.48 vs 0.28) so the archetype stays unmistakable across acts
+      const decay = profile?.signature.includes(type) ? 0.48 : 0.28;
+      appetite.set(type, (appetite.get(type) ?? 0.1) * decay);
       previous = type;
       groundSections = spec.air ? 0 : groundSections + 1;
       s = sEnd + rng.range(SECTION_GAP[0], SECTION_GAP[1]);

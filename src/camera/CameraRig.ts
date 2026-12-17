@@ -283,8 +283,8 @@ export class CameraRig {
       bike.getHelmetCameraPose(this.tmpEyePos, this.tmpBikeQuat);
 
       this.camera.position.copy(this.tmpEyePos);
-      // Stabilize horizon softly during extreme mid-air flips/spins so Helmet Cam stays readable & shootable
-      if (!physics.grounded) {
+      // Stabilize horizon softly during extreme mid-air flips/spins (disabled on Death Loops/Corkscrews so cockpit flips cleanly!)
+      if (!physics.grounded && !physics.activeStunt) {
         const psFirst = path.samplePath(physics.renderS, physics.branch);
         const psFirstAhead = path.samplePath(path.advanceS(physics.renderS, 16), physics.branch);
         this.tmpLookTarget
@@ -357,20 +357,48 @@ export class CameraRig {
     const inBore = roofNow !== null && (roofNow.style === 'bore' || roofNow.style === 'bore_gallery');
     const inSlot = roofNow !== null && roofNow.style === 'slot';
     const inHall = roofNow !== null && roofNow.style === 'hall';
+    const activeStunt = physics.activeStunt;
     const dropAhead = Math.max(0, ps.ledgeY - psAhead.ledgeY);
     const dropExtraHeight = inBore ? Math.min(0.8, dropAhead * 0.08) : Math.min(2.6, dropAhead * 0.18);
     const bridgeExtraHeight = ps.onBridge ? 0.38 : 0.0;
-    const backDist3rd = inBore ? 4.05 : inHall ? 6.45 : ps.onBridge ? 5.55 : 5.15;
+    const backDist3rd = activeStunt
+      ? activeStunt.kind === 'death_loop'
+        ? 10.8
+        : 8.6
+      : inBore
+        ? 4.05
+        : inHall
+          ? 6.45
+          : ps.onBridge
+            ? 5.55
+            : 5.15;
+
+    const stuntSideOffset = activeStunt
+      ? Math.sign(activeStunt.latShift || 1) * (activeStunt.kind === 'death_loop' ? 9.5 : 5.2)
+      : 0;
 
     const desiredPos = this.tmpDesiredPos
       .copy(bikePos)
       .addScaledVector(chaseDir, -backDist3rd)
-      .addScaledVector(chaseRight, inBore || inSlot || inHall ? this.smoothShoulder * 0.2 : this.smoothShoulder);
-    desiredPos.y +=
-      (inBore ? 1.88 : inHall ? 2.55 : 2.22) +
-      dropExtraHeight +
-      bridgeExtraHeight +
-      Math.min(0.7, Math.max(0, psAhead.ledgeY - ps.ledgeY) * 0.1);
+      .addScaledVector(
+        chaseRight,
+        activeStunt
+          ? stuntSideOffset
+          : inBore || inSlot || inHall
+            ? this.smoothShoulder * 0.2
+            : this.smoothShoulder
+      );
+    if (activeStunt && activeStunt.kind === 'death_loop') {
+      // Hold camera near the mid-height of the loop ring so watching the bike invert at the top is iconic & gimbal-free!
+      const loopMidY = activeStunt.anchorPos.y + activeStunt.radius * 0.92;
+      desiredPos.y = bikePos.y * 0.42 + loopMidY * 0.58 + 2.2;
+    } else {
+      desiredPos.y +=
+        (inBore ? 1.88 : inHall ? 2.55 : 2.22) +
+        dropExtraHeight +
+        bridgeExtraHeight +
+        Math.min(0.7, Math.max(0, psAhead.ledgeY - ps.ledgeY) * 0.1);
+    }
 
     // Check inner cliff clearance at both the bike's sNow AND the camera's actual sBehind (prevents inner-bend clipping!)
     const sBehind3rd = path.advanceS(sNow, -backDist3rd);
@@ -393,11 +421,16 @@ export class CameraRig {
 
     const desiredLook = this.tmpDesiredLook
       .copy(bikePos)
-      .addScaledVector(chaseDir, 14.5)
-      .addScaledVector(chaseRight, this.smoothShoulder * 0.55);
+      .addScaledVector(chaseDir, activeStunt ? 4.5 : 14.5)
+      .addScaledVector(chaseRight, activeStunt ? 0 : this.smoothShoulder * 0.55);
     // Look up the hill on a climb (and lift gaze inside colossal Moria halls to frame the 42m vaults & chandeliers!)
     const riseAhead = Math.max(0, psAhead.ledgeY - ps.ledgeY);
-    desiredLook.y += (inHall ? 2.85 : 1.35) - Math.min(4.8, dropAhead * 0.32) + Math.min(5, riseAhead * 0.62);
+    if (activeStunt && activeStunt.kind === 'death_loop') {
+      const loopCenterY = activeStunt.anchorPos.y + activeStunt.radius * 0.95;
+      desiredLook.y = bikePos.y * 0.65 + loopCenterY * 0.35;
+    } else {
+      desiredLook.y += (inHall ? 2.85 : 1.35) - Math.min(4.8, dropAhead * 0.32) + Math.min(5, riseAhead * 0.62);
+    }
 
     if (!this.initialized) {
       this.smoothRelPos.subVectors(desiredPos, bikePos);
@@ -482,9 +515,10 @@ export class CameraRig {
     const rearSweepW = Math.pow(Math.max(0, Math.sin(this.sideTheta)), 2.2);
     this.lastRearSweepW = rearSweepW;
 
+    const stuntZoom = physics.activeStunt ? (physics.activeStunt.kind === 'death_loop' ? 11.5 : 5.5) : 0;
     const sideBaseDist = Math.min(
-      safeMaxSideDist,
-      16.2 + speedNorm * 4.4 + airBoost * 4.2 + Math.min(3.8, dropAhead * 0.24)
+      Math.max(safeMaxSideDist, 16.2 + stuntZoom),
+      16.2 + stuntZoom + speedNorm * 4.4 + airBoost * 4.2 + Math.min(3.8, dropAhead * 0.24)
     );
     const bridgeRearDist = 9.8 + speedNorm * 2.4 + airBoost * 2.2;
     const radialDist = sideBaseDist * (1 - rearSweepW) + bridgeRearDist * rearSweepW;
@@ -601,8 +635,9 @@ export class CameraRig {
     const dropAhead = Math.max(0, ps.ledgeY - psFar.ledgeY);
     const riseAhead = Math.max(0, psFar.ledgeY - ps.ledgeY);
 
+    const stuntTopBoost = physics.activeStunt ? (physics.activeStunt.kind === 'death_loop' ? 11.0 : 5.0) : 0;
     const effDist =
-      this.topSmoothDist + airBoost * 2.4 + Math.min(3.4, dropAhead * 0.16);
+      this.topSmoothDist + stuntTopBoost + airBoost * 2.4 + Math.min(3.4, dropAhead * 0.16);
     const backDist = effDist * 0.46;
     const camHeight = effDist * 0.87 + Math.min(2.2, dropAhead * 0.12) + Math.min(2.6, riseAhead * 0.18);
 
@@ -611,7 +646,8 @@ export class CameraRig {
     const dwBehind = path.sampleDualWall(psBehind.canyonU ?? sBehind);
     const gorgeSpan = dwBehind.leftPos.distanceTo(dwBehind.rightPos);
     const gorgeOffset =
-      this.topGorgeBias * Math.min(effDist * 0.22, Math.max(4.0, gorgeSpan * 0.42));
+      this.topGorgeBias *
+      Math.min(effDist * (physics.activeStunt ? 0.38 : 0.22), Math.max(4.0, gorgeSpan * 0.48));
 
     // Blend anchor slightly toward trail centerline when zoomed high up so quick ledge carves don't whip the vista
     const highZoomT = THREE.MathUtils.clamp(

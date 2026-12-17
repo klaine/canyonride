@@ -603,6 +603,8 @@ function buildRopeSuspensionBridge(
   const localFwd = new THREE.Vector3();
   const worldUp = new THREE.Vector3(0, 1, 0);
 
+  const preCollapsedGap = path.collapsedBridgeIds.has(br.id) ? path.getCollapsedBridgeGap(br) : null;
+
   let cursorDist = 0.16;
   while (cursorDist < totalBridgeLen3D - 0.16) {
     // Mix narrow slats (22-26cm), standard boards (27-32cm), and occasional wide heavy timbers (33-38cm)
@@ -615,6 +617,10 @@ function buildRopeSuspensionBridge(
     if (centerDist > totalBridgeLen3D - 0.12) break;
 
     const sample = sampleBridgeAtArcDist(centerDist);
+    if (preCollapsedGap && sample.s >= preCollapsedGap.sGapStart && sample.s <= preCollapsedGap.sGapEnd) {
+      cursorDist += plankDepth + rng.range(0.025, 0.065);
+      continue;
+    }
 
     // Build orthonormal local plank frame with slight rustic twist/jitter
     const yawJitter = rng.range(-0.014, 0.014);

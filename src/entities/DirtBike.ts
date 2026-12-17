@@ -11,10 +11,107 @@ import {
   createMotoGraphicsTexture,
   createNumberPlateTexture,
   createWalnutGripPBR,
+  type MotoGraphicsColors,
 } from './EntityMaterials';
 import { applyTrailDust, bakeJoint, createHardwareMaterial, loft, panel, rod, Vec3 } from './ModelGeometry';
 
 export type RiderStuntPose = 'none' | 'nacnac' | 'superman';
+
+export interface BikeLivery {
+  moto: MotoGraphicsColors;
+  plateNumber: string;
+  plateBandColor: string;
+  plasticAccentHex: number;
+  helmetSwooshColor: string;
+  helmetStripeHex: number;
+  goggleHex: number;
+  goggleEmissiveHex: number;
+  scarfTintHex: number;
+  scarfSheenHex: number;
+}
+
+export const P1_BIKE_LIVERY: BikeLivery = {
+  moto: {
+    key: 'moto-graphics',
+    gradTop: '#ec6222',
+    gradMid: '#d14c16',
+    gradBot: '#98431f',
+    pinstripe: '#e8a838',
+  },
+  plateNumber: '42',
+  plateBandColor: '#d9531e',
+  plasticAccentHex: 0xdf541c,
+  helmetSwooshColor: '#c9471a',
+  helmetStripeHex: 0xdc501c,
+  goggleHex: 0xe89424,
+  goggleEmissiveHex: 0x261201,
+  scarfTintHex: 0xffffff,
+  scarfSheenHex: 0xe2907a,
+};
+
+export const P2_BIKE_LIVERY: BikeLivery = {
+  moto: {
+    key: 'moto-graphics-p2',
+    gradTop: '#29a8f2',
+    gradMid: '#1574c4',
+    gradBot: '#0d4a84',
+    pinstripe: '#72f0ff',
+  },
+  plateNumber: '07',
+  plateBandColor: '#1a84d6',
+  plasticAccentHex: 0x1e94e8,
+  helmetSwooshColor: '#1986d8',
+  helmetStripeHex: 0x1e94e8,
+  goggleHex: 0x4ae0ff,
+  goggleEmissiveHex: 0x06202e,
+  scarfTintHex: 0x62b8e8,
+  scarfSheenHex: 0x82dcff,
+};
+
+export const P3_BIKE_LIVERY: BikeLivery = {
+  moto: {
+    key: 'moto-graphics-p3',
+    gradTop: '#36c95e',
+    gradMid: '#1d913e',
+    gradBot: '#105926',
+    pinstripe: '#9cf765',
+  },
+  plateNumber: '88',
+  plateBandColor: '#249f46',
+  plasticAccentHex: 0x2cb552,
+  helmetSwooshColor: '#249f46',
+  helmetStripeHex: 0x2cb552,
+  goggleHex: 0x8df56b,
+  goggleEmissiveHex: 0x09260f,
+  scarfTintHex: 0x68d483,
+  scarfSheenHex: 0x9cf78a,
+};
+
+export const P4_BIKE_LIVERY: BikeLivery = {
+  moto: {
+    key: 'moto-graphics-p4',
+    gradTop: '#e84393',
+    gradMid: '#b8216c',
+    gradBot: '#6e1240',
+    pinstripe: '#ff96d0',
+  },
+  plateNumber: '19',
+  plateBandColor: '#c92a78',
+  plasticAccentHex: 0xdc3688,
+  helmetSwooshColor: '#c92a78',
+  helmetStripeHex: 0xdc3688,
+  goggleHex: 0xff7ac4,
+  goggleEmissiveHex: 0x2a081b,
+  scarfTintHex: 0xe672b0,
+  scarfSheenHex: 0xff9cd3,
+};
+
+export const PLAYER_BIKE_LIVERIES: readonly [BikeLivery, BikeLivery, BikeLivery, BikeLivery] = [
+  P1_BIKE_LIVERY,
+  P2_BIKE_LIVERY,
+  P3_BIKE_LIVERY,
+  P4_BIKE_LIVERY,
+];
 
 function createContactShadowTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
@@ -107,7 +204,7 @@ function createHelmetShellGeometry(): THREE.BufferGeometry {
 }
 
 /** Scuffed race graphics wrapped around the helmet (texture centre = face, edges = back of the head). */
-function createHelmetGraphicsTexture(): THREE.CanvasTexture {
+function createHelmetGraphicsTexture(livery: BikeLivery): THREE.CanvasTexture {
   const w = 1024;
   const h = 512;
   const c = document.createElement('canvas');
@@ -128,9 +225,9 @@ function createHelmetGraphicsTexture(): THREE.CanvasTexture {
       ctx.fill();
     }
   };
-  swoosh('#c9471a', 70, 190, 74);
+  swoosh(livery.helmetSwooshColor, 70, 190, 74);
   swoosh('#22242a', 150, 268, 26);
-  swoosh('#c9471a', 330, 330, 34);
+  swoosh(livery.helmetSwooshColor, 330, 330, 34);
   ctx.fillStyle = '#22242a';
   ctx.fillRect(0, 398, w, 60);
   ctx.fillRect(w / 2 - 14, 0, 28, 170);
@@ -138,8 +235,8 @@ function createHelmetGraphicsTexture(): THREE.CanvasTexture {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#e4ddd0';
-  ctx.fillText('42', w * 0.04, 225);
-  ctx.fillText('42', w * 0.96, 225);
+  ctx.fillText(livery.plateNumber, w * 0.04, 225);
+  ctx.fillText(livery.plateNumber, w * 0.96, 225);
   // Roost scuffs & chips
   let seed = 7;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
@@ -291,13 +388,16 @@ export class DirtBike {
   /** Plain materials baked into the shared hardware material. */
   private readonly swatches = new Set<THREE.Material>();
 
+  private readonly livery: BikeLivery;
+
   // Materials, textures & geometries for cleanup
   private readonly materials: THREE.Material[] = [];
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly textures: THREE.Texture[] = [];
   private macroLightingBound = false;
 
-  constructor() {
+  constructor(livery: BikeLivery = P1_BIKE_LIVERY) {
+    this.livery = livery;
     this.root.userData.playerMaskUuid = this.root.uuid;
     this.buildBike();
     this.buildRider();
@@ -335,9 +435,11 @@ export class DirtBike {
   }
 
   private buildBike(): void {
-    const motoPbr = createMotoGraphicsTexture();
+    const motoPbr = createMotoGraphicsTexture(this.livery.moto);
     const knobby = createKnobbyTirePBR();
-    const plateTex = this.addTex(createNumberPlateTexture('42'));
+    const plateTex = this.addTex(
+      createNumberPlateTexture(this.livery.plateNumber, this.livery.plateBandColor)
+    );
     const shadowTex = this.addTex(createContactShadowTexture());
     [motoPbr, knobby].forEach((p) => {
       this.addTex(p.map);
@@ -368,7 +470,7 @@ export class DirtBike {
     );
     const plasticAccent = this.addMat(
       new THREE.MeshStandardMaterial({
-        color: 0xdf541c,
+        color: this.livery.plasticAccentHex,
         roughness: 0.54,
         metalness: 0.03,
         envMapIntensity: 0.50,
@@ -1088,7 +1190,7 @@ export class DirtBike {
           map: scarfPbr.map,
           normalMap: scarfPbr.normalMap,
           normalScale: new THREE.Vector2(0.45, 0.45),
-          color: 0xffffff,
+          color: this.livery.scarfTintHex,
           roughness: 0.88,
           envMapIntensity: 0.40,
           side: THREE.DoubleSide,
@@ -1096,14 +1198,14 @@ export class DirtBike {
         {
           sheen: 0.26,
           sheenRoughness: 0.82,
-          sheenColor: new THREE.Color(0xe2907a),
+          sheenColor: new THREE.Color(this.livery.scarfSheenHex),
         }
       )
     );
     const helmetStripe = this.addMat(
       createEntitySurfaceMaterial(
         {
-          color: 0xdc501c,
+          color: this.livery.helmetStripeHex,
           roughness: 0.42,
           metalness: 0.04,
           envMapIntensity: 0.52,
@@ -1117,8 +1219,8 @@ export class DirtBike {
     const goggleIridium = this.addMat(
       createEntitySurfaceMaterial(
         {
-          color: 0xe89424,
-          emissive: 0x261201,
+          color: this.livery.goggleHex,
+          emissive: this.livery.goggleEmissiveHex,
           roughness: 0.24,
           metalness: 0.80,
           envMapIntensity: 0.56,
@@ -1304,7 +1406,7 @@ export class DirtBike {
     this.headGroup.rotation.x = -0.22;
     this.torsoGroup.add(this.headGroup);
 
-    const helmetTex = this.addTex(createHelmetGraphicsTexture());
+    const helmetTex = this.addTex(createHelmetGraphicsTexture(this.livery));
     const helmetShell = this.addMat(
       createEntitySurfaceMaterial(
         { map: helmetTex, color: 0xffffff, roughness: 0.4, metalness: 0.02, envMapIntensity: 0.52 },

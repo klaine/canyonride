@@ -18,6 +18,7 @@ import {
   CanyonShaderUniforms,
   createCanyonRockMaterial,
 } from '../shaders/CanyonRockMaterial';
+import { FrameBudget, LoadingProgressCallback } from '../core/LoadingProgress';
 
 export interface PropInstancerRig {
   group: THREE.Group;
@@ -1330,6 +1331,63 @@ function getCachedRockGeos(
   return built;
 }
 
+async function warmCachedRockGeosAsync(
+  heroDetail: number,
+  farBoulderDetail: number,
+  cobbleDetail: number,
+  budget: FrameBudget,
+  isCancelled?: () => boolean
+): Promise<boolean> {
+  const key = `${heroDetail}-${farBoulderDetail}-${cobbleDetail}`;
+  if (cachedRockGeoSets.has(key)) return true;
+
+  const specs: [number, RockArchetype, number][] = [
+    [1, 'canyon_block', heroDetail],
+    [2, 'canyon_block', heroDetail],
+    [3, 'cliff_overhang', heroDetail],
+    [11, 'river_boulder', heroDetail],
+    [12, 'river_boulder', heroDetail],
+    [21, 'trail_cobble', cobbleDetail],
+    [22, 'trail_flagstone', cobbleDetail],
+    [23, 'trail_cobble', 1],
+    [31, 'cave_stalagmite', heroDetail],
+  ];
+  const farSpecs: [number, RockArchetype, number][] = [
+    [1, 'canyon_block', farBoulderDetail],
+    [2, 'canyon_block', farBoulderDetail],
+    [3, 'cliff_overhang', farBoulderDetail],
+    [11, 'river_boulder', farBoulderDetail],
+    [12, 'river_boulder', farBoulderDetail],
+    [31, 'cave_stalagmite', farBoulderDetail],
+  ];
+  const rockVariants: THREE.BufferGeometry[] = [];
+  for (const [seed, arch, detail] of specs) {
+    if (isCancelled?.()) {
+      for (const g of rockVariants) g.dispose();
+      return false;
+    }
+    rockVariants.push(createSculptedRockGeometry(seed, arch, detail));
+    await budget.yieldIfNeeded();
+  }
+  const rockVariantsFar: THREE.BufferGeometry[] = [];
+  for (const [seed, arch, detail] of farSpecs) {
+    if (isCancelled?.()) {
+      for (const g of rockVariants) g.dispose();
+      for (const g of rockVariantsFar) g.dispose();
+      return false;
+    }
+    rockVariantsFar.push(createSculptedRockGeometry(seed, arch, detail));
+    await budget.yieldIfNeeded();
+  }
+  const rockExtents = rockVariants.map((geo) => {
+    geo.computeBoundingBox();
+    const { min, max } = geo.boundingBox!;
+    return { radius: (max.x - min.x + max.z - min.z) / 4, minY: min.y, maxY: max.y };
+  });
+  cachedRockGeoSets.set(key, { rockVariants, rockVariantsFar, rockExtents });
+  return true;
+}
+
 interface CachedFloraSignGeos {
   grassGeo: THREE.BufferGeometry;
   agaveGeo: THREE.BufferGeometry;
@@ -1367,14 +1425,14 @@ function getCachedFloraSignGeos(): CachedFloraSignGeos {
   return cachedFloraSignGeos;
 }
 
-export function buildCanyonProps(
+function createCanyonPropsBuilder(
   path: CanyonPath,
   uniforms: CanyonShaderUniforms,
   isSoftware = false,
   worldGeo?: CanyonWorldGeometry,
   theme?: CanyonTheme,
   isMobileLite = false
-): PropInstancerRig {
+) {
   const effTheme = theme ?? path.theme;
   const flora = effTheme.flora;
   const lowPolyProps = isSoftware || isMobileLite;
@@ -1560,7 +1618,7 @@ export function buildCanyonProps(
   const solidSigns: SolidStructureColliderData[] = [];
   const signLanternPositions: THREE.Vector3[] = [];
 
-  for (let ci = 0; ci < chunkCount; ci++) {
+  const populateChunk = (ci: number) => {
     const sStart = ci * chunkSpan;
     const sEnd = (ci + 1) * chunkSpan;
     // Expand chunk S-bounds to cover long multi-metre hazards (e.g. 114m rock spines) owned by this chunk
@@ -2378,158 +2436,195 @@ export function buildCanyonProps(
     addPlantInstances(willowRig.woodGeo, shrubWoodMat, willowEntries, !isSoftware, 'near');
     addPlantInstances(willowRig.foliageGeo, willowFoliageMat, willowEntries, !isSoftware, 'near');
     addPlantInstances(willowFarFoliageGeo, willowFoliageMat, willowEntries, false, 'far');
-  }
-
-  // 7. Rustic Weathered Timber Warning Posts before Strata Drops AND Mandatory Gorge Bridge Crossings
-  const postMat = new THREE.MeshStandardMaterial({ color: 0x563620, roughness: 0.9 });
-  applyCanyonAerialHaze(postMat, uniforms, 'prop-post');
-  const dropSignMat = new THREE.MeshStandardMaterial({
-    map: createWarningBoardTexture('DROP', '#d47e28'),
-    roughness: 0.76,
-  });
-  applyCanyonAerialHaze(dropSignMat, uniforms, 'prop-sign-drop');
-  const bridgeSignMat = new THREE.MeshStandardMaterial({
-    map: createWarningBoardTexture('BRIDGE', '#d6a034'),
-    roughness: 0.76,
-  });
-  applyCanyonAerialHaze(bridgeSignMat, uniforms, 'prop-sign-bridge');
-
-  const turnSigns = buildTurnSigns(path, postGeo, postMat, (mat, key) => applyCanyonAerialHaze(mat, uniforms, key));
-  rootGroup.add(turnSigns.group);
-  const lanternIronMat = new THREE.MeshStandardMaterial({ color: 0x26211e, roughness: 0.55, metalness: 0.78 });
-  applyCanyonAerialHaze(lanternIronMat, uniforms, 'prop-lantern-iron');
-  const isWarmLitTheme =
-    effTheme.timeOfDayId === 'dawn' || effTheme.timeOfDayId === 'sunset' || effTheme.rainIntensity > 0.15;
-  const lanternGlowMat = new THREE.MeshStandardMaterial({
-    color: 0xffb65c,
-    emissive: 0xff7b1c,
-    emissiveIntensity: isWarmLitTheme ? 3.4 : 0.75,
-    roughness: 0.22,
-  });
-
-  const attachSignLantern = (wx: number, wy: number, wz: number, sAt: number) => {
-    const glass = new THREE.Mesh(lanternGlassGeo, lanternGlowMat);
-    glass.position.set(wx, wy, wz);
-    const cap = new THREE.Mesh(lanternCageGeo, lanternIronMat);
-    cap.position.y = 0.11;
-    glass.add(cap);
-    rootGroup.add(glass);
-    solidSigns.push({ sStart: sAt - 4, sEnd: sAt + 4, object: glass });
-    signLanternPositions.push(new THREE.Vector3(wx, wy, wz));
   };
 
-  for (const dr of path.drops) {
-    for (const lead of [28, 13]) {
-      const sSign = Math.max(40, dr.sLipStart - lead);
-      const ps = path.samplePath(sSign, dr.branch);
-      if (ps.onBridge) continue;
-      const yaw = Math.atan2(-ps.tangent2D.x, -ps.tangent2D.z);
-      const wallSign = ps.wallSide === 1 ? -1 : 1; // +1 => wall on left (-d), gorge lip on right (+d)
-      const sideSign = lead === 28 ? -wallSign : wallSign;
-      const onWallSide = sideSign === -wallSign;
-      // Place strictly outside the rideable lane right at the cliff toe or anchored into the outer shoulder lip
-      const dPost = sideSign * (ps.halfWidth + (onWallSide ? 0.96 : 0.16));
-      const dBoard = dPost + sideSign * (onWallSide ? 0.0 : 0.14);
+  let postMat!: THREE.MeshStandardMaterial;
+  let dropSignMat!: THREE.MeshStandardMaterial;
+  let bridgeSignMat!: THREE.MeshStandardMaterial;
+  let turnSigns!: ReturnType<typeof buildTurnSigns>;
+  let lanternIronMat!: THREE.MeshStandardMaterial;
+  let lanternGlowMat!: THREE.MeshStandardMaterial;
+  let trackClearance!: TrackClearanceIndex;
+  let biomeFormations!: ReturnType<typeof buildBiomeFormations>;
+  let biomeTrees!: ReturnType<typeof buildBiomeTrees>;
 
-      const post = new THREE.Mesh(postGeo, postMat);
-      post.position.set(
-        ps.trailPos.x + ps.right2D.x * dPost,
-        ps.ledgeY + 0.60,
-        ps.trailPos.z + ps.right2D.z * dPost
-      );
-      post.castShadow = true;
+  const buildSignsStep = () => {
+    // 7. Rustic Weathered Timber Warning Posts before Strata Drops AND Mandatory Gorge Bridge Crossings
+    postMat = new THREE.MeshStandardMaterial({ color: 0x563620, roughness: 0.9 });
+    applyCanyonAerialHaze(postMat, uniforms, 'prop-post');
+    dropSignMat = new THREE.MeshStandardMaterial({
+      map: createWarningBoardTexture('DROP', '#d47e28'),
+      roughness: 0.76,
+    });
+    applyCanyonAerialHaze(dropSignMat, uniforms, 'prop-sign-drop');
+    bridgeSignMat = new THREE.MeshStandardMaterial({
+      map: createWarningBoardTexture('BRIDGE', '#d6a034'),
+      roughness: 0.76,
+    });
+    applyCanyonAerialHaze(bridgeSignMat, uniforms, 'prop-sign-bridge');
 
-      const board = new THREE.Mesh(signGeo, dropSignMat);
-      board.position.set(
-        ps.trailPos.x + ps.right2D.x * dBoard,
-        ps.ledgeY + 1.5,
-        ps.trailPos.z + ps.right2D.z * dBoard
-      );
-      board.rotation.y = yaw;
-      board.castShadow = true;
+    turnSigns = buildTurnSigns(path, postGeo, postMat, (mat, key) => applyCanyonAerialHaze(mat, uniforms, key));
+    rootGroup.add(turnSigns.group);
+    lanternIronMat = new THREE.MeshStandardMaterial({ color: 0x26211e, roughness: 0.55, metalness: 0.78 });
+    applyCanyonAerialHaze(lanternIronMat, uniforms, 'prop-lantern-iron');
+    const isWarmLitTheme =
+      effTheme.timeOfDayId === 'dawn' || effTheme.timeOfDayId === 'sunset' || effTheme.rainIntensity > 0.15;
+    lanternGlowMat = new THREE.MeshStandardMaterial({
+      color: 0xffb65c,
+      emissive: 0xff7b1c,
+      emissiveIntensity: isWarmLitTheme ? 3.4 : 0.75,
+      roughness: 0.22,
+    });
 
-      rootGroup.add(post, board);
-      solidSigns.push(
-        { sStart: sSign - 4, sEnd: sSign + 4, object: post },
-        { sStart: sSign - 4, sEnd: sSign + 4, object: board }
-      );
-    }
-  }
+    const attachSignLantern = (wx: number, wy: number, wz: number, sAt: number) => {
+      const glass = new THREE.Mesh(lanternGlassGeo, lanternGlowMat);
+      glass.position.set(wx, wy, wz);
+      const cap = new THREE.Mesh(lanternCageGeo, lanternIronMat);
+      cap.position.y = 0.11;
+      glass.add(cap);
+      rootGroup.add(glass);
+      solidSigns.push({ sStart: sAt - 4, sEnd: sAt + 4, object: glass });
+      signLanternPositions.push(new THREE.Vector3(wx, wy, wz));
+    };
 
-  // Bridge approach marker posts on mandatory & main-merge crossings
-  for (const br of path.bridges) {
-    if (br.role === 'optional_fork') continue;
-    const sWarn = path.isCircuit ? path.advanceS(br.sStart, -16) : br.sStart - 16;
-    const ps = path.samplePath(sWarn, br.branch);
-    // Never float bridge warning posts in mid-air over a jump chasm, on another bridge, or inside a bore tunnel!
-    if (
-      ps.onBridge ||
-      ps.wallSide === 0 ||
-      path.jumpCrossings.some((jc) => jc.branch === br.branch && sWarn >= jc.sTakeoff - 4 && sWarn <= jc.sLand + 6) ||
-      path.layout.tunnels.some((t) => (t.branch ?? 'main') === br.branch && sWarn > t.sStart - 4 && sWarn < t.sEnd + 4)
-    ) {
-      continue;
-    }
-    const yaw = Math.atan2(-ps.tangent2D.x, -ps.tangent2D.z);
-    const wallSign = ps.wallSide === 1 ? -1 : 1;
-    for (const side of [-1, 1]) {
-      const onWallSide = side === -wallSign;
-      const dPost = side * (ps.halfWidth + (onWallSide ? 0.96 : 0.16));
-      const dBoard = dPost + side * (onWallSide ? 0.0 : 0.14);
-      const post = new THREE.Mesh(postGeo, postMat);
-      post.position.set(
-        ps.trailPos.x + ps.right2D.x * dPost,
-        ps.ledgeY + 0.60,
-        ps.trailPos.z + ps.right2D.z * dPost
-      );
-      post.castShadow = true;
-      const board = new THREE.Mesh(signGeo, bridgeSignMat);
-      board.position.set(
-        ps.trailPos.x + ps.right2D.x * dBoard,
-        ps.ledgeY + 1.5,
-        ps.trailPos.z + ps.right2D.z * dBoard
-      );
-      board.rotation.y = yaw;
-      board.castShadow = true;
-      rootGroup.add(post, board);
-      solidSigns.push(
-        { sStart: sWarn - 4, sEnd: sWarn + 4, object: post },
-        { sStart: sWarn - 4, sEnd: sWarn + 4, object: board }
-      );
-      if (side === -wallSign) {
-        attachSignLantern(
+    for (const dr of path.drops) {
+      for (const lead of [28, 13]) {
+        const sSign = Math.max(40, dr.sLipStart - lead);
+        const ps = path.samplePath(sSign, dr.branch);
+        if (ps.onBridge) continue;
+        const yaw = Math.atan2(-ps.tangent2D.x, -ps.tangent2D.z);
+        const wallSign = ps.wallSide === 1 ? -1 : 1; // +1 => wall on left (-d), gorge lip on right (+d)
+        const sideSign = lead === 28 ? -wallSign : wallSign;
+        const onWallSide = sideSign === -wallSign;
+        // Place strictly outside the rideable lane right at the cliff toe or anchored into the outer shoulder lip
+        const dPost = sideSign * (ps.halfWidth + (onWallSide ? 0.96 : 0.16));
+        const dBoard = dPost + sideSign * (onWallSide ? 0.0 : 0.14);
+
+        const post = new THREE.Mesh(postGeo, postMat);
+        post.position.set(
           ps.trailPos.x + ps.right2D.x * dPost,
-          ps.ledgeY + 1.88,
-          ps.trailPos.z + ps.right2D.z * dPost,
-          sWarn
+          ps.ledgeY + 0.60,
+          ps.trailPos.z + ps.right2D.z * dPost
+        );
+        post.castShadow = true;
+
+        const board = new THREE.Mesh(signGeo, dropSignMat);
+        board.position.set(
+          ps.trailPos.x + ps.right2D.x * dBoard,
+          ps.ledgeY + 1.5,
+          ps.trailPos.z + ps.right2D.z * dBoard
+        );
+        board.rotation.y = yaw;
+        board.castShadow = true;
+
+        rootGroup.add(post, board);
+        solidSigns.push(
+          { sStart: sSign - 4, sEnd: sSign + 4, object: post },
+          { sStart: sSign - 4, sEnd: sSign + 4, object: board }
         );
       }
     }
-  }
 
-  // 8. Priority 1: Biome-Specific Cliff Kitbash Formations, Hero Arches & Elevation-Aware Canyon Trees
-  const trackClearance = new TrackClearanceIndex(path);
-  const biomeFormations = buildBiomeFormations(
-    path,
-    uniforms,
-    worldGeo,
-    effTheme,
-    isSoftware,
-    isMobileLite,
-    trackClearance
-  );
-  const biomeTrees = buildBiomeTrees(
-    path,
-    uniforms,
-    worldGeo,
-    effTheme,
-    isSoftware,
-    isMobileLite,
-    trackClearance
-  );
-  rootGroup.add(biomeFormations.group, biomeTrees.group);
+    // Bridge approach marker posts on mandatory & main-merge crossings
+    for (const br of path.bridges) {
+      if (br.role === 'optional_fork') continue;
+      const sWarn = path.isCircuit ? path.advanceS(br.sStart, -16) : br.sStart - 16;
+      const ps = path.samplePath(sWarn, br.branch);
+      // Never float bridge warning posts in mid-air over a jump chasm, on another bridge, or inside a bore tunnel!
+      if (
+        ps.onBridge ||
+        ps.wallSide === 0 ||
+        path.jumpCrossings.some((jc) => jc.branch === br.branch && sWarn >= jc.sTakeoff - 4 && sWarn <= jc.sLand + 6) ||
+        path.layout.tunnels.some((t) => (t.branch ?? 'main') === br.branch && sWarn > t.sStart - 4 && sWarn < t.sEnd + 4)
+      ) {
+        continue;
+      }
+      const yaw = Math.atan2(-ps.tangent2D.x, -ps.tangent2D.z);
+      const wallSign = ps.wallSide === 1 ? -1 : 1;
+      for (const side of [-1, 1]) {
+        const onWallSide = side === -wallSign;
+        const dPost = side * (ps.halfWidth + (onWallSide ? 0.96 : 0.16));
+        const dBoard = dPost + side * (onWallSide ? 0.0 : 0.14);
+        const post = new THREE.Mesh(postGeo, postMat);
+        post.position.set(
+          ps.trailPos.x + ps.right2D.x * dPost,
+          ps.ledgeY + 0.60,
+          ps.trailPos.z + ps.right2D.z * dPost
+        );
+        post.castShadow = true;
+        const board = new THREE.Mesh(signGeo, bridgeSignMat);
+        board.position.set(
+          ps.trailPos.x + ps.right2D.x * dBoard,
+          ps.ledgeY + 1.5,
+          ps.trailPos.z + ps.right2D.z * dBoard
+        );
+        board.rotation.y = yaw;
+        board.castShadow = true;
+        rootGroup.add(post, board);
+        solidSigns.push(
+          { sStart: sWarn - 4, sEnd: sWarn + 4, object: post },
+          { sStart: sWarn - 4, sEnd: sWarn + 4, object: board }
+        );
+        if (side === -wallSign) {
+          attachSignLantern(
+            ps.trailPos.x + ps.right2D.x * dPost,
+            ps.ledgeY + 1.88,
+            ps.trailPos.z + ps.right2D.z * dPost,
+            sWarn
+          );
+        }
+      }
+    }
+  };
 
-  return {
+  const buildFormationsStep = () => {
+    trackClearance = new TrackClearanceIndex(path);
+    biomeFormations = buildBiomeFormations(
+      path,
+      uniforms,
+      worldGeo,
+      effTheme,
+      isSoftware,
+      isMobileLite,
+      trackClearance
+    );
+    rootGroup.add(biomeFormations.group);
+  };
+
+  const buildTreesStep = () => {
+    biomeTrees = buildBiomeTrees(
+      path,
+      uniforms,
+      worldGeo,
+      effTheme,
+      isSoftware,
+      isMobileLite,
+      trackClearance
+    );
+    rootGroup.add(biomeTrees.group);
+  };
+
+  const disposePartial = () => {
+    biomeFormations?.dispose();
+    biomeTrees?.dispose();
+    rockMat.dispose();
+    for (const g of disposableInstGeos) g.dispose();
+    grassMat.dispose();
+    agaveMat.dispose();
+    cactusMat.dispose();
+    trunkMat.dispose();
+    turnSigns?.dispose();
+    shrubWoodMat.dispose();
+    sageFoliageMat.dispose();
+    willowFoliageMat.dispose();
+    lanternIronMat?.dispose();
+    lanternGlowMat?.dispose();
+    postMat?.dispose();
+    dropSignMat?.dispose();
+    bridgeSignMat?.dispose();
+  };
+
+  const finalize = (): PropInstancerRig => ({
     group: rootGroup,
     rockVariantGeos: rockVariantsFar,
     boulderChunks,
@@ -2586,24 +2681,123 @@ export function buildCanyonProps(
       }
     },
     dispose() {
-      biomeFormations.dispose();
-      biomeTrees.dispose();
-      rockMat.dispose();
-      for (const g of disposableInstGeos) g.dispose();
-      // Invariant sculpted rock, flora, trunk & sign geometries are module-cached across seed reloads!
-      grassMat.dispose();
-      agaveMat.dispose();
-      cactusMat.dispose();
-      trunkMat.dispose();
-      turnSigns.dispose();
-      shrubWoodMat.dispose();
-      sageFoliageMat.dispose();
-      willowFoliageMat.dispose();
-      lanternIronMat.dispose();
-      lanternGlowMat.dispose();
-      postMat.dispose();
-      dropSignMat.dispose();
-      bridgeSignMat.dispose();
+      disposePartial();
     },
+  });
+
+  return {
+    chunkCount,
+    populateChunk,
+    buildSignsStep,
+    buildFormationsStep,
+    buildTreesStep,
+    disposePartial,
+    finalize,
   };
+}
+
+export function buildCanyonProps(
+  path: CanyonPath,
+  uniforms: CanyonShaderUniforms,
+  isSoftware = false,
+  worldGeo?: CanyonWorldGeometry,
+  theme?: CanyonTheme,
+  isMobileLite = false
+): PropInstancerRig {
+  const builder = createCanyonPropsBuilder(path, uniforms, isSoftware, worldGeo, theme, isMobileLite);
+  for (let ci = 0; ci < builder.chunkCount; ci++) builder.populateChunk(ci);
+  builder.buildSignsStep();
+  builder.buildFormationsStep();
+  builder.buildTreesStep();
+  return builder.finalize();
+}
+
+/**
+ * Time-sliced async version of buildCanyonProps: warms sculpted boulder/foliage caches,
+ * populates prop chunks, warning signs, biome formations, and canyon trees across frames
+ * so the browser stays responsive and shows smooth progress.
+ */
+export async function buildCanyonPropsAsync(
+  path: CanyonPath,
+  uniforms: CanyonShaderUniforms,
+  isSoftware = false,
+  worldGeo?: CanyonWorldGeometry,
+  theme?: CanyonTheme,
+  isMobileLite = false,
+  onProgress?: LoadingProgressCallback,
+  isCancelled?: () => boolean
+): Promise<PropInstancerRig | null> {
+  const budget = new FrameBudget(12);
+  const lowPolyProps = isSoftware || isMobileLite;
+  const heroDetail = lowPolyProps ? 2 : 3;
+  const farBoulderDetail = isMobileLite ? 1 : 2;
+  const cobbleDetail = lowPolyProps ? 1 : 2;
+
+  onProgress?.(0.02, 'SCULPTING ROCKS & FLORA');
+  await budget.yieldNow();
+  if (isCancelled?.()) return null;
+
+  const okRocks = await warmCachedRockGeosAsync(heroDetail, farBoulderDetail, cobbleDetail, budget, isCancelled);
+  if (!okRocks || isCancelled?.()) return null;
+
+  if (!cachedFloraSignGeos) {
+    getCachedFloraSignGeos();
+    await budget.yieldIfNeeded();
+    if (isCancelled?.()) return null;
+  }
+  getCachedFoliageSprigTextures('sage_juniper');
+  await budget.yieldIfNeeded();
+  if (isCancelled?.()) return null;
+  getCachedFoliageSprigTextures('river_willow');
+  await budget.yieldIfNeeded();
+  if (isCancelled?.()) return null;
+
+  const builder = createCanyonPropsBuilder(path, uniforms, isSoftware, worldGeo, theme, isMobileLite);
+  onProgress?.(0.16, 'PLACING CANYON PROPS', `ZONE 1 / ${builder.chunkCount}`);
+  for (let ci = 0; ci < builder.chunkCount; ci++) {
+    if (isCancelled?.()) {
+      builder.disposePartial();
+      return null;
+    }
+    builder.populateChunk(ci);
+    if (budget.shouldYield()) {
+      onProgress?.(
+        0.16 + ((ci + 1) / Math.max(1, builder.chunkCount)) * 0.48,
+        'PLACING CANYON PROPS',
+        `ZONE ${ci + 1} / ${builder.chunkCount}`
+      );
+      await budget.yieldNow();
+    }
+  }
+  if (isCancelled?.()) {
+    builder.disposePartial();
+    return null;
+  }
+
+  onProgress?.(0.66, 'PLACING TRAIL SIGNS');
+  await budget.yieldNow();
+  if (isCancelled?.()) {
+    builder.disposePartial();
+    return null;
+  }
+  builder.buildSignsStep();
+
+  onProgress?.(0.76, 'SCULPTING CLIFF FORMATIONS');
+  await budget.yieldNow();
+  if (isCancelled?.()) {
+    builder.disposePartial();
+    return null;
+  }
+  builder.buildFormationsStep();
+
+  onProgress?.(0.88, 'GROWING CANYON TREES');
+  await budget.yieldNow();
+  if (isCancelled?.()) {
+    builder.disposePartial();
+    return null;
+  }
+  builder.buildTreesStep();
+
+  onProgress?.(1.0, 'CANYON PROPS READY');
+  return builder.finalize();
 }

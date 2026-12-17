@@ -9,16 +9,50 @@ export interface TerrainWorkerRequest {
   mobileLite?: boolean;
 }
 
-export interface TerrainWorkerResponse {
+export interface TerrainWorkerProgressResponse {
+  kind: 'progress';
+  reqId: number;
+  fraction: number;
+  stage: string;
+  detail?: string;
+}
+
+export interface TerrainWorkerDoneResponse {
+  kind: 'done';
   reqId: number;
   payload: CanyonTerrainPayload;
 }
+
+export type TerrainWorkerResponse = TerrainWorkerProgressResponse | TerrainWorkerDoneResponse;
 
 const workerScope = self as unknown as DedicatedWorkerGlobalScope;
 
 workerScope.onmessage = (ev: MessageEvent<TerrainWorkerRequest>) => {
   const { reqId, seed, customOptions, mobileLite } = ev.data;
-  const payload = computeCanyonTerrainPayload(seed, customOptions, undefined, Boolean(mobileLite));
+  let lastPostedMs = 0;
+  let lastStage = '';
+
+  const payload = computeCanyonTerrainPayload(
+    seed,
+    customOptions,
+    undefined,
+    Boolean(mobileLite),
+    (fraction, stage, detail) => {
+      const now = performance.now();
+      if (stage !== lastStage || fraction >= 1 || now - lastPostedMs >= 32) {
+        lastStage = stage;
+        lastPostedMs = now;
+        const progressMsg: TerrainWorkerProgressResponse = {
+          kind: 'progress',
+          reqId,
+          fraction,
+          stage,
+          detail,
+        };
+        workerScope.postMessage(progressMsg);
+      }
+    }
+  );
 
   const transfers: Transferable[] = [
     payload.demGrid.dem.buffer,
@@ -37,6 +71,6 @@ workerScope.onmessage = (ev: MessageEvent<TerrainWorkerRequest>) => {
     );
   }
 
-  const resp: TerrainWorkerResponse = { reqId, payload };
+  const resp: TerrainWorkerDoneResponse = { kind: 'done', reqId, payload };
   workerScope.postMessage(resp, transfers);
 };

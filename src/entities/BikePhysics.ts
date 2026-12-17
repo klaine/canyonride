@@ -1,12 +1,20 @@
 import * as THREE from 'three';
-import { CanyonPath, JumpCrossingDef, PathBranch, SurfaceQuery } from '../world/CanyonPath';
+import { CanyonPath, JumpCrossingDef, PathBranch, StuntDef, SurfaceQuery } from '../world/CanyonPath';
 import type { TerrainSurfaceSample } from '../world/CanyonGenerator';
 import { WALL_RIDE_LENGTH } from '../world/RunLayout';
 import type { HazardDef, SurfaceId, TrailSection } from '../world/RunLayout';
+import { evalStuntFrame, stuntFrameToQuaternion } from '../world/StuntTrack';
 import { evalVentState } from '../world/ThermalVents';
 import { TyreGrip } from './TyreGrip';
-import { InputManager } from '../core/InputManager';
+import type { PlayerInput } from '../core/InputManager';
 import { TrickSystem, LandingReport } from './TrickSystem';
+
+export interface BikeCollisionReport {
+  collided: boolean;
+  impact: number;
+  midpoint: THREE.Vector3;
+  normal: THREE.Vector3;
+}
 
 export interface LapCompletionEvent {
   completedLap: number;
@@ -34,6 +42,8 @@ export interface PhysicsEvents {
   riskLine?: boolean;
   /** Launched skyward by an erupting Boiling Basin thermal steam vent. */
   thermalBoost?: boolean;
+  /** Completed a 3D Death Loop or Corkscrew stunt cleanly. */
+  clearedStunt?: StuntDef;
   enteredSection?: TrailSection;
 }
 
@@ -136,6 +146,18 @@ export class BikePhysics {
   private lapCrashes = 0;
   private inMultiJump: JumpCrossingDef | null = null;
 
+  // Active 3D Stunt Track (Death Loop / Corkscrew) state — gimbal-free quaternion Frenet physics!
+  activeStunt: StuntDef | null = null;
+  stuntU = 0;
+  private stuntD = 0;
+  private stuntDetached = false;
+  private stuntDetachTimer = 0;
+  private readonly stuntDetachPos = new THREE.Vector3();
+  private readonly stuntDetachVel = new THREE.Vector3();
+  private readonly stuntCompletedIds = new Set<number>();
+  private readonly boostPadCooldowns = new Map<number, number>();
+  readonly activeStuntNormal = new THREE.Vector3(0, 1, 0);
+
   readonly worldPos = new THREE.Vector3();
   readonly worldQuat = new THREE.Quaternion();
   readonly forwardDir = new THREE.Vector3(0, 0, -1);
@@ -182,6 +204,15 @@ export class BikePhysics {
   private wallSpeedScrub = 0;
   /** Smooth chassis roll impulse (rad) leaning away from a wall impact. */
   private wallRollKick = 0;
+  /** PvP shot spinout state: spins bike 360 deg and breaks forward speed. */
+  private shotSpinTimer = 0;
+  private shotSpinDuration = 1.05;
+  private shotSpinImmunity = 0;
+  private shotSpinDir: -1 | 1 = 1;
+  private shotSpinYaw = 0;
+  private shotSpinRoll = 0;
+  private shotSpeedBrake = 0;
+  private shotSpinReason: 'shot' | 'barrel' = 'shot';
   /** Ground height under each wheel as the sprung bike body has settled to it (suspension reference). */
   private frontBodyH = 0;
   private rearBodyH = 0;
@@ -206,9 +237,9 @@ export class BikePhysics {
     this.resetToStart();
   }
 
-  resetToStart(): void {
-    this.s = 16;
-    this.d = 0;
+  resetToStart(startD = 0, startS = 16): void {
+    this.s = startS;
+    this.d = startD;
     this.branch = 'main';
     const ps = this.path.samplePath(this.s, this.branch);
     this.y = ps.ledgeY;
@@ -232,6 +263,7 @@ export class BikePhysics {
     this.cliffSlideTime = 0;
     this.wallScrapeCooldown = 0;
     this.resetWallBounce();
+    this.resetShotSpinout();
     this.hazardGrace = 0;
     this.slideVel = 0;
     this.slideYaw = 0;
@@ -258,6 +290,14 @@ export class BikePhysics {
     this.sectorMask = 0;
     this.lapCrashes = 0;
     this.inMultiJump = null;
+    this.activeStunt = null;
+    this.stuntU = 0;
+    this.stuntD = 0;
+    this.stuntDetached = false;
+    this.stuntDetachTimer = 0;
+    this.stuntCompletedIds.clear();
+    this.boostPadCooldowns.clear();
+    this.activeStuntNormal.set(0, 1, 0);
     this.syncWorldTransform();
     this.snapInterpolationToCurrent();
   }
@@ -282,6 +322,9 @@ export class BikePhysics {
     this.offCliff = false;
     this.cliffSlideTime = 0;
     this.isRespawning = false;
+    this.activeStunt = null;
+    this.stuntDetached = false;
+    this.stuntCompletedIds.clear();
     this.resetWallBounce();
     this.syncWorldTransform();
     this.snapInterpolationToCurrent();
@@ -357,11 +400,71 @@ export class BikePhysics {
     }
   }
 
+  get isSpunOut(): boolean {
+    return this.shotSpinTimer > 0.04;
+  }
+
+  get spinoutReason(): 'shot' | 'barrel' {
+    return this.shotSpinReason;
+  }
+
+  get isShotSpinImmune(): boolean {
+    return this.shotSpinTimer > 0 || this.shotSpinImmunity > 0;
+  }
+
+  /**
+   * PvP pistol or nearby fuel barrel blast reaction: breaks combo & overdrive, whips the bike through
+   * a dramatic 360-degree spinout, and sharply cuts forward speed (with brief post-spin immunity).
+   */
+  applyShotSpinout(
+    dir?: -1 | 1,
+    opts?: {
+      speedKeepFrac?: number;
+      duration?: number;
+      lateralKick?: number;
+      damage?: number;
+      source?: 'shot' | 'barrel';
+    }
+  ): boolean {
+    if (this.isRespawning || this.finished || this.isShotSpinImmune) return false;
+    this.shotSpinDir = dir ?? (this.shotSpinDir === 1 ? -1 : 1);
+    this.shotSpinDuration = opts?.duration ?? 1.08;
+    this.shotSpinTimer = this.shotSpinDuration;
+    this.shotSpinImmunity = 0.72;
+    this.shotSpinYaw = 0;
+    this.shotSpinRoll = 0;
+    this.shotSpinReason = opts?.source ?? 'shot';
+    this.overdriveTimer = 0;
+    this.preload = 0;
+    this.tricks.breakCombo();
+    // Cut forward speed smoothly over ~0.24s
+    const keepFrac = THREE.MathUtils.clamp(opts?.speedKeepFrac ?? 0.40, 0.25, 0.85);
+    const targetSpeed = Math.max(this.autoThrottle ? MIN_SPEED * 0.65 : 2.5, this.speed * keepFrac);
+    this.shotSpeedBrake = Math.max(0, this.speed - targetSpeed);
+    // Lateral kick & chassis wobble
+    const kick = opts?.lateralKick ?? 3.4;
+    this.slideVel += this.shotSpinDir * kick;
+    this.wallRollKick = -this.shotSpinDir * (opts?.source === 'barrel' ? 0.42 : 0.34);
+    // Light non-lethal grit chip so PvP spinouts focus on momentum & control loss rather than instant KO
+    const maxChip = opts?.damage ?? 8;
+    const chip = Math.min(maxChip, Math.max(0, this.hp - 10));
+    if (chip > 0) this.applyDamage(chip);
+    return true;
+  }
+
+  private resetShotSpinout(): void {
+    this.shotSpinTimer = 0;
+    this.shotSpinImmunity = 0;
+    this.shotSpinYaw = 0;
+    this.shotSpinRoll = 0;
+    this.shotSpeedBrake = 0;
+  }
+
   get localWetness(): number {
     return THREE.MathUtils.clamp(this.wetTyreTimer / 1.5, 0, 1);
   }
 
-  step(dt: number, input: InputManager, sideScrollerMode = false, elapsedTime = 0): PhysicsEvents {
+  step(dt: number, input: PlayerInput, sideScrollerMode = false, elapsedTime = 0): PhysicsEvents {
     const events: PhysicsEvents = {};
     if (this.finished) return events;
 
@@ -369,6 +472,12 @@ export class BikePhysics {
       for (const [id, cd] of this.ventCooldowns) {
         if (cd <= dt) this.ventCooldowns.delete(id);
         else this.ventCooldowns.set(id, cd - dt);
+      }
+    }
+    if (this.boostPadCooldowns.size > 0) {
+      for (const [id, cd] of this.boostPadCooldowns) {
+        if (cd <= dt) this.boostPadCooldowns.delete(id);
+        else this.boostPadCooldowns.set(id, cd - dt);
       }
     }
 
@@ -380,6 +489,20 @@ export class BikePhysics {
     if (this.wallScrapeCooldown > 0) this.wallScrapeCooldown -= dt;
     if (this.hazardGrace > 0) this.hazardGrace -= dt;
     if (this.overdriveTimer > 0) this.overdriveTimer = Math.max(0, this.overdriveTimer - dt);
+    if (this.shotSpinTimer > 0) {
+      this.shotSpinTimer = Math.max(0, this.shotSpinTimer - dt);
+      const prog = 1 - this.shotSpinTimer / Math.max(0.05, this.shotSpinDuration);
+      // Fast whip-spin at hit impact, easing cleanly back to 2*PI (facing forward) at recovery
+      const spinEase = 1 - Math.pow(1 - prog, 2.35);
+      this.shotSpinYaw = this.shotSpinDir * Math.PI * 2 * spinEase;
+      this.shotSpinRoll = Math.sin(prog * Math.PI * 2) * (1 - prog) * 0.42 * this.shotSpinDir;
+      if (this.shotSpinTimer <= 0) {
+        this.shotSpinYaw = 0;
+        this.shotSpinRoll = 0;
+      }
+    } else if (this.shotSpinImmunity > 0) {
+      this.shotSpinImmunity = Math.max(0, this.shotSpinImmunity - dt);
+    }
     if (Math.abs(this.wallRollKick) > 1e-4) {
       this.wallRollKick *= Math.exp(-6.5 * dt);
     } else {
@@ -396,6 +519,11 @@ export class BikePhysics {
       }
       this.syncWorldTransform();
       this.snapInterpolationToCurrent();
+      return events;
+    }
+
+    if (this.activeStunt) {
+      this.stepActiveStunt(dt, input, events);
       return events;
     }
 
@@ -425,18 +553,30 @@ export class BikePhysics {
       // Rolling resistance + aerodynamic drag (zero when stationary so bike rests cleanly at 0 km/h)
       const drag = this.speed > 0.05 ? 0.012 * this.speed * this.speed + 1.4 : 0;
       let drive = 0;
+      const spinThrottleScale =
+        this.shotSpinTimer > 0
+          ? THREE.MathUtils.smoothstep(
+              1 - this.shotSpinTimer / Math.max(0.05, this.shotSpinDuration),
+              0.48,
+              1.0
+            )
+          : 1.0;
       if (input.brake) {
         drive = -26.0;
       } else if (input.throttle) {
         // Pulls hard off the line & out of corners, then tails off toward top speed
-        drive = 22.5 * (1 - 0.55 * Math.min(1.15, (this.speed / MAX_SPEED) ** 2));
+        drive = 22.5 * (1 - 0.55 * Math.min(1.15, (this.speed / MAX_SPEED) ** 2)) * spinThrottleScale;
       } else if (this.autoThrottle) {
         // Auto Throttle cruise compensation when enabled
         const climbComp = ps.slopeTan > 0 ? Math.min(8.5, ps.slopeTan * 20) : 0;
-        drive = this.speed < 19.5 ? 7.5 + climbComp : 0;
+        drive = (this.speed < 19.5 ? 7.5 + climbComp : 0) * spinThrottleScale;
       } else {
         // Pure manual throttle: zero phantom drive while coasting! Bike slows naturally on flats/uphills and rolls on downhills.
         drive = 0;
+      }
+      if (this.shotSpinTimer > 0) {
+        // Scrub momentum while sliding sideways in a shot spinout
+        drive -= 8.5 * (this.shotSpinTimer / Math.max(0.05, this.shotSpinDuration));
       }
 
       const scrub =
@@ -458,6 +598,20 @@ export class BikePhysics {
         this.speed += (drive + slopeAccel - drag * 0.25 - scrub) * dt;
         this.speed = THREE.MathUtils.clamp(this.speed, minGroundSpeed, speedCap);
       }
+
+      // Grounded Speed Boost Strips (heated mine rails / steam launch grates ahead of Death Loops & Climb Step-Ups)
+      const bp = this.path.boostPadAt(this.s, this.d, this.branch);
+      if (bp && !input.brake) {
+        if (this.speed < bp.targetSpeed) {
+          this.speed = Math.min(bp.targetSpeed, this.speed + 34.0 * dt);
+        }
+        this.grantOverdrive(1.85);
+        if ((this.boostPadCooldowns.get(bp.id) ?? 0) <= 0) {
+          this.boostPadCooldowns.set(bp.id, 3.5);
+          this.tricks.pushCallout(bp.style === 'steam_jet' ? 'STEAM LAUNCH!' : 'BOOST RAILS!', 120, 'bonus', false);
+          events.thermalBoost = true;
+        }
+      }
     } else {
       this.speed = THREE.MathUtils.clamp(this.speed * (1 - 0.03 * dt), minGroundSpeed, MAX_OVERDRIVE_SPEED);
     }
@@ -467,6 +621,14 @@ export class BikePhysics {
       this.wallSpeedScrub = Math.max(0, this.wallSpeedScrub - scrubStep);
     } else {
       this.wallSpeedScrub = 0;
+    }
+    if (this.shotSpeedBrake > 0.005) {
+      const brakeStep = this.shotSpeedBrake * (1 - Math.exp(-13.5 * dt));
+      const spinFloor = this.autoThrottle ? MIN_SPEED * 0.5 : 0;
+      this.speed = Math.max(spinFloor, this.speed - brakeStep);
+      this.shotSpeedBrake = Math.max(0, this.shotSpeedBrake - brakeStep);
+    } else {
+      this.shotSpeedBrake = 0;
     }
 
     // 2. Steering: Side-Scroller / Auto Steering (spline-guided) vs True Manual World-Space Steering (default!)
@@ -1225,8 +1387,165 @@ export class BikePhysics {
       }
     }
 
+    // Latch onto 3D Stunt Structures (Death Loops & Corkscrews) when crossing their entry portal!
+    if (this.branch === 'main' && !this.activeStunt && !this.offCliff && this.path.stunts.length > 0) {
+      for (const st of this.path.stunts) {
+        if (this.stuntCompletedIds.has(st.id)) continue;
+        if (this.s >= st.sStart && this.s <= st.sStart + 6.5 && this.y <= st.anchorPos.y + 3.0) {
+          const takingBypass =
+            st.hasBypass &&
+            Math.sign(this.d) === st.bypassSide &&
+            Math.abs(this.d) > st.halfWidth + 0.55;
+          if (!takingBypass) {
+            this.activeStunt = st;
+            this.stuntU = THREE.MathUtils.clamp(((this.s - st.sStart) / Math.max(1, st.arcLength)) * 0.9, 0, 0.06);
+            this.stuntD = THREE.MathUtils.clamp(this.d, -(st.halfWidth - 0.55), st.halfWidth - 0.55);
+            this.stuntDetached = false;
+            this.stuntDetachTimer = 0;
+            this.grounded = true;
+            this.airTime = 0;
+            this.slideVel = 0;
+            this.headingOffset = 0;
+            this.stepActiveStunt(0, input, events);
+            return events;
+          }
+        }
+      }
+    }
+
     this.syncWorldTransform();
     return events;
+  }
+
+  /**
+   * Simulates true 3D parametric Frenet-frame physics along a Death Loop or Canyon Corkscrew:
+   * - Real tangential gravity + throttle drive + high-G suspension compression
+   * - Real centrifugal normal-force check: stalling or braking inverted detaches tires into 3D freefall!
+   * - Gimbal-free orthonormal basis -> Quaternion orientation (zero Euler ±90deg flip snaps)
+   */
+  private stepActiveStunt(dt: number, input: PlayerInput, events: PhysicsEvents): void {
+    const st = this.activeStunt!;
+    const GRAVITY = 23.5;
+
+    if (this.stuntDetached) {
+      this.stuntDetachTimer += dt;
+      this.stuntDetachVel.y -= GRAVITY * dt;
+      this.stuntDetachPos.addScaledVector(this.stuntDetachVel, dt);
+      this.worldPos.copy(this.stuntDetachPos);
+      this.y = this.stuntDetachPos.y;
+      // Tumble cleanly in freefall
+      const tumbleQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0.3, 0.2).normalize(), dt * 4.2);
+      this.worldQuat.multiply(tumbleQ).normalize();
+      this.forwardDir.set(0, 0, -1).applyQuaternion(this.worldQuat).normalize();
+      this.grounded = false;
+      this.airTime += dt;
+      if (!this.isRespawning && (this.stuntDetachTimer >= 0.62 || this.y <= st.anchorPos.y - 2.0)) {
+        const runUpS = Math.max(24, st.sStart - 44);
+        this.pendingResumeSpeed = Math.max(25, st.minEntrySpeed + 2.5);
+        this.activeStunt = null;
+        this.stuntDetached = false;
+        this.wipeOut(st.kind === 'death_loop' ? 'STALLED THE LOOP!' : 'SLIPPED THE CORKSCREW!', 20, runUpS);
+        events.crashed = true;
+      }
+      return;
+    }
+
+    const frame = evalStuntFrame(st, this.stuntU, this.stuntD);
+    const minStuntAuto = this.autoThrottle || input.forceThrottle ? MIN_SPEED : 0;
+
+    if (dt > 0) {
+      // Tangential gravity pulls backward going up the vertical face and accelerates plunging down the back side!
+      const gravAlongT = -GRAVITY * frame.tangent.y * 0.56;
+      const drive = input.brake
+        ? -28.0
+        : input.throttle || this.autoThrottle || input.forceThrottle
+          ? 24.5 * (1 - 0.32 * Math.min(1, (this.speed / MAX_OVERDRIVE_SPEED) ** 2))
+          : -1.6;
+      const drag = 0.008 * this.speed * this.speed;
+      this.speed = THREE.MathUtils.clamp(
+        this.speed + (drive + gravAlongT - drag) * dt,
+        minStuntAuto,
+        MAX_OVERDRIVE_SPEED + 2.0
+      );
+
+      // Bounded lateral steering across the stunt deck
+      const steerCmd = input.steerAxis;
+      this.steerVisual += (steerCmd - this.steerVisual) * Math.min(1, dt * 10);
+      if (Math.abs(steerCmd) > 0.01) {
+        this.stuntD += steerCmd * Math.min(8.5, this.speed * 0.32) * dt;
+      } else {
+        this.stuntD *= Math.exp(-1.8 * dt);
+      }
+      const maxD = Math.max(0.6, st.halfWidth - 0.55);
+      this.stuntD = THREE.MathUtils.clamp(this.stuntD, -maxD, maxD);
+
+      // Advance parametric arc coordinate u
+      this.stuntU += (Math.max(0, this.speed) * dt) / Math.max(10, st.arcLength);
+    }
+
+    const nextFrame = evalStuntFrame(st, Math.min(1, this.stuntU), this.stuntD);
+    this.activeStuntNormal.copy(nextFrame.normal);
+
+    // Real centrifugal normal force per unit mass: N/m = v^2 * curvatureN + g * normal.y
+    // - At the inverted apex (normal.y = -1), tires stay pinned iff v^2 / R >= g (v >= ~16.8 m/s for R=12m).
+    // - On a near-vertical wall (normal.y < 0.35), stalling out below ~5 m/s also loses grip and drops off!
+    const normalAccel = this.speed * this.speed * nextFrame.curvatureN + GRAVITY * nextFrame.normal.y;
+    const minAttachNormal = st.kind === 'death_loop' ? -1.8 : -4.5;
+    const stalledOnVerticalWall =
+      nextFrame.normal.y < 0.35 && (normalAccel < minAttachNormal || (this.speed < 5.0 && nextFrame.tangent.y > 0.45));
+    if (dt > 0 && (nextFrame.isInverted ? normalAccel < minAttachNormal : stalledOnVerticalWall) && !this.path.forgivingGaps) {
+      this.stuntDetached = true;
+      this.stuntDetachTimer = 0;
+      this.stuntDetachPos.copy(nextFrame.pos);
+      this.stuntDetachVel.copy(nextFrame.tangent).multiplyScalar(this.speed * 0.85);
+      this.stuntDetachVel.y -= 1.8;
+      this.grounded = false;
+      this.tricks.breakCombo();
+      return;
+    }
+
+    // High-G suspension compression & rumble feel on the loop ring!
+    const gLoad = THREE.MathUtils.clamp(normalAccel / GRAVITY, 0.15, 3.8);
+    const compTarget = THREE.MathUtils.clamp(0.14 + (gLoad - 1.0) * 0.24, 0.06, 0.84);
+    this.frontComp += (compTarget - this.frontComp) * Math.min(1, dt * 16 + (dt === 0 ? 1 : 0));
+    this.rearComp += (compTarget * 1.06 - this.rearComp) * Math.min(1, dt * 16 + (dt === 0 ? 1 : 0));
+    this.roughness = THREE.MathUtils.clamp(0.18 + gLoad * 0.14, 0, 0.72);
+
+    // Sync world transform directly from orthonormal Frenet basis (zero gimbal lock!)
+    this.worldPos.copy(nextFrame.pos);
+    const steerLean = -this.steerVisual * 0.26;
+    stuntFrameToQuaternion(nextFrame, steerLean, this.worldQuat);
+    this.forwardDir.copy(nextFrame.tangent);
+    this.s = st.sStart + Math.min(1, this.stuntU) * (st.sEnd - st.sStart);
+    this.d = this.stuntD;
+    this.y = nextFrame.pos.y;
+    this.grounded = true;
+    this.airTime = 0;
+    this.tricks.updateGrounded(dt);
+
+    // Seamless exit handoff back to 2.5D canyon shelf at u >= 1.0!
+    if (this.stuntU >= 1.0) {
+      this.stuntCompletedIds.add(st.id);
+      this.activeStunt = null;
+      this.stuntDetached = false;
+      this.activeStuntNormal.set(0, 1, 0);
+      this.s = st.sEnd + 0.4;
+      const psExit = this.path.samplePath(this.s, this.branch);
+      this.d = THREE.MathUtils.clamp(this.stuntD, -(psExit.halfWidth - 1.0), psExit.halfWidth - 1.0);
+      this.y = psExit.ledgeY;
+      this.vy = this.speed * psExit.slopeTan;
+      this.headingOffset = 0;
+      this.slideVel = 0;
+      this.pitch = Math.atan(psExit.slopeTan);
+      this.roll = 0;
+      this.grounded = true;
+      this.grantOverdrive(3.6, 3.2);
+      const pts = st.kind === 'death_loop' ? 600 : 500;
+      this.tricks.bumpMultiplier(1);
+      this.tricks.pushCallout(st.kind === 'death_loop' ? 'DEATH LOOP!' : 'CORKSCREW!', pts, 'bonus', true);
+      events.clearedStunt = st;
+      this.syncWorldTransform();
+    }
   }
 
   private resetWallBounce(): void {
@@ -1361,7 +1680,9 @@ export class BikePhysics {
 
   /** 0..1 how much the tyres are sliding, for dust & sound. */
   get sliding(): number {
-    return this.grounded ? Math.min(1, Math.abs(this.slideYaw) * 2.2 + Math.abs(this.slideVel) * 0.12) : 0;
+    if (!this.grounded) return 0;
+    const spinBoost = this.shotSpinTimer > 0 ? 0.92 : 0;
+    return Math.min(1, Math.max(spinBoost, Math.abs(this.slideYaw) * 2.2 + Math.abs(this.slideVel) * 0.12));
   }
 
   /** Riding a section start to end without a scratch pays points and patches you up a little. */
@@ -1584,6 +1905,9 @@ export class BikePhysics {
     this.isRespawning = false;
     this.offCliff = false;
     this.cliffSlideTime = 0;
+    this.activeStunt = null;
+    this.stuntDetached = false;
+    this.activeStuntNormal.set(0, 1, 0);
     const resumeSpeed = this.pendingResumeSpeed ?? 15;
     this.pendingResumeSpeed = null;
     if (this.pendingResumeS !== null) {
@@ -1594,7 +1918,13 @@ export class BikePhysics {
         ? this.path.advanceS(this.s, -RESPAWN_BACKUP)
         : Math.max(16, this.s - RESPAWN_BACKUP);
     }
-    // Never respawn inside a multi-level gap crossing: back up cleanly to the run-up before takeoff!
+    // Never respawn inside a multi-level gap crossing or 3D stunt: back up cleanly to the run-up!
+    for (const st of this.path.stunts) {
+      if (st.branch === this.branch && this.s >= st.sStart - 8 && this.s <= st.sEnd + 4) {
+        this.s = Math.max(16, st.sStart - 44);
+        this.stuntCompletedIds.delete(st.id);
+      }
+    }
     for (const jc of this.path.jumpCrossings) {
       if (jc.branch === this.branch && this.s >= jc.sTakeoff - jc.kickerLength - 4 && this.s <= jc.sLand + 3) {
         this.s = this.path.advanceS(jc.sTakeoff, -(jc.kickerLength + 38));
@@ -1623,6 +1953,7 @@ export class BikePhysics {
     this.slideVel = 0;
     this.slideYaw = 0;
     this.resetWallBounce();
+    this.resetShotSpinout();
     this.y = ps.ledgeY;
     this.vy = ps.slopeTan * resumeSpeed;
     this.speed = resumeSpeed;
@@ -1636,6 +1967,7 @@ export class BikePhysics {
   }
 
   syncWorldTransform(): void {
+    if (this.activeStunt) return;
     const ps = this.path.samplePath(this.s, this.branch);
     this.worldPos.set(
       ps.trailPos.x + ps.right2D.x * this.d,
@@ -1644,13 +1976,178 @@ export class BikePhysics {
     );
 
     const baseYaw = Math.atan2(-ps.tangent2D.x, -ps.tangent2D.z);
-    const totalYaw = baseYaw - this.headingOffset - this.slideYaw + this.tricks.spinYaw + this.tricks.whipYaw;
-    const totalRoll = this.roll + this.tricks.airRoll;
+    const totalYaw =
+      baseYaw - this.headingOffset - this.slideYaw + this.tricks.spinYaw + this.tricks.whipYaw + this.shotSpinYaw;
+    const totalRoll = this.roll + this.tricks.airRoll + this.shotSpinRoll;
 
     this.euler.set(this.pitch, totalYaw, totalRoll, 'YXZ');
     this.worldQuat.setFromEuler(this.euler);
 
     this.forwardDir.set(0, 0, -1).applyQuaternion(this.worldQuat).normalize();
+  }
+
+  /**
+   * Resolves physical 2-circle bike-to-bike collision in world space and projects positional separation
+   * and bump impulses cleanly back onto each rider's canyon spline coordinates without pushing into rock walls.
+   */
+  static resolveBikeCollision(
+    a: BikePhysics,
+    b: BikePhysics,
+    out: BikeCollisionReport
+  ): boolean {
+    out.collided = false;
+    out.impact = 0;
+    if (a.isRespawning || b.isRespawning || a.finished || b.finished) return false;
+    if (Math.abs(a.y - b.y) > 1.75) return false;
+
+    // 2-circle bike hull (front + rear hubs along horizontal forward vector) for accurate side-by-side & nose-to-tail hits
+    const ax = a.worldPos.x;
+    const az = a.worldPos.z;
+    const bx = b.worldPos.x;
+    const bz = b.worldPos.z;
+    const roughDx = bx - ax;
+    const roughDz = bz - az;
+    if (roughDx * roughDx + roughDz * roughDz > 7.5) return false;
+
+    const aFx = a.forwardDir.x;
+    const aFz = a.forwardDir.z;
+    const aFLen = Math.hypot(aFx, aFz) || 1;
+    const aUx = aFx / aFLen;
+    const aUz = aFz / aFLen;
+
+    const bFx = b.forwardDir.x;
+    const bFz = b.forwardDir.z;
+    const bFLen = Math.hypot(bFx, bFz) || 1;
+    const bUx = bFx / bFLen;
+    const bUz = bFz / bFLen;
+
+    const hubOff = 0.56;
+    const rad = 0.55;
+    const minDist = rad * 2;
+    let maxPen = 0;
+    let bestNx = 1;
+    let bestNz = 0;
+    let bestMidX = (ax + bx) * 0.5;
+    let bestMidZ = (az + bz) * 0.5;
+
+    for (const sa of [-hubOff, hubOff]) {
+      const cax = ax + aUx * sa;
+      const caz = az + aUz * sa;
+      for (const sb of [-hubOff, hubOff]) {
+        const cbx = bx + bUx * sb;
+        const cbz = bz + bUz * sb;
+        const dx = cbx - cax;
+        const dz = cbz - caz;
+        const distSq = dx * dx + dz * dz;
+        if (distSq < minDist * minDist) {
+          const dist = Math.sqrt(distSq);
+          const pen = minDist - dist;
+          if (pen > maxPen) {
+            maxPen = pen;
+            if (dist > 1e-4) {
+              bestNx = dx / dist;
+              bestNz = dz / dist;
+            } else {
+              bestNx = -aUz;
+              bestNz = aUx;
+            }
+            bestMidX = (cax + cbx) * 0.5;
+            bestMidZ = (caz + cbz) * 0.5;
+          }
+        }
+      }
+    }
+
+    if (maxPen <= 0.002) return false;
+
+    const psA = a.path.samplePath(a.s, a.branch);
+    const psB = b.path.samplePath(b.s, b.branch);
+    const surfA = a.path.getSurfaceInfo(a.s, a.d, a.y, a.branch);
+    const surfB = b.path.getSurfaceInfo(b.s, b.d, b.y, b.branch);
+
+    // Push each bike apart along world collision normal, clamped cleanly inside walls/railings
+    const clampD = (rider: BikePhysics, surf: SurfaceQuery, nextD: number): number => {
+      let d = nextD;
+      if (surf.leftBound === 'wall') {
+        d = Math.max(d, surf.minLedgeD + surf.leftWallMargin);
+      } else if (surf.leftBound === 'railing' && rider.y < surf.ledgeY + 6.0) {
+        d = Math.max(d, -surf.halfWidth + 0.42);
+      }
+      if (surf.rightBound === 'wall') {
+        d = Math.min(d, surf.maxLedgeD - surf.rightWallMargin);
+      } else if (surf.rightBound === 'railing' && rider.y < surf.ledgeY + 6.0) {
+        d = Math.min(d, surf.halfWidth - 0.42);
+      }
+      return d;
+    };
+
+    const push = maxPen * 0.54;
+    // Project -push * n onto A's (tangent2D, right2D)
+    const dsA = (-bestNx * psA.tangent2D.x - bestNz * psA.tangent2D.z) * push;
+    const ddA = (-bestNx * psA.right2D.x - bestNz * psA.right2D.z) * push;
+    const dsB = (bestNx * psB.tangent2D.x + bestNz * psB.tangent2D.z) * push;
+    const ddB = (bestNx * psB.right2D.x + bestNz * psB.right2D.z) * push;
+
+    const arcA = Math.max(0.45, psA.arcScale ?? 1.0);
+    const arcB = Math.max(0.45, psB.arcScale ?? 1.0);
+    a.s = a.path.isCircuit
+      ? a.path.wrapS(a.s + dsA / arcA)
+      : THREE.MathUtils.clamp(a.s + dsA / arcA, 16, a.path.totalLength - 43);
+    b.s = b.path.isCircuit
+      ? b.path.wrapS(b.s + dsB / arcB)
+      : THREE.MathUtils.clamp(b.s + dsB / arcB, 16, b.path.totalLength - 43);
+    a.d = clampD(a, surfA, a.d + ddA);
+    b.d = clampD(b, surfB, b.d + ddB);
+
+    // Compute world horizontal velocities & elastic rub/bump impulse along collision normal
+    const vAx =
+      psA.tangent2D.x * (a.speed * Math.cos(a.headingOffset)) +
+      psA.right2D.x * (a.speed * Math.sin(a.headingOffset) + a.slideVel);
+    const vAz =
+      psA.tangent2D.z * (a.speed * Math.cos(a.headingOffset)) +
+      psA.right2D.z * (a.speed * Math.sin(a.headingOffset) + a.slideVel);
+    const vBx =
+      psB.tangent2D.x * (b.speed * Math.cos(b.headingOffset)) +
+      psB.right2D.x * (b.speed * Math.sin(b.headingOffset) + b.slideVel);
+    const vBz =
+      psB.tangent2D.z * (b.speed * Math.cos(b.headingOffset)) +
+      psB.right2D.z * (b.speed * Math.sin(b.headingOffset) + b.slideVel);
+
+    const vRelN = (vBx - vAx) * bestNx + (vBz - vAz) * bestNz;
+    const closingSpeed = Math.max(0, -vRelN);
+    const impulse = Math.min(8.5, 1.35 + closingSpeed * 0.72);
+
+    // Lateral slide + heading deflection + chassis roll kick
+    const latA = -bestNx * psA.right2D.x - bestNz * psA.right2D.z;
+    const latB = bestNx * psB.right2D.x + bestNz * psB.right2D.z;
+    a.slideVel = THREE.MathUtils.clamp(a.slideVel + latA * impulse * 0.72, -10, 10);
+    b.slideVel = THREE.MathUtils.clamp(b.slideVel + latB * impulse * 0.72, -10, 10);
+
+    const yawKick = THREE.MathUtils.clamp(impulse * 0.022, 0.02, 0.14);
+    a.headingOffset = THREE.MathUtils.clamp(a.headingOffset + Math.sign(latA || -1) * yawKick, -1.18, 1.18);
+    b.headingOffset = THREE.MathUtils.clamp(b.headingOffset + Math.sign(latB || 1) * yawKick, -1.18, 1.18);
+
+    const rollKick = THREE.MathUtils.clamp(impulse * 0.045, 0.06, 0.28);
+    a.wallRollKick = -Math.sign(latA || -1) * rollKick;
+    b.wallRollKick = -Math.sign(latB || 1) * rollKick;
+
+    // Longitudinal speed transfer (rear-ender slows slightly, leading bike gets a nudge!)
+    const longA = -bestNx * psA.tangent2D.x - bestNz * psA.tangent2D.z;
+    const longB = bestNx * psB.tangent2D.x + bestNz * psB.tangent2D.z;
+    if (closingSpeed > 0.4) {
+      const speedTransfer = Math.min(4.5, closingSpeed * 0.35);
+      a.speed = THREE.MathUtils.clamp(a.speed + longA * speedTransfer, 0, MAX_OVERDRIVE_SPEED);
+      b.speed = THREE.MathUtils.clamp(b.speed + longB * speedTransfer, 0, MAX_OVERDRIVE_SPEED);
+    }
+
+    a.syncWorldTransform();
+    b.syncWorldTransform();
+
+    out.collided = true;
+    out.impact = THREE.MathUtils.clamp(closingSpeed / 8.0 + maxPen * 0.4, 0.15, 1.0);
+    out.midpoint.set(bestMidX, (a.y + b.y) * 0.5 + 0.85, bestMidZ);
+    out.normal.set(bestNx, 0.25, bestNz).normalize();
+    return true;
   }
 
   private capturePrevState(): void {

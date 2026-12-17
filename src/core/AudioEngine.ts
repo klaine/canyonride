@@ -26,7 +26,7 @@ export class AudioEngine {
   private gliderVarioGain: GainNode | null = null;
 
   private noiseBuffer: AudioBuffer | null = null;
-  private muted = false;
+  private muted = true;
   private initialized = false;
 
   get isMuted(): boolean {
@@ -639,6 +639,74 @@ export class AudioEngine {
     g.connect(this.masterGain);
     src.start(now);
     src.stop(now + 0.46);
+  }
+
+  /** Punchy metallic ping + tire-screech whip when a player shoots the rival bike into a spinout. */
+  playSpinoutHit(): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+
+    // 1. Metallic rim/frame impact crack
+    const hitOsc = this.ctx.createOscillator();
+    const hitGain = this.ctx.createGain();
+    hitOsc.type = 'triangle';
+    hitOsc.frequency.setValueAtTime(860, now);
+    hitOsc.frequency.exponentialRampToValueAtTime(180, now + 0.14);
+    hitGain.gain.setValueAtTime(0.26, now);
+    hitGain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    hitOsc.connect(hitGain);
+    hitGain.connect(this.masterGain);
+    hitOsc.start(now);
+    hitOsc.stop(now + 0.17);
+
+    // 2. Gravel tire-skid whip swoosh during the 360 spinout
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = 1.8;
+    bp.frequency.setValueAtTime(1600, now);
+    bp.frequency.exponentialRampToValueAtTime(420, now + 0.48);
+    const sg = this.ctx.createGain();
+    sg.gain.setValueAtTime(0.001, now);
+    sg.gain.linearRampToValueAtTime(0.26, now + 0.04);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.52);
+    src.connect(bp);
+    bp.connect(sg);
+    sg.connect(this.masterGain);
+    src.start(now);
+    src.stop(now + 0.54);
+  }
+
+  /** Solid bar-banging thud + metallic clack when two dirt bikes collide. */
+  playBikeBump(intensity = 0.6): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const amp = Math.min(1, Math.max(0.2, intensity));
+
+    const thud = this.ctx.createOscillator();
+    const tg = this.ctx.createGain();
+    thud.type = 'sine';
+    thud.frequency.setValueAtTime(145 + amp * 45, now);
+    thud.frequency.exponentialRampToValueAtTime(46, now + 0.14);
+    tg.gain.setValueAtTime(0.24 * amp, now);
+    tg.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    thud.connect(tg);
+    tg.connect(this.masterGain);
+    thud.start(now);
+    thud.stop(now + 0.17);
+
+    const clack = this.ctx.createOscillator();
+    const cg = this.ctx.createGain();
+    clack.type = 'square';
+    clack.frequency.setValueAtTime(420, now);
+    clack.frequency.exponentialRampToValueAtTime(150, now + 0.06);
+    cg.gain.setValueAtTime(0.09 * amp, now);
+    cg.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
+    clack.connect(cg);
+    cg.connect(this.masterGain);
+    clack.start(now);
+    clack.stop(now + 0.08);
   }
 
   dispose(): void {

@@ -1,4 +1,4 @@
-import { InputManager } from '../core/InputManager';
+import type { PlayerInput } from '../core/InputManager';
 import { RiderStuntPose } from './DirtBike';
 
 export interface CalloutItem {
@@ -178,7 +178,7 @@ export class TrickSystem {
   }
 
   /** Call at take-off with the predicted time until touchdown. */
-  beginAir(expectedAirTime: number, input: InputManager): void {
+  beginAir(expectedAirTime: number, input: PlayerInput): void {
     this.expectedAirTime = expectedAirTime;
     this.flipSpeed = FLIP_SPEED;
     this.frontflipCarried = input.airFrontflip;
@@ -273,7 +273,7 @@ export class TrickSystem {
   updateAirborne(
     dt: number,
     airTime: number,
-    input: InputManager,
+    input: PlayerInput,
     currentPitch: number,
     targetSlopePitch: number,
     isDescending: boolean

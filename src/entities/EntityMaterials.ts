@@ -241,8 +241,24 @@ function buildNormalAndRoughnessFromBumpCanvas(
   };
 }
 
-export function createMotoGraphicsTexture(): PairedPBRTextures {
-  return getOrBuildCachedPBR('moto-graphics', () => {
+export interface MotoGraphicsColors {
+  key: string;
+  gradTop: string;
+  gradMid: string;
+  gradBot: string;
+  pinstripe: string;
+}
+
+const DEFAULT_MOTO_COLORS: MotoGraphicsColors = {
+  key: 'moto-graphics',
+  gradTop: '#ec6222',
+  gradMid: '#d14c16',
+  gradBot: '#98431f',
+  pinstripe: '#e8a838',
+};
+
+export function createMotoGraphicsTexture(colors: MotoGraphicsColors = DEFAULT_MOTO_COLORS): PairedPBRTextures {
+  return getOrBuildCachedPBR(colors.key, () => {
   const size = 256;
   const cDiff = document.createElement('canvas');
   cDiff.width = size;
@@ -254,18 +270,18 @@ export function createMotoGraphicsTexture(): PairedPBRTextures {
   cBump.height = size;
   const bCtx = cBump.getContext('2d')!;
 
-  // Rich factory KTM/desert-rally burnt orange base with subtle vertical shading
+  // Rich factory desert-rally fairing base with subtle vertical shading
   const grad = ctx.createLinearGradient(0, 0, 0, size);
-  grad.addColorStop(0, '#ec6222');
-  grad.addColorStop(0.62, '#d14c16');
-  grad.addColorStop(1, '#98431f');
+  grad.addColorStop(0, colors.gradTop);
+  grad.addColorStop(0.62, colors.gradMid);
+  grad.addColorStop(1, colors.gradBot);
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
 
   bCtx.fillStyle = '#808080';
   bCtx.fillRect(0, 0, size, size);
 
-  // Sharp factory racing graphics (bone cream + matte graphite + gold pinstripe)
+  // Sharp factory racing graphics (bone cream + matte graphite + accent pinstripe)
   ctx.fillStyle = '#f3ead8';
   ctx.beginPath();
   ctx.moveTo(0, 80);
@@ -284,7 +300,7 @@ export function createMotoGraphicsTexture(): PairedPBRTextures {
   ctx.closePath();
   ctx.fill();
 
-  ctx.strokeStyle = '#e8a838';
+  ctx.strokeStyle = colors.pinstripe;
   ctx.lineWidth = 4;
   ctx.beginPath();
   ctx.moveTo(0, 77);
@@ -341,7 +357,7 @@ export function createMotoGraphicsTexture(): PairedPBRTextures {
   });
 }
 
-export function createNumberPlateTexture(numStr = '42'): THREE.CanvasTexture {
+export function createNumberPlateTexture(numStr = '42', bandColor = '#d9531e'): THREE.CanvasTexture {
   const size = 256;
   const c = document.createElement('canvas');
   c.width = size;
@@ -356,8 +372,8 @@ export function createNumberPlateTexture(numStr = '42'): THREE.CanvasTexture {
   ctx.lineWidth = 14;
   ctx.strokeRect(12, 12, size - 24, size - 24);
 
-  // Subtle top orange sponsor band
-  ctx.fillStyle = '#d9531e';
+  // Subtle top sponsor band
+  ctx.fillStyle = bandColor;
   ctx.fillRect(20, 20, size - 40, 34);
 
   // Bold enduro race number

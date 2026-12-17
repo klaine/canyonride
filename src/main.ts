@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { generateRandomSeedString } from './core/SeededRandom';
-import { InputManager } from './core/InputManager';
+import { InputManager, type PlayerInputView } from './core/InputManager';
 import { installZoomGuard } from './core/ZoomGuard';
 import { AudioEngine } from './core/AudioEngine';
 import { createStrataColumn, createStrataLUTTexture } from './world/StrataProfile';
@@ -12,15 +12,24 @@ import {
   CIRCUIT_ARCHETYPE_LABELS,
   CircuitArchetype,
   CircuitMode,
+  LINEAR_ARCHETYPES,
+  LINEAR_ARCHETYPE_LABELS,
+  LinearArchetype,
   Route,
+  RUN_MODIFIER_LABELS,
   TimeOfDayId,
   WeatherId,
   createCanyonTheme,
   resolveCircuitArchetype,
+  resolveLinearArchetype,
 } from './world/CanyonTheme';
 import { CanyonPath } from './world/CanyonPath';
 import { buildPaceNotes, currentPaceNote, PaceNote } from './world/PaceNotes';
-import { createProceduralRockTextures, ProceduralRockTextureSet } from './shaders/ProceduralRockTextures';
+import {
+  createProceduralRockTextures,
+  createProceduralRockTexturesAsync,
+  ProceduralRockTextureSet,
+} from './shaders/ProceduralRockTextures';
 import {
   createCanyonShaderUniforms,
   CanyonShaderUniforms,
@@ -31,6 +40,7 @@ import { createRiverMesh, syncRiverSceneDepth } from './world/RiverMesh';
 import { sunScaleAt } from './world/CloudShadows';
 import {
   assembleCanyonWorldFromPayload,
+  assembleCanyonWorldFromPayloadAsync,
   buildCanyonWorld,
   CanyonWorldGeometry,
 } from './world/CanyonGenerator';
@@ -39,15 +49,18 @@ import type {
   TerrainWorkerRequest,
   TerrainWorkerResponse,
 } from './world/CanyonTerrainWorker';
-import { buildCanyonProps, PropInstancerRig } from './world/PropInstancer';
+import { buildCanyonProps, buildCanyonPropsAsync, PropInstancerRig } from './world/PropInstancer';
+import { yieldToPaint } from './core/LoadingProgress';
 import { createCliffProbe } from './world/CliffProbe';
 import { buildCanyonAtmosphere, CanyonAtmosphereRig } from './world/CanyonAtmosphere';
 import { WorldObstacleIndex } from './world/WorldObstacles';
 import { createPostProcessing, detectSoftwareWebGL, PostPipeline } from './shaders/PostProcessing';
-import { DirtBike } from './entities/DirtBike';
+import { SplitLayout, SplitPlayerCount, SplitScreenRenderer, type SplitViewportInput } from './shaders/SplitScreenRenderer';
+import { DirtBike, PLAYER_BIKE_LIVERIES } from './entities/DirtBike';
+import { MAX_PLAYERS, type PlayerCount, type PlayerIndex } from './core/ControlBindings';
 import { HangGlider } from './entities/HangGlider';
 import { TrickSystem } from './entities/TrickSystem';
-import { BikePhysics } from './entities/BikePhysics';
+import { BikeCollisionReport, BikePhysics } from './entities/BikePhysics';
 import { GliderPhysics } from './entities/GliderPhysics';
 import { buildGliderCourse, GliderCourseRig } from './world/GliderCourse';
 import { AutoAim } from './entities/AutoAim';
@@ -57,12 +70,13 @@ import { chooseGoals, createTally, Goal, goalState, Medal, medalFor, tallyCallou
 import { dailySeed, finishDaily, getDaily, getRecord, loadGhost, saveGhost, saveRun } from './core/RunRecords';
 import { LAYOUT_VERSION } from './world/RunLayout';
 import type { MomentHooks } from './entities/moments/Moment';
-import { PistolCombat } from './entities/PistolCombat';
-import { EncounterManager } from './entities/EncounterManager';
+import { PistolCombat, type ShootableTarget } from './entities/PistolCombat';
+import { EncounterManager, type ExtraRiderInfo } from './entities/EncounterManager';
 import { CameraMode, CameraRig } from './camera/CameraRig';
 import { formatTime, HUDController, GamePhase } from './ui/HUDController';
 import { TouchControls } from './ui/TouchControls';
 import { DebugModal } from './ui/DebugModal';
+import { ControlsModal } from './ui/ControlsModal';
 import {
   buildDebugSnapshot,
   captureCanvasPng,
@@ -88,6 +102,11 @@ const AUTO_GAS_KEY = 'canyonride_autothrottle_v2';
 const AUTO_TRICKS_KEY = 'canyonride_autotricks_v1';
 const FORGIVING_GAPS_KEY = 'canyonride_forgiving_gaps_v1';
 const CIRCUIT_MODE_KEY = 'canyonride_circuit_mode_v1';
+const TWO_PLAYER_KEY = 'canyonride_two_player_v1';
+const PLAYER_COUNT_KEY = 'canyonride_player_count_v2';
+const PVP_COLLIDE_KEY = 'canyonride_pvp_collide_v1';
+const PVP_SHOOT_KEY = 'canyonride_pvp_shoot_v1';
+const SPLIT_LAYOUT_KEY = 'canyonride_split_layout_v1';
 /** Average speed (m/s) of a clean, quick run; sets the time bonus & ranks. */
 const PAR_SPEED = 27;
 const CLIMB_PAR_SPEED = 24.5;
@@ -107,6 +126,44 @@ interface WorldBundle {
   gliderCourse: GliderCourseRig | null;
 }
 
+interface ExtraSplitPlayer {
+  playerIndex: PlayerIndex;
+  bike: DirtBike | null;
+  tricks: TrickSystem;
+  combat: PistolCombat | null;
+  cameraRig: CameraRig;
+  autoAim: AutoAim;
+  physics: BikePhysics | null;
+  input: PlayerInputView | null;
+  damageFlash: number;
+  spinoutFlash: number;
+  prevAutoAimLocked: boolean;
+  vel: THREE.Vector3;
+  muzzlePos: THREE.Vector3;
+  sidePlane: { point: THREE.Vector3; normal: THREE.Vector3 };
+}
+
+interface ActiveSplitSlot {
+  idx: PlayerIndex;
+  bike: DirtBike;
+  physics: BikePhysics;
+  tricks: TrickSystem;
+  combat: PistolCombat;
+  cameraRig: CameraRig;
+  autoAim: AutoAim;
+  input: PlayerInputView;
+  vel: THREE.Vector3;
+  muzzlePos: THREE.Vector3;
+  sidePlane: { point: THREE.Vector3; normal: THREE.Vector3 };
+  shootTarget: ShootableTarget;
+  getDamageFlash: () => number;
+  setDamageFlash: (v: number) => void;
+  getSpinoutFlash: () => number;
+  setSpinoutFlash: (v: number) => void;
+  getPrevAutoAimLocked: () => boolean;
+  setPrevAutoAimLocked: (v: boolean) => void;
+}
+
 class CanyonRideApp {
   private readonly canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
   private readonly renderer: THREE.WebGLRenderer;
@@ -116,21 +173,33 @@ class CanyonRideApp {
   private readonly hud = new HUDController();
   private readonly touchControls: TouchControls;
   private readonly debugModal: DebugModal;
+  private readonly controlsModal: ControlsModal;
   private phaseBeforeDebug: GamePhase = 'playing';
 
   private readonly isSoftware: boolean;
   private readonly isMobileLite = IS_MOBILE_LITE;
-  private strataLUT: THREE.DataTexture;
-  private readonly rockTextures: ProceduralRockTextureSet;
-  private readonly shaderUniforms: CanyonShaderUniforms;
-  private readonly skyRig: SkyEnvironmentRig;
+  private strataLUT!: THREE.DataTexture;
+  private rockTextures!: ProceduralRockTextureSet;
+  private shaderUniforms!: CanyonShaderUniforms;
+  private skyRig!: SkyEnvironmentRig;
   private readonly cameraRig: CameraRig;
-  private readonly post: PostPipeline;
+  private post!: PostPipeline;
 
-  private readonly bike = new DirtBike();
-  private readonly glider = new HangGlider();
+  private bike!: DirtBike;
+  private glider!: HangGlider;
   private readonly tricks = new TrickSystem();
-  private readonly combat: PistolCombat;
+  private combat!: PistolCombat;
+  private engineReady = false;
+  private loopStarted = false;
+  private loadGeneration = 0;
+  private isLoadingWorld = false;
+  private loadingIsBoot = true;
+  private loadingPct = 0;
+  private loadingStage = 'INITIALIZING ENGINE';
+  private loadingDetail = '';
+  private loadingEyebrow = '';
+  private loadingHeading = 'GENERATING CANYON';
+  private launchQueued = false;
 
   private world!: WorldBundle;
   private physics!: BikePhysics;
@@ -166,6 +235,7 @@ class CanyonRideApp {
   private goalsDueIn = 0;
   private paceNotes: PaceNote[] = [];
   private route: Route = 'descent';
+  private linearArchetype: LinearArchetype | 'auto' = 'auto';
   private circuitArchetype: CircuitArchetype | 'auto' = 'auto';
   private circuitMode: CircuitMode = 'race';
   /** Default false (STRICT): multi-level chasm & step-up jumps have no bailout bridges unless toggled ON. */
@@ -199,6 +269,53 @@ class CanyonRideApp {
   private readonly tmpMuzzlePos = new THREE.Vector3();
   private readonly tmpSidePlane = { point: new THREE.Vector3(), normal: new THREE.Vector3() };
 
+  // Local 2–4 Player Split-Screen state & resources (extra bikes/combats/splitRenderer built lazily on demand)
+  private playerCount: PlayerCount = 1;
+  private get isSplitScreen(): boolean {
+    return this.playerCount > 1;
+  }
+  private pvpCollide = true;
+  private pvpShoot = true;
+  private splitLayout: SplitLayout = 'side';
+  private readonly extraPlayers: ExtraSplitPlayer[] = ([1, 2, 3] as const).map((pi) => ({
+    playerIndex: pi,
+    bike: null,
+    tricks: new TrickSystem(),
+    combat: null,
+    cameraRig: new CameraRig(1),
+    autoAim: new AutoAim(),
+    physics: null,
+    input: null,
+    damageFlash: 0,
+    spinoutFlash: 0,
+    prevAutoAimLocked: false,
+    vel: new THREE.Vector3(),
+    muzzlePos: new THREE.Vector3(),
+    sidePlane: { point: new THREE.Vector3(), normal: new THREE.Vector3() },
+  }));
+  private splitRenderer: SplitScreenRenderer | null = null;
+  private splitPhysicsPath: CanyonPath | null = null;
+  private p1Input: PlayerInputView | null = null;
+  private spinoutFlash1 = 0;
+  private pvpSpinoutsScored: number[] = [0, 0, 0, 0];
+  private splitFinishTimes: Array<number | null> = [null, null, null, null];
+  private splitWipedOut: boolean[] = [false, false, false, false];
+  private pvpFinishCountdown: number | null = null;
+  private bikeBumpCooldown = 0;
+  private readonly tmpCollisionReport: BikeCollisionReport = {
+    collided: false,
+    impact: 0,
+    midpoint: new THREE.Vector3(),
+    normal: new THREE.Vector3(),
+  };
+  private readonly splitShootTargets: ShootableTarget[] = [0, 1, 2, 3].map((i) => ({
+    id: 900001 + i,
+    kind: 'rival_rider' as const,
+    worldPos: new THREE.Vector3(),
+    radius: 0.96,
+    active: false,
+  }));
+
   constructor() {
     installDebugErrorRecorder();
     this.debugModal = new DebugModal({
@@ -212,6 +329,16 @@ class CanyonRideApp {
         }
       },
     });
+    this.controlsModal = new ControlsModal(this.input, () => {
+      this.hud.updateControlsSummary(
+        this.input.getControlProfile(),
+        this.input.getConnectedGamepads().length
+      );
+    });
+    this.input.onControlsChanged((profile) => {
+      this.hud.updateControlsSummary(profile, this.input.getConnectedGamepads().length);
+    });
+    this.hud.updateControlsSummary(this.input.getControlProfile(), 0);
     // Allow sharing canyon seeds & custom biome/time/weather via URL query parameters
     const params = new URLSearchParams(window.location.search);
     const urlSeed = params.get('seed');
@@ -306,6 +433,12 @@ class CanyonRideApp {
     if (urlRoute === 'climb') this.route = 'climb';
     else if (urlRoute === 'circuit') this.route = 'circuit';
     else if (urlRoute === 'glider') this.route = 'glider';
+    const urlLinear = (params.get('style') ?? params.get('linearArchetype'))?.toLowerCase();
+    if (urlLinear === 'auto') {
+      this.linearArchetype = 'auto';
+    } else if (urlLinear && (LINEAR_ARCHETYPES as readonly string[]).includes(urlLinear)) {
+      this.linearArchetype = urlLinear as LinearArchetype;
+    }
     const urlCircuit = params.get('circuit')?.toLowerCase();
     if (urlCircuit === 'auto') {
       this.circuitArchetype = 'auto';
@@ -332,8 +465,56 @@ class CanyonRideApp {
     if (urlHotLap && ['on', 'true', '1'].includes(urlHotLap) && !urlRoute) {
       this.route = 'circuit';
     }
+    const urlPlayers = params.get('players')?.toLowerCase();
+    const urlSplit = params.get('split')?.toLowerCase();
+    const parsePlayerCount = (raw: string | null | undefined): PlayerCount | null => {
+      if (!raw) return null;
+      if (raw === '4' || raw === '4p') return 4;
+      if (raw === '3' || raw === '3p') return 3;
+      if (raw === '2' || raw === '2p' || raw === 'on' || raw === 'true') return 2;
+      if (raw === '1' || raw === '1p' || raw === 'off' || raw === 'false') return 1;
+      return null;
+    };
+    let initialPlayers: PlayerCount = parsePlayerCount(urlPlayers) ?? parsePlayerCount(urlSplit) ?? 1;
+    if (!urlPlayers && !urlSplit) {
+      try {
+        const savedCount = parsePlayerCount(window.localStorage.getItem(PLAYER_COUNT_KEY));
+        if (savedCount !== null) {
+          initialPlayers = savedCount;
+        } else if (this.loadSwitch(TWO_PLAYER_KEY, null, false)) {
+          initialPlayers = 2;
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+    this.playerCount = initialPlayers;
+    this.pvpCollide = this.loadSwitch(PVP_COLLIDE_KEY, params.get('collide'), true);
+    this.pvpShoot = this.loadSwitch(PVP_SHOOT_KEY, params.get('pvpShoot') ?? params.get('shoot'), true);
+    const urlSplitLayout = params.get('splitLayout')?.toLowerCase();
+    if (urlSplitLayout === 'stack' || urlSplitLayout === 'side') {
+      this.splitLayout = urlSplitLayout;
+    } else {
+      try {
+        const savedLayout = window.localStorage.getItem(SPLIT_LAYOUT_KEY);
+        if (savedLayout === 'stack' || savedLayout === 'side') this.splitLayout = savedLayout;
+      } catch {
+        // ignore storage errors
+      }
+    }
+    if (this.isSplitScreen && this.route === 'glider') {
+      this.route = 'descent';
+    }
+    this.input.activePlayerCount = this.playerCount;
+    for (const ep of this.extraPlayers) ep.tricks.autoTricks = this.autoTricks;
+    if (this.isSplitScreen && !urlAutoAim) {
+      this.autoAim.enabled = true;
+    }
+    for (const ep of this.extraPlayers) ep.autoAim.enabled = this.autoAim.enabled;
     this.hud.setCircuitModeUI(this.circuitMode);
     this.hud.setRouteUI(this.route);
+    this.hud.setSplitScreenUI(this.playerCount, this.pvpCollide, this.pvpShoot, this.splitLayout);
+    this.hud.setLinearArchetypeUI(this.linearArchetype);
     this.hud.setCircuitArchetypeUI(this.circuitArchetype);
     this.hud.setForgivingGapsUI(this.forgivingGaps);
     this.hud.setAssistUI(this.assist);
@@ -379,18 +560,6 @@ class CanyonRideApp {
     this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.toneMappingExposure = 0.92;
 
-    this.strataLUT = createStrataLUTTexture();
-    // 8x looks the same as 16x on these surfaces but is much cheaper across the rock shader's many samples
-    const maxAniso = this.isSoftware ? 1 : Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
-    this.rockTextures = createProceduralRockTextures(maxAniso, this.renderer, this.isMobileLite);
-    if (this.isSoftware) this.rockTextures.setFastFilterMode();
-    this.shaderUniforms = createCanyonShaderUniforms(this.strataLUT, this.rockTextures);
-    this.skyRig = createSkyEnvironment(
-      this.scene,
-      this.renderer,
-      this.shaderUniforms.uSunDir.value,
-      this.isSoftware
-    );
     this.cameraRig = new CameraRig(window.innerWidth / Math.max(1, window.innerHeight));
     const parsedCam = this.parseCameraModeParam(urlCam);
     if (parsedCam) {
@@ -401,39 +570,27 @@ class CanyonRideApp {
       this.cameraRig.setTopDistance(parseFloat(urlZoom), true);
     }
     this.hud.setCameraModeUI(this.cameraRig.mode);
-    this.post = createPostProcessing(
-      this.renderer,
-      this.scene,
-      this.cameraRig.camera,
-      this.isSoftware,
-      this.shaderUniforms.uSunDir.value,
-      this.isMobileLite,
-      this.shaderUniforms
-    );
-    this.post.setBlurSettings(this.motionBlurPct / 100, this.depthBlurPct / 100);
-    this.post.setGraphicsSettings(this.graphicsSettings);
-    this.skyRig.setShadowQuality(this.graphicsSettings.shadows, this.shaderUniforms);
-
-    this.bike.bindMacroLighting(this.shaderUniforms);
-    this.glider.bindMacroLighting(this.shaderUniforms);
-    this.glider.root.visible = false;
-    this.glider.trailGroup.visible = false;
-    this.scene.add(this.bike.root, this.glider.root, this.glider.trailGroup);
-    this.combat = new PistolCombat(this.scene);
 
     this.tricks.setCalloutListener((item) => {
-      this.hud.pushCallout(item);
-      tallyCallout(this.tally, item);
+      if (this.isSplitScreen) {
+        this.hud.pushSplitCallout(0, item);
+      } else {
+        this.hud.pushCallout(item);
+        tallyCallout(this.tally, item);
+      }
     });
+    for (const ep of this.extraPlayers) {
+      ep.tricks.setCalloutListener((item) => {
+        if (this.isSplitScreen) {
+          this.hud.pushSplitCallout(ep.playerIndex, item);
+        }
+      });
+    }
 
-    // Apply initial desert sky & title preview immediately so the first frame paints an interactive menu + sky in <50ms!
     this.currentTheme = createCanyonTheme(this.seed, this.customOptions);
     this.renderer.toneMappingExposure = this.currentTheme.exposure;
-    this.skyRig.applyTheme(this.currentTheme, this.renderer, this.scene);
-    this.skyRig.setLiveVolumetricClouds(this.graphicsSettings.liveClouds);
-    this.updateBiomePreviewTag(this.currentTheme, this.seed);
+    this.updateBiomePreviewTag(this.currentTheme, this.seed, true);
 
-    this.initTerrainWorker();
     this.bindUI();
     this.hud.setPhase('title');
 
@@ -453,29 +610,234 @@ class CanyonRideApp {
     this.exposeTelemetry();
 
     const isDevShot = import.meta.env.DEV && params.has('shot');
+    if (isDevShot) {
+      this.initEngineSync();
+      this.initTerrainWorker();
+      this.loadSeedWorld(this.seed);
+      this.setupDevShotMode();
+      this.startLoop();
+    } else {
+      // Paint the interactive Title Screen + live progress bar immediately before synthesizing
+      // heavy 512x512 procedural rock textures, sky cubemaps, and canyon terrain!
+      this.beginLoadingSession(true, this.seed, this.currentTheme, false);
+      this.reportLoadingProgress(3, 'INITIALIZING ENGINE');
+      requestAnimationFrame(() => {
+        void this.bootEngineAsync();
+      });
+    }
+  }
+
+  private startLoop(): void {
+    if (this.loopStarted) return;
+    this.loopStarted = true;
+    this.lastFrameMs = performance.now();
+    requestAnimationFrame((t) => this.loop(t));
+  }
+
+  private getLoadingHeading(): string {
+    return this.route === 'glider'
+      ? 'PREPARING GLIDER RUN'
+      : this.route === 'circuit'
+        ? 'BUILDING CIRCUIT'
+        : this.route === 'climb'
+          ? 'SCULPTING CLIMB'
+          : 'GENERATING CANYON';
+  }
+
+  private beginLoadingSession(
+    isBoot: boolean,
+    seedStr: string,
+    theme: CanyonTheme,
+    launchQueued: boolean
+  ): void {
+    this.isLoadingWorld = true;
+    this.loadingIsBoot = isBoot;
+    this.loadingPct = isBoot ? 2 : 0;
+    this.loadingStage = isBoot ? 'INITIALIZING ENGINE' : 'TRACING CANYON PATH';
+    this.loadingDetail = '';
+    this.loadingEyebrow = `${seedStr} · ${theme.displayName.toUpperCase()}`;
+    this.loadingHeading = this.getLoadingHeading();
+    this.launchQueued = launchQueued;
+    this.hud.setLoadingProgress({
+      active: true,
+      percent: this.loadingPct,
+      stage: this.loadingStage,
+      detail: this.loadingDetail,
+      eyebrow: this.loadingEyebrow,
+      heading: this.loadingHeading,
+      showModal: this.phase !== 'title',
+      launchQueued: this.launchQueued,
+    });
+  }
+
+  private reportLoadingProgress(percent: number, stage: string, detail?: string): void {
+    if (!this.isLoadingWorld) return;
+    const clamped = Math.max(this.loadingPct, Math.min(100, percent));
+    this.loadingPct = clamped;
+    this.loadingStage = stage;
+    this.loadingDetail = detail ?? '';
+    this.hud.setLoadingProgress({
+      active: true,
+      percent: this.loadingPct,
+      stage: this.loadingStage,
+      detail: this.loadingDetail,
+      eyebrow: this.loadingEyebrow,
+      heading: this.loadingHeading,
+      showModal: this.phase !== 'title',
+      launchQueued: this.launchQueued,
+    });
+  }
+
+  private finishLoadingSession(): void {
+    this.isLoadingWorld = false;
+    this.loadingIsBoot = false;
+    this.loadingPct = 100;
+    this.loadingStage = 'READY';
+    this.loadingDetail = '';
+    this.launchQueued = false;
+    this.hud.setLoadingProgress({
+      active: false,
+      percent: 100,
+      stage: 'READY',
+    });
+  }
+
+  private initEngineSync(): void {
+    if (this.engineReady) return;
+    this.strataLUT = createStrataLUTTexture();
+    const maxAniso = this.isSoftware ? 1 : Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    this.rockTextures = createProceduralRockTextures(
+      maxAniso,
+      this.renderer,
+      this.isMobileLite,
+      this.currentTheme.biomeId
+    );
+    if (this.isSoftware) this.rockTextures.setFastFilterMode();
+    this.shaderUniforms = createCanyonShaderUniforms(this.strataLUT, this.rockTextures);
+    this.skyRig = createSkyEnvironment(
+      this.scene,
+      this.renderer,
+      this.shaderUniforms.uSunDir.value,
+      this.isSoftware
+    );
+    this.post = createPostProcessing(
+      this.renderer,
+      this.scene,
+      this.cameraRig.camera,
+      this.isSoftware,
+      this.shaderUniforms.uSunDir.value,
+      this.isMobileLite,
+      this.shaderUniforms
+    );
+    this.post.setBlurSettings(this.motionBlurPct / 100, this.depthBlurPct / 100);
+    this.post.setGraphicsSettings(this.graphicsSettings);
+    this.skyRig.setShadowQuality(this.graphicsSettings.shadows, this.shaderUniforms);
+
+    this.bike = new DirtBike();
+    this.glider = new HangGlider();
+    this.bike.bindMacroLighting(this.shaderUniforms);
+    this.glider.bindMacroLighting(this.shaderUniforms);
+    this.bike.setFirstPersonView(this.cameraRig.mode === 'first');
+    this.glider.setFirstPersonView(this.cameraRig.mode === 'first');
+    this.glider.root.visible = false;
+    this.glider.trailGroup.visible = false;
+    this.scene.add(this.bike.root, this.glider.root, this.glider.trailGroup);
+    this.combat = new PistolCombat(this.scene);
+
+    this.skyRig.applyTheme(this.currentTheme, this.renderer, this.scene);
+    this.skyRig.setLiveVolumetricClouds(this.graphicsSettings.liveClouds);
+
+    const params = new URLSearchParams(window.location.search);
+    const isDevShot = import.meta.env.DEV && params.has('shot');
     if (!isDevShot && !this.isSoftware && !this.isMobileLite) {
       this.dynamicResolution = new DynamicResolution(
         this.renderer.getContext() as WebGL2RenderingContext,
         this.graphicsSettings.dynamicRes
       );
     }
-    if (isDevShot) {
-      this.loadSeedWorld(this.seed);
-      this.setupDevShotMode();
-    } else {
-      // Yield 1 animation frame so the browser paints the interactive, scrollable Title Screen immediately,
-      // then sculpt the canyon terrain off-thread in CanyonTerrainWorker!
-      this.hud.setStartButtonLoading(true);
-      requestAnimationFrame(() => {
-        if (!this.worldReady && this.activeTerrainReqId === 0) {
-          this.requestSeedWorldAsync(this.seed, () => {
-            this.hud.setStartButtonLoading(false);
-          });
-        }
-      });
+    this.engineReady = true;
+  }
+
+  private async bootEngineAsync(): Promise<void> {
+    if (this.engineReady) return;
+    await yieldToPaint();
+    if (this.engineReady) return;
+
+    this.strataLUT = createStrataLUTTexture();
+    const maxAniso = this.isSoftware ? 1 : Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    this.rockTextures = await createProceduralRockTexturesAsync(
+      maxAniso,
+      this.renderer,
+      this.isMobileLite,
+      this.currentTheme.biomeId,
+      (frac, stage, detail) => {
+        this.reportLoadingProgress(4 + frac * 11, stage, detail);
+      }
+    );
+    if (this.isSoftware) this.rockTextures.setFastFilterMode();
+    if (this.engineReady) return;
+
+    this.reportLoadingProgress(16, 'INITIALIZING SKY & LIGHTING');
+    await yieldToPaint();
+    this.shaderUniforms = createCanyonShaderUniforms(this.strataLUT, this.rockTextures);
+    this.skyRig = createSkyEnvironment(
+      this.scene,
+      this.renderer,
+      this.shaderUniforms.uSunDir.value,
+      this.isSoftware
+    );
+
+    this.reportLoadingProgress(18, 'INITIALIZING POST-PROCESSING');
+    await yieldToPaint();
+    this.post = createPostProcessing(
+      this.renderer,
+      this.scene,
+      this.cameraRig.camera,
+      this.isSoftware,
+      this.shaderUniforms.uSunDir.value,
+      this.isMobileLite,
+      this.shaderUniforms
+    );
+    this.post.setBlurSettings(this.motionBlurPct / 100, this.depthBlurPct / 100);
+    this.post.setGraphicsSettings(this.graphicsSettings);
+    this.skyRig.setShadowQuality(this.graphicsSettings.shadows, this.shaderUniforms);
+
+    this.reportLoadingProgress(20, 'ASSEMBLING VEHICLES & GEAR');
+    await yieldToPaint();
+    this.bike = new DirtBike();
+    this.glider = new HangGlider();
+    this.bike.bindMacroLighting(this.shaderUniforms);
+    this.glider.bindMacroLighting(this.shaderUniforms);
+    this.bike.setFirstPersonView(this.cameraRig.mode === 'first');
+    this.glider.setFirstPersonView(this.cameraRig.mode === 'first');
+    this.glider.root.visible = false;
+    this.glider.trailGroup.visible = false;
+    this.scene.add(this.bike.root, this.glider.root, this.glider.trailGroup);
+    this.combat = new PistolCombat(this.scene);
+
+    this.reportLoadingProgress(22, 'BAKING DESERT SKY');
+    await yieldToPaint();
+    this.currentTheme = createCanyonTheme(this.seed, this.customOptions);
+    this.renderer.toneMappingExposure = this.currentTheme.exposure;
+    this.skyRig.applyTheme(this.currentTheme, this.renderer, this.scene);
+    this.skyRig.setLiveVolumetricClouds(this.graphicsSettings.liveClouds);
+
+    if (!this.isSoftware && !this.isMobileLite) {
+      this.dynamicResolution = new DynamicResolution(
+        this.renderer.getContext() as WebGL2RenderingContext,
+        this.graphicsSettings.dynamicRes
+      );
     }
 
-    requestAnimationFrame((t) => this.loop(t));
+    this.engineReady = true;
+    this.initTerrainWorker();
+    this.startLoop();
+
+    this.reportLoadingProgress(24, 'SCULPTING CANYON TERRAIN');
+    await yieldToPaint();
+    if (!this.worldReady && this.activeTerrainReqId === 0) {
+      this.requestSeedWorldAsync(this.seed, this.pendingTerrainDoneCb ?? undefined, true);
+    }
   }
 
   /**
@@ -535,49 +897,57 @@ class CanyonRideApp {
     } else if (this.route === 'glider') {
       this.hud.setBiomePreview(baseName, 'GLIDER FLIGHT', `${theme.timeLabel} · ${theme.weatherLabel}`);
     } else {
-      this.hud.setBiomePreview(baseName, theme.timeLabel, theme.weatherLabel);
+      const arch = resolveLinearArchetype(seedStr, theme.biomeId, this.route === 'climb', this.linearArchetype);
+      this.hud.setBiomePreview(
+        baseName,
+        LINEAR_ARCHETYPE_LABELS[arch],
+        `${theme.timeLabel} · ${theme.weatherLabel}`
+      );
     }
   }
 
   private computeWorldKey(cleanSeed: string): string {
+    const linearTag = `|${this.linearArchetype}|${this.forgivingGaps ? 'forgiving' : 'strict'}`;
     const way =
       this.route === 'climb'
-        ? '|climb'
+        ? `|climb${linearTag}`
         : this.route === 'glider'
           ? '|glider'
           : this.route === 'circuit'
             ? `|circuit${this.circuitMode === 'hotlap' ? '|hotlap' : ''}|${this.circuitArchetype}|${this.forgivingGaps ? 'forgiving' : 'strict'}`
-            : '';
+            : linearTag;
     return `${cleanSeed}${way}|${this.customOptions.biome ?? 'auto'}|${this.customOptions.timeOfDay ?? 'auto'}|${this.customOptions.weather ?? 'auto'}`;
   }
 
   private initTerrainWorker(): void {
-    if (typeof Worker === 'undefined') return;
+    if (this.terrainWorker || typeof Worker === 'undefined') return;
     try {
       this.terrainWorker = new Worker(
         new URL('./world/CanyonTerrainWorker.ts', import.meta.url),
         { type: 'module' }
       );
       this.terrainWorker.onmessage = (ev: MessageEvent<TerrainWorkerResponse>) => {
-        const { reqId, payload } = ev.data;
-        if (reqId !== this.activeTerrainReqId) return;
+        const msg = ev.data;
+        if (msg.reqId !== this.activeTerrainReqId) return;
+        if (msg.kind === 'progress') {
+          const base = this.loadingIsBoot ? 24 : 2;
+          const span = this.loadingIsBoot ? 38 : 46;
+          this.reportLoadingProgress(base + msg.fraction * span, msg.stage, msg.detail);
+          return;
+        }
         this.activeTerrainReqId = 0;
-        this.loadSeedWorld(payload.seed, payload);
-        this.hud.setStartButtonLoading(false);
-        const cb = this.pendingTerrainDoneCb;
-        this.pendingTerrainDoneCb = null;
-        if (cb) cb();
+        const gen = this.loadGeneration;
+        const isBoot = this.loadingIsBoot;
+        void this.loadSeedWorldAsync(msg.payload.seed, msg.payload, gen, isBoot);
       };
       this.terrainWorker.onerror = () => {
         this.terrainWorker?.terminate();
         this.terrainWorker = null;
         if (this.activeTerrainReqId !== 0) {
           this.activeTerrainReqId = 0;
-          const cb = this.pendingTerrainDoneCb;
-          this.pendingTerrainDoneCb = null;
-          this.loadSeedWorld(this.seed);
-          this.hud.setStartButtonLoading(false);
-          if (cb) cb();
+          const gen = this.loadGeneration;
+          const isBoot = this.loadingIsBoot;
+          void this.loadSeedWorldAsync(this.seed, undefined, gen, isBoot);
         }
       };
     } catch {
@@ -586,37 +956,71 @@ class CanyonRideApp {
   }
 
   /**
-   * Builds a new canyon seed/theme asynchronously inside CanyonTerrainWorker.ts (zero UI/camera freeze!),
-   * falling back seamlessly to synchronous generation if Web Workers are unavailable.
+   * Builds a new canyon seed/theme asynchronously inside CanyonTerrainWorker.ts followed by
+   * time-sliced world assembly & parallel shader compilation (zero UI/camera freeze!).
    */
-  private requestSeedWorldAsync(seedStr: string, onComplete?: () => void): void {
+  private requestSeedWorldAsync(seedStr: string, onComplete?: () => void, continueBootSession = false): void {
     const cleanSeed = seedStr.trim().toUpperCase() || 'KAIBAB-402';
     this.seed = cleanSeed;
     this.hud.seedInput.value = cleanSeed;
     const expectedKey = this.computeWorldKey(cleanSeed);
-    if (this.world && this.loadedWorldKey === expectedKey && this.activeTerrainReqId === 0) {
+    const preview = createCanyonTheme(cleanSeed, this.customOptions);
+
+    if (!this.engineReady) {
+      this.currentTheme = preview;
+      this.updateBiomePreviewTag(preview, cleanSeed, true);
+      if (onComplete) {
+        this.pendingTerrainDoneCb = onComplete;
+        this.launchQueued = true;
+      }
+      this.loadingEyebrow = `${cleanSeed} · ${preview.displayName.toUpperCase()}`;
+      this.loadingHeading = this.getLoadingHeading();
+      this.reportLoadingProgress(this.loadingPct, this.loadingStage, this.loadingDetail);
+      return;
+    }
+
+    if (
+      this.world &&
+      this.worldReady &&
+      this.loadedWorldKey === expectedKey &&
+      this.activeTerrainReqId === 0 &&
+      !this.isLoadingWorld
+    ) {
       this.restartCurrentSeed();
       if (onComplete) onComplete();
       return;
     }
 
+    const gen = ++this.loadGeneration;
+    const queuedLaunch = Boolean(onComplete);
+    this.pendingTerrainDoneCb = onComplete ?? null;
+    this.updateBiomePreviewTag(preview, cleanSeed, true);
+
+    if (continueBootSession && this.isLoadingWorld && this.loadingIsBoot) {
+      this.loadingEyebrow = `${cleanSeed} · ${preview.displayName.toUpperCase()}`;
+      this.loadingHeading = this.getLoadingHeading();
+      if (queuedLaunch) this.launchQueued = true;
+      this.reportLoadingProgress(Math.max(this.loadingPct, 24), 'TRACING CANYON PATH');
+    } else {
+      this.beginLoadingSession(false, cleanSeed, preview, queuedLaunch);
+      this.reportLoadingProgress(2, 'TRACING CANYON PATH');
+    }
+
     if (!this.terrainWorker) {
-      this.loadSeedWorld(cleanSeed);
-      if (onComplete) onComplete();
+      this.activeTerrainReqId = 0;
+      void this.loadSeedWorldAsync(cleanSeed, undefined, gen, this.loadingIsBoot);
       return;
     }
 
-    const preview = createCanyonTheme(cleanSeed, this.customOptions);
-    this.updateBiomePreviewTag(preview, cleanSeed, true);
     const reqId = ++this.terrainReqCounter;
     this.activeTerrainReqId = reqId;
-    this.pendingTerrainDoneCb = onComplete ?? null;
     const msg: TerrainWorkerRequest = {
       reqId,
       seed: cleanSeed,
       customOptions: {
         ...this.customOptions,
         route: this.route,
+        linearArchetype: this.linearArchetype,
         circuitArchetype: this.circuitArchetype,
         circuitMode: this.circuitMode,
         forgivingGaps: this.forgivingGaps,
@@ -626,33 +1030,384 @@ class CanyonRideApp {
     this.terrainWorker.postMessage(msg);
   }
 
+  private disposeCurrentWorld(): void {
+    if (!this.world) return;
+    this.scene.remove(this.world.worldGeo.group);
+    this.scene.remove(this.world.riverMesh);
+    this.scene.remove(this.world.props.group);
+    this.scene.remove(this.world.atmosphere.group);
+    this.scene.remove(this.world.encounters.group);
+    this.scene.remove(this.world.moments.group);
+    this.scene.remove(this.world.ghost.root);
+    if (this.world.gliderCourse) {
+      this.scene.remove(this.world.gliderCourse.group);
+      this.world.gliderCourse.dispose();
+    }
+    this.world.ghost.dispose();
+    this.world.moments.dispose();
+    this.world.worldGeo.dispose();
+    this.world.riverMesh.geometry.dispose();
+    (this.world.riverMesh.material as THREE.Material).dispose();
+    this.world.props.dispose();
+    this.world.atmosphere.dispose();
+    this.world.encounters.dispose();
+    this.world = undefined as unknown as WorldBundle;
+  }
+
+  /**
+   * Time-sliced async world assembly: yields between heavy geometry, prop, encounter, and
+   * parallel GPU shader compilation stages so the progress bar animates smoothly without freezing.
+   */
+  private async loadSeedWorldAsync(
+    seedStr: string,
+    workerPayload: CanyonTerrainPayload | undefined,
+    gen: number,
+    isBoot: boolean
+  ): Promise<void> {
+    const isCancelled = () => gen !== this.loadGeneration;
+    const mapPct = (frac: number) => {
+      const start = isBoot ? 62 : 48;
+      return start + frac * (100 - start);
+    };
+
+    const cleanSeed = seedStr.trim().toUpperCase() || 'KAIBAB-402';
+    this.seed = cleanSeed;
+    this.hud.seedInput.value = cleanSeed;
+
+    this.worldReady = false;
+    this.disposeCurrentWorld();
+
+    const theme = createCanyonTheme(cleanSeed, this.customOptions);
+    this.currentTheme = theme;
+    const strataColumn = createStrataColumn(theme.formations, cleanSeed);
+
+    this.reportLoadingProgress(mapPct(0.03), 'PREPARING BIOME MATERIALS');
+    await yieldToPaint();
+    if (isCancelled()) {
+      strataColumn.texture.dispose();
+      return;
+    }
+
+    await this.rockTextures.prepareBiomeAsync(theme.biomeId);
+    if (isCancelled()) {
+      strataColumn.texture.dispose();
+      return;
+    }
+
+    if (this.strataLUT) this.strataLUT.dispose();
+    this.strataLUT = strataColumn.texture;
+    this.shaderUniforms.uStrataLUT.value = strataColumn.texture;
+    setCanyonBiomeMaterial(this.shaderUniforms, this.rockTextures, theme.biomeId);
+    this.shaderUniforms.uSunDir.value.copy(theme.sunDir);
+    this.shaderUniforms.uHazeCoolColor.value.copy(theme.hazeCoolColor);
+    this.shaderUniforms.uHazeWarmColor.value.copy(theme.hazeWarmColor);
+    this.shaderUniforms.uHazeDensity.value = theme.hazeDensity;
+    if (this.shaderUniforms.uCloudShadowStrength) {
+      this.shaderUniforms.uCloudShadowStrength.value = theme.cloudShadowStrength;
+    }
+    if (this.shaderUniforms.uWetness) {
+      this.shaderUniforms.uWetness.value = THREE.MathUtils.clamp(theme.rainIntensity * 0.85, 0, 0.85);
+    }
+    if (this.shaderUniforms.uBiomeBounceColor) {
+      this.shaderUniforms.uBiomeBounceColor.value.copy(theme.groundBounceColor);
+    }
+    this.renderer.toneMappingExposure = theme.exposure;
+
+    const isHotDryBiome =
+      theme.biomeId === 'kaibab' ||
+      theme.biomeId === 'vermilion' ||
+      theme.biomeId === 'painted';
+    const isHotSunTime = theme.timeOfDayId === 'noon' || theme.timeOfDayId === 'golden';
+    const heatShimmer =
+      theme.isColdMountain || theme.rainIntensity > 0.05 || theme.snowIntensity > 0.05 || theme.timeOfDayId === 'dawn'
+        ? 0.0
+        : (isHotDryBiome ? 1.0 : 0.45) * (isHotSunTime ? (theme.timeOfDayId === 'noon' ? 1.0 : 0.65) : 0.25);
+
+    this.reportLoadingProgress(mapPct(0.08), 'BAKING SKY & ATMOSPHERE');
+    await yieldToPaint();
+    if (isCancelled()) return;
+
+    this.skyRig.applyTheme(theme, this.renderer, this.scene);
+    this.post.setLighting(
+      theme.sunDir,
+      theme.sunShaftColor,
+      theme.sunShaftScale,
+      heatShimmer,
+      theme.dustIntensity
+    );
+    this.post.resetTemporal();
+
+    this.reportLoadingProgress(mapPct(0.13), 'TRACING TRAIL SPLINE');
+    await yieldToPaint();
+    if (isCancelled()) return;
+
+    const path = new CanyonPath(cleanSeed, theme, this.route, {
+      archetype: this.circuitArchetype,
+      linearArchetype: this.linearArchetype,
+      forgivingGaps: this.forgivingGaps,
+      infiniteLaps: this.circuitMode === 'hotlap',
+    });
+
+    const worldGeo = workerPayload
+      ? await assembleCanyonWorldFromPayloadAsync(
+          workerPayload,
+          path,
+          this.shaderUniforms,
+          theme,
+          strataColumn,
+          (frac, stage, detail) => this.reportLoadingProgress(mapPct(0.15 + frac * 0.24), stage, detail),
+          isCancelled
+        )
+      : buildCanyonWorld(path, this.shaderUniforms, theme, strataColumn, this.isMobileLite);
+    if (!worldGeo || isCancelled()) {
+      worldGeo?.dispose();
+      return;
+    }
+
+    this.reportLoadingProgress(mapPct(0.41), 'CARVING CANYON RIVER');
+    await yieldToPaint();
+    if (isCancelled()) {
+      worldGeo.dispose();
+      return;
+    }
+    const riverMesh = createRiverMesh(path, this.shaderUniforms, worldGeo, theme);
+
+    const props = await buildCanyonPropsAsync(
+      path,
+      this.shaderUniforms,
+      this.isSoftware,
+      worldGeo,
+      theme,
+      this.isMobileLite,
+      (frac, stage, detail) => this.reportLoadingProgress(mapPct(0.45 + frac * 0.27), stage, detail),
+      isCancelled
+    );
+    if (!props || isCancelled()) {
+      props?.dispose();
+      riverMesh.geometry.dispose();
+      (riverMesh.material as THREE.Material).dispose();
+      worldGeo.dispose();
+      return;
+    }
+
+    const disposeMidway = (
+      atmosphere?: CanyonAtmosphereRig,
+      encounters?: EncounterManager,
+      moments?: BigMoments,
+      ghost?: GhostRider,
+      gliderCourse?: GliderCourseRig | null
+    ) => {
+      gliderCourse?.dispose();
+      ghost?.dispose();
+      moments?.dispose();
+      encounters?.dispose();
+      atmosphere?.dispose();
+      props.dispose();
+      riverMesh.geometry.dispose();
+      (riverMesh.material as THREE.Material).dispose();
+      worldGeo.dispose();
+    };
+
+    this.reportLoadingProgress(mapPct(0.74), 'SPAWNING WEATHER & OUTLAWS');
+    await yieldToPaint();
+    if (isCancelled()) {
+      disposeMidway();
+      return;
+    }
+    const atmosphere = buildCanyonAtmosphere(path, this.shaderUniforms, theme);
+    const encounters = new EncounterManager(path, this.shaderUniforms, this.tricks, this.enemiesEnabled);
+    encounters.onBarricadeBreach = (id) => {
+      this.world?.worldGeo.setBarricadeBreached(id, true);
+      this.physics?.grantOverdrive(2.6, 2.8);
+    };
+
+    this.reportLoadingProgress(mapPct(0.79), 'PREPARING CANYON EVENTS');
+    await yieldToPaint();
+    if (isCancelled()) {
+      disposeMidway(atmosphere, encounters);
+      return;
+    }
+    const moments = new BigMoments({
+      path,
+      uniforms: this.shaderUniforms,
+      hooks: this.createMomentHooks(theme),
+      bike: this.bike,
+      decks: worldGeo.bridges.decks,
+      boulder: props.rockVariantGeos[0],
+      cliffAt: createCliffProbe(path, worldGeo.terrainColliders),
+      encounters: () => this.world.encounters,
+      enemiesEnabled: () => this.enemiesEnabled,
+    });
+    const ghost = new GhostRider(path, this.isGliderMode ? this.glider : this.bike);
+    const gliderCourse = this.isGliderMode ? buildGliderCourse(path, this.shaderUniforms) : null;
+
+    this.reportLoadingProgress(mapPct(0.84), 'BUILDING COLLISION INDEX');
+    await yieldToPaint();
+    if (isCancelled()) {
+      disposeMidway(atmosphere, encounters, moments, ghost, gliderCourse);
+      return;
+    }
+
+    const stagingGroup = new THREE.Group();
+    stagingGroup.add(worldGeo.group, riverMesh, props.group, atmosphere.group, encounters.group, moments.group, ghost.root);
+    if (gliderCourse) {
+      stagingGroup.add(gliderCourse.group);
+    }
+    worldGeo.group.updateMatrixWorld(true);
+    props.group.updateMatrixWorld(true);
+    const obstacles = new WorldObstacleIndex(
+      worldGeo.terrainColliders,
+      props.rockVariantGeos,
+      props.boulderChunks,
+      [...worldGeo.solidStructures, ...props.solidSigns],
+      path.isCircuit
+    );
+
+    const nextPhysics = new BikePhysics(path, this.tricks, worldGeo.sampleTerrainSurface);
+    nextPhysics.assist = this.assist;
+    nextPhysics.autoThrottle = this.autoThrottlePref;
+    nextPhysics.resetToStart();
+    let nextGliderPhysics: GliderPhysics | null = null;
+    if (this.isGliderMode && gliderCourse) {
+      nextGliderPhysics = new GliderPhysics(
+        path,
+        gliderCourse,
+        this.tricks,
+        obstacles,
+        worldGeo.sampleTerrainSurface
+      );
+      nextGliderPhysics.assist = this.assist;
+      nextGliderPhysics.resetToStart();
+    }
+
+    if (this.isGliderMode && nextGliderPhysics) {
+      this.bike.root.visible = false;
+      this.glider.root.visible = true;
+      this.glider.trailGroup.visible = true;
+      this.glider.root.position.copy(nextGliderPhysics.renderPos);
+      this.glider.root.quaternion.copy(nextGliderPhysics.renderQuat);
+      this.glider.resetTrails();
+      worldGeo.updateVisibility(nextGliderPhysics.s, nextGliderPhysics.renderPos);
+      props.updateVisibility(nextGliderPhysics.s, nextGliderPhysics.renderPos);
+      gliderCourse?.update(this.elapsed, nextGliderPhysics.s);
+      this.cameraRig.resetGlider(nextGliderPhysics, this.glider);
+    } else {
+      this.bike.root.visible = true;
+      this.glider.root.visible = false;
+      this.glider.trailGroup.visible = false;
+      this.bike.root.position.copy(nextPhysics.renderPos);
+      this.bike.root.quaternion.copy(nextPhysics.renderQuat);
+      worldGeo.updateVisibility(nextPhysics.s, nextPhysics.renderPos);
+      props.updateVisibility(nextPhysics.s, nextPhysics.renderPos);
+      this.cameraRig.reset(nextPhysics, path);
+    }
+
+    this.reportLoadingProgress(mapPct(0.90), 'COMPILING GPU SHADERS');
+    await yieldToPaint();
+    if (isCancelled()) {
+      disposeMidway(atmosphere, encounters, moments, ghost, gliderCourse);
+      return;
+    }
+
+    if (!this.isSoftware && typeof this.renderer.compileAsync === 'function') {
+      try {
+        await this.renderer.compileAsync(stagingGroup, this.cameraRig.camera, this.scene);
+      } catch {
+        // Fallback silently to standard on-demand compilation if compileAsync fails
+      }
+      if (isCancelled()) {
+        disposeMidway(atmosphere, encounters, moments, ghost, gliderCourse);
+        return;
+      }
+    }
+
+    this.reportLoadingProgress(mapPct(0.96), 'BAKING SHADOW CASCADES');
+    await yieldToPaint();
+    if (isCancelled()) {
+      disposeMidway(atmosphere, encounters, moments, ghost, gliderCourse);
+      return;
+    }
+
+    this.scene.add(worldGeo.group, riverMesh, props.group, atmosphere.group, encounters.group, moments.group, ghost.root);
+    if (gliderCourse) {
+      this.scene.add(gliderCourse.group);
+    }
+
+    this.loadedWorldKey = this.computeWorldKey(cleanSeed);
+    this.world = { path, worldGeo, riverMesh, props, atmosphere, encounters, moments, ghost, obstacles, gliderCourse };
+    this.physics = nextPhysics;
+    this.gliderPhysics = nextGliderPhysics;
+    this.hud.setCircuitMap(path);
+    worldGeo.setLapMutationState(1);
+    this.lapMutationBadge = null;
+    this.lapBestTime = Infinity;
+    this.bestLapGhostSamples = null;
+    this.bestLapGhostEncoded = null;
+    this.paceNotes = buildPaceNotes(path);
+    this.refreshChallenge();
+    this.applyDevStartOffset();
+    this.tricks.resetRun();
+    this.combat.reset();
+    this.runTime = 0;
+    this.physicsAccum = 0;
+    this.damageFlash = 0;
+    this.hud.clearCallouts();
+    this.hud.clearSplitCallouts();
+    if (this.isSplitScreen && !this.isGliderMode) {
+      this.initSplitPlayersOnCurrentWorld();
+    } else {
+      for (const ep of this.extraPlayers) {
+        ep.physics = null;
+        if (ep.bike) ep.bike.root.visible = false;
+      }
+    }
+    this.updateBiomePreviewTag(theme, cleanSeed);
+
+    this.skyRig.setLanternPositions(
+      [
+        ...worldGeo.campLanternPositions,
+        ...worldGeo.bridges.lanternPositions,
+        ...props.signLanternPositions,
+      ],
+      theme
+    );
+    const activeWorldPos = this.gliderPhysics ? this.gliderPhysics.worldPos : this.physics.worldPos;
+    const activeForwardDir = this.gliderPhysics ? this.gliderPhysics.forwardDir : this.physics.forwardDir;
+    this.skyRig.renderFarCascade(
+      this.renderer,
+      this.scene,
+      worldGeo.group,
+      activeWorldPos,
+      activeForwardDir,
+      this.shaderUniforms,
+      true,
+      props.group
+    );
+    if (this.isGliderMode && this.gliderPhysics) {
+      this.cameraRig.resetGlider(this.gliderPhysics, this.glider);
+    } else {
+      this.cameraRig.reset(this.physics, path);
+    }
+
+    this.worldReady = true;
+    this.dynamicResolution?.pause(performance.now(), 2500);
+    // Pre-compile explosion shaders asynchronously on desktop
+    encounters.prewarm(this.renderer, this.cameraRig.camera, this.scene);
+
+    this.reportLoadingProgress(100, 'CANYON READY');
+    this.finishLoadingSession();
+    const cb = this.pendingTerrainDoneCb;
+    this.pendingTerrainDoneCb = null;
+    if (cb) cb();
+  }
+
   private loadSeedWorld(seedStr: string, workerPayload?: CanyonTerrainPayload): void {
     const cleanSeed = seedStr.trim().toUpperCase() || 'KAIBAB-402';
     this.seed = cleanSeed;
     this.hud.seedInput.value = cleanSeed;
     this.loadedWorldKey = this.computeWorldKey(cleanSeed);
 
-    if (this.world) {
-      this.scene.remove(this.world.worldGeo.group);
-      this.scene.remove(this.world.riverMesh);
-      this.scene.remove(this.world.props.group);
-      this.scene.remove(this.world.atmosphere.group);
-      this.scene.remove(this.world.encounters.group);
-      this.scene.remove(this.world.moments.group);
-      this.scene.remove(this.world.ghost.root);
-      if (this.world.gliderCourse) {
-        this.scene.remove(this.world.gliderCourse.group);
-        this.world.gliderCourse.dispose();
-      }
-      this.world.ghost.dispose();
-      this.world.moments.dispose();
-      this.world.worldGeo.dispose();
-      this.world.riverMesh.geometry.dispose();
-      (this.world.riverMesh.material as THREE.Material).dispose();
-      this.world.props.dispose();
-      this.world.atmosphere.dispose();
-      this.world.encounters.dispose();
-    }
+    this.disposeCurrentWorld();
 
     const theme = createCanyonTheme(cleanSeed, this.customOptions);
     this.currentTheme = theme;
@@ -700,6 +1455,7 @@ class CanyonRideApp {
 
     const path = new CanyonPath(cleanSeed, theme, this.route, {
       archetype: this.circuitArchetype,
+      linearArchetype: this.linearArchetype,
       forgivingGaps: this.forgivingGaps,
       infiniteLaps: this.circuitMode === 'hotlap',
     });
@@ -759,7 +1515,16 @@ class CanyonRideApp {
     this.physics = new BikePhysics(path, this.tricks, worldGeo.sampleTerrainSurface);
     this.physics.assist = this.assist;
     this.physics.autoThrottle = this.autoThrottlePref;
-    this.physics.resetToStart();
+    const p1Start = this.getStartGridPos(0, this.playerCount);
+    this.physics.resetToStart(p1Start.d, p1Start.s);
+    if (this.isSplitScreen && !this.isGliderMode) {
+      this.initSplitPlayersOnCurrentWorld();
+    } else {
+      for (const ep of this.extraPlayers) {
+        ep.physics = null;
+        if (ep.bike) ep.bike.root.visible = false;
+      }
+    }
     if (this.isGliderMode && gliderCourse) {
       this.gliderPhysics = new GliderPhysics(
         path,
@@ -781,10 +1546,19 @@ class CanyonRideApp {
     this.runTime = 0;
     this.physicsAccum = 0;
     this.damageFlash = 0;
+    this.spinoutFlash1 = 0;
+    for (const ep of this.extraPlayers) {
+      ep.tricks.resetRun();
+      ep.combat?.reset();
+      ep.damageFlash = 0;
+      ep.spinoutFlash = 0;
+    }
     this.hud.clearCallouts();
+    this.hud.clearSplitCallouts();
 
     if (this.isGliderMode && this.gliderPhysics) {
       this.bike.root.visible = false;
+      for (const ep of this.extraPlayers) if (ep.bike) ep.bike.root.visible = false;
       this.glider.root.visible = true;
       this.glider.trailGroup.visible = true;
       this.glider.root.position.copy(this.gliderPhysics.renderPos);
@@ -799,6 +1573,18 @@ class CanyonRideApp {
       this.glider.trailGroup.visible = false;
       this.bike.root.position.copy(this.physics.renderPos);
       this.bike.root.quaternion.copy(this.physics.renderQuat);
+      for (const ep of this.extraPlayers) {
+        const active = this.isSplitScreen && ep.playerIndex < this.playerCount && ep.bike && ep.physics;
+        if (active && ep.bike && ep.physics) {
+          ep.bike.root.visible = true;
+          ep.bike.root.position.copy(ep.physics.renderPos);
+          ep.bike.root.quaternion.copy(ep.physics.renderQuat);
+          ep.cameraRig.setMode(this.cameraRig.mode);
+          ep.cameraRig.reset(ep.physics, path);
+        } else if (ep.bike) {
+          ep.bike.root.visible = false;
+        }
+      }
       this.world.worldGeo.updateVisibility(this.physics.s, this.physics.renderPos);
       this.world.props.updateVisibility(this.physics.s, this.physics.renderPos);
     }
@@ -829,7 +1615,7 @@ class CanyonRideApp {
     }
     this.worldReady = true;
     this.dynamicResolution?.pause(performance.now(), 2500);
-    this.hud.setStartButtonLoading(false);
+    this.finishLoadingSession();
     // Pre-compile explosion shaders asynchronously on desktop (skipped on mobile where NUM_POINT_LIGHTS is 0!)
     encounters.prewarm(this.renderer, this.cameraRig.camera, this.scene);
   }
@@ -840,27 +1626,18 @@ class CanyonRideApp {
       this.hud.startBtn.blur();
       const inputSeed = this.hud.seedInput.value.trim().toUpperCase() || this.seed;
       const expectedKey = this.computeWorldKey(inputSeed);
-      if (!this.worldReady || (this.activeTerrainReqId !== 0 && inputSeed === this.seed)) {
-        this.hud.setStartButtonLoading(true);
-        if (this.activeTerrainReqId !== 0 && inputSeed === this.seed) {
-          this.pendingTerrainDoneCb = () => {
-            this.hud.setStartButtonLoading(false);
-            this.startPlaying();
-          };
+      if (!this.worldReady || this.isLoadingWorld) {
+        if (inputSeed === this.seed && this.isLoadingWorld) {
+          this.launchQueued = true;
+          this.pendingTerrainDoneCb = () => this.startPlaying();
+          this.reportLoadingProgress(this.loadingPct, this.loadingStage, this.loadingDetail);
         } else {
-          this.requestSeedWorldAsync(inputSeed, () => {
-            this.hud.setStartButtonLoading(false);
-            this.startPlaying();
-          });
+          this.requestSeedWorldAsync(inputSeed, () => this.startPlaying());
         }
         return;
       }
       if (this.loadedWorldKey !== expectedKey) {
-        this.hud.setStartButtonLoading(true);
-        this.requestSeedWorldAsync(inputSeed, () => {
-          this.hud.setStartButtonLoading(false);
-          this.startPlaying();
-        });
+        this.requestSeedWorldAsync(inputSeed, () => this.startPlaying());
       } else {
         this.restartCurrentSeed();
         this.startPlaying();
@@ -952,6 +1729,16 @@ class CanyonRideApp {
         if (route !== this.route) this.changeRoute(route);
       });
     }
+
+    this.hud.linearSelect?.addEventListener('change', () => {
+      const val = (this.hud.linearSelect?.value || 'auto') as LinearArchetype | 'auto';
+      if (val !== this.linearArchetype) {
+        this.linearArchetype = val;
+        this.hud.setLinearArchetypeUI(val);
+        const targetSeed = this.hud.seedInput.value.trim().toUpperCase() || this.seed;
+        if (this.route === 'descent' || this.route === 'climb') this.requestSeedWorldAsync(targetSeed);
+      }
+    });
 
     this.hud.circuitSelect?.addEventListener('change', () => {
       const val = (this.hud.circuitSelect?.value || 'auto') as CircuitArchetype | 'auto';
@@ -1120,7 +1907,9 @@ class CanyonRideApp {
       this.audio.unlock();
       this.hud.pauseFinishHotlapBtn?.blur();
       if (this.worldReady && this.world.path.infiniteLaps) {
-        if (this.physics.lapTimes.length > 0) {
+        if (this.isSplitScreen) {
+          this.finishMultiPlayerRun();
+        } else if (this.physics.lapTimes.length > 0) {
           this.finishRun(true);
         } else {
           this.setPhase('title');
@@ -1144,6 +1933,55 @@ class CanyonRideApp {
       this.audio.unlock();
       this.requestSeedWorldAsync(generateRandomSeedString(), () => this.startPlaying());
     });
+
+    // Local 1–4 Player Split-Screen Controls & Options
+    for (const pill of this.hud.playerModePills) {
+      pill.addEventListener('click', () => {
+        pill.blur();
+        const parsed = parseInt(pill.dataset.players ?? '1', 10);
+        const count = (parsed >= 1 && parsed <= MAX_PLAYERS ? parsed : 1) as PlayerCount;
+        this.setPlayerCount(count);
+      });
+    }
+    for (const pill of this.hud.pvpCollidePills) {
+      pill.addEventListener('click', () => {
+        pill.blur();
+        this.setPvpCollide(pill.dataset.pvpCollide !== 'off');
+      });
+    }
+    for (const pill of this.hud.pvpShootPills) {
+      pill.addEventListener('click', () => {
+        pill.blur();
+        this.setPvpShoot(pill.dataset.pvpShoot !== 'off');
+      });
+    }
+    for (const pill of this.hud.splitLayoutPills) {
+      pill.addEventListener('click', () => {
+        pill.blur();
+        const layout: SplitLayout = pill.dataset.splitLayout === 'stack' ? 'stack' : 'side';
+        this.setSplitLayout(layout);
+      });
+    }
+    this.hud.splitMuteBtn?.addEventListener('click', () => {
+      this.audio.unlock();
+      this.hud.splitMuteBtn?.blur();
+      const muted = this.audio.toggleMute();
+      this.hud.setMutedUI(muted);
+    });
+    this.hud.splitPauseBtn?.addEventListener('click', () => {
+      this.audio.unlock();
+      this.hud.splitPauseBtn?.blur();
+      if (this.phase === 'playing') this.setPhase('paused');
+      else if (this.phase === 'paused') this.setPhase('playing');
+    });
+    this.hud.titleControlsBtn?.addEventListener('click', () => {
+      this.hud.titleControlsBtn?.blur();
+      this.controlsModal.open(0);
+    });
+    this.hud.pauseControlsBtn?.addEventListener('click', () => {
+      this.hud.pauseControlsBtn?.blur();
+      this.controlsModal.open(0);
+    });
   }
 
   private persistGraphicsStorage(): void {
@@ -1165,7 +2003,7 @@ class CanyonRideApp {
     this.motionBlurPct = THREE.MathUtils.clamp(Math.round(motionPct), 0, 200);
     this.depthBlurPct = THREE.MathUtils.clamp(Math.round(depthPct), 0, 200);
     this.hud.setBlurSettingsUI(this.motionBlurPct, this.depthBlurPct);
-    this.post.setBlurSettings(this.motionBlurPct / 100, this.depthBlurPct / 100);
+    this.post?.setBlurSettings(this.motionBlurPct / 100, this.depthBlurPct / 100);
     if (persist) this.persistGraphicsStorage();
   }
 
@@ -1183,7 +2021,7 @@ class CanyonRideApp {
     this.graphicsSettings = { ...next };
     this.hud.setGraphicsSettingsUI(this.graphicsSettings);
 
-    if (!this.isSoftware && !this.isMobileLite) {
+    if (!this.isSoftware && !this.isMobileLite && this.engineReady) {
       this.post.setGraphicsSettings(this.graphicsSettings);
       this.skyRig.setLiveVolumetricClouds(this.graphicsSettings.liveClouds);
       this.skyRig.setShadowQuality(this.graphicsSettings.shadows, this.shaderUniforms);
@@ -1329,7 +2167,285 @@ class CanyonRideApp {
     }
   }
 
+  private getStartGridPos(playerIndex: number, count: PlayerCount): { s: number; d: number } {
+    if (count <= 1) return { s: 16, d: 0 };
+    if (count === 2) {
+      return { s: 16, d: playerIndex === 0 ? -1.25 : 1.25 };
+    }
+    if (count === 3) {
+      if (playerIndex === 0) return { s: 18.8, d: -1.25 };
+      if (playerIndex === 1) return { s: 18.8, d: 1.25 };
+      return { s: 15.0, d: 0 };
+    }
+    // 4-player staggered 2x2 starting grid
+    if (playerIndex === 0) return { s: 18.8, d: -1.25 };
+    if (playerIndex === 1) return { s: 18.8, d: 1.25 };
+    if (playerIndex === 2) return { s: 15.0, d: -1.25 };
+    return { s: 15.0, d: 1.25 };
+  }
+
+  private ensureSplitPlayerResources(): void {
+    if (!this.engineReady) return;
+    const neededExtras = Math.max(0, this.playerCount - 1);
+    for (let i = 0; i < neededExtras; i++) {
+      const ep = this.extraPlayers[i];
+      if (!ep.bike) {
+        ep.bike = new DirtBike(PLAYER_BIKE_LIVERIES[ep.playerIndex]);
+        ep.bike.bindMacroLighting(this.shaderUniforms);
+        ep.bike.root.visible = false;
+        this.scene.add(ep.bike.root);
+      }
+      if (!ep.combat) {
+        ep.combat = new PistolCombat(this.scene);
+      }
+      if (!ep.input) {
+        ep.input = this.input.getPlayerView(ep.playerIndex);
+      }
+    }
+    if (!this.p1Input) this.p1Input = this.input.getPlayerView(0);
+    if (this.isSplitScreen && !this.splitRenderer) {
+      this.splitRenderer = new SplitScreenRenderer(
+        this.renderer,
+        this.scene,
+        this.isSoftware,
+        this.isMobileLite
+      );
+      this.splitRenderer.resize(
+        window.innerWidth,
+        Math.max(1, window.innerHeight),
+        this.renderPixelRatio(),
+        this.playerCount as SplitPlayerCount,
+        this.splitLayout
+      );
+    }
+    this.syncSplitViewports();
+  }
+
+  private initSplitPlayersOnCurrentWorld(): void {
+    if (!this.world || !this.engineReady || !this.isSplitScreen) return;
+    this.ensureSplitPlayerResources();
+    const p1Start = this.getStartGridPos(0, this.playerCount);
+    this.physics.resetToStart(p1Start.d, p1Start.s);
+    this.bike.root.position.copy(this.physics.renderPos);
+    this.bike.root.quaternion.copy(this.physics.renderQuat);
+
+    const needsNewPhysics = this.splitPhysicsPath !== this.world.path;
+    for (let i = 0; i < this.extraPlayers.length; i++) {
+      const ep = this.extraPlayers[i];
+      const active = ep.playerIndex < this.playerCount;
+      if (active) {
+        if (!ep.physics || needsNewPhysics) {
+          ep.physics = new BikePhysics(
+            this.world.path,
+            ep.tricks,
+            this.world.worldGeo.sampleTerrainSurface
+          );
+        }
+        ep.physics.assist = this.assist;
+        ep.physics.autoThrottle = this.autoThrottlePref;
+        const pos = this.getStartGridPos(ep.playerIndex, this.playerCount);
+        ep.physics.resetToStart(pos.d, pos.s);
+        ep.tricks.resetRun();
+        ep.combat?.reset();
+        if (ep.bike) {
+          ep.bike.root.visible = true;
+          ep.bike.root.position.copy(ep.physics.renderPos);
+          ep.bike.root.quaternion.copy(ep.physics.renderQuat);
+        }
+        ep.cameraRig.setMode(this.cameraRig.mode);
+        ep.cameraRig.reset(ep.physics, this.world.path);
+      } else {
+        if (needsNewPhysics) ep.physics = null;
+        if (ep.bike) ep.bike.root.visible = false;
+      }
+    }
+    this.splitPhysicsPath = this.world.path;
+    this.resetSplitMatchState();
+  }
+
+  private getActiveSplitSlots(): ActiveSplitSlot[] | null {
+    if (!this.isSplitScreen || !this.p1Input) return null;
+    const slots: ActiveSplitSlot[] = [
+      {
+        idx: 0,
+        bike: this.bike,
+        physics: this.physics,
+        tricks: this.tricks,
+        combat: this.combat,
+        cameraRig: this.cameraRig,
+        autoAim: this.autoAim,
+        input: this.p1Input,
+        vel: this.tmpPlayerVel,
+        muzzlePos: this.tmpMuzzlePos,
+        sidePlane: this.tmpSidePlane,
+        shootTarget: this.splitShootTargets[0],
+        getDamageFlash: () => this.damageFlash,
+        setDamageFlash: (v) => {
+          this.damageFlash = v;
+        },
+        getSpinoutFlash: () => this.spinoutFlash1,
+        setSpinoutFlash: (v) => {
+          this.spinoutFlash1 = v;
+        },
+        getPrevAutoAimLocked: () => this.prevAutoAimLocked,
+        setPrevAutoAimLocked: (v) => {
+          this.prevAutoAimLocked = v;
+        },
+      },
+    ];
+    for (let i = 0; i < this.playerCount - 1; i++) {
+      const ep = this.extraPlayers[i];
+      if (!ep.bike || !ep.physics || !ep.combat || !ep.input) return null;
+      slots.push({
+        idx: ep.playerIndex,
+        bike: ep.bike,
+        physics: ep.physics,
+        tricks: ep.tricks,
+        combat: ep.combat,
+        cameraRig: ep.cameraRig,
+        autoAim: ep.autoAim,
+        input: ep.input,
+        vel: ep.vel,
+        muzzlePos: ep.muzzlePos,
+        sidePlane: ep.sidePlane,
+        shootTarget: this.splitShootTargets[ep.playerIndex],
+        getDamageFlash: () => ep.damageFlash,
+        setDamageFlash: (v) => {
+          ep.damageFlash = v;
+        },
+        getSpinoutFlash: () => ep.spinoutFlash,
+        setSpinoutFlash: (v) => {
+          ep.spinoutFlash = v;
+        },
+        getPrevAutoAimLocked: () => ep.prevAutoAimLocked,
+        setPrevAutoAimLocked: (v) => {
+          ep.prevAutoAimLocked = v;
+        },
+      });
+    }
+    return slots;
+  }
+
+  private syncSplitViewports(): void {
+    if (!this.isSplitScreen) return;
+    const count = this.playerCount as SplitPlayerCount;
+    const vps = SplitScreenRenderer.getCssViewports(
+      window.innerWidth,
+      Math.max(1, window.innerHeight),
+      count,
+      this.splitLayout
+    );
+    if (vps[0]) this.p1Input?.setViewport(vps[0]);
+    for (let i = 0; i < this.extraPlayers.length; i++) {
+      const vp = vps[i + 1];
+      if (vp) this.extraPlayers[i].input?.setViewport(vp);
+    }
+    this.splitRenderer?.resize(
+      window.innerWidth,
+      Math.max(1, window.innerHeight),
+      this.renderPixelRatio(),
+      count,
+      this.splitLayout
+    );
+  }
+
+  private resetSplitMatchState(): void {
+    this.pvpSpinoutsScored = [0, 0, 0, 0];
+    this.splitFinishTimes = [null, null, null, null];
+    this.splitWipedOut = [false, false, false, false];
+    this.pvpFinishCountdown = null;
+    this.bikeBumpCooldown = 0;
+    this.spinoutFlash1 = 0;
+    for (const ep of this.extraPlayers) {
+      ep.damageFlash = 0;
+      ep.spinoutFlash = 0;
+      ep.prevAutoAimLocked = false;
+    }
+  }
+
+  private setPlayerCount(count: PlayerCount): void {
+    if (this.playerCount === count) return;
+    const wasSplit = this.isSplitScreen;
+    this.playerCount = count;
+    this.input.activePlayerCount = count;
+    try {
+      window.localStorage.setItem(PLAYER_COUNT_KEY, String(count));
+    } catch {
+      // ignore storage errors
+    }
+    this.saveSwitch(TWO_PLAYER_KEY, count > 1);
+
+    if (count > 1 && this.route === 'glider') {
+      this.route = 'descent';
+      this.hud.setRouteUI('descent');
+      this.touchControls.setGliderMode(false);
+      this.hud.showToast(`${count}P SPLIT SCREEN USES DIRT BIKES · RIM TO RIVER`);
+      if (this.engineReady) {
+        this.requestSeedWorldAsync(this.seed);
+      }
+    }
+
+    // Default Auto-Aim ON when entering split-screen so keyboard players can shoot outlaws & rivals effortlessly
+    if (!wasSplit && count > 1 && !this.autoAim.enabled) {
+      this.setAutoAim(true);
+    }
+    this.hud.setSplitScreenUI(this.playerCount, this.pvpCollide, this.pvpShoot, this.splitLayout);
+
+    if (this.worldReady && this.engineReady && !this.isGliderMode) {
+      if (count > 1) {
+        this.initSplitPlayersOnCurrentWorld();
+      } else {
+        this.physics.resetToStart(0, 16);
+        this.bike.root.position.copy(this.physics.renderPos);
+        this.bike.root.quaternion.copy(this.physics.renderQuat);
+        for (const ep of this.extraPlayers) {
+          if (ep.bike) ep.bike.root.visible = false;
+        }
+        this.cameraRig.camera.aspect = window.innerWidth / Math.max(1, window.innerHeight);
+        this.cameraRig.camera.updateProjectionMatrix();
+      }
+      this.hud.setPhase(this.phase);
+    }
+  }
+
+  private setPvpCollide(enabled: boolean): void {
+    this.pvpCollide = enabled;
+    this.saveSwitch(PVP_COLLIDE_KEY, enabled);
+    this.hud.setSplitScreenUI(this.playerCount, this.pvpCollide, this.pvpShoot, this.splitLayout);
+  }
+
+  private setPvpShoot(enabled: boolean): void {
+    this.pvpShoot = enabled;
+    this.saveSwitch(PVP_SHOOT_KEY, enabled);
+    this.hud.setSplitScreenUI(this.playerCount, this.pvpCollide, this.pvpShoot, this.splitLayout);
+  }
+
+  private setSplitLayout(layout: SplitLayout): void {
+    this.splitLayout = layout;
+    try {
+      window.localStorage.setItem(SPLIT_LAYOUT_KEY, layout);
+    } catch {
+      // ignore storage errors
+    }
+    this.hud.setSplitScreenUI(this.playerCount, this.pvpCollide, this.pvpShoot, this.splitLayout);
+    this.syncSplitViewports();
+  }
+
   private changeRoute(route: Route, onReady?: () => void): void {
+    if (route === 'glider' && this.isSplitScreen) {
+      this.playerCount = 1;
+      this.input.activePlayerCount = 1;
+      try {
+        window.localStorage.setItem(PLAYER_COUNT_KEY, '1');
+      } catch {
+        // ignore storage errors
+      }
+      this.saveSwitch(TWO_PLAYER_KEY, false);
+      this.hud.setSplitScreenUI(1, this.pvpCollide, this.pvpShoot, this.splitLayout);
+      for (const ep of this.extraPlayers) {
+        if (ep.bike) ep.bike.root.visible = false;
+      }
+    }
     this.route = route;
     this.hud.setRouteUI(route);
     this.touchControls.setGliderMode(route === 'glider');
@@ -1352,7 +2468,7 @@ class CanyonRideApp {
     this.forgivingGaps = enabled;
     this.hud.setForgivingGapsUI(enabled);
     this.saveSwitch(FORGIVING_GAPS_KEY, enabled);
-    if (this.route === 'circuit') {
+    if (this.route !== 'glider') {
       const targetSeed = this.hud.seedInput.value.trim().toUpperCase() || this.seed;
       const wasPaused = this.phase === 'paused';
       this.requestSeedWorldAsync(targetSeed, wasPaused ? () => this.startPlaying() : undefined);
@@ -1363,6 +2479,11 @@ class CanyonRideApp {
     this.autoAim.enabled = enabled;
     this.autoAim.reset();
     this.prevAutoAimLocked = false;
+    for (const ep of this.extraPlayers) {
+      ep.autoAim.enabled = enabled;
+      ep.autoAim.reset();
+      ep.prevAutoAimLocked = false;
+    }
     this.hud.setAutoAimUI(enabled);
     this.saveSwitch(AUTO_AIM_KEY, enabled);
   }
@@ -1371,6 +2492,9 @@ class CanyonRideApp {
     this.autoThrottlePref = enabled;
     this.input.autoThrottle = enabled;
     if (this.physics) this.physics.autoThrottle = enabled;
+    for (const ep of this.extraPlayers) {
+      if (ep.physics) ep.physics.autoThrottle = enabled;
+    }
     this.hud.setAutoGasUI(enabled);
     this.saveSwitch(AUTO_GAS_KEY, enabled);
   }
@@ -1378,6 +2502,9 @@ class CanyonRideApp {
   private setAutoTricks(enabled: boolean): void {
     this.autoTricks = enabled;
     this.tricks.autoTricks = enabled;
+    for (const ep of this.extraPlayers) {
+      ep.tricks.autoTricks = enabled;
+    }
     this.hud.setAutoTricksUI(enabled);
     this.saveSwitch(AUTO_TRICKS_KEY, enabled);
   }
@@ -1386,6 +2513,9 @@ class CanyonRideApp {
     this.assist = enabled;
     this.hud.setAssistUI(enabled);
     if (this.physics) this.physics.assist = enabled;
+    for (const ep of this.extraPlayers) {
+      if (ep.physics) ep.physics.assist = enabled;
+    }
     if (this.gliderPhysics) this.gliderPhysics.assist = enabled;
     this.runAssisted ||= enabled;
     if (this.worldReady && this.phase === 'title') this.refreshChallenge();
@@ -1429,7 +2559,15 @@ class CanyonRideApp {
     this.bestLapGhostSamples = null;
     this.bestLapGhostEncoded = null;
     this.reloadEncounters();
-    this.physics.resetToStart();
+    const p1Start = this.getStartGridPos(0, this.playerCount);
+    this.physics.resetToStart(p1Start.d, p1Start.s);
+    if (this.isSplitScreen && !this.isGliderMode) {
+      this.initSplitPlayersOnCurrentWorld();
+    } else {
+      for (const ep of this.extraPlayers) {
+        if (ep.bike) ep.bike.root.visible = false;
+      }
+    }
     if (this.isGliderMode && this.gliderPhysics) {
       this.gliderPhysics.resetToStart();
     }
@@ -1439,12 +2577,21 @@ class CanyonRideApp {
     this.runTime = 0;
     this.physicsAccum = 0;
     this.damageFlash = 0;
+    this.spinoutFlash1 = 0;
+    for (const ep of this.extraPlayers) {
+      ep.tricks.resetRun();
+      ep.combat?.reset();
+      ep.damageFlash = 0;
+      ep.spinoutFlash = 0;
+    }
     this.hud.clearCallouts();
+    this.hud.clearSplitCallouts();
     this.hud.hideSection();
     this.refreshChallenge();
 
     if (this.isGliderMode && this.gliderPhysics) {
       this.bike.root.visible = false;
+      for (const ep of this.extraPlayers) if (ep.bike) ep.bike.root.visible = false;
       this.glider.root.visible = true;
       this.glider.trailGroup.visible = true;
       this.glider.root.position.copy(this.gliderPhysics.renderPos);
@@ -1460,6 +2607,16 @@ class CanyonRideApp {
       this.glider.trailGroup.visible = false;
       this.bike.root.position.copy(this.physics.renderPos);
       this.bike.root.quaternion.copy(this.physics.renderQuat);
+      for (const ep of this.extraPlayers) {
+        if (this.isSplitScreen && ep.playerIndex < this.playerCount && ep.bike && ep.physics) {
+          ep.bike.root.visible = true;
+          ep.bike.root.position.copy(ep.physics.renderPos);
+          ep.bike.root.quaternion.copy(ep.physics.renderQuat);
+          ep.cameraRig.reset(ep.physics, this.world.path);
+        } else if (ep.bike) {
+          ep.bike.root.visible = false;
+        }
+      }
       this.world.worldGeo.updateVisibility(this.physics.s, this.physics.renderPos);
       this.world.props.updateVisibility(this.physics.s, this.physics.renderPos);
       this.cameraRig.reset(this.physics, this.world.path);
@@ -1503,11 +2660,21 @@ class CanyonRideApp {
     this.physicsAccum = 0;
     if (this.worldReady) {
       this.physics.snapInterpolationToCurrent();
+      for (const ep of this.extraPlayers) ep.physics?.snapInterpolationToCurrent();
       this.gliderPhysics?.snapInterpolationToCurrent();
       if (this.isGliderMode) this.glider.resetTrails();
     }
     this.input.resetCenterAim();
+    this.p1Input?.resetCenterAim();
     this.autoAim.reset();
+    for (const ep of this.extraPlayers) {
+      ep.input?.resetCenterAim();
+      ep.autoAim.reset();
+    }
+    if (this.isSplitScreen) {
+      this.ensureSplitPlayerResources();
+      this.syncSplitViewports();
+    }
     this.setPhase('playing');
   }
 
@@ -1538,8 +2705,11 @@ class CanyonRideApp {
 
   private setCameraMode(mode: CameraMode): void {
     const next = this.cameraRig.setMode(mode);
-    this.bike.setFirstPersonView(next === 'first');
-    this.glider.setFirstPersonView(next === 'first');
+    if (this.isSplitScreen) {
+      for (const ep of this.extraPlayers) ep.cameraRig.setMode(next);
+    }
+    this.bike?.setFirstPersonView(next === 'first');
+    this.glider?.setFirstPersonView(next === 'first');
     this.hud.setCameraModeUI(next);
     if (next === 'side' && !this.isGliderMode) {
       if (this.phase === 'playing') this.runAssisted = true;
@@ -1551,11 +2721,19 @@ class CanyonRideApp {
 
   private toggleCameraMode(): void {
     const mode = this.cameraRig.toggleMode();
-    this.bike.setFirstPersonView(mode === 'first');
-    this.glider.setFirstPersonView(mode === 'first');
+    this.bike?.setFirstPersonView(mode === 'first');
+    this.glider?.setFirstPersonView(mode === 'first');
     this.hud.setCameraModeUI(mode);
     if (mode === 'side' && !this.isGliderMode && this.phase === 'playing') this.runAssisted = true;
     else if (this.phase === 'title' && this.worldReady) this.refreshChallenge();
+  }
+
+  private togglePlayerCameraMode(playerIndex: PlayerIndex): void {
+    if (playerIndex === 0) {
+      this.toggleCameraMode();
+    } else {
+      this.extraPlayers[playerIndex - 1]?.cameraRig.toggleMode();
+    }
   }
 
   private renderPixelRatio(): number {
@@ -1572,8 +2750,9 @@ class CanyonRideApp {
     this.cameraRig.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(w, h);
-    this.post.resize(w, h, pr);
+    this.post?.resize(w, h, pr);
     this.input.syncAimOnResize();
+    this.syncSplitViewports();
   }
 
   private loop(nowMs: number): void {
@@ -1589,9 +2768,20 @@ class CanyonRideApp {
     this.input.pollGamepad(rawDt);
     this.input.autoThrottle = this.autoThrottlePref;
     if (this.physics) this.physics.autoThrottle = this.autoThrottlePref;
+    for (const ep of this.extraPlayers) {
+      if (ep.physics) ep.physics.autoThrottle = this.autoThrottlePref;
+    }
 
-    // Debug Bug Snapshot modal hotkey (F9 or ` Backtick): pauses game & captures clean frame + full AI context
-    if (this.input.debugSnapshotJustPressed) {
+    if (this.phase === 'title') {
+      this.hud.updateControlsSummary(
+        this.input.getControlProfile(),
+        this.input.getConnectedGamepads().length
+      );
+    }
+
+    if (this.controlsModal.openState) {
+      this.controlsModal.tick();
+    } else if (this.input.debugSnapshotJustPressed) {
       if (this.phase === 'debug') {
         this.debugModal.close(false);
       } else {
@@ -1612,13 +2802,19 @@ class CanyonRideApp {
         const muted = this.audio.toggleMute();
         this.hud.setMutedUI(muted);
       }
-      if (
+      if (this.isSplitScreen && this.phase === 'playing') {
+        for (let pi = 0; pi < this.playerCount; pi++) {
+          if (this.input.wasPlayerCameraTogglePressed(pi as PlayerIndex)) {
+            this.togglePlayerCameraMode(pi as PlayerIndex);
+          }
+        }
+      } else if (
         (this.input.wasPressed('KeyV') || this.input.wasPressed('KeyC') || this.input.cameraToggleJustPressed) &&
         (this.phase === 'playing' || this.phase === 'title' || this.phase === 'paused')
       ) {
         this.toggleCameraMode();
       }
-      if (this.input.pauseJustPressed) {
+      if (this.input.pauseJustPressed && !this.isLoadingWorld) {
         if (this.phase === 'playing') this.setPhase('paused');
         else if (this.phase === 'paused') this.setPhase('playing');
         else if (this.phase === 'finished' || this.phase === 'gameover') this.setPhase('title');
@@ -1698,6 +2894,17 @@ class CanyonRideApp {
             this.physics.worldPos.z - 20
           );
           this.bike.updateVisuals(rawDt, 0, 0, 0.12, 0.12, 'none', this.tmpTitleAim);
+          for (const ep of this.extraPlayers) {
+            if (this.isSplitScreen && ep.playerIndex < this.playerCount && ep.bike && ep.physics) {
+              ep.bike.setFirstPersonView(false);
+              ep.bike.root.visible = true;
+              ep.bike.root.position.copy(ep.physics.renderPos);
+              ep.bike.root.quaternion.copy(ep.physics.renderQuat);
+              ep.bike.updateVisuals(rawDt, 0, 0, 0.12, 0.12, 'none', this.tmpTitleAim);
+            } else if (ep.bike) {
+              ep.bike.root.visible = false;
+            }
+          }
           this.cameraRig.update(rawDt, this.elapsed, this.physics, this.bike, this.world.path, true);
           this.skyRig.update(this.physics.renderPos, this.physics.renderForwardDir, this.elapsed);
           this.skyRig.renderFarCascade(
@@ -1724,22 +2931,72 @@ class CanyonRideApp {
       }
     }
 
-    if (this.worldReady) {
-      if (this.isGliderMode) {
-        this.bike.root.visible = false;
-        this.glider.root.visible = true;
-        this.glider.trailGroup.visible = true;
-      } else if (!this.bike.root.visible) {
-        this.bike.root.visible = true;
-        this.glider.root.visible = false;
-        this.glider.trailGroup.visible = false;
+    if (!this.worldReady) {
+      this.bike.root.visible = false;
+      for (const ep of this.extraPlayers) if (ep.bike) ep.bike.root.visible = false;
+      this.glider.root.visible = false;
+      this.glider.trailGroup.visible = false;
+    } else if (this.isGliderMode) {
+      this.bike.root.visible = false;
+      for (const ep of this.extraPlayers) if (ep.bike) ep.bike.root.visible = false;
+      this.glider.root.visible = true;
+      this.glider.trailGroup.visible = true;
+    } else {
+      this.bike.root.visible = true;
+      for (const ep of this.extraPlayers) {
+        if (ep.bike) ep.bike.root.visible = this.isSplitScreen && ep.playerIndex < this.playerCount;
       }
+      this.glider.root.visible = false;
+      this.glider.trailGroup.visible = false;
     }
 
-    if (this.world?.riverMesh) {
-      syncRiverSceneDepth(this.world.riverMesh, this.post.getSceneDepthState());
+    const activeSplitSlots =
+      this.isSplitScreen && this.worldReady && this.phase !== 'title' && !this.isGliderMode && this.splitRenderer
+        ? this.getActiveSplitSlots()
+        : null;
+
+    if (activeSplitSlots && this.splitRenderer) {
+      if (this.world?.riverMesh) {
+        syncRiverSceneDepth(this.world.riverMesh, null);
+      }
+      const viewports: SplitViewportInput[] = activeSplitSlots.map((slot, slotIdx) => {
+        const sn = Math.min(1, slot.physics.speed / 31);
+        const tc = this.world.path.tunnelCover(slot.physics.s, slot.physics.branch);
+        return {
+          camera: slot.cameraRig.camera,
+          speedNorm: sn,
+          damageFlash: slot.getDamageFlash(),
+          spinoutFlash: slot.getSpinoutFlash(),
+          beforeRender: () => {
+            for (let j = 0; j < activeSplitSlots.length; j++) {
+              const other = activeSplitSlots[j];
+              other.bike.setFirstPersonView(j === slotIdx && slot.cameraRig.mode === 'first');
+            }
+            this.world.worldGeo.updateVisibility(slot.physics.s, slot.physics.renderPos);
+            this.world.worldGeo.setRoofsVisible(
+              slot.cameraRig.mode === 'third' || slot.cameraRig.mode === 'first'
+            );
+            this.world.props.updateVisibility(slot.physics.s, slot.physics.renderPos);
+            this.world.atmosphere.update(slot.cameraRig.camera.position, this.elapsed, sn, tc);
+            this.skyRig.update(slot.physics.renderPos, slot.physics.renderForwardDir, this.elapsed);
+            if (slotIdx === 0) this.updateCloudLighting();
+          },
+        };
+      });
+      this.splitRenderer.render(this.playerCount as SplitPlayerCount, this.splitLayout, viewports);
+    } else {
+      if (this.phase === 'title') {
+        const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+        if (Math.abs(this.cameraRig.camera.aspect - aspect) > 1e-4) {
+          this.cameraRig.camera.aspect = aspect;
+          this.cameraRig.camera.updateProjectionMatrix();
+        }
+      }
+      if (this.world?.riverMesh) {
+        syncRiverSceneDepth(this.world.riverMesh, this.post.getSceneDepthState());
+      }
+      this.post.render();
     }
-    this.post.render();
     if (this.dynamicResolution?.endFrame(nowMs, frameWallMs, dynActive)) {
       this.handleResize();
       this.hud.setRenderScaleUI(this.dynamicResolution.scale, this.graphicsSettings.dynamicRes);
@@ -1747,9 +3004,9 @@ class CanyonRideApp {
     }
     if (!this.isSoftware && !this.adaptiveFastMode) {
       // Only fall back to the direct (no post-processing) path on SUSTAINED very low frame rates
-      // (~1.2s below ~10 fps). Short hitches from shader compiles / chunk streaming no longer
-      // permanently switch off blur, bloom & grading mid-run.
-      if (frameWallMs > 100 && frameWallMs < 1500 && !document.hidden) {
+      // (~1.2s below ~10 fps). Short hitches from shader compiles / chunk streaming / world loading
+      // never falsely trigger adaptive fast mode.
+      if (this.worldReady && !this.isLoadingWorld && frameWallMs > 100 && frameWallMs < 1500 && !document.hidden) {
         this.slowFrameStreak++;
         if (this.slowFrameStreak >= 12) {
           console.warn('[CanyonRide] Sustained low frame rate: switching to fast direct-render mode');
@@ -1765,8 +3022,10 @@ class CanyonRideApp {
           this.skyRig.sunLight.shadow.normalBias = 0.24;
           this.skyRig.sunLight.shadow.map?.dispose();
           this.skyRig.sunLight.shadow.map = null;
-          this.world.worldGeo.rockMaterial.envMapIntensity = 0.25;
-          this.world.worldGeo.mesaMaterial.envMapIntensity = 0.25;
+          if (this.world) {
+            this.world.worldGeo.rockMaterial.envMapIntensity = 0.25;
+            this.world.worldGeo.mesaMaterial.envMapIntensity = 0.25;
+          }
         }
       } else {
         this.slowFrameStreak = 0;
@@ -1784,6 +3043,10 @@ class CanyonRideApp {
   }
 
   private stepPlaying(dt: number): void {
+    if (this.isSplitScreen && !this.isGliderMode) {
+      this.stepMultiPlayerPlaying(dt);
+      return;
+    }
     if (this.isGliderMode && this.gliderPhysics) {
       this.stepGliderPlaying(dt, this.gliderPhysics);
       return;
@@ -1842,6 +3105,14 @@ class CanyonRideApp {
         this.audio.playTrickChime(this.tricks.multiplier + 1);
         this.cameraRig.addShake(0.32);
         this.world.encounters.spawnLandingDust(this.physics.worldPos, 1.5);
+      }
+      if (pEvents.clearedStunt) {
+        this.audio.playTrickChime(this.tricks.multiplier + 2);
+        this.cameraRig.addShake(0.45);
+        this.world.encounters.spawnLandingDust(this.physics.worldPos, 2.0);
+      }
+      if (this.physics.activeStunt) {
+        this.cameraRig.tremor(0.16);
       }
 
       if (pEvents.fellOffCliff) {
@@ -2176,7 +3447,9 @@ class CanyonRideApp {
       biomeLabel:
         isCircuit && this.world.path.circuitArchetype
           ? CIRCUIT_ARCHETYPE_LABELS[this.world.path.circuitArchetype]
-          : this.currentTheme.displayName,
+          : this.world.path.linearArchetype
+            ? `${this.currentTheme.displayName} · ${LINEAR_ARCHETYPE_LABELS[this.world.path.linearArchetype]}`
+            : this.currentTheme.displayName,
       score: this.tricks.score,
       multiplier: this.tricks.multiplier,
       comboRatio: this.tricks.comboTimer / this.tricks.comboMaxDuration,
@@ -2213,11 +3486,690 @@ class CanyonRideApp {
       lapTime: this.physics.lapElapsed,
       bestLapTime: this.physics.bestLapTime,
       forgivingGaps: this.forgivingGaps,
-      mutationBadge: this.lapMutationBadge,
+      mutationBadge:
+        this.lapMutationBadge ||
+        (!isCircuit && this.world.path.runModifier !== 'none'
+          ? RUN_MODIFIER_LABELS[this.world.path.runModifier]
+          : ''),
       playerPos: this.physics.renderPos,
       playerFwd: this.physics.renderForwardDir,
       ghostPos: this.world.ghost.mapPos,
       ghostVisible: this.world.ghost.mapVisible,
+    });
+  }
+
+  private stepMultiPlayerPlaying(dt: number): void {
+    this.ensureSplitPlayerResources();
+    const slots = this.getActiveSplitSlots();
+    if (!slots || slots.length < 2) return;
+    const count = slots.length;
+
+    this.runTime += dt;
+    for (let i = 0; i < count; i++) {
+      const sl = slots[i];
+      sl.setDamageFlash(Math.max(0, sl.getDamageFlash() - dt * 2.6));
+      sl.setSpinoutFlash(Math.max(0, sl.getSpinoutFlash() - dt * 1.4));
+    }
+    if (this.bikeBumpCooldown > 0) this.bikeBumpCooldown = Math.max(0, this.bikeBumpCooldown - dt);
+
+    if (this.pvpFinishCountdown !== null) {
+      this.pvpFinishCountdown -= dt;
+      if (this.pvpFinishCountdown <= 0) {
+        this.finishMultiPlayerRun();
+        return;
+      }
+    }
+
+    const handleEvents = (slot: ActiveSplitSlot, ev: ReturnType<BikePhysics['step']>) => {
+      const phys = slot.physics;
+      const tricks = slot.tricks;
+      const cam = slot.cameraRig;
+
+      if (ev.landed) {
+        this.audio.playLandingThud(ev.landed.grade === 'clean' ? 0.65 : 1.0);
+        this.world.encounters.spawnLandingDust(phys.worldPos, ev.landed.grade === 'clean' ? 1.0 : 1.6);
+        if (ev.landed.grade === 'clean' && ev.landed.pointsAwarded > 0) {
+          this.audio.playTrickChime(tricks.multiplier);
+        } else if (ev.landed.grade === 'crash') {
+          slot.setDamageFlash(0.9);
+          cam.addShake(0.75);
+          this.audio.playHitDamage();
+        }
+      }
+      if (ev.scrapedWall) {
+        slot.setDamageFlash(Math.max(slot.getDamageFlash(), 0.45));
+        cam.addShake(0.35);
+        this.audio.playHitDamage();
+      }
+      if (ev.hitHazard) {
+        const { crashed } = ev.hitHazard;
+        slot.setDamageFlash(Math.max(slot.getDamageFlash(), crashed ? 0.95 : 0.5));
+        cam.addShake(crashed ? 0.8 : 0.4);
+        this.audio.playHitDamage();
+        this.audio.playLandingThud(1);
+        this.world.encounters.spawnLandingDust(phys.worldPos, crashed ? 2 : 1.2);
+      }
+      if (ev.cleanSection) this.audio.playTrickChime(tricks.multiplier);
+      if (ev.thermalBoost) {
+        this.audio.playTrickChime(tricks.multiplier + 1);
+        cam.addShake(0.32);
+        this.world.encounters.spawnLandingDust(phys.worldPos, 1.5);
+      }
+      if (ev.clearedStunt) {
+        this.audio.playTrickChime(tricks.multiplier + 2);
+        cam.addShake(0.45);
+        this.world.encounters.spawnLandingDust(phys.worldPos, 2.0);
+      }
+      if (phys.activeStunt) {
+        cam.tremor(0.16);
+      }
+      if (ev.fellOffCliff) {
+        slot.setDamageFlash(0.95);
+        cam.addShake(0.8);
+        this.audio.playHitDamage();
+      }
+      if (ev.completedLap && !ev.finished) {
+        let maxLap = 1;
+        for (let k = 0; k < count; k++) {
+          if (slots[k].physics.lap > maxLap) maxLap = slots[k].physics.lap;
+        }
+        this.world.worldGeo.setLapMutationState(maxLap);
+        if (ev.completedLap.nextLap === 3) {
+          this.world.moments.ensureBridgeCollapsedForFinalLap();
+        }
+        this.world.encounters.resetForNextLap();
+        if (tricks.multiplier > 1) {
+          tricks.pushCallout('LAP CHAIN BONUS', 250 * tricks.multiplier, 'bonus', false);
+        }
+        this.audio.playGoalDone();
+      }
+      if (ev.finished && this.splitFinishTimes[slot.idx] === null) {
+        this.splitFinishTimes[slot.idx] = this.runTime;
+        this.audio.playGoalDone();
+        const anyoneStillRacing = slots.some(
+          (s) => this.splitFinishTimes[s.idx] === null && !this.splitWipedOut[s.idx]
+        );
+        if (anyoneStillRacing && this.pvpFinishCountdown === null) {
+          this.pvpFinishCountdown = 10.0;
+        }
+      }
+    };
+
+    // Fixed-timestep 120Hz bike physics for all active riders + N×N bike-to-bike collisions
+    const fixedStep = 1 / 120;
+    this.physicsAccum += dt;
+    while (this.physicsAccum >= fixedStep) {
+      const stepEvents = slots.map((s) =>
+        s.physics.step(fixedStep, s.input, s.cameraRig.mode === 'side', this.elapsed)
+      );
+      this.physicsAccum -= fixedStep;
+
+      if (this.pvpCollide) {
+        for (let i = 0; i < count; i++) {
+          for (let j = i + 1; j < count; j++) {
+            if (BikePhysics.resolveBikeCollision(slots[i].physics, slots[j].physics, this.tmpCollisionReport)) {
+              if (this.bikeBumpCooldown <= 0) {
+                const imp = this.tmpCollisionReport.impact;
+                this.bikeBumpCooldown = 0.24;
+                this.audio.playBikeBump(imp);
+                slots[i].cameraRig.addShake(0.20 + imp * 0.36);
+                slots[j].cameraRig.addShake(0.20 + imp * 0.36);
+                this.world.encounters.spawnSparkBurst(this.tmpCollisionReport.midpoint, 8, 0xffd166);
+                this.world.encounters.puffAt(this.tmpCollisionReport.midpoint, 0.75 + imp * 0.65);
+                if (imp > 0.56) {
+                  slots[i].tricks.pushCallout('BAR BANG!', 75, 'bonus', true);
+                  slots[j].tricks.pushCallout('BAR BANG!', 75, 'bonus', true);
+                }
+              }
+            }
+          }
+        }
+      }
+
+      for (let i = 0; i < count; i++) {
+        handleEvents(slots[i], stepEvents[i]);
+        const sl = slots[i];
+        if (sl.physics.hp <= 0 && !this.splitWipedOut[sl.idx]) {
+          this.splitWipedOut[sl.idx] = true;
+          sl.physics.finished = true;
+          sl.physics.speed = 0;
+          sl.setDamageFlash(1.0);
+          this.audio.playHitDamage();
+        }
+      }
+
+      const allDone = slots.every(
+        (s) => this.splitFinishTimes[s.idx] !== null || this.splitWipedOut[s.idx]
+      );
+      if (allDone) {
+        this.finishMultiPlayerRun();
+        return;
+      }
+    }
+
+    // Compute live standings & drive world landmarks / Big Moments off the leading active rider
+    const rankedOrder = slots
+      .map((_, i) => i)
+      .sort((a, b) => this.compareSplitRank(slots[a], slots[b]));
+    const places = new Array<number>(count);
+    for (let r = 0; r < count; r++) {
+      places[rankedOrder[r]] = r + 1;
+    }
+    const leadRider = slots[rankedOrder[0]].physics;
+    this.world.worldGeo.updateLandmarks(this.elapsed);
+    this.world.moments.update(dt, this.elapsed, leadRider);
+
+    // Interpolate & update all bikes' visuals
+    const alpha = this.physicsAccum / fixedStep;
+    const samples: Array<ReturnType<CanyonPath['samplePath']>> = [];
+    const onWoodBridges: boolean[] = [];
+
+    for (let i = 0; i < count; i++) {
+      const sl = slots[i];
+      sl.physics.updateRenderInterpolation(alpha);
+      const samp = this.world.path.samplePath(sl.physics.renderS, sl.physics.branch);
+      samples.push(samp);
+      const onWood =
+        samp.onBridge?.style === 'rope_suspension' ||
+        (sl.physics.branch === 'main' && this.world.path.trestleAt(sl.physics.renderS) !== null);
+      onWoodBridges.push(onWood);
+
+      sl.bike.root.position.copy(sl.physics.renderPos);
+      sl.bike.root.quaternion.copy(sl.physics.renderQuat);
+      sl.bike.setFirstPersonView(false);
+      sl.bike.updateVisuals(
+        dt,
+        sl.physics.speed,
+        sl.physics.renderSteerVisual,
+        sl.physics.renderFrontComp,
+        sl.physics.renderRearComp,
+        sl.tricks.currentStuntPose,
+        sl.combat.aimWorldPoint,
+        sl.physics.grounded,
+        sl.input.brake,
+        onWood
+      );
+    }
+
+    // Sync split viewport aspect ratios & update all cameras before aiming/shooting
+    const cssVps = SplitScreenRenderer.getCssViewports(
+      window.innerWidth,
+      Math.max(1, window.innerHeight),
+      this.playerCount as SplitPlayerCount,
+      this.splitLayout
+    );
+    for (let i = 0; i < count; i++) {
+      const sl = slots[i];
+      const vp = cssVps[i];
+      if (vp) {
+        const asp = vp.width / Math.max(1, vp.height);
+        if (Math.abs(sl.cameraRig.camera.aspect - asp) > 1e-4) {
+          sl.cameraRig.camera.aspect = asp;
+          sl.cameraRig.camera.updateProjectionMatrix();
+        }
+      }
+      sl.cameraRig.update(dt, this.elapsed, sl.physics, sl.bike, this.world.path, false);
+      sl.cameraRig.camera.updateMatrixWorld();
+    }
+
+    // Update live PvP rival targets (active only when PvP Shooting is ON and rider is vulnerable)
+    for (let i = 0; i < count; i++) {
+      const sl = slots[i];
+      sl.shootTarget.worldPos.set(sl.physics.renderPos.x, sl.physics.renderPos.y + 1.05, sl.physics.renderPos.z);
+      sl.shootTarget.active =
+        this.pvpShoot &&
+        !sl.physics.isRespawning &&
+        !sl.physics.finished &&
+        !this.splitWipedOut[sl.idx] &&
+        !sl.physics.isShotSpinImmune;
+    }
+
+    const computeAimPlane = (
+      cam: CameraRig,
+      phys: BikePhysics,
+      sample: ReturnType<CanyonPath['samplePath']>,
+      outPlane: { point: THREE.Vector3; normal: THREE.Vector3 }
+    ) => {
+      if (cam.mode === 'side' && !cam.isBridgeRearSweep) {
+        outPlane.point.copy(sample.trailPos);
+        outPlane.normal.copy(sample.right2D);
+        return outPlane;
+      }
+      if (cam.mode === 'top') {
+        outPlane.point.set(phys.renderPos.x, phys.renderPos.y + 1.22, phys.renderPos.z);
+        outPlane.normal
+          .set(-sample.tangent2D.x * sample.slopeTan, 1.0, -sample.tangent2D.z * sample.slopeTan)
+          .normalize();
+        return outPlane;
+      }
+      return undefined;
+    };
+
+    const handlePvpHit = (shooterSlotIdx: number, victimSlotIdx: number, hitPoint: THREE.Vector3) => {
+      const shooter = slots[shooterSlotIdx];
+      const victim = slots[victimSlotIdx];
+      if (!shooter || !victim || shooterSlotIdx === victimSlotIdx) return;
+
+      // Pick spin direction from which side the shot arrived
+      const toShooterX = shooter.physics.renderPos.x - victim.physics.renderPos.x;
+      const toShooterZ = shooter.physics.renderPos.z - victim.physics.renderPos.z;
+      const vicSample = this.world.path.samplePath(victim.physics.renderS, victim.physics.branch);
+      const sideDot = toShooterX * vicSample.right2D.x + toShooterZ * vicSample.right2D.z;
+      const spinDir: -1 | 1 = sideDot >= 0 ? -1 : 1;
+
+      if (victim.physics.applyShotSpinout(spinDir)) {
+        this.pvpSpinoutsScored[shooter.idx]++;
+        shooter.tricks.bumpMultiplier(1);
+        shooter.tricks.pushCallout(`SPUN OUT P${victim.idx + 1}!`, 300, 'kill', true);
+        victim.tricks.pushCallout(`SHOT BY P${shooter.idx + 1}!`, 0, 'crash', false);
+        victim.setDamageFlash(0.88);
+        victim.setSpinoutFlash(1.0);
+        victim.cameraRig.addShake(0.8);
+        this.audio.playSpinoutHit();
+        this.world.encounters.spawnSparkBurst(hitPoint, 14, 0xffd264);
+        this.world.encounters.spawnLandingDust(victim.physics.worldPos, 1.9);
+      }
+    };
+
+    const handleBarrelBlastOnOpponents = (shooterSlotIdx: number, explosionPos: THREE.Vector3) => {
+      const shooter = slots[shooterSlotIdx];
+      if (!shooter) return;
+      const blastRadius = 13.5;
+      const blastOrigin = new THREE.Vector3(explosionPos.x, explosionPos.y + 0.65, explosionPos.z);
+
+      for (let v = 0; v < count; v++) {
+        if (v === shooterSlotIdx) continue;
+        const victim = slots[v];
+        if (this.splitWipedOut[victim.idx] || victim.physics.finished || victim.physics.isRespawning) continue;
+
+        const dist = victim.physics.renderPos.distanceTo(explosionPos);
+        if (dist >= blastRadius) continue;
+
+        const victimChest = new THREE.Vector3(
+          victim.physics.renderPos.x,
+          victim.physics.renderPos.y + 1.05,
+          victim.physics.renderPos.z
+        );
+        if (!this.world.obstacles.hasLineOfSight(blastOrigin, victimChest, victim.physics.s, 0.45, 0.5)) {
+          continue;
+        }
+
+        const prox = THREE.MathUtils.clamp(1 - dist / blastRadius, 0.2, 1.0);
+        const vicSample = this.world.path.samplePath(victim.physics.renderS, victim.physics.branch);
+        const awayX = victim.physics.renderPos.x - explosionPos.x;
+        const awayZ = victim.physics.renderPos.z - explosionPos.z;
+        const sideDot = awayX * vicSample.right2D.x + awayZ * vicSample.right2D.z;
+        const spinDir: -1 | 1 = sideDot >= 0 ? 1 : -1;
+
+        const applied = victim.physics.applyShotSpinout(spinDir, {
+          speedKeepFrac: THREE.MathUtils.lerp(0.68, 0.48, prox),
+          duration: 0.96,
+          lateralKick: 2.6 + prox * 2.4,
+          damage: Math.round(4 + prox * 5),
+          source: 'barrel',
+        });
+        if (!applied) continue;
+
+        this.pvpSpinoutsScored[shooter.idx]++;
+        shooter.tricks.bumpMultiplier(1);
+        shooter.tricks.pushCallout(`BARREL AMBUSH P${victim.idx + 1}!`, 350, 'kill', true);
+        victim.tricks.pushCallout(`BARREL BLASTED BY P${shooter.idx + 1}!`, 0, 'crash', false);
+        victim.setDamageFlash(Math.max(victim.getDamageFlash(), 0.65 + prox * 0.3));
+        victim.setSpinoutFlash(1.0);
+        victim.cameraRig.addShake(0.55 + prox * 0.4);
+        this.audio.playSpinoutHit();
+        this.world.encounters.spawnSparkBurst(victimChest, 12, 0xffa638);
+        this.world.encounters.spawnLandingDust(victim.physics.worldPos, 1.8);
+      }
+    };
+
+    // Auto-Aim & Combat for every active player
+    for (let i = 0; i < count; i++) {
+      const sl = slots[i];
+      const targets: ShootableTarget[] = [...this.world.encounters.activeTargets];
+      for (let j = 0; j < count; j++) {
+        if (j !== i && slots[j].shootTarget.active) {
+          targets.push(slots[j].shootTarget);
+        }
+      }
+
+      const aimPlane = computeAimPlane(sl.cameraRig, sl.physics, samples[i], sl.sidePlane);
+      sl.bike.getMuzzleWorldPos(sl.muzzlePos);
+      const assisted = sl.autoAim.update(dt, {
+        camera: sl.cameraRig.camera,
+        targets,
+        obstacles: this.world.obstacles,
+        riderS: sl.physics.s,
+        aim: sl.input.mouseNDC,
+        sinceManualAim: sl.input.sinceManualAim,
+        muzzlePos: sl.muzzlePos,
+        airborne: !sl.physics.grounded,
+      });
+      if (sl.autoAim.locked && !sl.getPrevAutoAimLocked()) {
+        this.audio.playLockOnTick();
+      }
+      sl.setPrevAutoAimLocked(sl.autoAim.locked);
+      if (assisted) sl.input.setAssistedAim(assisted.x, assisted.y);
+
+      if (!sl.physics.finished && !this.splitWipedOut[sl.idx]) {
+        sl.combat.update(
+          dt,
+          sl.input,
+          sl.cameraRig.camera,
+          sl.bike,
+          !sl.physics.grounded,
+          targets,
+          () => {
+            this.audio.playPistolShot();
+            sl.cameraRig.addShake(0.14);
+            this.hud.pulseSplitReticleRecoil(sl.idx);
+          },
+          (trickReload) => {
+            this.audio.playReloadClick(trickReload);
+            if (trickReload) {
+              sl.tricks.pushCallout('AIRBORNE TRICK RELOAD', 100, 'bonus', true);
+            }
+          },
+          (hit) => {
+            if (hit.hitTarget.kind === 'rival_rider') {
+              const victimIdx = hit.hitTarget.id - 900001;
+              if (victimIdx >= 0 && victimIdx < count && victimIdx !== i) {
+                handlePvpHit(i, victimIdx, hit.hitPoint);
+              }
+              return;
+            }
+            const res = this.world.encounters.handlePlayerShotHit(
+              hit,
+              !sl.physics.grounded,
+              this.world.obstacles,
+              sl.tricks,
+              sl.idx
+            );
+            if (res.barrelExploded) {
+              this.audio.playExplosion();
+              for (let k = 0; k < count; k++) {
+                const distK = res.explosionPos ? slots[k].physics.worldPos.distanceTo(res.explosionPos) : 25;
+                const minShake = k === i ? 0.25 : 0.15;
+                const maxShake = k === i ? 1.1 : 1.0;
+                slots[k].cameraRig.addShake(
+                  res.explosionShake * THREE.MathUtils.clamp(1.25 - distK / 65, minShake, maxShake)
+                );
+              }
+              if (res.explosionPos) {
+                handleBarrelBlastOnOpponents(i, res.explosionPos);
+              }
+            } else {
+              this.audio.playTargetPing(sl.tricks.multiplier);
+            }
+          },
+          aimPlane,
+          this.world.obstacles,
+          sl.physics.s,
+          (pt, norm) => this.world.encounters.spawnObstacleImpact(pt, norm)
+        );
+      }
+    }
+
+    // Update Bandits, Targets, Projectiles & Roost Dust across all active riders
+    for (let i = 0; i < count; i++) {
+      slots[i].vel.copy(slots[i].physics.renderForwardDir).multiplyScalar(slots[i].physics.speed);
+    }
+    const extraRiders: ExtraRiderInfo[] = [];
+    for (let i = 1; i < count; i++) {
+      const sl = slots[i];
+      extraRiders.push({
+        s: sl.physics.renderS,
+        pos: sl.physics.renderPos,
+        vel: sl.vel,
+        grounded: sl.physics.grounded,
+        onWoodBridge: onWoodBridges[i],
+        active: !sl.physics.finished && !this.splitWipedOut[sl.idx] && !sl.physics.isRespawning,
+        riding: {
+          braking: sl.input.brake,
+          throttle: sl.input.throttle,
+          sliding: sl.physics.sliding,
+          surface: sl.physics.surface,
+        },
+      });
+    }
+    const p1 = slots[0];
+    const encRes = this.world.encounters.update(
+      dt,
+      this.elapsed,
+      p1.physics.renderS,
+      p1.physics.renderPos,
+      p1.vel,
+      p1.physics.grounded,
+      onWoodBridges[0],
+      this.world.obstacles,
+      {
+        braking: p1.input.brake,
+        throttle: p1.input.throttle,
+        sliding: p1.physics.sliding,
+        surface: p1.physics.surface,
+      },
+      extraRiders
+    );
+    if (encRes.enemyFired) this.audio.playEnemyShot();
+    if (encRes.bulletWhiz) this.audio.playBulletWhiz();
+    if (encRes.barrelExploded) {
+      this.audio.playExplosion();
+      for (let k = 0; k < count; k++) {
+        slots[k].cameraRig.addShake(encRes.explosionShake * 0.65);
+      }
+      if (encRes.chainExplosions) {
+        for (const ce of encRes.chainExplosions) {
+          if (ce.ownerPlayerIdx !== undefined && ce.ownerPlayerIdx >= 0 && ce.ownerPlayerIdx < count) {
+            handleBarrelBlastOnOpponents(ce.ownerPlayerIdx, ce.pos);
+          }
+        }
+      }
+    }
+
+    const applyBanditDamage = (sl: ActiveSplitSlot, dmg: number) => {
+      if (dmg <= 0 || this.splitWipedOut[sl.idx] || sl.physics.finished) return;
+      sl.physics.applyDamage(dmg);
+      sl.setDamageFlash(0.85);
+      sl.cameraRig.addShake(0.45);
+      this.audio.playHitDamage();
+      if (sl.physics.hp <= 0) {
+        this.splitWipedOut[sl.idx] = true;
+        sl.physics.finished = true;
+        sl.physics.speed = 0;
+      }
+    };
+    applyBanditDamage(slots[0], encRes.playerHitDamage);
+    if (encRes.extraHitDamages) {
+      for (let e = 0; e < encRes.extraHitDamages.length; e++) {
+        if (slots[e + 1]) applyBanditDamage(slots[e + 1], encRes.extraHitDamages[e]);
+      }
+    }
+
+    const allDoneAfterEnc = slots.every(
+      (s) => this.splitFinishTimes[s.idx] !== null || this.splitWipedOut[s.idx]
+    );
+    if (allDoneAfterEnc) {
+      this.finishMultiPlayerRun();
+      return;
+    }
+
+    // Continuous engine audio driven by the fastest active rider
+    let audioSlotIdx = 0;
+    for (let i = 1; i < count; i++) {
+      if (!slots[i].physics.isRespawning && slots[i].physics.speed > slots[audioSlotIdx].physics.speed) {
+        audioSlotIdx = i;
+      }
+    }
+    const audioSlot = slots[audioSlotIdx];
+    const audioCover = this.world.path.tunnelCover(audioSlot.physics.s, audioSlot.physics.branch);
+    const slip =
+      Math.abs(audioSlot.physics.headingOffset) * 1.4 +
+      Math.max(audioSlot.input.brake ? 0.8 : 0, audioSlot.physics.sliding * 1.3);
+    this.audio.updateContinuous(
+      !audioSlot.physics.isRespawning,
+      audioSlot.physics.speed,
+      audioSlot.input.throttle,
+      audioSlot.physics.grounded,
+      slip,
+      audioSlot.physics.surface,
+      Boolean(onWoodBridges[audioSlotIdx]),
+      audioCover
+    );
+
+    // Update Split-Screen HUD for all active viewports
+    const isCircuit = this.world.path.isCircuit;
+    const calcProg = (phys: BikePhysics) =>
+      isCircuit
+        ? ((((phys.s - 24) % this.world.path.totalLength) + this.world.path.totalLength) %
+            this.world.path.totalLength) /
+          this.world.path.totalLength
+        : (phys.s - 16) / Math.max(1, this.world.path.totalLength - 58);
+
+    this.hud.updateSplitHud({
+      runTime: this.runTime,
+      muted: this.audio.isMuted,
+      collideOn: this.pvpCollide,
+      shootOn: this.pvpShoot,
+      finishCountdown: this.pvpFinishCountdown,
+      players: slots.map((sl, i) => ({
+        place: places[i],
+        progress: calcProg(sl.physics),
+        elevation: sl.physics.y,
+        score: sl.tricks.score,
+        multiplier: sl.tricks.multiplier,
+        comboRatio: sl.tricks.comboTimer / sl.tricks.comboMaxDuration,
+        hp: sl.physics.hp,
+        speedKmh: sl.physics.speed * 3.6,
+        overdrive: sl.physics.isOverdrive,
+        grounded: sl.physics.grounded,
+        airTime: sl.physics.airTime,
+        preload: sl.physics.preload,
+        ammo: sl.combat.ammo,
+        maxAmmo: sl.combat.maxAmmo,
+        isReloading: sl.combat.isReloading,
+        reloadProgress: sl.combat.reloadProgress,
+        hitMarkerActive: sl.combat.hitMarkerTimer > 0,
+        hitMarkerCritical: sl.combat.hitMarkerCritical,
+        cameraMode: sl.cameraRig.mode,
+        aimLocked: sl.autoAim.locked,
+        reticleX: sl.input.mouseScreen.x,
+        reticleY: sl.input.mouseScreen.y,
+        isRespawning: sl.physics.isRespawning,
+        isSpunOut: sl.physics.isSpunOut,
+        spinoutReason: sl.physics.spinoutReason,
+        finished: this.splitFinishTimes[sl.idx] !== null,
+        wipedOut: this.splitWipedOut[sl.idx],
+        damageFlash: sl.getDamageFlash(),
+        isCircuit,
+        infiniteLaps: this.world.path.infiniteLaps,
+        lap: sl.physics.lap,
+        totalLaps: this.world.path.totalLaps,
+      })),
+    });
+  }
+
+  /** Sort comparator returning < 0 when slot `a` ranks ahead of slot `b`. */
+  private compareSplitRank(a: ActiveSplitSlot, b: ActiveSplitSlot): number {
+    const ta = this.splitFinishTimes[a.idx];
+    const tb = this.splitFinishTimes[b.idx];
+    if (ta !== null && tb !== null) {
+      if (Math.abs(ta - tb) > 0.05) return ta - tb;
+      return b.tricks.score - a.tricks.score;
+    }
+    if (ta !== null) return -1;
+    if (tb !== null) return 1;
+    const wa = this.splitWipedOut[a.idx];
+    const wb = this.splitWipedOut[b.idx];
+    if (wa !== wb) return wa ? 1 : -1;
+    if (this.world.path.isCircuit && a.physics.lap !== b.physics.lap) {
+      return b.physics.lap - a.physics.lap;
+    }
+    if (Math.abs(b.physics.s - a.physics.s) > 0.05) return b.physics.s - a.physics.s;
+    return b.tricks.score - a.tricks.score;
+  }
+
+  private finishMultiPlayerRun(): void {
+    const slots = this.getActiveSplitSlots();
+    if (!slots || slots.length < 2) return;
+    const parTime = this.parTime();
+    const bonusFor = (finishT: number | null) =>
+      finishT !== null ? Math.max(0, Math.round((parTime * 1.4 - finishT) * 45)) : 0;
+
+    const entries = slots.map((sl) => {
+      const ft = this.splitFinishTimes[sl.idx];
+      const wiped = this.splitWipedOut[sl.idx];
+      const finalScore = sl.tricks.score + bonusFor(ft);
+      const acc =
+        sl.combat.shotsFired > 0
+          ? Math.round((sl.combat.shotsHit / sl.combat.shotsFired) * 100)
+          : 0;
+      return { sl, ft, wiped, finalScore, acc };
+    });
+
+    const sorted = [...entries].sort((a, b) => {
+      if (a.ft !== null && b.ft !== null) {
+        if (Math.abs(a.ft - b.ft) > 0.05) return a.ft - b.ft;
+        return b.finalScore - a.finalScore;
+      }
+      if (a.ft !== null) return -1;
+      if (b.ft !== null) return 1;
+      if (a.wiped !== b.wiped) return a.wiped ? 1 : -1;
+      if (b.finalScore !== a.finalScore) return b.finalScore - a.finalScore;
+      return b.sl.physics.s - a.sl.physics.s;
+    });
+
+    const allWiped = entries.every((e) => e.wiped);
+    const top = sorted[0];
+    const runnerUp = sorted[1];
+    const isExactTie =
+      !allWiped &&
+      top.ft === runnerUp.ft &&
+      top.wiped === runnerUp.wiped &&
+      top.finalScore === runnerUp.finalScore &&
+      Math.abs(top.sl.physics.s - runnerUp.sl.physics.s) < 0.05;
+
+    const winnerIndex = allWiped || isExactTie ? -1 : top.sl.idx;
+    const ordinal = (p: number) => (p === 1 ? '1ST' : p === 2 ? '2ND' : p === 3 ? '3RD' : `${p}TH`);
+    const placeByIdx = new Map<number, number>();
+    sorted.forEach((e, rank) => placeByIdx.set(e.sl.idx, rank + 1));
+
+    const headline =
+      winnerIndex >= 0
+        ? `PLAYER ${winnerIndex + 1} WINS!`
+        : allWiped
+          ? 'EVERYONE WIPED OUT!'
+          : 'DEAD HEAT DRAW!';
+
+    const ruleSummary = `COLLIDE ${this.pvpCollide ? 'ON' : 'OFF'} · PVP SHOT ${this.pvpShoot ? 'ON' : 'OFF'}`;
+    this.setPhase('finished');
+    this.hud.showSplitSummary({
+      playerCount: this.playerCount as SplitPlayerCount,
+      winnerIndex,
+      headline,
+      eyebrow: `${this.seed} · ${this.currentTheme.displayName.toUpperCase()} · ${ruleSummary}`,
+      players: entries.map((e) => {
+        const place = placeByIdx.get(e.sl.idx) ?? 1;
+        const statusLabel = e.wiped
+          ? 'WIPED OUT'
+          : e.ft !== null
+            ? winnerIndex === e.sl.idx
+              ? '1ST · WINNER'
+              : ordinal(place)
+            : winnerIndex === e.sl.idx
+              ? 'WINNER'
+              : `${ordinal(place)} · DNF`;
+        return {
+          playerIndex: e.sl.idx,
+          place,
+          statusLabel,
+          score: e.finalScore,
+          timeSeconds: e.ft,
+          bestMultiplier: e.sl.tricks.bestMultiplier,
+          tricksLanded: e.sl.tricks.tricksLanded,
+          pvpSpinouts: this.pvpSpinoutsScored[e.sl.idx],
+          accuracyPct: e.acc,
+        };
+      }),
     });
   }
 
@@ -2629,7 +4581,14 @@ class CanyonRideApp {
     (window as unknown as Record<string, unknown>).__CANYON_RIDE__ = {
       getState: () => ({
         phase: this.phase,
+        engineReady: this.engineReady,
         worldReady: this.worldReady,
+        loading: {
+          active: this.isLoadingWorld,
+          percent: Math.round(this.loadingPct),
+          stage: this.loadingStage,
+          detail: this.loadingDetail,
+        },
         mobileLite: this.isMobileLite,
         seed: this.seed,
         route: this.route,
@@ -2657,6 +4616,28 @@ class CanyonRideApp {
         weather: this.currentTheme.weatherId,
         weatherLabel: this.currentTheme.weatherLabel,
         enemiesEnabled: this.enemiesEnabled,
+        playerCount: this.playerCount,
+        twoPlayerMode: this.isSplitScreen,
+        pvpCollide: this.pvpCollide,
+        pvpShoot: this.pvpShoot,
+        splitLayout: this.splitLayout,
+        players:
+          this.isSplitScreen && this.worldReady
+            ? (this.getActiveSplitSlots() ?? []).map((sl) => ({
+                index: sl.idx,
+                s: Math.round(sl.physics.s * 10) / 10,
+                d: Math.round(sl.physics.d * 100) / 100,
+                y: Math.round(sl.physics.y * 10) / 10,
+                speedKmh: Math.round(sl.physics.speed * 3.6),
+                hp: sl.physics.hp,
+                score: sl.tricks.score,
+                isSpunOut: sl.physics.isSpunOut,
+                pvpSpinoutsScored: this.pvpSpinoutsScored[sl.idx],
+                cameraMode: sl.cameraRig.mode,
+              }))
+            : null,
+        p1SpunOut: this.worldReady ? this.physics.isSpunOut : false,
+        p1PvpSpinoutsScored: this.pvpSpinoutsScored[0],
         autoThrottle: this.autoThrottlePref,
         autoSteering: this.assist,
         autoTricks: this.autoTricks,
@@ -2701,9 +4682,9 @@ class CanyonRideApp {
         score: this.tricks.score,
         multiplier: this.tricks.multiplier,
         tricksLanded: this.tricks.tricksLanded,
-        ammo: this.combat.ammo,
-        shotsFired: this.combat.shotsFired,
-        shotsHit: this.combat.shotsHit,
+        ammo: this.combat?.ammo ?? 8,
+        shotsFired: this.combat?.shotsFired ?? 0,
+        shotsHit: this.combat?.shotsHit ?? 0,
         banditsEliminated: this.worldReady ? this.world.encounters.banditsEliminated : 0,
         targetsHit: this.worldReady ? this.world.encounters.targetsHit : 0,
         cameraMode: this.cameraRig.mode,
@@ -2716,7 +4697,13 @@ class CanyonRideApp {
       }),
       startRun: () => {
         this.audio.unlock();
+        if (!this.engineReady) {
+          this.initEngineSync();
+          this.initTerrainWorker();
+          this.startLoop();
+        }
         if (!this.worldReady) {
+          this.loadGeneration++;
           this.activeTerrainReqId = 0;
           this.pendingTerrainDoneCb = null;
           this.loadSeedWorld(this.seed);
@@ -2744,9 +4731,39 @@ class CanyonRideApp {
       setGraphicsSettings: (patch: Partial<GraphicsSettings>) => {
         this.applyGraphicsSettings({ ...this.graphicsSettings, ...patch });
       },
+      setSplitScreenOptions: (opts: {
+        playerCount?: PlayerCount;
+        enabled?: boolean;
+        collide?: boolean;
+        shoot?: boolean;
+        layout?: SplitLayout;
+      }) => {
+        if (opts.playerCount !== undefined) this.setPlayerCount(opts.playerCount);
+        else if (opts.enabled !== undefined) this.setPlayerCount(opts.enabled ? 2 : 1);
+        if (opts.collide !== undefined) this.setPvpCollide(opts.collide);
+        if (opts.shoot !== undefined) this.setPvpShoot(opts.shoot);
+        if (opts.layout !== undefined) this.setSplitLayout(opts.layout);
+      },
+      setTwoPlayerOptions: (opts: {
+        playerCount?: PlayerCount;
+        enabled?: boolean;
+        collide?: boolean;
+        shoot?: boolean;
+        layout?: SplitLayout;
+      }) => {
+        if (opts.playerCount !== undefined) this.setPlayerCount(opts.playerCount);
+        else if (opts.enabled !== undefined) this.setPlayerCount(opts.enabled ? 2 : 1);
+        if (opts.collide !== undefined) this.setPvpCollide(opts.collide);
+        if (opts.shoot !== undefined) this.setPvpShoot(opts.shoot);
+        if (opts.layout !== undefined) this.setSplitLayout(opts.layout);
+      },
       openDebugSnapshot: () => {
         this.openDebugSnapshot();
       },
+      openControlsModal: (player: PlayerIndex = 0) => {
+        this.controlsModal.open(player);
+      },
+      getControlProfile: () => this.input.getControlProfile(),
       closeDebugSnapshot: () => {
         this.debugModal.close(false);
       },
@@ -2754,7 +4771,7 @@ class CanyonRideApp {
   }
 
   private openDebugSnapshot(): void {
-    if (this.phase === 'debug') return;
+    if (this.phase === 'debug' || !this.engineReady) return;
     this.phaseBeforeDebug = this.phase;
     // Render one clean frame synchronously right before reading the WebGL framebuffer (never blank!)
     if (this.world?.riverMesh) {

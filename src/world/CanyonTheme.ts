@@ -75,8 +75,79 @@ export function resolveCircuitArchetype(
   return 'stacked_gorge';
 }
 
+export type LinearArchetype =
+  | 'stunt_canyon'
+  | 'switchback_pass'
+  | 'abyss_crossings'
+  | 'underworld'
+  | 'river_slalom'
+  | 'cataclysm';
+
+export const LINEAR_ARCHETYPES: readonly LinearArchetype[] = [
+  'stunt_canyon',
+  'switchback_pass',
+  'abyss_crossings',
+  'underworld',
+  'river_slalom',
+  'cataclysm',
+];
+
+export const LINEAR_ARCHETYPE_LABELS: Record<LinearArchetype, string> = {
+  stunt_canyon: 'DAREDEVIL EXPRESS',
+  switchback_pass: 'SWITCHBACK PASS',
+  abyss_crossings: 'ABYSS CROSSINGS',
+  underworld: 'DEEP UNDERWORLD',
+  river_slalom: 'RIVER SLALOM',
+  cataclysm: 'CATACLYSM RUN',
+};
+
+export type ElevationProfileId = 'terraced' | 'rim_hugger' | 'early_plunge' | 'rollercoaster';
+
+export type RunModifierId = 'none' | 'bridges_out' | 'mega_air' | 'tight_gorge' | 'high_speed';
+
+export const RUN_MODIFIER_LABELS: Record<RunModifierId, string> = {
+  none: '',
+  bridges_out: 'BRIDGES OUT',
+  mega_air: 'MEGA AIR',
+  tight_gorge: 'TIGHT GORGE',
+  high_speed: 'SLICKROCK EXPRESS',
+};
+
+const BIOME_LINEAR_WEIGHTS: Record<CanyonBiomeId, Record<LinearArchetype, number>> = {
+  kaibab: { stunt_canyon: 1.8, switchback_pass: 1.5, abyss_crossings: 1.8, underworld: 1.2, river_slalom: 1.4, cataclysm: 1.3 },
+  vermilion: { stunt_canyon: 1.4, switchback_pass: 2.0, abyss_crossings: 1.7, underworld: 1.4, river_slalom: 1.6, cataclysm: 1.1 },
+  black_gorge: { stunt_canyon: 1.1, switchback_pass: 1.6, abyss_crossings: 1.9, underworld: 2.4, river_slalom: 0.9, cataclysm: 1.7 },
+  bryce: { stunt_canyon: 2.2, switchback_pass: 1.5, abyss_crossings: 1.5, underworld: 1.0, river_slalom: 1.3, cataclysm: 1.4 },
+  painted: { stunt_canyon: 2.4, switchback_pass: 1.1, abyss_crossings: 1.2, underworld: 0.8, river_slalom: 2.0, cataclysm: 1.6 },
+  marble: { stunt_canyon: 1.3, switchback_pass: 1.3, abyss_crossings: 1.6, underworld: 2.1, river_slalom: 2.1, cataclysm: 1.2 },
+  alpine_gorge: { stunt_canyon: 1.5, switchback_pass: 2.1, abyss_crossings: 2.0, underworld: 1.3, river_slalom: 1.9, cataclysm: 1.2 },
+  himalaya: { stunt_canyon: 1.4, switchback_pass: 2.2, abyss_crossings: 2.1, underworld: 1.9, river_slalom: 0.7, cataclysm: 1.9 },
+};
+
+export function resolveLinearArchetype(
+  seed: string,
+  biomeId: CanyonBiomeId,
+  climbs: boolean,
+  requested?: LinearArchetype | 'auto'
+): LinearArchetype {
+  if (requested && requested !== 'auto' && LINEAR_ARCHETYPES.includes(requested)) {
+    return requested;
+  }
+  const clean = seed.trim().toUpperCase();
+  const rng = new SeededRandom(`${clean}${climbs ? '-CLIMB' : ''}-linear-archetype-v1`);
+  const weights = BIOME_LINEAR_WEIGHTS[biomeId];
+  const total = LINEAR_ARCHETYPES.reduce((sum, a) => sum + weights[a], 0);
+  let pick = rng.next() * total;
+  for (const a of LINEAR_ARCHETYPES) {
+    pick -= weights[a];
+    if (pick <= 0) return a;
+  }
+  return 'stunt_canyon';
+}
+
 export interface CanyonCustomOptions {
   route?: Route;
+  linearArchetype?: LinearArchetype | 'auto';
   circuitArchetype?: CircuitArchetype | 'auto';
   circuitMode?: CircuitMode;
   /** When false (default), multi-level gap & step-up jumps have no bailout bridges or bypass ramps. */

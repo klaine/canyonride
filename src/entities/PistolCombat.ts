@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { InputManager } from '../core/InputManager';
+import type { PlayerInput } from '../core/InputManager';
 import { IS_MOBILE_LITE } from '../core/DeviceProfile';
 import type { WorldObstacleIndex } from '../world/WorldObstacles';
 
@@ -10,7 +10,7 @@ export interface PistolShooter {
 
 export interface ShootableTarget {
   id: number;
-  kind: 'bandit_head' | 'bandit_body' | 'bullseye' | 'barrel';
+  kind: 'bandit_head' | 'bandit_body' | 'bullseye' | 'barrel' | 'rival_rider';
   worldPos: THREE.Vector3;
   radius: number;
   active: boolean;
@@ -160,7 +160,7 @@ export class PistolCombat {
 
   update(
     dt: number,
-    input: InputManager,
+    input: PlayerInput,
     camera: THREE.Camera,
     shooter: PistolShooter,
     isAirborne: boolean,
@@ -308,7 +308,10 @@ export class PistolCombat {
       if (hit) {
         this.shotsHit++;
         this.hitMarkerTimer = 0.18;
-        this.hitMarkerCritical = hit.hitTarget.kind === 'bandit_head' || hit.hitTarget.kind === 'bullseye';
+        this.hitMarkerCritical =
+          hit.hitTarget.kind === 'bandit_head' ||
+          hit.hitTarget.kind === 'bullseye' ||
+          hit.hitTarget.kind === 'rival_rider';
         onHit(hit);
       }
 
