@@ -11,6 +11,7 @@ export interface SerializedChunkPayload {
   sEnd: number;
   numRows: number;
   totalCols: number;
+  outerRidgeCols: number;
   minX: number;
   maxX: number;
   minZ: number;
@@ -424,7 +425,7 @@ export function computeCanyonTerrainPayload(
   const isMountain = isAlpine || isHimalaya;
 
   const hasUpper = path.hasUpperTiers;
-  const outerRidgeCols = isMountain ? (mobileLite ? 6 : 9) : 3;
+  const outerRidgeCols = isMountain ? (mobileLite ? 10 : 18) : 3;
   const leftPlateauCols = outerRidgeCols;
   const leftUpperCols = hasUpper ? (mobileLite ? 11 : 16) : mobileLite ? 15 : 24;
   const leftHighHeroCols = hasUpper ? (mobileLite ? 10 : 14) : 0;
@@ -569,29 +570,30 @@ export function computeCanyonTerrainPayload(
         if (ts >= sHi) break;
       }
     }
-  }
-
-  // 1c. All 360-deg bored cliff tunnels ('bore' & 'bore_gallery' on both circuits and linear runs)
-  for (const rz of path.layout.tunnels) {
-    if (rz.style !== 'bore' && rz.style !== 'bore_gallery') continue;
-    const branch = rz.branch ?? 'main';
-    const isAltBore = branch === 'alt';
-    const sPad = isAltBore ? 2.5 : 5.0;
-    for (let ts = rz.sStart - sPad; ts <= rz.sEnd + sPad; ts += 1.6) {
-      const bps = path.samplePath(ts, branch);
-      const sl: BoreApertureSlice = {
-        posX: bps.trailPos.x,
-        posZ: bps.trailPos.z,
-        tangX: bps.tangent2D.x,
-        tangZ: bps.tangent2D.z,
-        rightX: bps.right2D.x,
-        rightZ: bps.right2D.z,
-        floorY: bps.ledgeY,
-        // Keep alt-branch cliff portals tight so their carved opening stays 100% enclosed by the tunnel rock collar!
-        halfW: bps.halfWidth + (isAltBore ? 0.8 : 2.6),
-        ceilH: isAltBore ? 6.6 : 8.0,
-      };
-      addToGrid(boreGrid, sl, sl.halfW + 4.5);
+    // 1c. All 360-deg bored cliff tunnels ('bore' & 'bore_gallery') on circuits only:
+    //     Linear runs already carve a continuous trail shelf & intact gorge/cliff walls along bore_gallery sections,
+    //     so cutting terrain quads there punches sky holes in the gorge drop wall and past both portal mouths!
+    for (const rz of path.layout.tunnels) {
+      if (rz.style !== 'bore' && rz.style !== 'bore_gallery') continue;
+      const branch = rz.branch ?? 'main';
+      const isAltBore = branch === 'alt';
+      const sPad = isAltBore ? 2.5 : 5.0;
+      for (let ts = rz.sStart - sPad; ts <= rz.sEnd + sPad; ts += 1.6) {
+        const bps = path.samplePath(ts, branch);
+        const sl: BoreApertureSlice = {
+          posX: bps.trailPos.x,
+          posZ: bps.trailPos.z,
+          tangX: bps.tangent2D.x,
+          tangZ: bps.tangent2D.z,
+          rightX: bps.right2D.x,
+          rightZ: bps.right2D.z,
+          floorY: bps.ledgeY,
+          // Keep alt-branch cliff portals tight so their carved opening stays 100% enclosed by the tunnel rock collar!
+          halfW: bps.halfWidth + (isAltBore ? 0.8 : 2.6),
+          ceilH: isAltBore ? 6.6 : 8.0,
+        };
+        addToGrid(boreGrid, sl, sl.halfW + 4.5);
+      }
     }
   }
 
@@ -934,36 +936,87 @@ export function computeCanyonTerrainPayload(
         return nVal * 0.42 + q * 0.58;
       };
 
-      const plateauSteps = isHimalaya
-        ? mobileLite
-          ? [920, 680, 470, 290, 145, 42]
-          : [1040, 840, 660, 500, 360, 235, 135, 68, 26]
-        : isAlpine
-          ? mobileLite
-            ? [640, 460, 310, 185, 95, 32]
-            : [720, 580, 450, 335, 235, 150, 88, 46, 20]
-          : [340, 145, 22];
+      const plateauSteps: number[] = isMountain
+        ? Array.from({ length: outerRidgeCols }, (_, idx) => {
+            const k = outerRidgeCols - idx; // outerRidgeCols (farthest) .. 1 (closest to rim)
+            const t = k / outerRidgeCols;
+            const maxSpan = isHimalaya ? (mobileLite ? 1060 : 1180) : mobileLite ? 780 : 860;
+            return maxSpan * (0.28 * t + 0.72 * t * t);
+          })
+        : [340, 145, 22];
+
+      // Smoothly unwind outer corridor extrusions toward global +-X beyond baseRetreat so inner-bend rays
+      // can NEVER cross or fold back on themselves (kills caustic mountain fins & stretched sawtooth pleats!).
+      const projectOutwardXZ = (
+        anchorX: number,
+        anchorZ: number,
+        sideSign: -1 | 1,
+        dist: number,
+        baseRetreat: number
+      ): [number, number] => {
+        if (path.isRingCanyon) {
+          return [anchorX + sideSign * rRight.x * dist, anchorZ + sideSign * rRight.z * dist];
+        }
+        const nearD = Math.min(dist, baseRetreat);
+        const extra = Math.max(0, dist - baseRetreat);
+        if (extra <= 0.001) {
+          return [anchorX + sideSign * rRight.x * nearD, anchorZ + sideSign * rRight.z * nearD];
+        }
+        const zDecay = 120.0;
+        const intDecay = zDecay * (1.0 - Math.exp(-extra / zDecay));
+        const offX = rRight.x * nearD + extra - (1.0 - rRight.x) * intDecay;
+        const offZ = rRight.z * (nearD + intDecay);
+        return [anchorX + sideSign * offX, anchorZ + sideSign * offZ];
+      };
+
+      const smoothRidge = (v: number, eps: number): number => {
+        const top = Math.sqrt(1.0 + eps * eps);
+        return Math.max(0, Math.min(1, (top - Math.sqrt(v * v + eps * eps)) / (top - eps)));
+      };
 
       const evalMountainRidgeY = (wx: number, wz: number, rimY: number, outFrac: number): number => {
         // outFrac in (0..1]: 0 at mountain shoulder, 1 at far massif boundary.
-        // Dramatic alpine/Himalayan peaks separated by deep sweeping glacial saddles & passes!
-        const riseEnv = smoothstep(0.0, 0.16, outFrac);
+        // Domain-warped hierarchical smooth-ridge multifractal: broad realistic 30..48 deg alpine/Himalayan massifs
+        // with natural glacial saddles, sweeping ridges & varied peak heights (never spiky 80-deg needles!).
+        const riseEnv = smoothstep(0.0, 0.18, outFrac);
+        const worldBaseY = (path.isCircuit ? (isHimalaya ? 360 : 355) : isHimalaya ? 535 : 515) + effTheme.rimHeightOffset;
+        const baseY = rimY + (worldBaseY - rimY) * smoothstep(0.0, 0.42, outFrac);
+
+        const warpScale = isHimalaya ? 0.00052 : 0.00065;
+        const warpAmp = isHimalaya ? 210.0 : 175.0;
+        const wxW = wx + path.noise.fbm2D(wx * warpScale + 4.1, wz * warpScale - 2.3, 2) * warpAmp;
+        const wzW = wz + path.noise.fbm2D(wx * warpScale - 7.8, wz * warpScale + 5.9, 2) * warpAmp;
+
         if (isHimalaya) {
-          // Colossal razor-edged Himalayan arêtes & pyramidal massifs soaring +420..940m above deep snowy saddles
-          const r1 = Math.pow(path.noise.ridgeNoise2D(wx * 0.00135 + 1.3, wz * 0.00135 - 2.7), 1.65);
-          const r2 = Math.pow(path.noise.ridgeNoise2D(wx * 0.0034 - 4.1, wz * 0.0034 + 6.2), 1.80);
-          const saddle = path.noise.fbm2D(wx * 0.0018 + 9.2, wz * 0.0018 - 3.1, 2);
-          const baseSlope = Math.pow(outFrac, 0.90) * 320.0;
-          const peaks = (r1 * 560.0 + r2 * 195.0 + saddle * 110.0) * (0.28 + 0.72 * outFrac);
-          return rimY + (baseSlope + peaks) * riseEnv;
+          const m1 = Math.pow(smoothRidge(path.noise.noise2D(wxW * 0.00060 + 1.3, wzW * 0.00060 - 2.7), 0.13), 1.30);
+          const m2 =
+            Math.pow(smoothRidge(path.noise.noise2D(wxW * 0.00135 - 4.1, wzW * 0.00135 + 6.2), 0.16), 1.25) *
+            (0.30 + 0.70 * m1);
+          const m3 =
+            smoothRidge(path.noise.noise2D(wx * 0.0028 + 9.2, wz * 0.0028 - 3.1), 0.20) *
+            (0.22 + 0.78 * m1 * (0.4 + 0.6 * m2));
+          const massifEnv =
+            0.52 + 0.48 * smoothstep(-0.45, 0.55, path.noise.fbm2D(wx * 0.00042 + 6.4, wz * 0.00042 - 8.1, 2));
+          const broadSlope = Math.pow(outFrac, 0.88) * 185.0;
+          const peaks =
+            (m1 * 425.0 + m2 * 145.0 + m3 * 45.0) * massifEnv * (0.24 + 0.76 * smoothstep(0.0, 0.85, outFrac));
+          return baseY + (broadSlope + peaks) * riseEnv;
         }
-        // Alpine Gorge: rolling green foothill saddles rising into jagged Dolomite teeth & snow-dusted horns (+200..520m)
-        const r1 = Math.pow(path.noise.ridgeNoise2D(wx * 0.0020 + 5.7, wz * 0.0020 + 3.1), 1.85);
-        const r2 = Math.pow(path.noise.ridgeNoise2D(wx * 0.0048 - 2.4, wz * 0.0048 + 8.3), 1.70);
-        const pasture = path.noise.fbm2D(wx * 0.0028 + 11.1, wz * 0.0028 - 4.4, 2);
-        const baseSlope = Math.pow(outFrac, 0.95) * 145.0;
-        const peaks = (r1 * 340.0 + r2 * 125.0 + pasture * 65.0) * (0.24 + 0.76 * outFrac);
-        return rimY + (baseSlope + peaks) * riseEnv;
+
+        // Alpine Gorge: broad glaciated Swiss/Dolomite pyramidal massifs rising +260..460m with sweeping cols
+        const m1 = Math.pow(smoothRidge(path.noise.noise2D(wxW * 0.00078 + 5.7, wzW * 0.00078 + 3.1), 0.16), 1.26);
+        const m2 =
+          Math.pow(smoothRidge(path.noise.noise2D(wxW * 0.00170 - 2.4, wzW * 0.00170 + 8.3), 0.18), 1.22) *
+          (0.32 + 0.68 * m1);
+        const m3 =
+          smoothRidge(path.noise.noise2D(wx * 0.0033 + 11.1, wz * 0.0033 - 4.4), 0.22) *
+          (0.20 + 0.80 * m1 * (0.4 + 0.6 * m2));
+        const massifEnv =
+          0.54 + 0.46 * smoothstep(-0.45, 0.55, path.noise.fbm2D(wx * 0.00054 - 3.3, wz * 0.00054 + 7.2, 2));
+        const broadSlope = Math.pow(outFrac, 0.92) * 110.0;
+        const peaks =
+          (m1 * 275.0 + m2 * 95.0 + m3 * 32.0) * massifEnv * (0.22 + 0.78 * smoothstep(0.0, 0.85, outFrac));
+        return baseY + (broadSlope + peaks) * riseEnv;
       };
       let col = 0;
 
@@ -1157,7 +1210,7 @@ export function computeCanyonTerrainPayload(
       const leftUpperH = Math.max(24, leftRimY - leftUpperBaseY);
 
       if (path.isRingCanyon && path.mesaCenter) {
-        // Watertight central massif: flat-topped Cathedral Mesa for canyons, pointed pyramidal Alpine/Himalayan peak for mountain biomes!
+        // Watertight central massif: flat-topped Cathedral Mesa for canyons, sculpted pyramidal Alpine/Himalayan peak for mountain biomes!
         const edgeDist = leftBaseRetreat + leftUpperSpan;
         const edgeX = leftAnchorX - rRight.x * edgeDist;
         const edgeZ = leftAnchorZ - rRight.z * edgeDist;
@@ -1166,10 +1219,10 @@ export function computeCanyonTerrainPayload(
           const wx = path.mesaCenter.x + (edgeX - path.mesaCenter.x) * cf;
           const wz = path.mesaCenter.z + (edgeZ - path.mesaCenter.z) * cf;
           if (isMountain) {
-            const peakBoost = isHimalaya ? 295.0 : 195.0;
-            const arete = 0.78 + 0.28 * Math.pow(Math.abs(Math.cos(ringAngle * 2.5 + 0.4)), 1.6);
-            const cone = Math.pow(1.0 - cf, 1.12) * peakBoost * (cf < 0.01 ? 1.0 : arete);
-            const crag = cf < 0.01 ? 0 : path.noise.fbm2D(wx * 0.010, wz * 0.010, 3) * 18.0 * (1 - cf);
+            const peakBoost = isHimalaya ? 225.0 : 145.0;
+            const arete = 0.84 + 0.18 * Math.pow(Math.abs(Math.cos(ringAngle * 2.0 + 0.4)), 1.25);
+            const cone = Math.pow(1.0 - cf, 1.05) * peakBoost * (cf < 0.02 ? 1.0 : arete);
+            const crag = cf < 0.02 ? 0 : path.noise.fbm2D(wx * 0.007, wz * 0.007, 3) * 16.0 * (1 - cf);
             const wy = path.mesaCapY + (leftRimY - path.mesaCapY) * cf + cone + crag;
             writeVert(wx, wy, wz, -1.2, 0.0, 0.0);
           } else {
@@ -1179,10 +1232,10 @@ export function computeCanyonTerrainPayload(
           }
         }
       } else {
+        const leftRimDist = (hasUpper ? 0 : bandHalfXL) + leftBaseRetreat + leftUpperSpan;
         for (let i = 0; i < leftPlateauCols; i++) {
-          const distOut = leftBaseRetreat + leftUpperSpan + plateauSteps[i];
-          const wx = leftAnchorX - rRight.x * distOut;
-          const wz = leftAnchorZ - rRight.z * distOut;
+          const distOut = leftRimDist + plateauSteps[i];
+          const [wx, wz] = projectOutwardXZ(leftAnchorX, leftAnchorZ, -1, distOut, leftBaseRetreat);
           const outFrac = (leftPlateauCols - i) / leftPlateauCols;
           let wy: number;
           if (isMountain) {
@@ -1199,16 +1252,23 @@ export function computeCanyonTerrainPayload(
         const rawU = 1.0 - i / leftUpperCols;
         const u = Math.pow(rawU, isMountain ? 1.12 : 1.22);
         const wy = leftUpperBaseY + u * leftUpperH;
-        const approxX = leftAnchorX - rRight.x * (leftBaseRetreat + u * leftUpperSpan);
-        const approxZ = leftAnchorZ - rRight.z * (leftBaseRetreat + u * leftUpperSpan);
+        const [approxX, approxZ] = projectOutwardXZ(
+          leftAnchorX,
+          leftAnchorZ,
+          -1,
+          (hasUpper ? 0 : bandHalfXL) + leftBaseRetreat + u * leftUpperSpan,
+          leftBaseRetreat
+        );
         const st = computeStrataCoord(approxX, wy, approxZ);
         const upperTalusTop = (hasUpper ? 1 - wLH : inactiveL) * leftTalusTop * 0.55;
+        const mtnRimTaper = 1.0 - smoothstep(0.76, 1.0, u);
         const stepped = isMountain
           ? Math.max(
               0,
               Math.min(
                 1,
-                Math.pow(u, isHimalaya ? 1.06 : 0.92) + sNoise2D(0.014, u * 2.8) * (isHimalaya ? 0.075 : 0.065)
+                Math.pow(u, isHimalaya ? 1.06 : 0.92) +
+                  sNoise2D(0.014, u * 2.8) * (isHimalaya ? 0.075 : 0.065) * mtnRimTaper
               )
             )
           : strataCol.canyonCliffAndTalusProfile(
@@ -1225,7 +1285,7 @@ export function computeCanyonTerrainPayload(
           ((isMountain ? rawSpur * 26.0 : angularButtress(rawSpur) * 24.0) + cragRib) *
           spurScale *
           smoothstep(0.04, 0.28, u) *
-          (1.0 - smoothstep(0.88, 1.0, u) * (isMountain ? 0.25 : 0.6));
+          (isMountain ? mtnRimTaper : 1.0 - smoothstep(0.88, 1.0, u) * 0.6);
         const joinFade = 1.0 - smoothstep(0.0, 14.0, u * leftUpperH);
         const joinSlab =
           joinFade > 0.01
@@ -1240,8 +1300,7 @@ export function computeCanyonTerrainPayload(
         if (path.isRingCanyon && dw.innerMaxDist !== undefined) {
           distFromToe = Math.min(distFromToe, Math.max(8, dw.innerMaxDist - leftInnerDistFromRiver - 4));
         }
-        const wx = leftAnchorX - rRight.x * distFromToe;
-        const wz = leftAnchorZ - rRight.z * distFromToe;
+        const [wx, wz] = projectOutwardXZ(leftAnchorX, leftAnchorZ, -1, distFromToe, leftBaseRetreat);
         const talus = (hasUpper ? 1 - wLH : inactiveL) * smoothstep(0.0, 0.08, u) * (1.0 - smoothstep(0.14, 0.28, u)) * 0.42;
         writeVert(wx, wy, wz, -1.2, 0.0, talus);
       }
@@ -1698,16 +1757,23 @@ export function computeCanyonTerrainPayload(
         const rawU = (i + 1) / rightUpperCols;
         const u = Math.pow(rawU, isMountain ? 1.12 : 1.22);
         const wy = rightUpperBaseY + u * rightUpperH;
-        const approxX = rightAnchorX + rRight.x * (rightBaseRetreat + u * rightUpperSpan);
-        const approxZ = rightAnchorZ + rRight.z * (rightBaseRetreat + u * rightUpperSpan);
+        const [approxX, approxZ] = projectOutwardXZ(
+          rightAnchorX,
+          rightAnchorZ,
+          1,
+          (hasUpper ? 0 : bandHalfXR) + rightBaseRetreat + u * rightUpperSpan,
+          rightBaseRetreat
+        );
         const st = computeStrataCoord(approxX, wy, approxZ);
         const upperTalusTop = (hasUpper ? 1 - wRH : inactiveR) * rightTalusTop * 0.55;
+        const mtnRimTaper = 1.0 - smoothstep(0.76, 1.0, u);
         const stepped = isMountain
           ? Math.max(
               0,
               Math.min(
                 1,
-                Math.pow(u, isHimalaya ? 1.06 : 0.92) + sNoise2D(0.011, u * 2.8 + 21.0) * (isHimalaya ? 0.075 : 0.065)
+                Math.pow(u, isHimalaya ? 1.06 : 0.92) +
+                  sNoise2D(0.011, u * 2.8 + 21.0) * (isHimalaya ? 0.075 : 0.065) * mtnRimTaper
               )
             )
           : strataCol.canyonCliffAndTalusProfile(
@@ -1722,7 +1788,7 @@ export function computeCanyonTerrainPayload(
         const tierSpurs =
           ((isMountain ? rawSpur * 28.0 : angularButtress(rawSpur) * 28.0) + cragRib) *
           smoothstep(0.04, 0.28, u) *
-          (1.0 - smoothstep(0.88, 1.0, u) * (isMountain ? 0.25 : 0.6));
+          (isMountain ? mtnRimTaper : 1.0 - smoothstep(0.88, 1.0, u) * 0.6);
         const joinFade = 1.0 - smoothstep(0.0, 14.0, u * rightUpperH);
         const joinSlab =
           joinFade > 0.01
@@ -1734,17 +1800,16 @@ export function computeCanyonTerrainPayload(
             (hasUpper ? effHighHeroRetreatR : effHeroRetreatR) * 0.75,
             rightBaseRetreat + stepped * rightUpperSpan + tierSpurs - joinSlab
           );
-        const wx = rightAnchorX + rRight.x * distOut;
-        const wz = rightAnchorZ + rRight.z * distOut;
+        const [wx, wz] = projectOutwardXZ(rightAnchorX, rightAnchorZ, 1, distOut, rightBaseRetreat);
         const talus = (hasUpper ? 1 - wRH : inactiveR) * smoothstep(0.0, 0.08, u) * (1.0 - smoothstep(0.14, 0.28, u)) * 0.42;
         writeVert(wx, wy, wz, 1.2, 0.0, talus);
       }
 
+      const rightRimDist = (hasUpper ? 0 : bandHalfXR) + rightBaseRetreat + rightUpperSpan;
       for (let i = 0; i < rightPlateauCols; i++) {
         const pStep = plateauSteps[rightPlateauCols - 1 - i];
-        const distOut = rightBaseRetreat + rightUpperSpan + pStep;
-        const wx = rightAnchorX + rRight.x * distOut;
-        const wz = rightAnchorZ + rRight.z * distOut;
+        const distOut = rightRimDist + pStep;
+        const [wx, wz] = projectOutwardXZ(rightAnchorX, rightAnchorZ, 1, distOut, rightBaseRetreat);
         const outFrac = (i + 1) / rightPlateauCols;
         let wy: number;
         if (isMountain) {
@@ -2079,6 +2144,7 @@ export function computeCanyonTerrainPayload(
       sEnd: pc.sEnd,
       numRows: pc.numRows,
       totalCols,
+      outerRidgeCols,
       minX: cMinX,
       maxX: cMaxX,
       minZ: cMinZ,

@@ -73,6 +73,7 @@ import type { MomentHooks } from './entities/moments/Moment';
 import { PistolCombat, type ShootableTarget } from './entities/PistolCombat';
 import { EncounterManager, type ExtraRiderInfo } from './entities/EncounterManager';
 import { CameraMode, CameraRig } from './camera/CameraRig';
+import { FreeFlyCamera } from './camera/FreeFlyCamera';
 import { formatTime, HUDController, GamePhase } from './ui/HUDController';
 import { TouchControls } from './ui/TouchControls';
 import { DebugModal } from './ui/DebugModal';
@@ -175,6 +176,15 @@ class CanyonRideApp {
   private readonly debugModal: DebugModal;
   private readonly controlsModal: ControlsModal;
   private phaseBeforeDebug: GamePhase = 'playing';
+  private phaseBeforeFreeCam: GamePhase = 'playing';
+  private readonly freeCam = new FreeFlyCamera();
+  private pendingUrlFreeCam: {
+    pos?: { x: number; y: number; z: number };
+    target?: { x: number; y: number; z: number };
+    yawDeg?: number;
+    pitchDeg?: number;
+  } | null = null;
+  private readonly tmpFreeCamFwd = new THREE.Vector3();
 
   private readonly isSoftware: boolean;
   private readonly isMobileLite = IS_MOBILE_LITE;
@@ -321,12 +331,20 @@ class CanyonRideApp {
     this.debugModal = new DebugModal({
       onClose: (goToPauseMenu) => {
         if (goToPauseMenu) {
+          if (this.phaseBeforeDebug === 'freecam') {
+            this.freeCam.exit(this.cameraRig.camera);
+          }
           this.setPhase('paused');
         } else if (this.phaseBeforeDebug === 'playing') {
           this.startPlaying();
+        } else if (this.phaseBeforeDebug === 'freecam') {
+          this.setPhase('freecam');
         } else {
           this.setPhase(this.phaseBeforeDebug);
         }
+      },
+      onEnterFreeCam: () => {
+        this.enterFreeCam(this.phaseBeforeDebug === 'playing' ? 'playing' : 'paused');
       },
     });
     this.controlsModal = new ControlsModal(this.input, () => {
@@ -585,6 +603,30 @@ class CanyonRideApp {
     if (urlZoom !== null && !Number.isNaN(parseFloat(urlZoom))) {
       this.cameraRig.setTopDistance(parseFloat(urlZoom), true);
     }
+    const urlFreeCam = params.get('freecam')?.toLowerCase();
+    if (urlFreeCam === '1' || urlFreeCam === 'true' || urlFreeCam === 'on') {
+      const camPosRaw = params.get('camPos');
+      let pos: { x: number; y: number; z: number } | undefined;
+      if (camPosRaw) {
+        const parts = camPosRaw.split(',').map((s) => parseFloat(s.trim()));
+        if (parts.length === 3 && parts.every((n) => Number.isFinite(n))) {
+          pos = { x: parts[0], y: parts[1], z: parts[2] };
+        }
+      }
+      const camTargetRaw = params.get('camTarget');
+      let target: { x: number; y: number; z: number } | undefined;
+      if (camTargetRaw) {
+        const parts = camTargetRaw.split(',').map((s) => parseFloat(s.trim()));
+        if (parts.length === 3 && parts.every((n) => Number.isFinite(n))) {
+          target = { x: parts[0], y: parts[1], z: parts[2] };
+        }
+      }
+      const yawRaw = params.get('camYaw');
+      const pitchRaw = params.get('camPitch');
+      const yawDeg = yawRaw !== null && Number.isFinite(parseFloat(yawRaw)) ? parseFloat(yawRaw) : undefined;
+      const pitchDeg = pitchRaw !== null && Number.isFinite(parseFloat(pitchRaw)) ? parseFloat(pitchRaw) : undefined;
+      this.pendingUrlFreeCam = { pos, target, yawDeg, pitchDeg };
+    }
     this.hud.setCameraModeUI(this.cameraRig.mode);
 
     this.tricks.setCalloutListener((item) => {
@@ -611,6 +653,7 @@ class CanyonRideApp {
     this.hud.setPhase('title');
 
     window.addEventListener('resize', () => this.handleResize());
+    window.addEventListener('hashchange', () => this.applyFreeCamHash());
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         this.touchControls.resetAllPointers();
@@ -1415,6 +1458,7 @@ class CanyonRideApp {
     const cb = this.pendingTerrainDoneCb;
     this.pendingTerrainDoneCb = null;
     if (cb) cb();
+    this.consumePendingUrlFreeCam();
   }
 
   private loadSeedWorld(seedStr: string, workerPayload?: CanyonTerrainPayload): void {
@@ -1634,6 +1678,7 @@ class CanyonRideApp {
     this.finishLoadingSession();
     // Pre-compile explosion shaders asynchronously on desktop (skipped on mobile where NUM_POINT_LIGHTS is 0!)
     encounters.prewarm(this.renderer, this.cameraRig.camera, this.scene);
+    this.consumePendingUrlFreeCam();
   }
 
   private bindUI(): void {
@@ -1822,9 +1867,24 @@ class CanyonRideApp {
       this.hud.setMutedUI(muted);
     });
 
+    this.hud.pauseFreeCamBtn?.addEventListener('click', () => {
+      this.hud.pauseFreeCamBtn?.blur();
+      this.enterFreeCam('paused');
+    });
+
     this.hud.pauseDebugBtn?.addEventListener('click', () => {
       this.hud.pauseDebugBtn?.blur();
       this.openDebugSnapshot();
+    });
+
+    this.hud.freeCamSnapBtn?.addEventListener('click', () => {
+      this.hud.freeCamSnapBtn?.blur();
+      this.openDebugSnapshot();
+    });
+
+    this.hud.freeCamExitBtn?.addEventListener('click', () => {
+      this.hud.freeCamExitBtn?.blur();
+      this.exitFreeCam();
     });
 
     this.hud.finishMenuBtn?.addEventListener('click', () => {
@@ -2697,6 +2757,7 @@ class CanyonRideApp {
   private setPhase(phase: GamePhase): void {
     this.phase = phase;
     this.input.isPlaying = phase === 'playing';
+    this.input.isFreeCam = phase === 'freecam';
     this.hud.setPhase(phase);
     if (phase === 'playing') {
       this.dynamicResolution?.pause(performance.now(), 2000);
@@ -2804,9 +2865,29 @@ class CanyonRideApp {
       } else {
         this.openDebugSnapshot();
       }
+    } else if (this.input.freeCamToggleJustPressed && this.worldReady && !this.isLoadingWorld) {
+      if (this.phase === 'freecam') {
+        this.exitFreeCam();
+      } else if (this.phase === 'debug') {
+        this.debugModal.close(false);
+        this.enterFreeCam(this.phaseBeforeDebug === 'playing' ? 'playing' : 'paused');
+      } else if (this.phase === 'playing' || this.phase === 'paused' || this.phase === 'title') {
+        this.enterFreeCam(this.phase);
+      }
     } else if (this.phase === 'debug') {
       if (this.input.wasPressed('Escape')) {
         this.debugModal.close(false);
+      }
+    } else if (this.phase === 'freecam') {
+      if (this.input.wasPressed('Escape')) {
+        this.exitFreeCam();
+      } else {
+        if (this.input.wasPressed('KeyR')) {
+          this.freeCam.showRoofs = !this.freeCam.showRoofs;
+        }
+        if (this.input.wasPressed('KeyH')) {
+          this.freeCam.hideHud = !this.freeCam.hideHud;
+        }
       }
     } else {
       // Global hotkeys (gated by active phase)
@@ -2880,6 +2961,8 @@ class CanyonRideApp {
         this.input.forceThrottle = false;
         this.setPhase('paused');
       }
+    } else if (this.phase === 'freecam' && this.worldReady) {
+      this.stepFreeCam(rawDt, zoomSteps);
     } else if (this.phase === 'title') {
       this.bike.setFirstPersonView(false);
       this.glider.setFirstPersonView(false);
@@ -2970,7 +3053,12 @@ class CanyonRideApp {
     }
 
     const activeSplitSlots =
-      this.isSplitScreen && this.worldReady && this.phase !== 'title' && !this.isGliderMode && this.splitRenderer
+      this.isSplitScreen &&
+      this.worldReady &&
+      this.phase !== 'title' &&
+      this.phase !== 'freecam' &&
+      !this.isGliderMode &&
+      this.splitRenderer
         ? this.getActiveSplitSlots()
         : null;
 
@@ -4829,7 +4917,223 @@ class CanyonRideApp {
       closeDebugSnapshot: () => {
         this.debugModal.close(false);
       },
+      setFreeCam: (
+        enabled: boolean,
+        pose?: {
+          x?: number;
+          y?: number;
+          z?: number;
+          yawDeg?: number;
+          pitchDeg?: number;
+          lookAt?: { x: number; y: number; z: number };
+          showRoofs?: boolean;
+          hideHud?: boolean;
+        }
+      ) => {
+        if (!this.worldReady) return null;
+        if (enabled) {
+          if (this.phase !== 'freecam') {
+            this.enterFreeCam(this.phase === 'playing' ? 'playing' : 'paused');
+          }
+          if (pose) {
+            if (pose.x !== undefined && pose.y !== undefined && pose.z !== undefined) {
+              this.freeCam.setPose(
+                this.cameraRig.camera,
+                { x: pose.x, y: pose.y, z: pose.z },
+                pose.yawDeg,
+                pose.pitchDeg
+              );
+            } else if (pose.yawDeg !== undefined || pose.pitchDeg !== undefined) {
+              this.freeCam.setPose(
+                this.cameraRig.camera,
+                this.freeCam.position,
+                pose.yawDeg,
+                pose.pitchDeg
+              );
+            }
+            if (pose.lookAt) {
+              this.freeCam.lookAt(this.cameraRig.camera, pose.lookAt);
+            }
+            if (pose.showRoofs !== undefined) this.freeCam.showRoofs = Boolean(pose.showRoofs);
+            if (pose.hideHud !== undefined) this.freeCam.hideHud = Boolean(pose.hideHud);
+            this.syncFreeCamWorld();
+          }
+        } else {
+          this.exitFreeCam();
+        }
+        return this.freeCam.getState();
+      },
+      getFreeCamState: () => this.freeCam.getState(),
     };
+  }
+
+  private applyFreeCamHash(): void {
+    const raw = window.location.hash.replace(/^#/, '');
+    if (!raw.startsWith('fc=') || !this.worldReady) return;
+    const nums = raw
+      .slice(3)
+      .split(',')
+      .map((v) => parseFloat(v.trim()));
+    if (nums.length < 3 || !nums.every((n) => Number.isFinite(n))) return;
+    if (this.phase !== 'freecam') {
+      this.enterFreeCam(this.phase === 'playing' ? 'playing' : 'paused');
+    }
+    const pos = { x: nums[0], y: nums[1], z: nums[2] };
+    if (nums.length >= 6) {
+      this.freeCam.setPose(this.cameraRig.camera, pos);
+      this.freeCam.lookAt(this.cameraRig.camera, { x: nums[3], y: nums[4], z: nums[5] });
+    } else {
+      this.freeCam.setPose(this.cameraRig.camera, pos, nums[3], nums[4]);
+    }
+    this.syncFreeCamWorld();
+  }
+
+  private consumePendingUrlFreeCam(): void {
+    const req = this.pendingUrlFreeCam;
+    if (!req || !this.worldReady) {
+      this.applyFreeCamHash();
+      return;
+    }
+    this.pendingUrlFreeCam = null;
+    this.enterFreeCam('paused');
+    if (req.pos || req.yawDeg !== undefined || req.pitchDeg !== undefined) {
+      this.freeCam.setPose(
+        this.cameraRig.camera,
+        req.pos ?? this.freeCam.position,
+        req.yawDeg,
+        req.pitchDeg
+      );
+    }
+    if (req.target) {
+      this.freeCam.lookAt(this.cameraRig.camera, req.target);
+    }
+    this.syncFreeCamWorld();
+    this.applyFreeCamHash();
+  }
+
+  private enterFreeCam(returnPhase: GamePhase): void {
+    if (!this.worldReady || this.phase === 'freecam') return;
+    this.phaseBeforeFreeCam = returnPhase === 'freecam' || returnPhase === 'debug' ? 'paused' : returnPhase;
+    this.bike?.setFirstPersonView(false);
+    this.glider?.setFirstPersonView(false);
+    this.freeCam.enterFromCamera(this.cameraRig.camera);
+    this.input.consumeMouseDragDelta();
+    this.input.consumeWheelDelta();
+    this.setPhase('freecam');
+    this.syncFreeCamWorld();
+  }
+
+  private exitFreeCam(): void {
+    if (this.phase !== 'freecam') return;
+    this.freeCam.exit(this.cameraRig.camera);
+    this.world?.worldGeo.setRoofsVisible(this.cameraRig.mode === 'third' || this.cameraRig.mode === 'first');
+    if (this.phaseBeforeFreeCam === 'playing') {
+      this.startPlaying();
+    } else {
+      this.setPhase(this.phaseBeforeFreeCam);
+    }
+  }
+
+  private nearestTrackSForWorldPoint(pos: THREE.Vector3): number {
+    const samples = this.world.path.samples;
+    if (samples.length === 0) return this.physics?.s ?? 0;
+    let bestIdx = 0;
+    let bestD2 = Infinity;
+    for (let i = 0; i < samples.length; i += 4) {
+      const p = samples[i].trailPos;
+      const dx = pos.x - p.x;
+      const dz = pos.z - p.z;
+      const dy = (pos.y - p.y) * 0.35;
+      const d2 = dx * dx + dz * dz + dy * dy;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        bestIdx = i;
+      }
+    }
+    const lo = Math.max(0, bestIdx - 4);
+    const hi = Math.min(samples.length - 1, bestIdx + 4);
+    for (let i = lo; i <= hi; i++) {
+      const p = samples[i].trailPos;
+      const dx = pos.x - p.x;
+      const dz = pos.z - p.z;
+      const dy = (pos.y - p.y) * 0.35;
+      const d2 = dx * dx + dz * dz + dy * dy;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        bestIdx = i;
+      }
+    }
+    return samples[bestIdx].s;
+  }
+
+  private syncFreeCamWorld(dt = 0.016): void {
+    if (!this.worldReady) return;
+    const cam = this.cameraRig.camera;
+    const nearS = this.nearestTrackSForWorldPoint(cam.position);
+    const fwd = this.tmpFreeCamFwd.set(0, 0, -1).applyQuaternion(cam.quaternion).normalize();
+    this.world.worldGeo.updateVisibility(nearS, cam.position);
+    this.world.worldGeo.setRoofsVisible(this.freeCam.showRoofs);
+    this.world.props.updateVisibility(nearS, cam.position);
+    this.world.atmosphere.update(cam.position, this.elapsed, 0, 0);
+    this.world.worldGeo.updateLandmarks(this.elapsed);
+    this.skyRig.update(cam.position, fwd, this.elapsed);
+    this.skyRig.renderFarCascade(
+      this.renderer,
+      this.scene,
+      this.world.worldGeo.group,
+      cam.position,
+      fwd,
+      this.shaderUniforms,
+      false,
+      this.world.props.group
+    );
+    this.updateCloudLighting();
+    this.post.setEffects(0, 0, cam.position, false, dt);
+    this.hud.updateFreeCamHud(
+      cam.position,
+      nearS,
+      this.freeCam.speed,
+      this.freeCam.showRoofs,
+      this.freeCam.hideHud
+    );
+  }
+
+  private stepFreeCam(dt: number, wheelSteps: number): void {
+    const drag = this.input.consumeMouseDragDelta();
+    let speedWheel = wheelSteps;
+    if (this.input.isDown('Equal') || this.input.isDown('NumpadAdd')) {
+      speedWheel -= dt * 5.0;
+    }
+    if (this.input.isDown('Minus') || this.input.isDown('NumpadSubtract')) {
+      speedWheel += dt * 5.0;
+    }
+    const forward = (this.input.isDown('KeyW') ? 1 : 0) - (this.input.isDown('KeyS') ? 1 : 0);
+    const right = (this.input.isDown('KeyD') ? 1 : 0) - (this.input.isDown('KeyA') ? 1 : 0);
+    const up =
+      (this.input.isDown('KeyE') || this.input.isDown('Space') ? 1 : 0) -
+      (this.input.isDown('KeyQ') || this.input.isDown('KeyC') || this.input.isDown('ControlLeft') ? 1 : 0);
+    const keyYaw = (this.input.isDown('ArrowRight') ? 1 : 0) - (this.input.isDown('ArrowLeft') ? 1 : 0);
+    const keyPitch = (this.input.isDown('ArrowUp') ? 1 : 0) - (this.input.isDown('ArrowDown') ? 1 : 0);
+    const fast = this.input.isDown('ShiftLeft') || this.input.isDown('ShiftRight');
+    const slow = this.input.isDown('AltLeft') || this.input.isDown('AltRight');
+
+    this.freeCam.update(
+      dt,
+      {
+        forward,
+        right,
+        up,
+        lookDx: drag.dx,
+        lookDy: drag.dy,
+        keyYaw,
+        keyPitch,
+        fast,
+        slow,
+        speedWheelSteps: speedWheel,
+      },
+      this.cameraRig.camera
+    );
+    this.syncFreeCamWorld(dt);
   }
 
   private openDebugSnapshot(): void {
@@ -4846,6 +5150,7 @@ class CanyonRideApp {
       scene: this.scene,
       camera: this.cameraRig.camera,
       cameraMode: this.cameraRig.mode,
+      isFreeCam: this.phaseBeforeDebug === 'freecam',
       bikeRoot: this.isGliderMode ? this.glider.root : this.bike.root,
       path: this.worldReady ? this.world.path : null,
       worldGeo: this.worldReady ? this.world.worldGeo : null,

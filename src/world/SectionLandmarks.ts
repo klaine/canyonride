@@ -57,7 +57,7 @@ export function buildSectionLandmarks(
       roof.castShadow = true;
       roof.receiveShadow = true;
       roofGroup.add(roof);
-      if (zone.style === 'bore' || zone.style === 'bore_gallery') {
+      if (path.isCircuit && (zone.style === 'bore' || zone.style === 'bore_gallery')) {
         const floor = new THREE.Mesh(track(buildBoreFloorGeometry(path, zone)), rockMaterial);
         floor.receiveShadow = true;
         floor.castShadow = false;

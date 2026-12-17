@@ -9,6 +9,7 @@ import {
 
 export interface DebugModalCallbacks {
   onClose: (goToPauseMenu: boolean) => void;
+  onEnterFreeCam?: () => void;
 }
 
 /**
@@ -34,6 +35,7 @@ export class DebugModal {
   private readonly copyStatus = document.getElementById('debug-copy-status') as HTMLElement;
   private readonly copyTextBtn = document.getElementById('debug-copy-text-btn') as HTMLButtonElement;
   private readonly copyUrlBtn = document.getElementById('debug-copy-url-btn') as HTMLButtonElement;
+  private readonly freeCamBtn = document.getElementById('debug-freecam-btn') as HTMLButtonElement | null;
   private readonly resumeBtn = document.getElementById('debug-resume-btn') as HTMLButtonElement;
   private readonly pauseMenuBtn = document.getElementById('debug-pause-menu-btn') as HTMLButtonElement;
 
@@ -79,10 +81,13 @@ export class DebugModal {
     this.resumeBtn.textContent =
       openedFromPhase === 'playing'
         ? 'RESUME RIDE'
-        : openedFromPhase === 'paused'
-          ? 'BACK TO PAUSE'
-          : 'CLOSE';
-    this.pauseMenuBtn.classList.toggle('hidden', openedFromPhase !== 'playing');
+        : openedFromPhase === 'freecam'
+          ? 'BACK TO FREE-FLY'
+          : openedFromPhase === 'paused'
+            ? 'BACK TO PAUSE'
+            : 'CLOSE';
+    this.pauseMenuBtn.classList.toggle('hidden', openedFromPhase !== 'playing' && openedFromPhase !== 'freecam');
+    this.freeCamBtn?.classList.toggle('hidden', openedFromPhase === 'freecam' || !this.callbacks.onEnterFreeCam);
 
     this.refreshReportText();
     this.overlay.classList.remove('hidden');
@@ -103,6 +108,13 @@ export class DebugModal {
     this.closeX.addEventListener('click', () => this.close(false));
     this.resumeBtn.addEventListener('click', () => this.close(false));
     this.pauseMenuBtn.addEventListener('click', () => this.close(true));
+    this.freeCamBtn?.addEventListener('click', () => {
+      if (!this.openState) return;
+      this.openState = false;
+      this.overlay.classList.add('hidden');
+      this.probeCtx = null;
+      this.callbacks.onEnterFreeCam?.();
+    });
 
     // Clicking the dark backdrop closes cleanly back to previous phase
     this.overlay.addEventListener('click', (ev) => {
@@ -115,6 +127,17 @@ export class DebugModal {
         ev.preventDefault();
         ev.stopPropagation();
         this.close(false);
+      } else if (
+        ev.code === 'F8' &&
+        document.activeElement !== this.noteInput &&
+        this.callbacks.onEnterFreeCam
+      ) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.openState = false;
+        this.overlay.classList.add('hidden');
+        this.probeCtx = null;
+        this.callbacks.onEnterFreeCam();
       } else if (
         (ev.code === 'F9' || ev.code === 'Backquote') &&
         document.activeElement !== this.noteInput

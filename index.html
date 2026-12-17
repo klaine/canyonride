@@ -633,7 +633,7 @@
           <div class="ctrl-item"><strong>SHIFT / Q / E</strong><span>Manual Stunts (Whip · Nac-Nac · Superman)</span></div>
           <div class="ctrl-item"><strong>SPACE</strong><span>Hold Preload · Release Over Lip to Pop</span></div>
           <div class="ctrl-item"><strong>MOUSE</strong><span>LMB Shoot · RMB or R Reload (Fast in Air) · Scroll Zoom</span></div>
-          <div class="ctrl-item"><strong>SHORTCUTS</strong><span>T Auto-Aim · V Cam · M Mute · F9 / ` Bug Snapshot · Backspace Retry</span></div>
+          <div class="ctrl-item"><strong>SHORTCUTS</strong><span>T Auto-Aim · V Cam · M Mute · F8 Free-Fly · F9 / ` Bug Snapshot · Backspace Retry</span></div>
           <div class="ctrl-item ctrl-item-wide ctrl-item-pad"><strong data-pad-summary-label="bike">GAMEPAD (XBOX)</strong><span data-pad-summary="bike">RT Gas · LT Brake · L-Stick Steer/Flips · R-Stick Aim · RB Shoot · A Pop · X Reload · LB Whip · View Cam · RS Auto-Aim</span></div>
         </div>
 
@@ -936,7 +936,7 @@
             <div class="ctrl-item"><strong>SPACE</strong><span>Hold Preload · Pop</span></div>
             <div class="ctrl-item"><strong>SHIFT / Q / E</strong><span>Whip · Nac · Superman</span></div>
             <div class="ctrl-item"><strong>LMB / RMB / R</strong><span>Shoot · Reload (Air Fast)</span></div>
-            <div class="ctrl-item"><strong>T / V / M / F9</strong><span>Auto-Aim · Cam · Mute · Bug Snapshot (`)</span></div>
+            <div class="ctrl-item"><strong>T / V / M / F8 / F9</strong><span>Auto-Aim · Cam · Mute · Free-Fly · Bug Snapshot (`)</span></div>
             <div class="ctrl-item ctrl-item-wide ctrl-item-pad"><strong data-pad-summary-label="bike">GAMEPAD (XBOX)</strong><span data-pad-summary="bike">RT Gas · LT Brake · L-Stick Steer/Flips · R-Stick Aim · RB Shoot · A Pop · X Reload · LB Whip</span></div>
           </div>
           <div class="controls-grid controls-grid-desktop pause-controls-grid glider-only-controls">
@@ -945,7 +945,7 @@
             <div class="ctrl-item"><strong>SPACE / SHIFT</strong><span>Flare Brake · Tuck Boost</span></div>
             <div class="ctrl-item"><strong>Q / E</strong><span>Barrel Roll Left / Right</span></div>
             <div class="ctrl-item"><strong>LMB / RMB / R</strong><span>Shoot · Reload In Flight</span></div>
-            <div class="ctrl-item"><strong>T / V / M / F9</strong><span>Auto-Aim · Cam · Mute · Bug Snapshot (`)</span></div>
+            <div class="ctrl-item"><strong>T / V / M / F8 / F9</strong><span>Auto-Aim · Cam · Mute · Free-Fly · Bug Snapshot (`)</span></div>
             <div class="ctrl-item ctrl-item-wide ctrl-item-pad"><strong data-pad-summary-label="glider">GAMEPAD (XBOX)</strong><span data-pad-summary="glider">L-Stick Bank &amp; Dive/Climb · R-Stick Aim · RB Shoot · A Flare · LB Tuck Boost · Y/B Barrel Roll</span></div>
           </div>
           <div class="controls-grid controls-grid-touch controls-grid-touch-3 pause-controls-grid bike-only-controls">
@@ -976,6 +976,9 @@
         </button>
         <button type="button" id="pause-finish-hotlap-btn" class="secondary-btn pause-menu-btn pause-hotlap-btn hidden">
           END HOT LAP SESSION
+        </button>
+        <button type="button" id="pause-freecam-btn" class="secondary-btn pause-menu-btn">
+          FREE-FLY INSPECT CAMERA [F8]
         </button>
         <button type="button" id="pause-debug-btn" class="secondary-btn pause-menu-btn">
           BUG SNAPSHOT &amp; CONTEXT [F9 / `]
@@ -1136,11 +1139,35 @@
         </div>
 
         <div class="debug-footer">
+          <button type="button" id="debug-freecam-btn" class="secondary-btn">FREE-FLY [F8]</button>
           <button type="button" id="debug-resume-btn" class="primary-btn">RESUME RIDE</button>
           <button type="button" id="debug-pause-menu-btn" class="secondary-btn">PAUSE MENU</button>
         </div>
       </div>
     </section>
+
+    <!-- Free-Fly Inspection Camera Bar (Hotkey: F8) -->
+    <div id="freecam-hud" class="freecam-hud hidden" aria-label="Free-Fly camera controls">
+      <div class="freecam-top-row">
+        <span class="freecam-badge">FREE-FLY CAMERA</span>
+        <span id="freecam-coords" class="freecam-meta">XYZ (0, 0, 0) · s=0m</span>
+        <span id="freecam-speed" class="freecam-meta">28 m/s</span>
+        <span id="freecam-roofs" class="freecam-meta">ROOFS ON</span>
+        <div class="freecam-actions">
+          <button type="button" id="freecam-snap-btn" class="freecam-btn freecam-btn-accent">SNAPSHOT [F9]</button>
+          <button type="button" id="freecam-exit-btn" class="freecam-btn">EXIT [F8]</button>
+        </div>
+      </div>
+      <div class="freecam-hints">
+        <span><strong>WASD</strong> Fly</span>
+        <span><strong>Q / E</strong> Down / Up</span>
+        <span><strong>Drag / Arrows</strong> Look</span>
+        <span><strong>Shift / Alt</strong> Fast / Slow</span>
+        <span><strong>Scroll</strong> Speed</span>
+        <span><strong>R</strong> Roofs</span>
+        <span><strong>H</strong> Hide Bar</span>
+      </div>
+    </div>
 
     <!-- Controls & Game Controller Mapping Modal -->
     <section

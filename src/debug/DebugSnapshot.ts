@@ -117,6 +117,7 @@ export interface DebugSnapshotContext {
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
   cameraMode: CameraMode;
+  isFreeCam?: boolean;
   bikeRoot: THREE.Object3D;
   path: CanyonPath | null;
   worldGeo: CanyonWorldGeometry | null;
@@ -385,6 +386,16 @@ function buildReproUrl(ctx: DebugSnapshotContext): string {
     if (ctx.physics.branch === 'alt') p.set('branch', 'alt');
     if (ctx.path.isCircuit && ctx.physics.lap > 1) p.set('lap', String(ctx.physics.lap));
   }
+  if (ctx.isFreeCam) {
+    const cam = ctx.camera;
+    const lookDir = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion).normalize();
+    const yawDeg = Math.round(((Math.atan2(-lookDir.x, -lookDir.z) * 180) / Math.PI) * 10) / 10;
+    const pitchDeg = Math.round(((Math.asin(THREE.MathUtils.clamp(lookDir.y, -1, 1)) * 180) / Math.PI) * 10) / 10;
+    p.set('freecam', '1');
+    p.set('camPos', `${r1(cam.position.x)},${r1(cam.position.y)},${r1(cam.position.z)}`);
+    p.set('camYaw', String(yawDeg));
+    p.set('camPitch', String(pitchDeg));
+  }
   url.search = p.toString();
   url.hash = '';
   return url.toString();
@@ -520,11 +531,20 @@ export function buildDebugSnapshot(ctx: DebugSnapshotContext): DebugSnapshotData
   const yawDeg = (Math.atan2(-lookDir.x, -lookDir.z) * 180) / Math.PI;
   const pitchDeg = (Math.asin(THREE.MathUtils.clamp(lookDir.y, -1, 1)) * 180) / Math.PI;
 
+  const effectiveMode = ctx.isFreeCam ? 'freecam' : ctx.cameraMode;
   const cameraSectionLines: string[] = [
-    `- Mode: \`${ctx.cameraMode}\` | FOV: \`${r1(cam.fov)}°\``,
+    `- Mode: \`${effectiveMode}\` | FOV: \`${r1(cam.fov)}°\``,
     `- Camera Pos: \`(${r2(cam.position.x)}, ${r2(cam.position.y)}, ${r2(cam.position.z)})\``,
     `- Look Dir: \`(${r2(lookDir.x)}, ${r2(lookDir.y)}, ${r2(lookDir.z)})\` (yaw \`${r1(yawDeg)}°\`, pitch \`${r1(pitchDeg)}°\`)`,
   ];
+  if (ctx.isFreeCam && path) {
+    const camNear = findNearestTrackPoint(path, 'main', cam.position.x, cam.position.y, cam.position.z);
+    if (camNear) {
+      cameraSectionLines.push(
+        `- Camera Nearest Track: \`s=${r1(camNear.s)}m\`, \`d=${r1(camNear.d)}m\` (ΔY=\`${camNear.deltaY >= 0 ? '+' : ''}${r1(camNear.deltaY)}m\` vs ledge)`
+      );
+    }
+  }
 
   const centerProbe = path ? probeSceneAtNdc(0, 0, ctx) : null;
   if (centerProbe && centerProbe.hits.length > 0) {
@@ -548,7 +568,7 @@ export function buildDebugSnapshot(ctx: DebugSnapshotContext): DebugSnapshotData
 
   const summaryLines = [
     `${ctx.seed} · ${ctx.route.toUpperCase()}${ctx.route === 'circuit' && path?.circuitArchetype ? ` (${CIRCUIT_ARCHETYPE_LABELS[path.circuitArchetype]})` : ''}`,
-    phys && path ? `s=${r1(phys.s)}m  d=${r1(phys.d)}m  y=${r1(phys.worldPos.y)}m  cam=${ctx.cameraMode}` : `cam=${ctx.cameraMode}`,
+    phys && path ? `s=${r1(phys.s)}m  d=${r1(phys.d)}m  y=${r1(phys.worldPos.y)}m  cam=${effectiveMode}` : `cam=${effectiveMode}`,
   ];
 
   return {

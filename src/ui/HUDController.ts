@@ -91,7 +91,7 @@ export interface SplitFinishSummary {
   players: SplitPlayerFinishStats[];
 }
 
-export type GamePhase = 'title' | 'playing' | 'paused' | 'debug' | 'finished' | 'gameover';
+export type GamePhase = 'title' | 'playing' | 'paused' | 'debug' | 'freecam' | 'finished' | 'gameover';
 
 export interface HudSnapshot {
   elevation: number;
@@ -300,7 +300,14 @@ export class HUDController {
   readonly circuitModePills = Array.from(document.querySelectorAll<HTMLButtonElement>('.circuit-mode-pill'));
   readonly gapPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.gap-pill'));
   readonly pauseFinishHotlapBtn = document.getElementById('pause-finish-hotlap-btn') as HTMLButtonElement | null;
+  readonly pauseFreeCamBtn = document.getElementById('pause-freecam-btn') as HTMLButtonElement | null;
   readonly pauseDebugBtn = document.getElementById('pause-debug-btn') as HTMLButtonElement | null;
+  readonly freeCamHud = document.getElementById('freecam-hud') as HTMLElement | null;
+  readonly freeCamSnapBtn = document.getElementById('freecam-snap-btn') as HTMLButtonElement | null;
+  readonly freeCamExitBtn = document.getElementById('freecam-exit-btn') as HTMLButtonElement | null;
+  private readonly freeCamCoords = document.getElementById('freecam-coords') as HTMLElement | null;
+  private readonly freeCamSpeed = document.getElementById('freecam-speed') as HTMLElement | null;
+  private readonly freeCamRoofs = document.getElementById('freecam-roofs') as HTMLElement | null;
   readonly otherWayBtn = document.getElementById('other-way-btn') as HTMLButtonElement;
   private readonly hudTo = document.getElementById('hud-to')!;
   private readonly hudToElev = document.getElementById('hud-to-elev')!;
@@ -1284,12 +1291,13 @@ export class HUDController {
     const isSplit = this.playerCount > 1;
     const hideMouseCursor = isPlaying && !document.body.classList.contains('touch-active');
     document.body.classList.toggle('playing-cursor', hideMouseCursor);
-    const show1pHud = !isSplit && phase !== 'title';
-    const showSplitHud = isSplit && phase !== 'title';
+    const show1pHud = !isSplit && phase !== 'title' && phase !== 'freecam';
+    const showSplitHud = isSplit && phase !== 'title' && phase !== 'freecam';
     this.hudTop.classList.toggle('hidden', !show1pHud);
     this.hudBottom.classList.toggle('hidden', !show1pHud);
     this.reticle.classList.toggle('hidden', isSplit || !isPlaying);
     this.splitHud?.classList.toggle('hidden', !showSplitHud);
+    this.freeCamHud?.classList.toggle('hidden', phase !== 'freecam');
     for (let idx = 0; idx < this.splitPanes.length; idx++) {
       this.splitPanes[idx].reticle?.classList.toggle('hidden', !isSplit || !isPlaying || idx >= this.playerCount);
     }
@@ -1310,6 +1318,28 @@ export class HUDController {
       for (const pane of this.splitPanes) {
         if (pane.damage) pane.damage.style.opacity = '0';
       }
+    }
+  }
+
+  updateFreeCamHud(
+    pos: { x: number; y: number; z: number },
+    nearestS: number | null,
+    speed: number,
+    showRoofs: boolean,
+    hiddenByUser: boolean
+  ): void {
+    if (!this.freeCamHud) return;
+    this.freeCamHud.classList.toggle('hidden', hiddenByUser);
+    if (hiddenByUser) return;
+    if (this.freeCamCoords) {
+      const sPart = nearestS !== null ? ` · s=${nearestS.toFixed(1)}m` : '';
+      this.freeCamCoords.textContent = `XYZ (${pos.x.toFixed(1)}, ${pos.y.toFixed(1)}, ${pos.z.toFixed(1)})${sPart}`;
+    }
+    if (this.freeCamSpeed) {
+      this.freeCamSpeed.textContent = `${Math.round(speed)} m/s`;
+    }
+    if (this.freeCamRoofs) {
+      this.freeCamRoofs.textContent = showRoofs ? 'ROOFS ON' : 'ROOFS OFF';
     }
   }
 

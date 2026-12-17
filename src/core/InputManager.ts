@@ -269,6 +269,8 @@ export class InputManager implements PlayerInput {
   forceThrottle = false;
   /** True while actively riding (gates preventDefault, RMB reload, context menu). */
   isPlaying = false;
+  /** True while in Free-Fly inspection camera (enables mouse-drag look and suppresses context menu). */
+  isFreeCam = false;
   /** Hands-free gas toggle (OFF by default; brake still overrides). Works on both desktop and touch. */
   autoThrottle = false;
   /** When true (e.g. while Controls Modal is open or listening for a binding), suppresses normal game inputs/hotkeys. */
@@ -331,6 +333,8 @@ export class InputManager implements PlayerInput {
   private lastMouseClientY = NaN;
   private lastManualAimMs = -Infinity;
   private wheelDeltaAccum = 0;
+  private mouseDragDx = 0;
+  private mouseDragDy = 0;
 
   // Sub-frame / landing-tolerant jump buffers (survives 0-substep frames on 144Hz+ displays)
   private jumpPressBuffer = 0;
@@ -390,7 +394,13 @@ export class InputManager implements PlayerInput {
       ) {
         e.preventDefault();
       }
-      if (code === 'F9' || code === 'Backquote') {
+      if (code === 'F8' || code === 'F9' || code === 'Backquote') {
+        e.preventDefault();
+      }
+      if (
+        this.isFreeCam &&
+        ['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code)
+      ) {
         e.preventDefault();
       }
     };
@@ -412,7 +422,20 @@ export class InputManager implements PlayerInput {
       if (this.keysDown.has('Mouse0') && (e.buttons & 1) === 0) {
         this.keysDown.delete('Mouse0');
       }
+      if (this.keysDown.has('Mouse2') && (e.buttons & 2) === 0) {
+        this.keysDown.delete('Mouse2');
+      }
       if (this.isTouchActive && this.isUiElement(e.target)) return;
+      if (
+        this.isFreeCam &&
+        ((e.buttons & 1) !== 0 || (e.buttons & 2) !== 0) &&
+        !this.isUiElement(e.target) &&
+        Number.isFinite(this.lastMouseClientX) &&
+        Number.isFinite(this.lastMouseClientY)
+      ) {
+        this.mouseDragDx += e.clientX - this.lastMouseClientX;
+        this.mouseDragDy += e.clientY - this.lastMouseClientY;
+      }
       this.lastMouseClientX = e.clientX;
       this.lastMouseClientY = e.clientY;
       if (this.profile.players[0].mouseAim || !this.splitScreenMode) {
@@ -439,6 +462,10 @@ export class InputManager implements PlayerInput {
       }
       this.keysDown.add(mouseCode);
 
+      if (e.button === 2 && this.isFreeCam) {
+        this.lastMouseClientX = e.clientX;
+        this.lastMouseClientY = e.clientY;
+      }
       if (e.button === 0) {
         // Don't snap an Auto-Aim-locked reticle back to a stationary hidden OS cursor on click!
         const cursorMoved =
@@ -472,7 +499,7 @@ export class InputManager implements PlayerInput {
     };
 
     this.onContextMenuBound = (e) => {
-      if ((this.isPlaying || this.isCapturingBinding) && !this.isTypingInInput(e.target)) {
+      if ((this.isPlaying || this.isFreeCam || this.isCapturingBinding) && !this.isTypingInInput(e.target)) {
         e.preventDefault();
       }
     };
@@ -511,6 +538,8 @@ export class InputManager implements PlayerInput {
     this.onBlurBound = () => {
       this.keysDown.clear();
       this.wheelDeltaAccum = 0;
+      this.mouseDragDx = 0;
+      this.mouseDragDy = 0;
       this.jumpPressBuffer = 0;
       this.jumpReleaseBuffer = 0;
       for (const pv of this.playerViews) pv?.clearBuffers();
@@ -1346,6 +1375,10 @@ export class InputManager implements PlayerInput {
     return this.wasPressed('Backspace');
   }
 
+  get freeCamToggleJustPressed(): boolean {
+    return this.wasPressed('F8');
+  }
+
   get debugSnapshotJustPressed(): boolean {
     return this.wasPressed('F9') || this.wasPressed('Backquote');
   }
@@ -1382,6 +1415,14 @@ export class InputManager implements PlayerInput {
     return d;
   }
 
+  consumeMouseDragDelta(): { dx: number; dy: number } {
+    const dx = this.mouseDragDx;
+    const dy = this.mouseDragDy;
+    this.mouseDragDx = 0;
+    this.mouseDragDy = 0;
+    return { dx, dy };
+  }
+
   resetCenterAim(): void {
     this.hasAssistedAim = false;
     this.mouseScreen.x = window.innerWidth * 0.5;
@@ -1393,6 +1434,8 @@ export class InputManager implements PlayerInput {
     this.keysJustPressed.clear();
     this.keysJustReleased.clear();
     this.wheelDeltaAccum = 0;
+    this.mouseDragDx = 0;
+    this.mouseDragDy = 0;
     this.touchJumpJustPressed = false;
     this.touchJumpJustReleased = false;
     this.touchFireJustPressed = false;
