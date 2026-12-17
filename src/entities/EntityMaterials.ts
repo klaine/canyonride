@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {
   CANYON_MACRO_PROBE_PARS,
   CanyonShaderUniforms,
+  LIGHTS_BEGIN_SPLIT_PT,
 } from '../shaders/CanyonRockMaterial';
 import { IS_MOBILE_LITE } from '../core/DeviceProfile';
 
@@ -942,6 +943,8 @@ export function applyDynamicMacroShadowProbe(
     if (prevCompile) prevCompile.call(mat, shader, renderer);
     if (uniforms.uMacroLightTex) shader.uniforms.uMacroLightTex = uniforms.uMacroLightTex;
     if (uniforms.uMacroLightBounds) shader.uniforms.uMacroLightBounds = uniforms.uMacroLightBounds;
+    shader.uniforms.uBiomeBounceColor =
+      uniforms.uBiomeBounceColor ?? { value: new THREE.Color(0.58, 0.34, 0.20) };
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -958,19 +961,23 @@ export function applyDynamicMacroShadowProbe(
       .replace(
         '#include <common>',
         `#include <common>
+        uniform vec3 uBiomeBounceColor;
         varying vec3 vDynWorldPos;
         ${CANYON_MACRO_PROBE_PARS}`
       )
+      .replace('#include <lights_fragment_begin>', LIGHTS_BEGIN_SPLIT_PT)
       .replace(
         '#include <aomap_fragment>',
         `#include <aomap_fragment>
         {
           vec2 macroLit = sampleCanyonMacroLight(vDynWorldPos);
-          reflectedLight.directDiffuse *= macroLit.x;
-          reflectedLight.directSpecular *= macroLit.x;
+          vec3 sunDiff = max(vec3(0.0), reflectedLight.directDiffuse - canyonPtDirectDiff);
+          vec3 sunSpec = max(vec3(0.0), reflectedLight.directSpecular - canyonPtDirectSpec);
+          reflectedLight.directDiffuse = canyonPtDirectDiff + sunDiff * macroLit.x;
+          reflectedLight.directSpecular = canyonPtDirectSpec + sunSpec * macroLit.x;
           reflectedLight.indirectDiffuse *= macroLit.y;
           reflectedLight.indirectSpecular *= macroLit.y;
-          reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(1.0, 0.58, 0.34) * ((1.0 - macroLit.x) * 0.22 * macroLit.y);
+          reflectedLight.indirectDiffuse += diffuseColor.rgb * (uBiomeBounceColor * 1.65) * ((1.0 - macroLit.x) * 0.22 * macroLit.y);
         }`
       );
   };

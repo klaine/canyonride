@@ -6,23 +6,25 @@ import type { CanyonPath } from './CanyonPath';
 export interface HazardPlacer {
   /** Horizontal radius & vertical extent of rock variant `v` at scale 1. */
   rockExtent: (v: number) => { radius: number; minY: number; maxY: number };
-  rock: (v: number, position: THREE.Vector3, rotation: THREE.Euler, scale: THREE.Vector3, groundY: number) => void;
+  rock: (v: number, position: THREE.Vector3, rotation: THREE.Euler, scale: THREE.Vector3, groundY: number, sAt: number) => void;
   log: (position: THREE.Vector3, rotation: THREE.Euler, scale: THREE.Vector3) => void;
 }
 
-/** Rounded boulders, rough blocks and pebbles among the shared rock variants. */
+/** Rounded boulders, rough blocks, pebbles and cave stalagmites among the shared rock variants. */
 const BOULDERS = [3, 4] as const;
 const BLOCKS = [0, 1] as const;
 const PEBBLES = [5, 6] as const;
+const CAVE_STALAGMITE = 8;
 
 /** Share of a boulder's height that sits below the dirt. */
 const BURIED = 0.22;
 
 /** Places what the rider sees for every hazard centred in [sStart, sEnd), matching the sizes the physics uses. */
 export function placeHazards(path: CanyonPath, sStart: number, sEnd: number, place: HazardPlacer): void {
-  const at = (s: number, d: number, y: number) => {
+  const at = (s: number, d: number, y: number, followRelief = false) => {
     const ps = path.samplePath(s, 'main');
-    return new THREE.Vector3(ps.trailPos.x + ps.right2D.x * d, ps.ledgeY + y, ps.trailPos.z + ps.right2D.z * d);
+    const rel = followRelief ? path.relief.height(s, d, ps.halfWidth, 'main') : 0;
+    return new THREE.Vector3(ps.trailPos.x + ps.right2D.x * d, ps.ledgeY + rel + y, ps.trailPos.z + ps.right2D.z * d);
   };
 
   for (const h of path.layout.hazards) {
@@ -42,23 +44,26 @@ export function placeHazards(path: CanyonPath, sStart: number, sEnd: number, pla
           at(s, d, size * 0.15),
           new THREE.Euler(rng.range(-0.3, 0.3), rng.range(0, 6.28), rng.range(-0.3, 0.3)),
           new THREE.Vector3(size, size * rng.range(0.6, 0.9), size * rng.range(0.8, 1.2)),
-          ps.ledgeY
+          ps.ledgeY,
+          s
         );
       }
     };
 
     if (h.kind === 'boulder') {
-      const v = rng.pick(BOULDERS);
+      const inCave = path.tunnelCover(h.s) > 0.35;
+      const v = inCave ? CAVE_STALAGMITE : rng.pick(BOULDERS);
       const extent = place.rockExtent(v);
       const wide = h.halfSpan / extent.radius;
       const tall = h.height / ((extent.maxY - extent.minY) * (1 - BURIED));
       const base = extent.minY + (extent.maxY - extent.minY) * BURIED;
       place.rock(
         v,
-        at(h.s, h.d, -base * tall),
+        at(h.s, h.d, -base * tall, true),
         new THREE.Euler(0, rng.range(0, 6.28), 0),
         new THREE.Vector3(wide, tall, wide),
-        ps.ledgeY
+        ps.ledgeY + path.relief.height(h.s, h.d, ps.halfWidth, 'main'),
+        h.s
       );
       scatter(7, 1.5, 0.05, 0.2);
     } else if (h.kind === 'spine') {
@@ -78,14 +83,15 @@ export function placeHazards(path: CanyonPath, sStart: number, sEnd: number, pla
           at(s, h.d + rng.range(-0.12, 0.12), -base * tall),
           new THREE.Euler(0, rng.range(0, 6.28), lean * rng.range(-0.05, 0.12)),
           new THREE.Vector3(wide, tall, wide * rng.range(0.9, 1.2)),
-          ledge
+          ledge,
+          s
         );
       }
     } else if (h.kind === 'log') {
-      // The trunk lies square across the trail, a little askew, on its lowest point
+      // The trunk lies square across the trail, seated into the relief rut so it never hovers
       const radius = h.height * 0.55;
       place.log(
-        at(h.s, h.d, h.height - radius),
+        at(h.s, h.d, h.height - radius, true),
         new THREE.Euler(rng.range(0, 6.28), Math.atan2(-ps.right2D.z, ps.right2D.x) + rng.range(-0.06, 0.06), 0, 'YXZ'),
         new THREE.Vector3(h.halfSpan, radius, radius)
       );
@@ -100,12 +106,15 @@ export function placeHazards(path: CanyonPath, sStart: number, sEnd: number, pla
         const d = inner + outward * (onEnd ? rng.range(0.6, h.halfSpan * 2 - 1) : rng.range(0.2, 1.1));
         const s = h.s + along;
         const size = rng.range(0.22, 0.62);
+        const pitY = path.pitDepth(s, d);
+        const localLedgeY = path.samplePath(s, 'main').ledgeY;
         place.rock(
           rng.pick(BLOCKS),
-          at(s, d, -path.pitDepth(s, d) - size * 0.35),
+          at(s, d, -pitY - size * 0.35),
           new THREE.Euler(rng.range(-0.5, 0.5), rng.range(0, 6.28), rng.range(-0.5, 0.5)),
           new THREE.Vector3(size * rng.range(0.9, 1.4), size * rng.range(0.6, 1), size),
-          ps.ledgeY
+          localLedgeY - pitY,
+          s
         );
       }
     }

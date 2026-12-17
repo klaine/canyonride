@@ -182,6 +182,8 @@ export class Rockslide implements Moment {
 
     if (
       !rock.hit &&
+      !rider.isRespawning &&
+      rider.branch === 'main' &&
       Math.abs(rock.s - rider.s) < rock.radius + 0.8 &&
       Math.abs(rock.d - rider.d) < rock.radius + 0.4 &&
       rock.y - rock.radius < rider.y + 1.6 &&
@@ -197,6 +199,7 @@ export class Rockslide implements Moment {
   private chase(dt: number, rider: BikePhysics): void {
     const { hooks, path } = this.stage;
     this.front = Math.max(this.front + SLIDE_SPEED * dt, rider.s - MAX_LAG);
+    if (rider.assist) this.front = Math.min(this.front, rider.s - 8);
     if (this.rng.chance(dt * 14)) {
       const s = Math.max(1, this.front - this.rng.range(0, 8));
       const ps = path.samplePath(s, 'main');

@@ -1,5 +1,6 @@
 import type { SurfaceId } from '../world/RunLayout';
 import * as THREE from 'three';
+import { SeededRandom } from '../core/SeededRandom';
 import { CanyonPath, PathBranch } from '../world/CanyonPath';
 import type { WorldObstacleIndex } from '../world/WorldObstacles';
 import { applyCanyonAerialHaze, CANYON_MACRO_PROBE_PARS, CanyonShaderUniforms } from '../shaders/CanyonRockMaterial';
@@ -80,6 +81,8 @@ interface EnemyBullet {
   vel: THREE.Vector3;
   mesh: THREE.Mesh;
   life: number;
+  s: number;
+  whizzed: boolean;
 }
 
 interface ParticleBurst {
@@ -105,6 +108,7 @@ interface SoftDustPuff {
   endSize: number;
   seed: number;
   alpha: number;
+  wet: boolean;
 }
 
 const MAX_DUST_PUFFS = 420;
@@ -227,9 +231,12 @@ void main() {
   float r = length(uv);
   if (r > 1.0) discard;
 
-  float wetMix = smoothstep(0.15, 0.55, uWetness);
-  // Billowing organic cloud edge in dry weather; sharper beaded rooster-tail water spray droplets in Monsoon Rain!
-  vec2 np = uv * mix(2.1, 3.0, wetMix) + vec2(vSeed * 13.7, vSeed * 7.3);
+  const float dummySeed = 0.0;
+  float puffWet = vSeed < 0.0 ? 1.0 : 0.0;
+  float absSeed = abs(vSeed);
+  float wetMix = max(smoothstep(0.15, 0.55, uWetness), puffWet);
+  // Billowing organic cloud edge in dry weather; sharper beaded rooster-tail water spray droplets in Monsoon Rain or Fords!
+  vec2 np = uv * mix(2.1, 3.0, wetMix) + vec2(absSeed * 13.7, absSeed * 7.3);
   float wisp = dNoise(np) * 0.65 + dNoise(np * 2.4) * 0.35;
   float radial = pow(max(0.0, 1.0 - r * r), mix(1.65, 1.25, wetMix));
   float threshLo = mix(0.18, 0.14, wetMix);
@@ -252,6 +259,8 @@ void main() {
   vec3 outCol = mix(dryDust, wetSpray, wetMix);
 
   gl_FragColor = vec4(outCol, clamp(alpha, 0.0, 0.92));
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -309,6 +318,8 @@ void main() {
   vec3 col = mix(dryRut, wetMud + vec3(0.45, 0.50, 0.56) * waterSheen * (1.0 - lat * 0.6), wetMix);
 
   gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.76));
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -330,6 +341,8 @@ export interface EncounterUpdateResult {
   targetHitCombo: boolean;
   barrelExploded: boolean;
   explosionPos?: THREE.Vector3;
+  enemyFired?: boolean;
+  bulletWhiz?: boolean;
 }
 
 export class EncounterManager {
@@ -391,6 +404,7 @@ export class EncounterManager {
 
   private nextId = 1;
   private readonly path: CanyonPath;
+  private readonly rng: SeededRandom;
   private readonly tricks: TrickSystem;
   private readonly enemiesEnabled: boolean;
 
@@ -438,6 +452,7 @@ export class EncounterManager {
     enemiesEnabled = true
   ) {
     this.path = path;
+    this.rng = new SeededRandom(`${path.seed}-encounters-v1`);
     this.tricks = tricks;
     this.enemiesEnabled = enemiesEnabled;
 
@@ -562,6 +577,7 @@ export class EncounterManager {
         endSize: 2,
         seed: Math.random() * 100,
         alpha: 0,
+        wet: false,
       });
     }
     const dustPosAttr = new THREE.BufferAttribute(this.dustPosArr, 3).setUsage(THREE.DynamicDrawUsage);
@@ -1046,50 +1062,57 @@ export class EncounterManager {
 
     let banditIdx = 0;
     for (const enc of this.path.encounters) {
-      // 1. Aerial Hanging Target for mid-jump / mid-drop / bridge shooting
+      // 1. Aerial Hanging Target for mid-jump / mid-drop / bridge shooting (hangs 5m up, so don't shove past ground washouts/spines!)
       if (enc.hasAerialTarget) {
-        const sTarget = this.path.clearOfHazards(enc.sCenter - this.path.rng.range(2, 8), enc.branch);
+        const sTarget = THREE.MathUtils.clamp(
+          enc.sCenter - this.rng.range(2, 6),
+          28,
+          this.path.totalLength - 65
+        );
         const ps = this.path.samplePath(sTarget, enc.branch);
         const sideD = ps.onBridge
-          ? this.path.rng.range(-0.9, 0.9)
-          : this.path.rng.chance(0.5)
+          ? this.rng.range(-0.9, 0.9)
+          : this.rng.chance(0.5)
             ? -ps.halfWidth * 0.72
             : ps.halfWidth * 0.88;
-        const heightOffset = ps.onBridge ? this.path.rng.range(3.2, 4.8) : this.path.rng.range(4.2, 6.8);
+        const heightOffset = ps.onBridge ? this.rng.range(3.2, 4.8) : this.rng.range(4.2, 6.8);
         this.spawnBullseye(sTarget, sideD, ps.ledgeY + heightOffset, true, ps);
       }
 
       // 2. Roadside Bullseye Targets
       for (let t = 0; t < enc.targetCount; t++) {
         const spot = enc.targetSpots?.[t];
-        const st = spot?.s ?? this.path.clearOfHazards(enc.sCenter + this.path.rng.range(-10, 14), enc.branch);
+        const st = spot?.s ?? this.path.clearOfHazards(enc.sCenter + this.rng.range(-10, 14), enc.branch);
         const ps = this.path.samplePath(st, enc.branch);
         if (ps.onBridge) continue;
         const side = t % 2 === 0 ? -1 : 1;
-        const d = spot?.d ?? side * (ps.halfWidth * this.path.rng.range(0.68, 0.90));
-        this.spawnBullseye(st, d, ps.ledgeY + 1.9, false, ps);
+        const d = spot?.d ?? side * (ps.halfWidth * this.rng.range(0.68, 0.90));
+        const gY = this.path.getSurfaceInfo(st, d, undefined, enc.branch).groundY;
+        this.spawnBullseye(st, d, gY + 1.9, false, ps);
       }
 
       // 3. Explosive Corrugated Steel Fuel Drums
       for (let b = 0; b < enc.barrelCount; b++) {
-        const sb = this.path.clearOfHazards(enc.sCenter + this.path.rng.range(-5, 9), enc.branch);
+        const sb = this.path.clearOfHazards(enc.sCenter + this.rng.range(-5, 9), enc.branch);
         const ps = this.path.samplePath(sb, enc.branch);
         if (ps.onBridge) continue;
-        const d = this.path.rng.range(-ps.halfWidth * 0.65, ps.halfWidth * 0.65);
-        this.spawnBarrel(sb, d, ps.ledgeY + 0.68, ps);
+        const d = this.rng.range(-ps.halfWidth * 0.65, ps.halfWidth * 0.65);
+        const gY = this.path.getSurfaceInfo(sb, d, undefined, enc.branch).groundY;
+        this.spawnBarrel(sb, d, gY + 0.68, ps);
       }
 
       // 4. Armed Canyon Bandits (respects user's Enemies ON/OFF customization toggle!)
       if (this.enemiesEnabled) {
         for (let i = 0; i < enc.banditCount; i++) {
-          const sb = this.path.clearOfHazards(enc.sCenter + (i - 0.5) * this.path.rng.range(5, 11), enc.branch);
+          const sb = this.path.clearOfHazards(enc.sCenter + (i - 0.5) * this.rng.range(5, 11), enc.branch);
           const ps = this.path.samplePath(sb, enc.branch);
           if (ps.onBridge) continue;
-          const onLeftPerch = this.path.rng.chance(0.55);
+          const onLeftPerch = this.rng.chance(0.55);
           const d = onLeftPerch
-            ? -ps.halfWidth + this.path.rng.range(0.45, 1.35)
-            : ps.halfWidth - this.path.rng.range(0.45, 1.35);
-          this.spawnBandit(sb, d, ps.ledgeY, ps, enc.branch, banditIdx++, banditPalette, banditGeos);
+            ? -ps.halfWidth + this.rng.range(0.45, 1.35)
+            : ps.halfWidth - this.rng.range(0.45, 1.35);
+          const gY = this.path.getSurfaceInfo(sb, d, undefined, enc.branch).groundY;
+          this.spawnBandit(sb, d, gY, ps, enc.branch, banditIdx++, banditPalette, banditGeos);
         }
       }
     }
@@ -1452,8 +1475,12 @@ export class EncounterManager {
     this.externalTargets.delete(target);
   }
 
+  bumpCombo(amount = 1): void {
+    this.tricks.bumpMultiplier(amount);
+  }
+
   /** Sends a dodgeable tracer round at the rider, leading them by how far it has to fly. */
-  fireAtRider(muzzle: THREE.Vector3, riderChest: THREE.Vector3, riderVel: THREE.Vector3): void {
+  fireAtRider(muzzle: THREE.Vector3, riderChest: THREE.Vector3, riderVel: THREE.Vector3, originS = 0): void {
     const projSpeed = 54;
     const travelT = Math.min(0.65, muzzle.distanceTo(riderChest) / projSpeed) * 0.55;
     const aimSpot = this.tmpAimSpot.copy(riderChest).addScaledVector(riderVel, travelT);
@@ -1471,6 +1498,8 @@ export class EncounterManager {
       vel: dir.clone().multiplyScalar(projSpeed),
       mesh: bMesh,
       life: 2.2,
+      s: originS,
+      whizzed: false,
     });
   }
 
@@ -1488,6 +1517,14 @@ export class EncounterManager {
 
     const t = hit.hitTarget;
     if (!t.active) return res;
+
+    const external = this.externalTargets.get(t);
+    if (external) {
+      this.spawnBurst(hit.hitPoint, 8, t.kind === 'barrel' ? 0xffa638 : 0xd94b2b, 5.5);
+      external(t.kind === 'bandit_head', isAirborne);
+      res.targetHitCombo = true;
+      return res;
+    }
 
     if (t.kind === 'bullseye') {
       const b = this.bullseyes.find((x) => x.id === t.id);
@@ -1515,14 +1552,6 @@ export class EncounterManager {
         res.explosionPos = br.mesh.position.clone();
         res.targetHitCombo = true;
       }
-      return res;
-    }
-
-    const external = this.externalTargets.get(t);
-    if (external) {
-      this.spawnBurst(hit.hitPoint, 8, 0xd94b2b, 5.5);
-      external(t.kind === 'bandit_head', isAirborne);
-      res.targetHitCombo = true;
       return res;
     }
 
@@ -1581,6 +1610,23 @@ export class EncounterManager {
         this.killBandit(bandit, false, false, bandit.bodyTarget.worldPos);
       }
     }
+    // Also splash-eliminate external enemies (Outlaw Riders!) within 13.5m
+    const hitExternalIds = new Set<number>();
+    for (const [extTarget, onHit] of [...this.externalTargets.entries()]) {
+      if (
+        extTarget.active &&
+        extTarget.kind === 'bandit_body' &&
+        !hitExternalIds.has(extTarget.id) &&
+        extTarget.worldPos.distanceTo(origin) < 13.5
+      ) {
+        if (obstacles && !obstacles.hasLineOfSight(blastOrigin, extTarget.worldPos, br.s, 0.45, 0.5)) {
+          continue;
+        }
+        hitExternalIds.add(extTarget.id);
+        // Trigger lethal splash hit (headshot=true deals full 2 HP)
+        onHit(true, false);
+      }
+    }
     for (const b of this.bullseyes) {
       if (b.alive && b.group.position.distanceTo(origin) < 13.5) {
         if (obstacles && !obstacles.hasLineOfSight(blastOrigin, b.target.worldPos, br.s, 0.45, 0.55)) {
@@ -1618,11 +1664,11 @@ export class EncounterManager {
     }
     this.tricks.pushCallout(label, pts, 'kill', true);
 
-    // Launch bandit backward & slightly outward
+    // Launch bandit backward & slightly outward (local RNG preserves path determinism)
     bandit.deathVel.set(
-      this.path.rng.range(2.5, 6.0),
-      this.path.rng.range(4.5, 7.5),
-      this.path.rng.range(-4.0, 4.0)
+      this.rng.range(2.5, 6.0),
+      this.rng.range(4.5, 7.5),
+      this.rng.range(-4.0, 4.0)
     );
     this.spawnBurst(hitPos, 8, 0xd94b2b, 5.5);
   }
@@ -1694,7 +1740,8 @@ export class EncounterManager {
     startSize: number,
     endSize: number,
     maxLife: number,
-    alpha: number
+    alpha: number,
+    wet = false
   ): void {
     const p = this.dustPuffs[this.dustCursor];
     this.dustCursor = (this.dustCursor + 1) % MAX_DUST_PUFFS;
@@ -1710,8 +1757,10 @@ export class EncounterManager {
     p.maxLife = maxLife;
     p.startSize = startSize;
     p.endSize = endSize;
-    p.seed = Math.random() * 100;
+    const rawSeed = 1 + Math.random() * 99;
+    p.seed = wet ? -rawSeed : rawSeed;
     p.alpha = alpha;
+    p.wet = wet;
   }
 
   /** A blast with no barrel behind it: dynamite. */
@@ -1944,7 +1993,8 @@ export class EncounterManager {
             bandit.muzzleFlashTimer = 0.075;
             bandit.muzzleFlash.visible = true;
 
-            this.fireAtRider(bandit.gunMuzzle, riderChest, playerVel);
+            this.fireAtRider(bandit.gunMuzzle, riderChest, playerVel, bandit.s);
+            res.enemyFired = true;
           }
         }
       } else {
@@ -1963,6 +2013,8 @@ export class EncounterManager {
       prevPos.copy(eb.pos);
       eb.pos.addScaledVector(eb.vel, dt);
       const stepDist = prevPos.distanceTo(eb.pos);
+      // Track approximate bullet arc-length s toward player so obstacle raycasts never skip chunks 46..78m ahead
+      eb.s += Math.sign(playerS - eb.s) * Math.min(Math.abs(playerS - eb.s), stepDist);
 
       let blockedByObstacle = false;
       let hitPlayer = false;
@@ -1973,7 +2025,7 @@ export class EncounterManager {
         closestPt.copy(prevPos).addScaledVector(stepDir, proj);
         const distToRider = closestPt.distanceTo(riderChest);
         const obsHit = obstacles
-          ? obstacles.castRay(prevPos, stepDir, stepDist + 0.08, playerS, 0.01)
+          ? obstacles.castRay(prevPos, stepDir, stepDist + 0.08, eb.s, 0.01)
           : null;
 
         if (obsHit && (distToRider >= 1.15 || obsHit.distance < proj)) {
@@ -1981,6 +2033,9 @@ export class EncounterManager {
           this.spawnObstacleImpact(obsHit.point, obsHit.normal);
         } else if (distToRider < 1.15) {
           hitPlayer = true;
+        } else if (!eb.whizzed && distToRider < 4.5 && proj > 0 && proj < stepDist) {
+          eb.whizzed = true;
+          res.bulletWhiz = true;
         }
       } else if (eb.pos.distanceTo(riderChest) < 1.15) {
         hitPlayer = true;
@@ -2108,7 +2163,8 @@ export class EncounterManager {
             0.16 + speedNorm * 0.12,
             0.52 + speedNorm * 0.36,
             0.34 + Math.random() * 0.20,
-            0.22 + speedNorm * 0.16
+            0.22 + speedNorm * 0.16,
+            true
           );
         } else {
           this.emitSoftDustPuff(
@@ -2149,7 +2205,7 @@ export class EncounterManager {
         const drag = Math.exp(-2.2 * dt);
         dp.vx = dp.vx * drag + 0.55 * dt;
         dp.vz = dp.vz * drag + 0.25 * dt;
-        dp.vy = dp.vy * drag + (isWetSpray ? -6.2 : 0.15) * dt;
+        dp.vy = dp.vy * drag + (dp.wet ? -6.2 : 0.15) * dt;
         dp.x += dp.vx * dt;
         dp.y += dp.vy * dt;
         dp.z += dp.vz * dt;

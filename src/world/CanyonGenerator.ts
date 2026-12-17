@@ -23,6 +23,7 @@ import type {
   TerrainChunkColliderData,
 } from './WorldObstacles';
 import {
+  createEntitySurfaceMaterial,
   createFabricWeavePBR,
   createWoodenCratePBR,
 } from '../entities/EntityMaterials';
@@ -232,8 +233,8 @@ export function assembleCanyonWorldFromPayload(
   const solidStructures: SolidStructureColliderData[] = [...bridges.solidObjects];
   const prevStructCount = solidStructures.length;
   const campLanternPositions: THREE.Vector3[] = [];
-  buildKickerMeshes(path, rockMaterial, uniforms, group, solidStructures, disposables);
-  buildDropLipMeshes(path, rockMaterial, uniforms, group, solidStructures, disposables);
+  buildKickerMeshes(path, rockMaterial, uniforms, group, solidStructures, disposables, sampleMacroLighting);
+  buildDropLipMeshes(path, rockMaterial, uniforms, group, solidStructures, disposables, sampleMacroLighting);
   buildStartAndFinishLandmarks(
     path,
     uniforms,
@@ -245,6 +246,7 @@ export function assembleCanyonWorldFromPayload(
   );
   const landmarks = buildSectionLandmarks(path, rockMaterial, uniforms, createCliffProbe(path, terrainColliders));
   disposables.push(landmarks);
+  campLanternPositions.push(...landmarks.lanternPositions);
   for (const st of landmarks.structures) group.add(st.object);
   solidStructures.push(...landmarks.structures);
   for (let i = prevStructCount; i < solidStructures.length; i++) {
@@ -262,11 +264,6 @@ export function assembleCanyonWorldFromPayload(
     });
   }
   buildHorizonMesas(path, mesaMaterial, group, effTheme, strataCol, disposables);
-
-  const probeRaycaster = new THREE.Raycaster();
-  const probeOrigin = new THREE.Vector3();
-  const probeDown = new THREE.Vector3(0, -1, 0);
-  const probeTargets: THREE.Mesh[] = [];
 
   const sampleBedYFromProfile = (pts: { d: number; y: number }[], signedD: number): number => {
     if (signedD <= pts[0].d) return pts[0].y;
@@ -331,21 +328,60 @@ export function assembleCanyonWorldFromPayload(
       };
     },
     sampleMacroLighting,
+    // O(1) cross-section grid interpolation over terrainColliders (replaces 30-60M triangle Raycaster sweeps!)
     sampleTerrainY(s: number, wx: number, wy: number, wz: number): number | null {
-      probeTargets.length = 0;
-      for (let i = 0; i < chunks.length; i++) {
-        const ch = chunks[i];
-        if (ch.sEnd >= s - 22 && ch.sStart <= s + 22) {
-          probeTargets.push(ch.mesh);
+      let chunk: TerrainChunkColliderData | null = null;
+      for (let i = 0; i < terrainColliders.length; i++) {
+        const tc = terrainColliders[i];
+        if (s >= tc.sStart - 1 && s <= tc.sEnd + 1) {
+          chunk = tc;
+          break;
         }
       }
-      if (probeTargets.length === 0) return null;
-      probeOrigin.set(wx, wy + 3.5, wz);
-      probeRaycaster.set(probeOrigin, probeDown);
-      probeRaycaster.near = 0.01;
-      probeRaycaster.far = 16.0;
-      const hits = probeRaycaster.intersectObjects(probeTargets, false);
-      return hits.length > 0 ? hits[0].point.y : null;
+      if (!chunk) return null;
+      const { positions, numRows, totalCols } = chunk;
+      const rowF = THREE.MathUtils.clamp(
+        ((s - chunk.sStart) / Math.max(1e-4, chunk.sEnd - chunk.sStart)) * (numRows - 1),
+        0,
+        numRows - 1
+      );
+      const r0 = Math.floor(rowF);
+      const r1 = Math.min(numRows - 1, r0 + 1);
+      const rt = rowF - r0;
+      const sampleRow = (row: number): number | null => {
+        const base = row * totalCols;
+        // Project (wx, wz) onto row cross-section chord and find the closest bracketing column segment
+        let bestY: number | null = null;
+        let bestDistSq = 100; // <= 10m horizontal tolerance
+        for (let c = 0; c < totalCols - 1; c++) {
+          const i0 = (base + c) * 3;
+          const i1 = (base + c + 1) * 3;
+          const ax = positions[i0];
+          const az = positions[i0 + 2];
+          const bx = positions[i1];
+          const bz = positions[i1 + 2];
+          const dx = bx - ax;
+          const dz = bz - az;
+          const lenSq = dx * dx + dz * dz;
+          const u = lenSq > 1e-6 ? THREE.MathUtils.clamp(((wx - ax) * dx + (wz - az) * dz) / lenSq, 0, 1) : 0;
+          const px = ax + dx * u;
+          const pz = az + dz * u;
+          const distSq = (wx - px) * (wx - px) + (wz - pz) * (wz - pz);
+          if (distSq < bestDistSq) {
+            const y = positions[i0 + 1] + (positions[i1 + 1] - positions[i0 + 1]) * u;
+            if (y <= wy + 3.5 && y >= wy - 12.5) {
+              bestDistSq = distSq;
+              bestY = y;
+            }
+          }
+        }
+        return bestY;
+      };
+      const y0 = sampleRow(r0);
+      if (r0 === r1) return y0;
+      const y1 = sampleRow(r1);
+      if (y0 !== null && y1 !== null) return y0 + (y1 - y0) * rt;
+      return y0 ?? y1;
     },
     updateVisibility(playerS: number) {
       for (const chunk of chunks) {
@@ -392,7 +428,8 @@ function buildKickerMeshes(
   uniforms: CanyonShaderUniforms,
   group: THREE.Group,
   solidStructures: SolidStructureColliderData[],
-  disposables: { dispose: () => void }[]
+  disposables: { dispose: () => void }[],
+  sampleMacroLighting: (wx: number, wy: number, wz: number) => { shadowDeficit: number; skyDeficit: number }
 ): void {
   const timberMat = new THREE.MeshStandardMaterial({
     map: uniforms.planks.map,
@@ -445,12 +482,28 @@ function buildKickerMeshes(
       indices.push(i0 + 1, i0 + 3, i1 + 1, i0 + 3, i1 + 3, i1 + 1);
     }
     const last = segs * 4;
-    indices.push(last + 1, last, last + 3, last, last + 2, last + 3);
+    // Duplicate front takeoff cap vertices so 90-deg lip edge gets crisp outward normals (+tangent2D winding!)
+    const capBase = positions.length / 3;
+    for (let k = 0; k < 4; k++) {
+      const vi = (last + k) * 3;
+      const ti = (last + k) * 2;
+      positions.push(positions[vi], positions[vi + 1], positions[vi + 2]);
+      trailInfos.push(trailInfos[ti], 0.0);
+    }
+    indices.push(capBase, capBase + 1, capBase + 2, capBase + 1, capBase + 3, capBase + 2);
+
+    const vCount = positions.length / 3;
+    const geoMetas = new Float32Array(vCount * 3);
+    for (let vi = 0; vi < vCount; vi++) {
+      const lit = sampleMacroLighting(positions[vi * 3], positions[vi * 3 + 1], positions[vi * 3 + 2]);
+      geoMetas[vi * 3 + 1] = lit.shadowDeficit;
+      geoMetas[vi * 3 + 2] = lit.skyDeficit;
+    }
 
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     geo.setAttribute('aTrailInfo', new THREE.Float32BufferAttribute(trailInfos, 2));
-    geo.setAttribute('aGeoMeta', new THREE.BufferAttribute(new Float32Array((positions.length / 3) * 3), 3));
+    geo.setAttribute('aGeoMeta', new THREE.BufferAttribute(geoMetas, 3));
     geo.setIndex(indices);
     geo.computeVertexNormals();
     disposables.push(geo);
@@ -497,7 +550,8 @@ function buildDropLipMeshes(
   uniforms: CanyonShaderUniforms,
   group: THREE.Group,
   solidStructures: SolidStructureColliderData[],
-  disposables: { dispose: () => void }[]
+  disposables: { dispose: () => void }[],
+  sampleMacroLighting: (wx: number, wy: number, wz: number) => { shadowDeficit: number; skyDeficit: number }
 ): void {
   const timberMat = new THREE.MeshStandardMaterial({
     map: uniforms.planks.map,
@@ -580,9 +634,8 @@ function buildDropLipMeshes(
       prof.push({ w: -(gorgeEdge + 0.1), y: top - 0.26, ti: [-1.2, 0.0] });
       const trailWs = [-gorgeEdge, -hw * 0.7, -hw * 0.3, 0, hw * 0.3, hw * 0.72, hw, wallEdge - 0.4];
       for (const w of trailWs) {
-        const latW = w / Math.max(1, hw);
-        const berm = latW > 0.78 ? Math.pow(Math.min(1, (latW - 0.78) / 0.22), 1.6) * 0.32 : 0;
-        prof.push({ w, y: top + berm, ti: [latFor(w), 1.0] });
+        // Keep drop-lip slab top flush with flat lipY in CanyonPath.getSurfaceInfo so tires never sink into a berm
+        prof.push({ w, y: top, ti: [latFor(w), 1.0] });
       }
       // Wall cheek rising into the hero cliff toe
       for (const [x, h] of CHEEK_PROFILE) {
@@ -691,10 +744,18 @@ function buildDropLipMeshes(
     addCap(frontRing, 1);
     addCap(rings[0], -1);
 
+    const vCount = positions.length / 3;
+    const geoMetas = new Float32Array(vCount * 3);
+    for (let vi = 0; vi < vCount; vi++) {
+      const lit = sampleMacroLighting(positions[vi * 3], positions[vi * 3 + 1], positions[vi * 3 + 2]);
+      geoMetas[vi * 3 + 1] = lit.shadowDeficit;
+      geoMetas[vi * 3 + 2] = lit.skyDeficit;
+    }
+
     const rockGeo = new THREE.BufferGeometry();
     rockGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     rockGeo.setAttribute('aTrailInfo', new THREE.Float32BufferAttribute(trailInfos, 2));
-    rockGeo.setAttribute('aGeoMeta', new THREE.BufferAttribute(new Float32Array((positions.length / 3) * 3), 3));
+    rockGeo.setAttribute('aGeoMeta', new THREE.BufferAttribute(geoMetas, 3));
     rockGeo.setIndex(indices);
     rockGeo.computeVertexNormals();
     rockGeo.computeBoundingBox();
@@ -763,7 +824,7 @@ function buildStartAndFinishLandmarks(
 
   const cratePbr = createWoodenCratePBR();
   const awningPbr = createFabricWeavePBR('#b89b72', 'rgba(138, 92, 54, 0.28)');
-  disposables.push(
+  for (const tex of [
     cratePbr.map,
     cratePbr.bumpMap,
     cratePbr.normalMap,
@@ -771,8 +832,10 @@ function buildStartAndFinishLandmarks(
     awningPbr.map,
     awningPbr.bumpMap,
     awningPbr.normalMap,
-    awningPbr.roughnessMap
-  );
+    awningPbr.roughnessMap,
+  ]) {
+    if (!tex.userData?.sharedCached) disposables.push(tex);
+  }
 
   const crateMat = new THREE.MeshStandardMaterial({
     map: cratePbr.map,
@@ -783,17 +846,21 @@ function buildStartAndFinishLandmarks(
   });
   applyCanyonAerialHaze(crateMat, uniforms, 'camp-crate');
 
-  const awningMat = new THREE.MeshPhysicalMaterial({
-    map: awningPbr.map,
-    normalMap: awningPbr.normalMap,
-    normalScale: new THREE.Vector2(0.55, 0.55),
-    roughnessMap: awningPbr.roughnessMap,
-    roughness: 0.94,
-    sheen: 0.65,
-    sheenRoughness: 0.72,
-    sheenColor: new THREE.Color(0xe6cba4),
-    side: THREE.DoubleSide,
-  });
+  const awningMat = createEntitySurfaceMaterial(
+    {
+      map: awningPbr.map,
+      normalMap: awningPbr.normalMap,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      roughnessMap: awningPbr.roughnessMap,
+      roughness: 0.94,
+      side: THREE.DoubleSide,
+    },
+    {
+      sheen: 0.65,
+      sheenRoughness: 0.72,
+      sheenColor: new THREE.Color(0xe6cba4),
+    }
+  );
   applyCanyonAerialHaze(awningMat, uniforms, 'camp-awning');
   // Subtle GPU desert-breeze billow across the pitched camp canvas awning
   const prevAwningCompile = awningMat.onBeforeCompile;
@@ -1192,7 +1259,7 @@ function buildHorizonMesas(
       let worstDist = Infinity;
       let nearX = 0;
       let nearZ = 0;
-      for (let s = 0; s <= sMaxClear; s += 30) {
+      for (let s = -path.upstreamLength; s <= sMaxClear; s += 30) {
         const dw = path.sampleExtendedDualWall(s);
         for (const pt of [dw.leftPos, dw.rightPos, dw.riverCenter]) {
           const d = Math.hypot(cx - pt.x, cz - pt.z);
@@ -1272,7 +1339,7 @@ function buildHorizonMesas(
   }
   const rimRadius = canyonRadius + 3800;
   const rimCols = Math.round((Math.PI * 2 * rimRadius) / 95);
-  const rimRows = 5;
+  const rimRows = 12;
   const rimPos = new Float32Array(rimCols * rimRows * 3);
   const rimIdx: number[] = [];
   for (let c = 0; c < rimCols; c++) {

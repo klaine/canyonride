@@ -38,7 +38,7 @@ const SHAPES: Record<RoofStyle, RoofShape> = {
     ],
     outer: [
       gorge(0.4, -11), gorge(1.5, -5.5), gorge(2.4, -1.2), gorge(2.6, 1.2), gorge(2.6, 3.4), gorge(2.5, 5.6),
-      gorge(1.9, 7.8), gorge(0.4, 9.6), roof(-0.5, 10.9), roof(0, 12.1), roof(0.5, 13.6), cliff(0.6, 15.2), cliff(6.5, 17.5),
+      gorge(1.9, 7.8), gorge(0.4, 9.6), roof(-0.5, 10.9), roof(0, 12.1), roof(0.5, 13.6), cliff(0.6, 15.2), cliff(11.5, 17.5),
     ],
     rowStep: 1.6,
     holes: { every: 27, length: 7, from: 2, to: 6, arched: false },
@@ -52,7 +52,7 @@ const SHAPES: Record<RoofStyle, RoofShape> = {
     ],
     outer: [
       gorge(0.6, -14), gorge(2.6, -6.5), gorge(4.2, -1.2), gorge(4.8, 1.6), gorge(5, 5), gorge(4.8, 8.6),
-      gorge(4, 12), gorge(2, 15), roof(-0.5, 17.2), roof(0, 18.8), roof(0.5, 20.4), cliff(0.6, 22.4), cliff(8, 25),
+      gorge(4, 12), gorge(2, 15), roof(-0.5, 17.2), roof(0, 18.8), roof(0.5, 20.4), cliff(0.6, 22.4), cliff(12.5, 25),
     ],
     rowStep: 1.8,
     holes: { every: 38, length: 7.5, from: 7, to: 10, arched: false },
@@ -66,7 +66,7 @@ const SHAPES: Record<RoofStyle, RoofShape> = {
     ],
     outer: [
       gorge(0.4, -10), gorge(1.2, -4.5), gorge(1.75, -1.1), gorge(1.85, 1.2), gorge(1.85, 3.1), gorge(1.9, 5),
-      gorge(1.95, 6.8), gorge(1.2, 8.6), roof(-0.5, 10.2), roof(0, 11.6), roof(0.5, 13.2), cliff(0.6, 15), cliff(6.5, 17.5),
+      gorge(1.95, 6.8), gorge(1.2, 8.6), roof(-0.5, 10.2), roof(0, 11.6), roof(0.5, 13.2), cliff(0.6, 15), cliff(11.5, 17.5),
     ],
     rowStep: 0.95,
     holes: { every: GALLERY_PITCH, length: GALLERY_OPENING, from: 1, to: 7, arched: true },
@@ -115,9 +115,10 @@ export function buildRoofGeometry(path: CanyonPath, zone: RoofZone): THREE.Buffe
   const positions: number[] = [];
   const meta: number[] = [];
   const point = (profile: readonly ProfilePoint[], row: number, col: number): THREE.Vector3 => {
-    // The mouths are ragged: each strand of rock ends at its own length
+    // The mouths are ragged: each strand of rock extends outward cleanly (never goes negative to pinch mouth quads)
     const atEnd = row === 0 ? -1 : row === rows - 1 ? 1 : 0;
-    const s = zone.sStart + row * step + atEnd * (1.2 + 1.8 * noise.noise2D(col * 0.9, zone.sStart * 0.1 + atEnd));
+    const rag = Math.max(0.15, 1.2 + 1.0 * noise.noise2D(col * 0.9, zone.sStart * 0.1 + atEnd));
+    const s = zone.sStart + row * step + atEnd * rag;
     const ps = path.samplePath(s, 'main');
     const wall = ps.wallSide || -1;
     const { side, w, y } = profile[col];
@@ -134,11 +135,12 @@ export function buildRoofGeometry(path: CanyonPath, zone: RoofZone): THREE.Buffe
     return new THREE.Vector3(ps.trailPos.x + ps.right2D.x * d, ps.ledgeY + y + upward, ps.trailPos.z + ps.right2D.z * d);
   };
 
-  // Unshared vertices keep the rock faceted, like the cliffs around it
+  // Unshared vertices keep the rock faceted, like the cliffs around it; smooth shadow darkness proportionally instead of binary jump
   const triangle = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, dark: number) => {
+    const sunDark = Math.min(0.86, dark * 1.15);
     for (const p of [a, b, c]) {
       positions.push(p.x, p.y, p.z);
-      meta.push(0, dark > 0 ? 0.86 : 0, dark);
+      meta.push(0, sunDark, dark);
     }
   };
   // Quads are wound for a cliff on the rider's left; mirror them when it is on the right
@@ -190,6 +192,10 @@ export function buildRoofGeometry(path: CanyonPath, zone: RoofZone): THREE.Buffe
   for (let i = 0; i < count; i++) trailInfo[i * 2] = -1.2;
   geo.setAttribute('aTrailInfo', new THREE.BufferAttribute(trailInfo, 2));
   geo.setAttribute('aGeoMeta', new THREE.Float32BufferAttribute(meta, 3));
+  // Zero outdoor bounce magnitude on tunnel/cave shells so interior ceilings don't glow terracotta orange
+  const bounce = new Int8Array(count * 4);
+  for (let i = 0; i < count; i++) bounce[i * 4 + 3] = -127;
+  geo.setAttribute('aBounce', new THREE.BufferAttribute(bounce, 4, true));
   geo.computeVertexNormals();
   geo.computeBoundingBox();
   geo.computeBoundingSphere();
@@ -227,7 +233,7 @@ function addDripstone(
     }
     if (rng.chance(0.45)) {
       const side = rng.pick([-1, 1] as const);
-      cone(s, side * (halfWidth + rng.range(-0.15, 0.5)), -0.4, rng.range(1.2, 3.6), rng.range(0.3, 0.6));
+      cone(s, side * (halfWidth + rng.range(0.3, 0.85)), -0.4, rng.range(1.2, 3.6), rng.range(0.3, 0.6));
     }
   }
 }

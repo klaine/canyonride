@@ -256,20 +256,21 @@ export function createStrataColumn(
     strataT?: number
   ): number => {
     const h = clamp01(heightNorm + warp * 0.014);
-    const split = Math.max(0.22, Math.min(0.68, talusTop));
+    const split = Math.max(0.0, Math.min(0.68, talusTop));
 
-    if (h <= split) {
+    if (split > 0.001 && h <= split) {
       const t = h / split;
       return Math.pow(t, 0.88) * 0.58;
     }
 
+    const baseFrac = split > 0.001 ? 0.58 : 0.0;
     const sLow = strataT !== undefined ? clamp01(strataT - (h - split) * 0.85) : split;
     const sCur = strataT !== undefined ? clamp01(strataT) : h;
     const r0 = sampleFormationRetreat(Math.min(sLow, sCur));
     const r1 = sampleFormationRetreat(1.0);
     const rCur = sampleFormationRetreat(sCur);
     const cliffProgress = (rCur - r0) / Math.max(0.08, r1 - r0);
-    return 0.58 + clamp01(cliffProgress) * 0.42;
+    return baseFrac + clamp01(cliffProgress) * (1.0 - baseFrac);
   };
 
   const strataWallProfile = (heightNorm: number, warp = 0, strataT?: number): number => {

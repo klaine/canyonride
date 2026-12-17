@@ -2,8 +2,16 @@ import * as THREE from 'three';
 import { SeededRandom, SimplexNoise } from '../core/SeededRandom';
 import { CanyonTheme, createCanyonTheme, Route } from './CanyonTheme';
 import { TrailRelief } from './TrailRelief';
-import { BankZone, planRun, RoofStyle, RunLayout, SurfaceId, TrailSection } from './RunLayout';
+import { BankZone, planRun, RoofStyle, RoofZone, RunLayout, SurfaceId, TrailSection } from './RunLayout';
 import { bakeSafeLine } from './SafeLine';
+
+/** Shared cliff-toe dirt berm height (m) so terrain mesh, physics, and loose stones agree 1:1. */
+export function evalInnerBerm(lat: number, hw: number, wallSide: -1 | 1): number {
+  const toWall = (lat * wallSide) / Math.max(1, hw);
+  if (toWall <= 0.72) return 0;
+  const t = Math.min(1.25, (toWall - 0.72) / 0.28);
+  return Math.pow(t, 1.6) * 0.32;
+}
 
 export type PathBranch = 'main' | 'alt';
 export type BoundaryType = 'wall' | 'drop' | 'railing';
@@ -461,6 +469,14 @@ export class CanyonPath {
     if (branch !== 'main') return 'dirt';
     for (const z of this.layout.surfaces) if (s >= z.sStart && s <= z.sEnd) return z.surface;
     return 'dirt';
+  }
+
+  /** Active roof zone (tunnel, cave, or gallery) at s on the main line, or null. */
+  roofAt(s: number): RoofZone | null {
+    for (const t of this.layout.tunnels) {
+      if (s >= t.sStart && s <= t.sEnd) return t;
+    }
+    return null;
   }
 
   /** 0..1 how much of the sky is shut out at s on the main line. */
@@ -1000,6 +1016,10 @@ export class CanyonPath {
       const mergeFlare =
         smoothstep(br1.sEnd - 3, br1.sEnd + 5, s) * (1.0 - smoothstep(br1.sEnd + 16, br1.sEnd + 36, s)) * 2.4;
 
+      // Keep the alt high-line shelf roomy during the split so main-line narrows never crush the alt kicker!
+      const inAltForkSpan = s >= br0.sEnd - 8 && s <= this.forkZone.sMergeEnd + 8;
+      const rightHW = inAltForkSpan ? Math.max(baseHW, 4.45) : baseHW;
+
       const rc = riverPt(s);
       this.dualWallRows.push({
         s,
@@ -1014,7 +1034,7 @@ export class CanyonPath {
         leftShelfWeight,
         rightPos: rightWallPos[i],
         rightY: rightWallY[i],
-        rightHalfWidth: baseHW,
+        rightHalfWidth: rightHW,
         rightExtraInnerWidth: mergeFlare,
         rightShelfWeight,
       });
@@ -1444,13 +1464,11 @@ export class CanyonPath {
         groundY += this.trailShape(s, d);
         slopeTan += (this.trailShape(s + 0.5, d) - this.trailShape(s - 0.5, d)) / 1;
       }
-      // Match visual inner cliff-toe dirt berm so wheels ride cleanly up the bank instead of clipping through it
-      if (ps.leftBound === 'wall' && d < -hw * 0.72) {
-        const bermT = Math.min(1, (-d / Math.max(1, hw) - 0.72) / 0.28);
-        groundY += Math.pow(bermT, 1.6) * 0.32;
-      } else if (ps.rightBound === 'wall' && d > hw * 0.72) {
-        const bermT = Math.min(1, (d / Math.max(1, hw) - 0.72) / 0.28);
-        groundY += Math.pow(bermT, 1.6) * 0.32;
+      // Match visual inner cliff-toe dirt berm 1:1 with CanyonTerrainKernel via evalInnerBerm
+      if (ps.leftBound === 'wall' && ps.rightBound !== 'wall') {
+        groundY += evalInnerBerm(d, hw, -1);
+      } else if (ps.rightBound === 'wall' && ps.leftBound !== 'wall') {
+        groundY += evalInnerBerm(d, hw, 1);
       }
     }
 

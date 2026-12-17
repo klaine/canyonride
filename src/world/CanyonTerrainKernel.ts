@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { CanyonPath, DualWallRowSample, PathBranch, PIT_RIM, PIT_WALL } from './CanyonPath';
+import { CanyonPath, DualWallRowSample, evalInnerBerm, PathBranch, PIT_RIM, PIT_WALL } from './CanyonPath';
+import { roofHoles } from './RockTunnel';
 import { CanyonCustomOptions, CanyonTheme, createCanyonTheme } from './CanyonTheme';
 import { computeStrataCoord, createStrataColumn, StrataColumn } from './StrataProfile';
 import { RUT_COLUMN_OFFSETS } from './TrailRelief';
@@ -211,12 +212,20 @@ const CHUNK_LENGTH = 150;
  */
 function chunkRowPositions(path: CanyonPath, sStart: number, step: number, rowCount: number): Float64Array {
   const rows = new Float64Array(rowCount).map((_, r) => sStart + (r - 1) * step);
+  const locked = new Uint8Array(rowCount);
   const snap = (rim: number, foot: number) => {
     const r = Math.round((rim - rows[0]) / step);
     const inward = Math.sign(foot - rim);
     if (r < 3 || r > rowCount - 4) return;
-    rows[r] = rim;
-    rows[r + inward] = foot;
+    if (!locked[r]) {
+      rows[r] = rim;
+      locked[r] = 1;
+    }
+    const rFoot = r + inward;
+    if (!locked[rFoot]) {
+      rows[rFoot] = foot;
+      locked[rFoot] = 1;
+    }
   };
   for (const h of path.layout.hazards) {
     if (h.kind !== 'washout') continue;
@@ -384,12 +393,24 @@ export function computeCanyonTerrainPayload(
       const s = rowS[r];
       const cover = path.tunnelCover(s);
       if (cover > 0) {
-        // The trail plus the first few rows of cliff above it
-        const trailFrom =
-          path.samplePath(s, 'main').wallSide === 1
-            ? leftPlateauCols + leftUpperCols + leftHeroCols + leftTrailCols + leftDropCols + riverCols + rightDropCols
-            : leftPlateauCols + leftUpperCols + leftHeroCols;
-        rowCover.push({ cover, from: r * totalCols + trailFrom - 5, to: r * totalCols + trailFrom + leftTrailCols + 5 });
+        // Darken the trail plus the first 5 hero-cliff columns ONLY (never spill into exposed sunlit outer drop columns!)
+        const onRightWall = path.samplePath(s, 'main').wallSide === 1;
+        if (onRightWall) {
+          const trailFrom =
+            leftPlateauCols + leftUpperCols + leftHeroCols + leftTrailCols + leftDropCols + riverCols + rightDropCols;
+          rowCover.push({
+            cover,
+            from: r * totalCols + trailFrom,
+            to: r * totalCols + trailFrom + rightTrailCols + 5,
+          });
+        } else {
+          const trailFrom = leftPlateauCols + leftUpperCols + leftHeroCols;
+          rowCover.push({
+            cover,
+            from: r * totalCols + trailFrom - 5,
+            to: r * totalCols + trailFrom + leftTrailCols,
+          });
+        }
       }
       const dw = sampleDualClamped(s);
       const rRight = dw.riverRight2D;
@@ -687,6 +708,10 @@ export function computeCanyonTerrainPayload(
         writeVert(wx, wy, wz, -1.2, 0.0, talus);
       }
 
+      const leftBranch = wL > 0.5 ? path.branchOnWall(s, -1) : null;
+      const leftWallShapeLift =
+        leftBranch === 'main' ? Math.max(0, path.trailShape(s, -(effLeftHW + leftPadIn)) * wL) : 0;
+
       for (let i = 0; i < leftHeroCols; i++) {
         const u = 1.0 - i / leftHeroCols;
         const hAbove = bandHalfYL + u * (leftHeroTopH - bandHalfYL);
@@ -705,12 +730,13 @@ export function computeCanyonTerrainPayload(
         const dirL = Math.hypot(dirX, dirZ) || 1;
         const wx = leftInnerX - (dirX / dirL) * distLeft;
         const wz = leftInnerZ - (dirZ / dirL) * distLeft;
-        const wy = dw.leftY + hAbove + slab.yJitter * (0.4 + 0.6 * wL) * inactiveSmooth;
+        // Blend banked wallride lift smoothly into the hero cliff toe so no V-trench folds behind wallrides!
+        const bankLift = leftWallShapeLift * (1.0 - smoothstep(0.0, 0.25, u));
+        const wy = dw.leftY + hAbove + bankLift + slab.yJitter * (0.4 + 0.6 * wL) * inactiveSmooth;
         const skirtSand = wL * (hAbove < 1.3 ? (1.0 - hAbove / 1.3) * 0.45 : 0.0);
         writeVert(wx, wy, wz, -1.1, skirtSand, 0.0);
       }
 
-      const leftBranch = wL > 0.5 ? path.branchOnWall(s, -1) : null;
       const leftHW = dw.leftHalfWidth;
       const leftLats = trailColumnLaterals(
         -(effLeftHW + leftPadIn),
@@ -728,7 +754,7 @@ export function computeCanyonTerrainPayload(
         const slopeOffY = (0.5 - frac) * 2.0 * bandHalfYL;
         const wx = leftInnerX + (leftOuterX - leftInnerX) * frac + lRightX * slopeOffX;
         const wz = leftInnerZ + (leftOuterZ - leftInnerZ) * frac + lRightZ * slopeOffX;
-        const innerBerm = latNorm < -0.78 ? Math.pow((-latNorm - 0.78) / 0.22, 1.6) * 0.34 * wL : 0.0;
+        const innerBerm = evalInnerBerm(lat, leftHW, -1) * wL;
         const outerLipCrag =
           i === leftTrailCols - 1
             ? path.noise.noise2D(s * 0.38, 12.4) * 0.16 * wL
@@ -742,7 +768,9 @@ export function computeCanyonTerrainPayload(
         writeVert(wx, wy, wz, latNorm, wL, 0.0, rut, leftSurface);
       }
 
-      const leftDropTopY = dw.leftY - bandHalfYL - leftPit(leftLats.lats[leftTrailCols - 1]);
+      const leftOuterLat = leftLats.lats[leftTrailCols - 1];
+      const leftOuterShape = leftBranch === 'main' ? path.trailShape(s, leftOuterLat) * wL : 0;
+      const leftDropTopY = dw.leftY - bandHalfYL + leftOuterShape - leftPit(leftOuterLat);
       const leftDropStartX = leftOuterX + lRightX * bandHalfXL;
       const leftDropStartZ = leftOuterZ + lRightZ * bandHalfXL;
       const leftDropH = Math.max(0.5, leftDropTopY - (dw.riverY + 0.35));
@@ -757,7 +785,7 @@ export function computeCanyonTerrainPayload(
         } else {
           const wallFrac = (i + 1) / (leftDropCols - 2);
           const hNorm = 1.0 - wallFrac;
-          const wy = dw.riverY + 0.45 + hNorm * leftDropH;
+          const wy = dw.riverY + 0.35 + hNorm * leftDropH;
           const approxX = leftDropStartX + (leftBarEdgeX - leftDropStartX) * wallFrac;
           const approxZ = leftDropStartZ + (leftBarEdgeZ - leftDropStartZ) * wallFrac;
           const lg = evalLowerGorgeDisplacement(
@@ -802,7 +830,9 @@ export function computeCanyonTerrainPayload(
 
       const rightBranch = wR > 0.5 ? path.branchOnWall(s, 1) : null;
       const rightPit = (lat: number) => (rightBranch === 'main' ? path.pitDepth(s, lat) * wR : 0);
-      const rightDropTopY = dw.rightY - bandHalfYR - rightPit(-(effRightHW + effRightFlare + rightPadIn));
+      const rightOuterLat = -(effRightHW + effRightFlare + rightPadIn);
+      const rightOuterShape = rightBranch === 'main' ? path.trailShape(s, rightOuterLat) * wR : 0;
+      const rightDropTopY = dw.rightY - bandHalfYR + rightOuterShape - rightPit(rightOuterLat);
       const rightDropEndX = rightInnerX - rAxisX * bandHalfXR;
       const rightDropEndZ = rightInnerZ - rAxisZ * bandHalfXR;
       const rightDropH = Math.max(0.5, rightDropTopY - (dw.riverY + 0.35));
@@ -816,8 +846,8 @@ export function computeCanyonTerrainPayload(
           writeVert(wx, wy, wz, 2.0 + Math.max(0, wy - dw.riverY), 0.92, 0.35);
         } else {
           const slopeSteps = rightDropCols - 2;
-          const hNorm = (i - 1) / (slopeSteps + 0.05);
-          const wy = dw.riverY + 0.45 + hNorm * rightDropH;
+          const hNorm = (i - 2) / slopeSteps;
+          const wy = dw.riverY + 0.35 + hNorm * rightDropH;
           const approxX = rightBarEdgeX + (rightDropEndX - rightBarEdgeX) * hNorm;
           const approxZ = rightBarEdgeZ + (rightDropEndZ - rightBarEdgeZ) * hNorm;
           const lg = evalLowerGorgeDisplacement(
@@ -862,7 +892,7 @@ export function computeCanyonTerrainPayload(
         const slopeOffY = (frac - 0.5) * 2.0 * bandHalfYR;
         const wx = rightInnerX + (rightOuterX - rightInnerX) * frac + rAxisX * slopeOffX;
         const wz = rightInnerZ + (rightOuterZ - rightInnerZ) * frac + rAxisZ * slopeOffX;
-        const wallBerm = latNorm > 0.78 ? Math.pow((latNorm - 0.78) / 0.22, 1.6) * 0.34 * wR : 0.0;
+        const wallBerm = evalInnerBerm(lat, rightHW, 1) * wR;
         const gorgeLipCrag =
           i === 0
             ? path.noise.noise2D(s * 0.38, 41.7) * 0.16 * wR
@@ -876,6 +906,8 @@ export function computeCanyonTerrainPayload(
         writeVert(wx, wy, wz, latNorm, wR, 0.0, rut, rightSurface);
       }
 
+      const rightWallShapeLift =
+        rightBranch === 'main' ? Math.max(0, path.trailShape(s, effRightHW + rightPadOut) * wR) : 0;
       for (let i = 0; i < rightHeroCols; i++) {
         const u = (i + 1) / rightHeroCols;
         const hAbove = bandHalfYR + u * (rightHeroTopH - bandHalfYR);
@@ -894,7 +926,8 @@ export function computeCanyonTerrainPayload(
         const dirL = Math.hypot(dirX, dirZ) || 1;
         const wx = rightOuterX + (dirX / dirL) * distRight;
         const wz = rightOuterZ + (dirZ / dirL) * distRight;
-        const wy = dw.rightY + hAbove + slab.yJitter * (0.4 + 0.6 * wR) * inactiveSmooth;
+        const bankLift = rightWallShapeLift * (1.0 - smoothstep(0.0, 0.25, u));
+        const wy = dw.rightY + hAbove + bankLift + slab.yJitter * (0.4 + 0.6 * wR) * inactiveSmooth;
         const skirtSand = wR * (hAbove < 1.3 ? (1.0 - hAbove / 1.3) * 0.45 : 0.0);
         writeVert(wx, wy, wz, 1.1, skirtSand, 0.0);
       }
@@ -1002,13 +1035,44 @@ export function computeCanyonTerrainPayload(
   const dem = new Float32Array(gw * gh);
   dem.fill(-9999);
 
+  // Rasterize column spans & coarse row bands into the DEM so wide plateau steps (123..195m) never leave -9999 voids!
+  const splatSeg = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) => {
+    const gx0 = (x0 - minX) * invSpanX;
+    const gz0 = (z0 - minZ) * invSpanZ;
+    const gx1 = (x1 - minX) * invSpanX;
+    const gz1 = (z1 - minZ) * invSpanZ;
+    const steps = Math.max(1, Math.ceil(Math.max(Math.abs(gx1 - gx0), Math.abs(gz1 - gz0))));
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
+      const ix = Math.max(0, Math.min(gw - 1, Math.round(gx0 + (gx1 - gx0) * t)));
+      const iz = Math.max(0, Math.min(gh - 1, Math.round(gz0 + (gz1 - gz0) * t)));
+      const y = y0 + (y1 - y0) * t;
+      const cell = iz * gw + ix;
+      if (y > dem[cell]) dem[cell] = y;
+    }
+  };
   for (const ch of pendingChunks) {
     const pos = ch.positions;
-    for (let i = 0; i < pos.length; i += 3) {
-      const gx = Math.max(0, Math.min(gw - 1, Math.round((pos[i] - minX) * invSpanX)));
-      const gz = Math.max(0, Math.min(gh - 1, Math.round((pos[i + 2] - minZ) * invSpanZ)));
-      const cell = gz * gw + gx;
-      if (pos[i + 1] > dem[cell]) dem[cell] = pos[i + 1];
+    const rows = ch.numRows + 2;
+    for (let r = 0; r < rows; r++) {
+      const rowBase = r * totalCols;
+      for (let c = 0; c < totalCols - 1; c++) {
+        const i0 = (rowBase + c) * 3;
+        const i1 = (rowBase + c + 1) * 3;
+        splatSeg(pos[i0], pos[i0 + 1], pos[i0 + 2], pos[i1], pos[i1 + 1], pos[i1 + 2]);
+      }
+      if (r < rows - 1) {
+        const nextBase = (r + 1) * totalCols;
+        for (let c = 0; c < totalCols; c += 2) {
+          const i0 = (rowBase + c) * 3;
+          const i1 = (nextBase + c) * 3;
+          const dx = Math.abs(pos[i1] - pos[i0]) * invSpanX;
+          const dz = Math.abs(pos[i1 + 2] - pos[i0 + 2]) * invSpanZ;
+          if (dx > 1.2 || dz > 1.2) {
+            splatSeg(pos[i0], pos[i0 + 1], pos[i0 + 2], pos[i1], pos[i1 + 1], pos[i1 + 2]);
+          }
+        }
+      }
     }
   }
 
@@ -1043,14 +1107,15 @@ export function computeCanyonTerrainPayload(
   for (const ch of pendingChunks) {
     const pos = ch.positions;
     const meta = ch.geoMetas;
-    const vertCount = pos.length / 3;
-    for (let v = 0; v < vertCount; v++) {
+    const vStart = totalCols;
+    const vEnd = (ch.numRows + 1) * totalCols;
+    for (let v = vStart; v < vEnd; v++) {
       const lit = evalLighting(pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]);
       meta[v * 3 + 1] = lit.shadowDeficit;
       meta[v * 3 + 2] = lit.skyDeficit;
     }
     for (const { cover, from, to } of ch.rowCover) {
-      for (let v = from; v < to; v++) {
+      for (let v = Math.max(vStart, from); v < Math.min(vEnd, to); v++) {
         meta[v * 3 + 1] = Math.max(meta[v * 3 + 1], cover * 0.86);
         meta[v * 3 + 2] = Math.max(meta[v * 3 + 2], cover * TUNNEL_DARKNESS);
       }
@@ -1120,6 +1185,40 @@ export function computeCanyonTerrainPayload(
     }
   }
 
+  // Stamp cave/tunnel/gallery roof occlusion (minus skylight holes) into probeHalf so bikes, bandits, dust & ruins darken indoors!
+  const fromHalf = THREE.DataUtils.fromHalfFloat;
+  for (const zone of path.layout.tunnels) {
+    const holes = zone.style === 'cave' ? roofHoles(path, zone) : [];
+    const holeHalf = 4.2;
+    const roofStrength = zone.style === 'gallery' ? 0.6 : 1.0;
+    for (let s = zone.sStart; s <= zone.sEnd; s += 2.5) {
+      const cover = path.tunnelCover(s);
+      if (cover <= 0.02) continue;
+      if (holes.some((hs) => Math.abs(s - hs) < holeHalf)) continue;
+      const ps = path.samplePath(s, 'main');
+      const latSpan = ps.halfWidth + 2.5;
+      for (let d = -latSpan; d <= latSpan; d += 2.5) {
+        const wx = ps.trailPos.x + ps.right2D.x * d;
+        const wz = ps.trailPos.z + ps.right2D.z * d;
+        const px = Math.round(((wx - minX) / spanX) * (pw - 1));
+        const pz = Math.round(((wz - minZ) / spanZ) * (ph - 1));
+        if (px < 0 || px >= pw || pz < 0 || pz >= ph) continue;
+        const dst = (pz * pw + px) * 4;
+        const curTop = fromHalf(probeHalf[dst]);
+        const curSky = fromHalf(probeHalf[dst + 2]);
+        const roofTop = ps.ledgeY + 24 * cover * roofStrength;
+        const roofSky = ps.ledgeY + 135 * cover * roofStrength;
+        if (roofTop > curTop) {
+          probeHalf[dst] = toHalf(Math.min(2000, roofTop));
+          probeHalf[dst + 1] = toHalf(0.08);
+        }
+        if (roofSky > curSky) {
+          probeHalf[dst + 2] = toHalf(Math.min(2000, roofSky));
+        }
+      }
+    }
+  }
+
   const bakeBounce = createBounceBaker(demGrid, sunDir, effTheme.sunLightIntensity / 4.1);
 
   // Compute seamless vertex normals & trim overlap skirts for all chunks
@@ -1153,16 +1252,28 @@ export function computeCanyonTerrainPayload(
       }
     }
 
+    const trimmedPos = trim(pc.positions, 3);
+    const bounce = bakeBounce(trimmedPos);
+    // Suppress outdoor sunlit wall bounce under covered tunnels & caves so floors don't glow terracotta
+    for (const { cover, from, to } of pc.rowCover) {
+      const startV = Math.max(0, from - totalCols);
+      const endV = Math.min(pc.numRows * totalCols, to - totalCols);
+      const keep = Math.max(0, 1 - cover * 0.92);
+      for (let v = startV; v < endV; v++) {
+        bounce[v * 4 + 3] = Math.round(-127 + (bounce[v * 4 + 3] + 127) * keep);
+      }
+    }
+
     chunks.push({
       sStart: pc.sStart,
       sEnd: pc.sEnd,
       numRows: pc.numRows,
       totalCols,
-      positions: trim(pc.positions, 3),
+      positions: trimmedPos,
       normals: trim(extNormals, 3),
       trailInfos: trim(pc.trailInfos, 4),
       geoMetas: trim(pc.geoMetas, 3),
-      bounce: bakeBounce(trim(pc.positions, 3)),
+      bounce,
       uvs: trim(pc.uvs, 2),
       indices: idxArr,
     });

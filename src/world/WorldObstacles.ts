@@ -466,6 +466,7 @@ export class WorldObstacleIndex {
 
       for (let i = 0; i < this.structures.length; i++) {
         const st = this.structures[i];
+        if (!st.mesh.visible) continue;
         if (st.sEnd < sMin || st.sStart > sMax) continue;
         if (!this.rayHitsBoxWithin(st.box, origin, bestDist * bestDist)) continue;
 

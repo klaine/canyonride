@@ -17,10 +17,8 @@ export interface LandingReport {
   summaryLabel: string;
 }
 
-/** Predicted air time (s) from which a take-off counts as a real jump (kickers & ledges give 0.8+), so flips respond from the lip. */
+/** Predicted air time (s) from which a take-off counts as a real jump (kickers & ledges give 0.8+), enabling adaptive flip speed. */
 const REAL_JUMP_AIR_TIME = 0.75;
-/** On smaller hops a flip key already held at take-off waits this long, so throttling over bumps never nose-dives. */
-const SMALL_HOP_FLIP_DELAY = 0.3;
 
 /** Normal flip & 360 speeds (rad/s), used whenever the jump is long enough for a full rotation. */
 const FLIP_SPEED = 5.45;
@@ -30,6 +28,9 @@ const MAX_FLIP_SPEED = 8.4;
 /** Rotation a held key should finish before touchdown (rad), and the time kept spare to level out (s). */
 const FULL_FLIP = 6.15;
 const LANDING_MARGIN = 0.1;
+/** Completion threshold for flips and 360 spins (~317 deg): stays inside the post-trick auto-level window. */
+const FLIP_COMPLETE_RAD = Math.PI * 1.76;
+const SPIN_COMPLETE_RAD = Math.PI * 1.76;
 
 function wrapAngle(a: number): number {
   let x = (a + Math.PI) % (Math.PI * 2);
@@ -55,7 +56,6 @@ export class TrickSystem {
   whipYaw = 0;
   airRoll = 0;
 
-  private flipDelay = 0;
   private flipSpeed = FLIP_SPEED;
   private expectedAirTime = 0;
   private frontflipCarried = false;
@@ -72,6 +72,7 @@ export class TrickSystem {
   private whipAwarded = false;
   private nacAwarded = false;
   private superAwarded = false;
+  private poseHoldTime = 0;
   private jumpRawPoints = 0;
   private jumpLabels: string[] = [];
 
@@ -114,11 +115,11 @@ export class TrickSystem {
   }
 
   resetAirState(): void {
-    this.flipDelay = 0;
     this.flipSpeed = FLIP_SPEED;
     this.expectedAirTime = 0;
     this.frontflipCarried = false;
     this.backflipCarried = false;
+    this.steerCarried = false;
     this.flipRate = 0;
     this.airPitchAccum = 0;
     this.airSpinAccum = 0;
@@ -131,6 +132,7 @@ export class TrickSystem {
     this.whipAwarded = false;
     this.nacAwarded = false;
     this.superAwarded = false;
+    this.poseHoldTime = 0;
     this.jumpRawPoints = 0;
     this.jumpLabels = [];
     this.currentStuntPose = 'none';
@@ -152,12 +154,12 @@ export class TrickSystem {
   /** Call at take-off with the predicted time until touchdown. */
   beginAir(expectedAirTime: number, input: InputManager): void {
     this.expectedAirTime = expectedAirTime;
-    this.flipDelay = expectedAirTime >= REAL_JUMP_AIR_TIME ? 0 : SMALL_HOP_FLIP_DELAY;
     this.flipSpeed = FLIP_SPEED;
     this.frontflipCarried = input.airFrontflip;
     this.backflipCarried = input.airBackflip;
     this.steerCarried = Math.abs(input.steerAxis) > 0.12;
     this.flipRate = 0;
+    this.poseHoldTime = 0;
   }
 
   /** Just fast enough to get all the way round in the air that's left. */
@@ -185,15 +187,15 @@ export class TrickSystem {
 
     let dPitch = 0;
 
-    // Frontflip (W / Up Stick) / Backflip (S / Down Stick): starts right at the lip on real jumps, or as soon as the
-    // key is pressed in the air. Only a key carried over from the ground into a small hop has to wait (see beginAir).
+    // Frontflip (W / Up Stick) / Backflip (S / Down Stick): require a fresh press after takeoff so holding
+    // throttle/brake off a kicker or drop never triggers an accidental flip. Fresh presses start immediately
+    // at the lip with adaptive rotation speed to comfortably complete even on short ledges.
     if (!input.airFrontflip) this.frontflipCarried = false;
     if (!input.airBackflip) this.backflipCarried = false;
-    const pastDelay = airTime > this.flipDelay;
     const flipDir =
-      input.airFrontflip && (pastDelay || !this.frontflipCarried)
+      input.airFrontflip && !this.frontflipCarried
         ? -1
-        : input.airBackflip && (pastDelay || !this.backflipCarried)
+        : input.airBackflip && !this.backflipCarried
           ? 1
           : 0;
     if (flipDir !== 0) {
@@ -209,27 +211,40 @@ export class TrickSystem {
       this.flipRate = 0;
     }
     if (flipDir === 0 && isDescending && airTime > 0.22) {
-      // Gentle upright pitch assist toward landing slope when sticks released near level
+      // Upright pitch assist toward landing slope; wider snap window once a flip is completed so releasing
+      // right on the "(AIR)" callout cleanly stomps the landing instead of wiping out.
       const err = wrapAngle(targetSlopePitch - currentPitch);
-      if (Math.abs(err) < 0.85) {
-        dPitch = err * Math.min(1, dt * 5.2);
+      const didFlip = this.backflipsDone + this.frontflipsDone > 0;
+      const assistWindow = didFlip ? 1.12 : 0.92;
+      const assistRate = didFlip ? 6.8 : 5.4;
+      if (Math.abs(err) < assistWindow) {
+        dPitch = err * Math.min(1, dt * assistRate);
       }
     }
 
-    // Track completed full flips (allow slightly forgiving 295 deg threshold for fluid arcade feel)
-    const flipThresh = Math.PI * 1.66;
-    if (this.airPitchAccum > flipThresh * (this.backflipsDone + 1)) {
+    // Track completed full flips (aligned with post-flip auto-level window)
+    if (this.airPitchAccum > FLIP_COMPLETE_RAD * (this.backflipsDone + 1)) {
       this.backflipsDone++;
-      const label = this.backflipsDone > 1 ? `DOUBLE BACKFLIP` : `BACKFLIP`;
-      const pts = this.backflipsDone > 1 ? 450 : 250;
+      const label =
+        this.backflipsDone >= 3
+          ? 'TRIPLE BACKFLIP'
+          : this.backflipsDone === 2
+            ? 'DOUBLE BACKFLIP'
+            : 'BACKFLIP';
+      const pts = this.backflipsDone >= 3 ? 650 : this.backflipsDone === 2 ? 450 : 250;
       this.jumpRawPoints += pts;
       this.jumpLabels.push(label);
       this.pushCallout(`${label} (AIR)`, pts, 'trick', false);
     }
-    if (-this.airPitchAccum > flipThresh * (this.frontflipsDone + 1)) {
+    if (-this.airPitchAccum > FLIP_COMPLETE_RAD * (this.frontflipsDone + 1)) {
       this.frontflipsDone++;
-      const label = this.frontflipsDone > 1 ? `DOUBLE FRONTFLIP` : `FRONTFLIP`;
-      const pts = this.frontflipsDone > 1 ? 475 : 275;
+      const label =
+        this.frontflipsDone >= 3
+          ? 'TRIPLE FRONTFLIP'
+          : this.frontflipsDone === 2
+            ? 'DOUBLE FRONTFLIP'
+            : 'FRONTFLIP';
+      const pts = this.frontflipsDone >= 3 ? 675 : this.frontflipsDone === 2 ? 475 : 275;
       this.jumpRawPoints += pts;
       this.jumpLabels.push(label);
       this.pushCallout(`${label} (AIR)`, pts, 'trick', false);
@@ -239,6 +254,8 @@ export class TrickSystem {
     const whipDir = input.whipDir;
     const steerDir = input.steerAxis;
     if (Math.abs(whipDir) > 0.05 && airTime > 0.14) {
+      // Prevent releasing Shift/WHIP one frame before A/D from accidentally kicking into a 360 spin
+      this.steerCarried = true;
       const targetWhip = -whipDir * 1.05;
       const targetRoll = -whipDir * 0.78;
       this.whipYaw += (targetWhip - this.whipYaw) * Math.min(1, dt * 10);
@@ -255,42 +272,51 @@ export class TrickSystem {
 
       if (Math.abs(steerDir) <= 0.12) this.steerCarried = false;
       if (Math.abs(steerDir) > 0.12 && airTime > 0.14 && !this.steerCarried) {
-        if (this.airSpinAccum === 0) {
+        if (Math.abs(this.airSpinAccum) < 0.05) {
           this.spinSpeed =
             this.expectedAirTime >= REAL_JUMP_AIR_TIME ? this.rotationSpeed(SPIN_SPEED, airTime) : SPIN_SPEED;
         }
         const dSpin = -steerDir * this.spinSpeed * dt;
         this.spinYaw += dSpin;
-        this.airSpinAccum += Math.abs(dSpin);
-        if (this.airSpinAccum > Math.PI * 1.68 * (this.spinsDone + 1)) {
+        // Signed accumulation prevents A/D wiggle exploits from awarding free 360/720s
+        this.airSpinAccum += dSpin;
+        if (Math.abs(this.airSpinAccum) > SPIN_COMPLETE_RAD * (this.spinsDone + 1)) {
           this.spinsDone++;
-          const label = this.spinsDone > 1 ? '720 SPIN' : '360 SPIN';
-          const pts = this.spinsDone > 1 ? 500 : 280;
+          const label =
+            this.spinsDone >= 3 ? '1080 SPIN' : this.spinsDone === 2 ? '720 SPIN' : '360 SPIN';
+          const pts = this.spinsDone >= 3 ? 720 : this.spinsDone === 2 ? 500 : 280;
           this.jumpRawPoints += pts;
           this.jumpLabels.push(label);
           this.pushCallout(`${label} (AIR)`, pts, 'trick', false);
         }
-      } else if (isDescending && airTime > 0.28) {
-        // Gentle spin settle assist near upright
+      } else if (isDescending && airTime > 0.24) {
+        // Spin settle assist near upright (wider window after completing a spin)
         const spinErr = wrapAngle(-this.spinYaw);
-        if (Math.abs(spinErr) < 0.65) {
-          this.spinYaw += spinErr * Math.min(1, dt * 4.5);
+        const spinWindow = this.spinsDone > 0 ? 1.05 : 0.72;
+        const spinRate = this.spinsDone > 0 ? 6.2 : 4.8;
+        if (Math.abs(spinErr) < spinWindow) {
+          this.spinYaw += spinErr * Math.min(1, dt * spinRate);
         }
       }
     }
 
     // Stunt Pose Modifiers: Q / Touch NAC = One-Handed Nac-Nac, E / Touch SUPER = Superman Pistol-Grab
+    // Require a brief deliberate hold (0.14s) so stunts feel earned rather than 1-frame freebies
     if (airTime > 0.14 && input.supermanHeld) {
+      if (this.currentStuntPose !== 'superman') this.poseHoldTime = 0;
       this.currentStuntPose = 'superman';
-      if (!this.superAwarded) {
+      this.poseHoldTime += dt;
+      if (!this.superAwarded && this.poseHoldTime >= 0.14) {
         this.superAwarded = true;
         this.jumpRawPoints += 225;
         this.jumpLabels.push('SUPERMAN GRAB');
         this.pushCallout('SUPERMAN PISTOL-GRAB', 225, 'trick', false);
       }
     } else if (airTime > 0.14 && input.nacHeld) {
+      if (this.currentStuntPose !== 'nacnac') this.poseHoldTime = 0;
       this.currentStuntPose = 'nacnac';
-      if (!this.nacAwarded) {
+      this.poseHoldTime += dt;
+      if (!this.nacAwarded && this.poseHoldTime >= 0.14) {
         this.nacAwarded = true;
         this.jumpRawPoints += 175;
         this.jumpLabels.push('NAC-NAC');
@@ -298,6 +324,7 @@ export class TrickSystem {
       }
     } else {
       this.currentStuntPose = 'none';
+      this.poseHoldTime = 0;
     }
 
     return dPitch;

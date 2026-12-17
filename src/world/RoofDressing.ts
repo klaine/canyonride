@@ -4,6 +4,7 @@ import { SeededRandom } from '../core/SeededRandom';
 import { applyCanyonAerialHaze, CanyonShaderUniforms } from '../shaders/CanyonRockMaterial';
 import { createGlowTexture } from './BanditCamp';
 import type { CanyonPath } from './CanyonPath';
+import type { CliffProbe } from './CliffProbe';
 import { roofHoles } from './RockTunnel';
 import type { RoofStyle, RoofZone } from './RunLayout';
 
@@ -16,13 +17,20 @@ const RUINS_EVERY = 21;
 const CRYSTAL_COLORS = [0x3fd9c4, 0x9a6bff, 0xffa63d, 0x58a6ff] as const;
 
 export interface RoofDresser {
-  dress: (zone: RoofZone, group: THREE.Group) => void;
+  /** Dresses a roof zone. Roof-dependent elements (lamps, high crystals, sun shafts) go in `roofGroup` so Top/Side cams hide them cleanly. */
+  dress: (zone: RoofZone, group: THREE.Group, roofGroup: THREE.Group) => void;
+  lanternPositions: THREE.Vector3[];
   dispose: () => void;
 }
 
 /** What's under the rock: lamps in tunnels, crystals & shafts of light in caves, old ruins in galleries. */
-export function createRoofDresser(path: CanyonPath, uniforms: CanyonShaderUniforms): RoofDresser {
+export function createRoofDresser(
+  path: CanyonPath,
+  uniforms: CanyonShaderUniforms,
+  cliffAt: CliffProbe
+): RoofDresser {
   const disposables: { dispose: () => void }[] = [];
+  const lanternPositions: THREE.Vector3[] = [];
   const track = <T extends { dispose: () => void }>(item: T): T => {
     disposables.push(item);
     return item;
@@ -35,34 +43,64 @@ export function createRoofDresser(path: CanyonPath, uniforms: CanyonShaderUnifor
   const glow = (map: THREE.Texture, color: THREE.ColorRepresentation, opacity: number) =>
     track(new THREE.SpriteMaterial({ map, color, opacity, blending: THREE.AdditiveBlending, depthWrite: false }));
 
-  const dressTunnel = (zone: RoofZone, group: THREE.Group) => {
+  const dressTunnel = (zone: RoofZone, _group: THREE.Group, roofGroup: THREE.Group) => {
     const ironMat = hazed({ color: 0x26211e, roughness: 0.55, metalness: 0.78 });
     const lampMat = hazed({ color: 0xffc66e, emissive: 0xff8424, emissiveIntensity: 4.5, roughness: 0.3 });
     const glowMat = glow(track(createGlowTexture()), 0xffffff, 0.42);
-    const lampGeo = track(new THREE.CylinderGeometry(0.1, 0.085, 0.26, 8));
-    const capGeo = track(new THREE.ConeGeometry(0.17, 0.12, 8));
-    const bracketGeo = track(new THREE.BoxGeometry(0.75, 0.05, 0.05));
+    const ironParts: THREE.BufferGeometry[] = [];
+    const glassParts: THREE.BufferGeometry[] = [];
+    const lampBaseGeo = new THREE.CylinderGeometry(0.1, 0.085, 0.26, 8);
+    const capBaseGeo = new THREE.ConeGeometry(0.17, 0.12, 8);
+    const up = new THREE.Vector3(0, 1, 0);
     for (let s = zone.sStart + 9; s < zone.sEnd - 5; s += LAMP_EVERY) {
       const ps = path.samplePath(s, 'main');
       const wall = ps.wallSide || -1;
-      const lamp = new THREE.Group();
-      const bracket = new THREE.Mesh(bracketGeo, ironMat);
-      bracket.position.x = wall * 0.36;
-      const cap = new THREE.Mesh(capGeo, ironMat);
-      cap.position.y = -0.1;
-      const glass = new THREE.Mesh(lampGeo, lampMat);
-      glass.position.y = -0.28;
+      const lampY = ps.ledgeY + 3.1;
+      // Anchor bracket cleanly all the way into the real cliff face instead of floating 1.4m in front of it!
+      const cliffD = Math.max(ps.halfWidth + 0.55, cliffAt(s, lampY) + 0.35);
+      const hangD = ps.halfWidth - 0.35;
+      const bracketLen = Math.max(0.75, cliffD - hangD);
+      const lampPos = path.toWorld(s, wall * hangD, lampY);
+      const yaw = Math.atan2(-ps.tangent2D.x, -ps.tangent2D.z);
+      const frame = new THREE.Matrix4().compose(
+        lampPos,
+        new THREE.Quaternion().setFromAxisAngle(up, yaw),
+        new THREE.Vector3(1, 1, 1)
+      );
+
+      const bracketGeo = new THREE.BoxGeometry(bracketLen, 0.055, 0.055)
+        .translate(wall * (bracketLen * 0.5), 0, 0)
+        .applyMatrix4(frame);
+      const capGeo = capBaseGeo.clone().translate(0, -0.1, 0).applyMatrix4(frame);
+      const glassGeo = lampBaseGeo.clone().translate(0, -0.28, 0).applyMatrix4(frame);
+      ironParts.push(bracketGeo, capGeo);
+      glassParts.push(glassGeo);
+
       const halo = new THREE.Sprite(glowMat);
-      halo.position.y = -0.28;
+      halo.position.copy(lampPos).y -= 0.28;
       halo.scale.setScalar(6);
-      lamp.add(bracket, cap, glass, halo);
-      lamp.position.copy(path.toWorld(s, wall * (ps.halfWidth - 0.35), ps.ledgeY + 3.1));
-      lamp.rotation.y = Math.atan2(-ps.tangent2D.x, -ps.tangent2D.z);
-      group.add(lamp);
+      halo.userData.skipFarCascade = true;
+      halo.userData.nonBlocking = true;
+      roofGroup.add(halo);
+      lanternPositions.push(halo.position.clone());
+    }
+    lampBaseGeo.dispose();
+    capBaseGeo.dispose();
+    if (ironParts.length > 0) {
+      const ironMesh = new THREE.Mesh(track(mergeGeometries(ironParts)!), ironMat);
+      ironParts.forEach((g) => g.dispose());
+      ironMesh.userData.nonBlocking = true;
+      roofGroup.add(ironMesh);
+    }
+    if (glassParts.length > 0) {
+      const glassMesh = new THREE.Mesh(track(mergeGeometries(glassParts)!), lampMat);
+      glassParts.forEach((g) => g.dispose());
+      glassMesh.userData.nonBlocking = true;
+      roofGroup.add(glassMesh);
     }
   };
 
-  const dressCave = (zone: RoofZone, group: THREE.Group) => {
+  const dressCave = (zone: RoofZone, group: THREE.Group, roofGroup: THREE.Group) => {
     const rng = new SeededRandom(`${path.seed}-cave-${Math.round(zone.sStart)}`);
     const color = new THREE.Color(rng.pick(CRYSTAL_COLORS));
     const crystalMat = hazed({
@@ -76,14 +114,28 @@ export function createRoofDresser(path: CanyonPath, uniforms: CanyonShaderUnifor
     // Six-sided & pointed, like quartz
     const outline = [[0, -1], [0.85, -0.95], [1, 0.45], [0, 1]].map(([x, y]) => new THREE.Vector2(x, y));
     const crystalGeo = track(new THREE.LatheGeometry(outline, 6));
-    const matrices: THREE.Matrix4[] = [];
+    const floorMatrices: THREE.Matrix4[] = [];
+    const wallMatrices: THREE.Matrix4[] = [];
     const up = new THREE.Vector3(0, 1, 0);
     for (let s = zone.sStart + 8; s < zone.sEnd - 6; s += rng.range(0.7, 1.3) * CRYSTALS_EVERY) {
       const ps = path.samplePath(s, 'main');
+      const wall = ps.wallSide || -1;
       const side = rng.pick([-1, 1] as const);
       const high = rng.chance(0.45);
-      const root = path.toWorld(s, side * (ps.halfWidth + (high ? 0.9 : 0.35)), ps.ledgeY + (high ? rng.range(2.6, 6) : 0.1));
+      const hOff = high ? rng.range(2.4, 5.4) : 0.1;
+      const yPos = ps.ledgeY + hOff;
+      // Anchor flush onto the actual cliff face on the cliff side, or cave shell wall on the gorge side
+      const distFromCenter =
+        side === wall
+          ? high
+            ? Math.max(ps.halfWidth + 0.5, cliffAt(s, yPos) - 0.15)
+            : ps.halfWidth + 0.45
+          : high
+            ? ps.halfWidth + 1.15
+            : ps.halfWidth + 0.35;
+      const root = path.toWorld(s, side * distFromCenter, yPos);
       const inward = ps.right2D.clone().multiplyScalar(-side);
+      const bucket = high ? wallMatrices : floorMatrices;
       for (let i = rng.int(4, 7); i > 0; i--) {
         const aim = up
           .clone()
@@ -93,9 +145,9 @@ export function createRoofDresser(path: CanyonPath, uniforms: CanyonShaderUnifor
           .normalize();
         const length = rng.range(0.35, 1.05);
         const thick = length * rng.range(0.13, 0.22);
-        matrices.push(
+        bucket.push(
           new THREE.Matrix4().compose(
-            root.clone().addScaledVector(aim, length * 0.7).addScaledVector(ps.tangent2D, rng.range(-0.35, 0.35)),
+            root.clone().addScaledVector(aim, length * 0.6).addScaledVector(ps.tangent2D, rng.range(-0.35, 0.35)),
             new THREE.Quaternion().setFromUnitVectors(up, aim),
             new THREE.Vector3(thick, length, thick)
           )
@@ -104,32 +156,46 @@ export function createRoofDresser(path: CanyonPath, uniforms: CanyonShaderUnifor
       const halo = new THREE.Sprite(glowMat);
       halo.scale.setScalar(rng.range(4.5, 6.5));
       halo.position.copy(root).addScaledVector(inward, 0.4).y += 0.5;
-      group.add(halo);
+      halo.userData.skipFarCascade = true;
+      halo.userData.nonBlocking = true;
+      (high ? roofGroup : group).add(halo);
+      if (rng.chance(0.45)) lanternPositions.push(halo.position.clone());
     }
-    const crystals = new THREE.InstancedMesh(crystalGeo, crystalMat, matrices.length);
-    matrices.forEach((m, i) => crystals.setMatrixAt(i, m));
-    crystals.computeBoundingSphere();
-    crystals.userData.nonBlocking = true;
-    disposables.push(crystals);
-    group.add(crystals);
+    const addCrystals = (matrices: THREE.Matrix4[], targetGroup: THREE.Group) => {
+      if (matrices.length === 0) return;
+      const crystals = new THREE.InstancedMesh(crystalGeo, crystalMat, matrices.length);
+      matrices.forEach((m, i) => crystals.setMatrixAt(i, m));
+      crystals.computeBoundingSphere();
+      crystals.userData.nonBlocking = true;
+      disposables.push(crystals);
+      targetGroup.add(crystals);
+    };
+    addCrystals(floorMatrices, group);
+    addCrystals(wallMatrices, roofGroup);
 
-    // Daylight falling through the holes in the roof, leaning the way the sun does
+    // Daylight falling through the holes in the roof (aligned with skylight opening, reaching floor, cloud-modulated, skipped by far shadow cascade!)
     const { theme } = path;
-    const strength = 0.3 * Math.min(1, theme.sunLightIntensity / 4.1);
-    const shaftMat = track(createShaftMaterial());
+    const clearFactor = theme.weatherId === 'overcast' || theme.weatherId === 'monsoon' ? 0.25 : 1.0;
+    const strength = 0.3 * clearFactor * Math.min(1, theme.sunLightIntensity / 4.1);
+    const shaftMat = track(createShaftMaterial(uniforms));
     for (const s of roofHoles(path, zone)) {
       const ps = path.samplePath(s, 'main');
-      const top = path.toWorld(s, 0, ps.ledgeY + 15);
-      const lean = new THREE.Vector3(-theme.sunDir.x, 0, -theme.sunDir.z).multiplyScalar(15 / Math.max(0.2, theme.sunDir.y));
-      if (lean.length() > 7) lean.setLength(7);
+      const wall = ps.wallSide || -1;
+      // Cave skylight cutouts span cols 7..10 (biased slightly toward the gorge side of the ceiling)
+      const top = path.toWorld(s, -wall * ps.halfWidth * 0.28, ps.ledgeY + 14.5);
+      const lean = new THREE.Vector3(-theme.sunDir.x, 0, -theme.sunDir.z).multiplyScalar(
+        14.8 / Math.max(0.22, theme.sunDir.y)
+      );
+      if (lean.length() > ps.halfWidth * 0.95) lean.setLength(ps.halfWidth * 0.95);
       const shaft = new THREE.Mesh(track(createShaftGeometry(top, lean, theme.sunShaftColor, strength)), shaftMat);
       shaft.userData.nonBlocking = true;
+      shaft.userData.skipFarCascade = true;
       shaft.renderOrder = 5;
-      group.add(shaft);
+      roofGroup.add(shaft);
     }
   };
 
-  const dressGallery = (zone: RoofZone, group: THREE.Group) => {
+  const dressGallery = (zone: RoofZone, group: THREE.Group, _roofGroup: THREE.Group) => {
     const rng = new SeededRandom(`${path.seed}-ruins-${Math.round(zone.sStart)}`);
     const parts: Record<'adobe' | 'dark' | 'wood', THREE.BufferGeometry[]> = { adobe: [], dark: [], wood: [] };
     const box = (into: THREE.BufferGeometry[], frame: THREE.Matrix4, size: [number, number, number], at: [number, number, number]) => {
@@ -167,10 +233,17 @@ export function createRoofDresser(path: CanyonPath, uniforms: CanyonShaderUnifor
     }
     const stone = path.theme.groundBounceColor.clone().lerp(new THREE.Color(0.72, 0.55, 0.38), 0.6);
     const materials = {
-      // Sandstone blocks & mud. The photo texture is dark, so the tint lifts it
-      adobe: hazed({ map: uniforms.uCliffDiff.value, color: stone.multiplyScalar(1.5), roughness: 0.96 }),
+      // Sandstone blocks & mud with full PBR normal/roughness relief
+      adobe: hazed({
+        map: uniforms.uCliffDiff.value,
+        normalMap: uniforms.uCliffNor.value,
+        normalScale: new THREE.Vector2(0.85, 0.85),
+        roughnessMap: uniforms.uCliffArm.value,
+        color: stone.multiplyScalar(1.5),
+        roughness: 0.96,
+      }),
       dark: hazed({ color: 0x0c0806, roughness: 1 }),
-      wood: hazed({ color: 0x4a3323, roughness: 0.92 }),
+      wood: hazed({ map: uniforms.planks.map, normalMap: uniforms.planks.normalMap, color: 0x5c412e, roughness: 0.92 }),
     };
     for (const kind of ['adobe', 'dark', 'wood'] as const) {
       if (parts[kind].length === 0) continue;
@@ -182,22 +255,23 @@ export function createRoofDresser(path: CanyonPath, uniforms: CanyonShaderUnifor
     }
   };
 
-  const dressers: Record<RoofStyle, (zone: RoofZone, group: THREE.Group) => void> = {
+  const dressers: Record<RoofStyle, (zone: RoofZone, group: THREE.Group, roofGroup: THREE.Group) => void> = {
     tunnel: dressTunnel,
     cave: dressCave,
     gallery: dressGallery,
   };
   return {
-    dress: (zone, group) => dressers[zone.style](zone, group),
+    dress: (zone, group, roofGroup) => dressers[zone.style](zone, group, roofGroup),
+    lanternPositions,
     dispose: () => disposables.forEach((d) => d.dispose()),
   };
 }
 
-/** An open cone of light, bright at the hole and gone by the time it reaches the floor. */
+/** An open cone of light, bright at the hole and fading cleanly into the cave floor. */
 function createShaftGeometry(top: THREE.Vector3, lean: THREE.Vector3, color: THREE.Color, strength: number): THREE.BufferGeometry {
   const sides = 14;
   const rings = 5;
-  const length = 14.5;
+  const length = 15.2;
   const positions: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
@@ -230,8 +304,11 @@ function createShaftGeometry(top: THREE.Vector3, lean: THREE.Vector3, color: THR
 }
 
 /** Additive light that melts away at the silhouette, so the cone reads as dust in a beam rather than a solid. */
-function createShaftMaterial(): THREE.ShaderMaterial {
+function createShaftMaterial(uniforms: CanyonShaderUniforms): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
+    uniforms: {
+      uCloudSunScale: uniforms.uCloudSunScale,
+    },
     vertexColors: true,
     transparent: true,
     blending: THREE.AdditiveBlending,
@@ -249,6 +326,7 @@ function createShaftMaterial(): THREE.ShaderMaterial {
       }
     `,
     fragmentShader: /* glsl */ `
+      uniform float uCloudSunScale;
       varying vec3 vLight;
       varying vec3 vNormalW;
       varying vec3 vToCamera;
@@ -256,7 +334,8 @@ function createShaftMaterial(): THREE.ShaderMaterial {
         float facing = abs(dot(normalize(vNormalW), normalize(vToCamera)));
         // Walking into the beam shouldn't white out the screen
         float nearFade = smoothstep(1.0, 9.0, length(vToCamera));
-        gl_FragColor = vec4(vLight * facing * facing * nearFade, 1.0);
+        float cloudMod = mix(0.35, 1.0, clamp(uCloudSunScale, 0.0, 1.0));
+        gl_FragColor = vec4(vLight * facing * facing * nearFade * cloudMod, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }

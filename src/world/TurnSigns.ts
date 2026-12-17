@@ -41,6 +41,73 @@ function createChevronTexture(dir: -1 | 1): THREE.CanvasTexture {
   return texture;
 }
 
+const cachedWarningTextures = new Map<string, THREE.CanvasTexture>();
+
+/** Weathered painted canyon trailhead warning board (e.g. "DROP", "BRIDGE") cached across seed reloads. */
+export function createWarningBoardTexture(
+  label: string,
+  bgColor: string,
+  accentColor = '#1e1610'
+): THREE.CanvasTexture {
+  const key = `${label}|${bgColor}|${accentColor}`;
+  const existing = cachedWarningTextures.get(key);
+  if (existing) return existing;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 172;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = bgColor;
+  ctx.fillRect(0, 0, 256, 172);
+
+  // Dark weathered border frame
+  ctx.strokeStyle = accentColor;
+  ctx.lineWidth = 10;
+  ctx.strokeRect(10, 10, 236, 152);
+
+  // Diagonal hazard stripes along top & bottom edge
+  ctx.fillStyle = accentColor;
+  for (let x = -20; x < 280; x += 28) {
+    ctx.beginPath();
+    ctx.moveTo(x, 12);
+    ctx.lineTo(x + 14, 12);
+    ctx.lineTo(x + 4, 28);
+    ctx.lineTo(x - 10, 28);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(x, 144);
+    ctx.lineTo(x + 14, 144);
+    ctx.lineTo(x + 4, 160);
+    ctx.lineTo(x - 10, 160);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  ctx.fillStyle = accentColor;
+  ctx.font = '900 58px Impact, "Arial Black", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, 128, 89);
+
+  // Sun-fade scuffs & desert dust grain
+  for (let i = 0; i < 320; i++) {
+    const a = Math.sin(i * 12.9898 + label.length) * 43758.5453;
+    const b = Math.sin(i * 78.233 + label.charCodeAt(0)) * 24634.6345;
+    const x = (a - Math.floor(a)) * 256;
+    const y = (b - Math.floor(b)) * 172;
+    ctx.fillStyle = i % 3 ? 'rgba(72,48,26,0.16)' : 'rgba(250,226,178,0.16)';
+    ctx.fillRect(x, y, 2 + (i % 10), 1 + (i % 3));
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  texture.userData.sharedCached = true;
+  cachedWarningTextures.set(key, texture);
+  return texture;
+}
+
 /** A painted board with a word and an arrow pointing the way. */
 export function createArrowBoardTexture(text: string, color: string, dir: -1 | 1): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');

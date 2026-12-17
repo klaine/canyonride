@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { SeededRandom } from '../core/SeededRandom';
 import {
   CANYON_AERIAL_HAZE_FRAG,
   CANYON_AERIAL_HAZE_PARS,
@@ -252,16 +253,17 @@ export function buildWaterfall(
     };
   });
 
-  // Off the edge & down into the gorge
+  // Off the edge & down into the gorge (stop at riverbed and fade cleanly to 0 so there's no hard cutoff!)
+  const spillH = Math.min(SPILL_HEIGHT, Math.max(6, waterY - centre.riverY + 1.0));
   strip(10, 4, FALL_HEIGHT + inner + outer, (r, u) => {
     const t = r / 10;
-    const drop = SPILL_HEIGHT * t * t;
+    const drop = spillH * t * t;
     const s = ford.s + u * ford.halfLength * 0.75;
     return {
       s,
       d: -wall * (outer + 1.5 * t),
       y: heightAt(s) - drop,
-      flow: [drop, 0, 1 - 0.75 * t],
+      flow: [drop, 0, Math.pow(1 - t, 1.35)],
     };
   });
 
@@ -274,20 +276,22 @@ export function buildWaterfall(
   const water = new THREE.Mesh(geo, materials.water);
   water.renderOrder = 4;
   water.userData.nonBlocking = true;
+  water.userData.skipFarCascade = true;
 
+  const mistRng = new SeededRandom(`${path.seed}-waterfall-mist-${Math.round(ford.s)}-${overTrail ? 1 : 0}`);
   const foot = path.toWorld(ford.s, wall * reach[Math.round(fallCols / 2)][fallRows], waterY);
   const mistPos = new Float32Array(MIST_PUFFS * 3);
   const puffs = new Float32Array(MIST_PUFFS * 4);
   for (let i = 0; i < MIST_PUFFS; i++) {
-    const along = (path.rng.next() * 2 - 1) * fallHalf;
-    mistPos.set([foot.x + centre.tangent2D.x * along, foot.y + path.rng.next() * 0.5, foot.z + centre.tangent2D.z * along], i * 3);
-    const spread = path.rng.range(-0.6, 0.6);
+    const along = (mistRng.next() * 2 - 1) * fallHalf;
+    mistPos.set([foot.x + centre.tangent2D.x * along, foot.y + mistRng.next() * 0.5, foot.z + centre.tangent2D.z * along], i * 3);
+    const spread = mistRng.range(-0.6, 0.6);
     puffs.set(
       [
         -centre.right2D.x * wall + centre.tangent2D.x * spread,
         -centre.right2D.z * wall + centre.tangent2D.z * spread,
-        path.rng.next(),
-        path.rng.range(1.6, 3.4),
+        mistRng.next(),
+        mistRng.range(1.6, 3.4),
       ],
       i * 4
     );
@@ -298,6 +302,8 @@ export function buildWaterfall(
   mistGeo.boundingSphere = new THREE.Sphere(foot.clone(), 12);
   const mist = new THREE.Points(mistGeo, materials.mist);
   mist.renderOrder = 5;
+  mist.userData.nonBlocking = true;
+  mist.userData.skipFarCascade = true;
   mist.onBeforeRender = (renderer, _scene, camera) => {
     const height = renderer.getRenderTarget()?.height ?? renderer.domElement.height;
     materials.mist.uniforms.uPixelsPerUnit.value = camera.projectionMatrix.elements[5] * height * 0.5;

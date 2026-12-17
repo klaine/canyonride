@@ -37,6 +37,11 @@ export interface HudSnapshot {
   aimLocked: boolean;
   reticleX: number;
   reticleY: number;
+  overdrive?: boolean;
+  autoAimOn?: boolean;
+  assistOn?: boolean;
+  autoThrottleOn?: boolean;
+  isTouch?: boolean;
 }
 
 export interface GoalView {
@@ -66,7 +71,11 @@ export class HUDController {
   private readonly reticle = document.getElementById('reticle')!;
   private readonly damageVignette = document.getElementById('damage-vignette');
   private readonly reticleReloadArc = document.getElementById('reticle-reload-arc') as unknown as SVGCircleElement;
+  private readonly reticlePreloadArc = document.getElementById('reticle-preload-arc') as unknown as SVGCircleElement | null;
   private readonly hitMarker = document.getElementById('hit-marker')!;
+  private readonly hudModeBadges = document.getElementById('hud-mode-badges');
+  private readonly hudToast = document.getElementById('hud-toast');
+  private readonly touchZoomBar = document.getElementById('touch-zoom-bar');
 
   private readonly hudTop = document.getElementById('hud-top')!;
   private readonly hudBottom = document.getElementById('hud-bottom')!;
@@ -131,8 +140,14 @@ export class HUDController {
   private readonly hudTo = document.getElementById('hud-to')!;
   private readonly hudToElev = document.getElementById('hud-to-elev')!;
   private climbing = false;
+  private startLoading = false;
   readonly autoAimPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.autoaim-pill'));
   readonly assistPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.assist-pill'));
+  readonly autoGasPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.autogas-pill'));
+  readonly pauseMuteBtn = document.getElementById('pause-mute-btn') as HTMLButtonElement | null;
+  readonly finishMenuBtn = document.getElementById('finish-menu-btn') as HTMLButtonElement | null;
+  readonly touchZoomInBtn = document.getElementById('touch-zoom-in') as HTMLButtonElement | null;
+  readonly touchZoomOutBtn = document.getElementById('touch-zoom-out') as HTMLButtonElement | null;
   readonly motionBlurInputs = Array.from(
     document.querySelectorAll<HTMLInputElement>('input[data-blur-input="motion"]')
   );
@@ -189,6 +204,12 @@ export class HUDController {
   private prevReticleY = -9999;
   private prevReloading: boolean | null = null;
   private prevReloadDash = '';
+  private prevPreloadDash = '';
+  private prevPreloading: boolean | null = null;
+  private prevOverdrive: boolean | null = null;
+  private prevModeBadges = '';
+  private prevTouchZoomVisible: boolean | null = null;
+  private prevGoalTextsKey = '';
   private prevHitActive: boolean | null = null;
   private prevHitCritical: boolean | null = null;
   private prevDamageOpacity = '0';
@@ -264,12 +285,32 @@ export class HUDController {
     this.hudTo.textContent = this.climbing ? 'RIM' : 'RIVER';
     this.hudToElev.textContent = this.climbing ? '535m' : '10m';
     this.otherWayBtn.textContent = this.climbing ? 'RIDE BACK DOWN TO THE RIVER' : 'CLIMB BACK TO THE RIM';
+    if (!this.startLoading) {
+      this.startBtn.textContent = this.climbing ? 'CLIMB THE CANYON' : 'DROP INTO CANYON';
+    }
   }
 
   setAutoAimUI(enabled: boolean): void {
     const val = enabled ? 'on' : 'off';
     for (const btn of this.autoAimPills) {
       btn.classList.toggle('active', btn.dataset.autoaim === val);
+    }
+  }
+
+  setAutoGasUI(enabled: boolean): void {
+    const val = enabled ? 'on' : 'off';
+    for (const btn of this.autoGasPills) {
+      btn.classList.toggle('active', btn.dataset.autogas === val);
+    }
+  }
+
+  setMutedUI(muted: boolean): void {
+    const label = muted ? 'MUTED' : 'AUDIO ON';
+    this.prevMuteLabel = label;
+    this.hudMuteLabel.textContent = label;
+    if (this.pauseMuteBtn) {
+      this.pauseMuteBtn.textContent = label;
+      this.pauseMuteBtn.classList.toggle('active', !muted);
     }
   }
 
@@ -304,7 +345,12 @@ export class HUDController {
   }
 
   setStartButtonLoading(loading: boolean): void {
-    this.startBtn.textContent = loading ? 'PREPARING CANYON...' : 'DROP INTO CANYON';
+    this.startLoading = loading;
+    this.startBtn.textContent = loading
+      ? 'PREPARING CANYON...'
+      : this.climbing
+        ? 'CLIMB THE CANYON'
+        : 'DROP INTO CANYON';
   }
 
   setPhase(phase: GamePhase): void {
@@ -357,23 +403,56 @@ export class HUDController {
     if (key === this.prevGoals) return;
     const before = this.prevGoals ? (JSON.parse(this.prevGoals) as GoalView[]) : [];
     this.prevGoals = key;
+    const textsKey = goals.map((g) => `${g.text}|${g.target}`).join('||');
+    const needsRebuild = textsKey !== this.prevGoalTextsKey;
+    this.prevGoalTextsKey = textsKey;
+
     for (const list of this.goalLists) {
-      list.replaceChildren(
-        ...goals.map((goal, i) => {
-          const li = document.createElement('li');
-          li.className = goal.state === 'open' ? '' : goal.state;
-          if (goal.state === 'done' && before[i]?.text === goal.text && before[i].state === 'open') li.classList.add('just-done');
-          li.append(goal.text);
-          if (goal.target > 1) {
-            const count = document.createElement('span');
-            count.className = 'goal-progress';
-            count.textContent = `${Math.min(goal.progress, goal.target)}/${goal.target}`;
-            li.append(count);
+      if (needsRebuild || list.children.length !== goals.length) {
+        list.replaceChildren(
+          ...goals.map((goal) => {
+            const li = document.createElement('li');
+            li.className = goal.state === 'open' ? '' : goal.state;
+            li.append(document.createTextNode(goal.text));
+            if (goal.target > 1) {
+              const count = document.createElement('span');
+              count.className = 'goal-progress';
+              count.textContent = `${Math.min(goal.progress, goal.target)}/${goal.target}`;
+              li.append(count);
+            }
+            return li;
+          })
+        );
+      } else {
+        // Patch existing <li> nodes in-place so sibling .just-done animations are never interrupted!
+        for (let i = 0; i < goals.length; i++) {
+          const goal = goals[i];
+          const li = list.children[i] as HTMLElement;
+          li.classList.toggle('done', goal.state === 'done');
+          li.classList.toggle('failed', goal.state === 'failed');
+          if (goal.state === 'done' && before[i]?.text === goal.text && before[i].state === 'open') {
+            li.classList.remove('just-done');
+            void li.offsetWidth;
+            li.classList.add('just-done');
+          } else if (goal.state !== 'done') {
+            li.classList.remove('just-done');
           }
-          return li;
-        })
-      );
+          if (goal.target > 1) {
+            const count = li.querySelector('.goal-progress');
+            if (count) count.textContent = `${Math.min(goal.progress, goal.target)}/${goal.target}`;
+          }
+        }
+      }
     }
+  }
+
+  /** Lightweight non-colliding toast for Goal Complete / Auto-Aim toggle (leaves #section-banner untouched). */
+  showToast(text: string, kind: 'info' | 'goal' = 'info'): void {
+    if (!this.hudToast) return;
+    this.hudToast.textContent = text;
+    this.hudToast.className = `hud-toast kind-${kind}`;
+    void this.hudToast.offsetWidth;
+    this.hudToast.classList.add('show');
   }
 
   setRecordLine(text: string): void {
@@ -472,6 +551,11 @@ export class HUDController {
       this.prevSpeedRound = speedRound;
       this.hudSpeed.textContent = `${speedRound}`;
     }
+    const overdrive = Boolean(snap.overdrive);
+    if (overdrive !== this.prevOverdrive) {
+      this.prevOverdrive = overdrive;
+      this.hudSpeed.classList.toggle('overdrive', overdrive);
+    }
 
     const airState = snap.grounded
       ? snap.preload > 0.08
@@ -509,8 +593,35 @@ export class HUDController {
 
     const muteLabel = snap.muted ? 'MUTED' : 'AUDIO ON';
     if (muteLabel !== this.prevMuteLabel) {
-      this.prevMuteLabel = muteLabel;
-      this.hudMuteLabel.textContent = muteLabel;
+      this.setMutedUI(snap.muted);
+    }
+
+    if (this.touchZoomBar) {
+      const showZoom = Boolean(snap.isTouch && snap.cameraMode === 'top');
+      if (showZoom !== this.prevTouchZoomVisible) {
+        this.prevTouchZoomVisible = showZoom;
+        this.touchZoomBar.classList.toggle('hidden', !showZoom);
+      }
+    }
+
+    if (this.hudModeBadges) {
+      const badges: string[] = [];
+      if (snap.overdrive) badges.push('OVERDRIVE');
+      if (snap.autoAimOn) badges.push('AUTO-AIM');
+      if (snap.assistOn) badges.push('ASSIST');
+      if (snap.isTouch && snap.autoThrottleOn) badges.push('AUTO-GAS');
+      const badgeKey = badges.join('|');
+      if (badgeKey !== this.prevModeBadges) {
+        this.prevModeBadges = badgeKey;
+        this.hudModeBadges.replaceChildren(
+          ...badges.map((b) => {
+            const span = document.createElement('span');
+            span.className = b === 'OVERDRIVE' ? 'mode-badge overdrive' : 'mode-badge';
+            span.textContent = b;
+            return span;
+          })
+        );
+      }
     }
 
     const delta = snap.ghostDelta;
@@ -558,6 +669,19 @@ export class HUDController {
       if (dashOffset !== this.prevReloadDash) {
         this.prevReloadDash = dashOffset;
         this.reticleReloadArc.style.strokeDashoffset = dashOffset;
+      }
+    }
+
+    const preloading = snap.grounded && snap.preload > 0.04;
+    if (preloading !== this.prevPreloading) {
+      this.prevPreloading = preloading;
+      this.reticle.classList.toggle('preloading', preloading);
+    }
+    if (preloading && this.reticlePreloadArc) {
+      const pDash = `${(163.4 * (1 - Math.max(0, Math.min(1, snap.preload)))).toFixed(1)}`;
+      if (pDash !== this.prevPreloadDash) {
+        this.prevPreloadDash = pDash;
+        this.reticlePreloadArc.style.strokeDashoffset = pDash;
       }
     }
 

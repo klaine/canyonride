@@ -32,12 +32,18 @@ export function installZoomGuard(isPlaying: () => boolean): void {
   );
 
   let lastTap = -Infinity;
+  let lastTapTarget: EventTarget | null = null;
   document.addEventListener(
     'touchend',
     (e) => {
       const now = performance.now();
-      if (now - lastTap < DOUBLE_TAP && !element(e.target)?.closest('button, input, select, label, a')) cancel(e);
+      const on = element(e.target);
+      const isClickable = Boolean(on?.closest(CLICKABLE));
+      if (now - lastTap < DOUBLE_TAP && e.target === lastTapTarget && !isClickable) {
+        cancel(e);
+      }
       lastTap = now;
+      lastTapTarget = e.target;
     },
     { passive: false }
   );

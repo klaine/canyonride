@@ -124,11 +124,13 @@ function createTentGeometry(): THREE.BufferGeometry {
 
 export interface CampBuilder {
   build: (camp: Stretch) => THREE.Group;
+  lanternPositions: THREE.Vector3[];
   disposables: { dispose: () => void }[];
 }
 
 export function createCampBuilder(path: CanyonPath, uniforms: CanyonShaderUniforms): CampBuilder {
   const disposables: { dispose: () => void }[] = [];
+  const lanternPositions: THREE.Vector3[] = [];
   const track = <T extends { dispose: () => void }>(item: T): T => {
     disposables.push(item);
     return item;
@@ -140,7 +142,11 @@ export function createCampBuilder(path: CanyonPath, uniforms: CanyonShaderUnifor
 
   const canvasPbr = createFabricWeavePBR('#a08d6c', 'rgba(96, 62, 36, 0.30)');
   const cratePbr = createWoodenCratePBR();
-  [canvasPbr, cratePbr].forEach((p) => [p.map, p.bumpMap, p.normalMap, p.roughnessMap].forEach(track));
+  [canvasPbr, cratePbr].forEach((p) =>
+    [p.map, p.bumpMap, p.normalMap, p.roughnessMap].forEach((tex) => {
+      if (!tex.userData?.sharedCached) track(tex);
+    })
+  );
   const tentMat = hazed(
     new THREE.MeshStandardMaterial({ map: canvasPbr.map, normalMap: canvasPbr.normalMap, roughness: 0.94, side: THREE.DoubleSide })
   );
@@ -178,6 +184,7 @@ export function createCampBuilder(path: CanyonPath, uniforms: CanyonShaderUnifor
 
   return {
     disposables,
+    lanternPositions,
     build(camp) {
       const rng = new SeededRandom(`${path.seed}-camp-${Math.round(camp.sStart)}`);
       const group = new THREE.Group();
@@ -196,7 +203,8 @@ export function createCampBuilder(path: CanyonPath, uniforms: CanyonShaderUnifor
         const { tangent2D } = path.samplePath(s, 'main');
         return Math.atan2(-tangent2D.x, -tangent2D.z);
       };
-      const toeD = (s: number, inset: number) => wall * (path.samplePath(s, 'main').halfWidth - inset);
+      // Keep tents & fire tucked cleanly onto the outer camp apron so riders never clip through them
+      const toeD = (s: number, inset: number) => wall * (path.samplePath(s, 'main').halfWidth + 0.55 - inset);
 
       // Gate with a warning nailed up
       const gateS = camp.sStart;
@@ -245,12 +253,16 @@ export function createCampBuilder(path: CanyonPath, uniforms: CanyonShaderUnifor
       const flame = add(flameGeo, flameMat, false);
       flame.receiveShadow = false;
       flame.userData.nonBlocking = true;
+      flame.userData.skipFarCascade = true;
       flame.frustumCulled = false;
       place(flame, fireS, fireD, 0.1);
       const fireGlow = new THREE.Sprite(glowMat);
       fireGlow.scale.setScalar(6.5);
+      fireGlow.userData.nonBlocking = true;
+      fireGlow.userData.skipFarCascade = true;
       place(fireGlow, fireS, fireD, 0.9);
       group.add(fireGlow);
+      lanternPositions.push(fireGlow.position.clone());
 
       // Lamps strung across the trail
       for (const t of [0.34, 0.72]) {
@@ -268,7 +280,10 @@ export function createCampBuilder(path: CanyonPath, uniforms: CanyonShaderUnifor
           const glow = new THREE.Sprite(glowMat);
           glow.scale.setScalar(1.5);
           glow.position.copy(lamp.position);
+          glow.userData.nonBlocking = true;
+          glow.userData.skipFarCascade = true;
           group.add(glow);
+          if (i === 6) lanternPositions.push(lamp.position.clone());
         }
       }
       return group;

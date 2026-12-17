@@ -18,6 +18,7 @@ const REACTION = 0.16;
 const LOCKED_WITHIN = 0.045;
 /** After this long on an outlaw's chest the sight rises to the head, over this long (s). */
 const HEAD_AFTER = 0.55;
+const AIR_HEAD_AFTER = 0.33;
 const HEAD_RISE = 0.45;
 /** How long the rider's own aiming is left alone after the last move (s). */
 const HANDS_OFF = 0.55;
@@ -50,6 +51,10 @@ export interface AutoAimView {
   /** Where the sight is now, and since when the rider has left it alone (NDC, s). */
   aim: THREE.Vector2;
   sinceManualAim: number;
+  /** Optional world muzzle origin so Auto-Aim checks both camera and gun LOS. */
+  muzzlePos?: THREE.Vector3;
+  /** Tightens chest-to-head rise while airborne ("Deadeye Air Window"). */
+  airborne?: boolean;
 }
 
 /**
@@ -104,11 +109,11 @@ export class AutoAim {
       if (next !== this.target) {
         this.target = next;
         this.heldFor = 0;
-        this.gap.copy(aim).sub(this.aimPoint(view.targets, camera));
+        this.gap.copy(aim).sub(this.aimPoint(view.targets, camera, Boolean(view.airborne)));
       }
     }
 
-    const goal = this.aimPoint(view.targets, camera);
+    const goal = this.aimPoint(view.targets, camera, Boolean(view.airborne));
     if (!this.target) this.gap.copy(aim).sub(goal);
     const dx = this.gap.x * aspect;
     const distance = Math.hypot(dx, this.gap.y);
@@ -136,6 +141,7 @@ export class AutoAim {
     return (
       range > MIN_RANGE &&
       range < MAX_RANGE * slack &&
+      this.screen.z > -1 &&
       this.screen.z < 1 &&
       Math.abs(this.screen.x) < REACH_X * slack &&
       Math.abs(this.screen.y) < REACH_Y * slack
@@ -147,12 +153,17 @@ export class AutoAim {
   }
 
   /** Where the sight wants to be: the target, the head of an outlaw held long enough, or its resting place. */
-  private aimPoint(targets: readonly ShootableTarget[], camera: THREE.PerspectiveCamera): THREE.Vector2 {
+  private aimPoint(
+    targets: readonly ShootableTarget[],
+    camera: THREE.PerspectiveCamera,
+    airborne: boolean
+  ): THREE.Vector2 {
     const { target } = this;
     if (!target) return this.goal.copy(REST);
     this.point.copy(target.worldPos);
     if (target.kind === 'bandit_body') {
-      const rise = THREE.MathUtils.smoothstep(this.heldFor, HEAD_AFTER, HEAD_AFTER + HEAD_RISE);
+      const headDelay = airborne ? AIR_HEAD_AFTER : HEAD_AFTER;
+      const rise = THREE.MathUtils.smoothstep(this.heldFor, headDelay, headDelay + HEAD_RISE);
       const head = rise > 0 && targets.find((t) => t.id === target.id && t.kind === 'bandit_head' && t.active);
       if (head) this.point.lerp(head.worldPos, rise);
     }
@@ -160,7 +171,7 @@ export class AutoAim {
     return this.goal.set(this.screen.x, this.screen.y);
   }
 
-  private choose({ camera, targets, obstacles, riderS, aim }: AutoAimView): ShootableTarget | null {
+  private choose({ camera, targets, obstacles, riderS, aim, muzzlePos }: AutoAimView): ShootableTarget | null {
     const options: { target: ShootableTarget; score: number }[] = [];
     for (const target of targets) {
       if (!target.active || PRIORITY[target.kind] === -Infinity) continue;
@@ -172,10 +183,14 @@ export class AutoAim {
       options.push({ target, score });
     }
     options.sort((a, b) => a.score - b.score);
-    // Best one that isn't behind rock
-    for (const { target } of options.slice(0, 4)) {
+    // Best one that isn't behind rock (check camera AND gun muzzle LOS so low cover never causes false locks)
+    for (const { target } of options.slice(0, 12)) {
       const margin = Math.min(0.65, target.radius * 0.75);
-      if (!obstacles || obstacles.hasLineOfSight(camera.position, target.worldPos, riderS, 0.45, margin)) return target;
+      if (obstacles) {
+        if (!obstacles.hasLineOfSight(camera.position, target.worldPos, riderS, 0.45, margin)) continue;
+        if (muzzlePos && !obstacles.hasLineOfSight(muzzlePos, target.worldPos, riderS, 0.25, margin)) continue;
+      }
+      return target;
     }
     return null;
   }

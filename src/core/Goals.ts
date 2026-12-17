@@ -70,7 +70,9 @@ export function tallyCallout(tally: RunTally, { label, kind }: CalloutItem): voi
     tally.tricksLanded += tricks.length;
     tally.bestJump = Math.max(tally.bestJump, tricks.length);
     for (const trick of tricks) {
-      tally.trickKinds.add(trick.replace('DOUBLE ', '').replace('720', '360'));
+      tally.trickKinds.add(
+        trick.replace(/^(DOUBLE|TRIPLE) /, '').replace(/^(720|1080)/, '360')
+      );
       if (trick.includes('FLIP')) tally.flips++;
       if (trick.includes('SPIN')) tally.spins++;
     }
@@ -85,10 +87,10 @@ export function tallyCallout(tally: RunTally, { label, kind }: CalloutItem): voi
   else if (label === 'BARREL BLAST' || label === 'CHAIN BLAST') tally.barrels++;
   else if (label === 'BULLSEYE' || label === 'AIRBORNE DEADEYE' || label === 'BLAST TARGET') tally.targets++;
 
-  if (label.startsWith('AIRBORNE ')) tally.airborneHits++;
+  if (label.startsWith('AIRBORNE ') && label !== 'AIRBORNE TRICK RELOAD') tally.airborneHits++;
   if (label.includes('HEADSHOT')) tally.headshots++;
-  if (label.startsWith('RIDER ')) tally.ridersDown++;
-  if (kind === 'kill' || label.startsWith('RIDER ')) tally.outlaws++;
+  if (label.includes('RIDER ')) tally.ridersDown++;
+  if (kind === 'kill' || label.includes('RIDER ')) tally.outlaws++;
 }
 
 export type GoalState = 'open' | 'done' | 'failed';
@@ -192,7 +194,12 @@ const GUNS: readonly GoalMaker[] = [
     const n = Math.min(5, Math.floor(available * 0.5));
     return enemies && n >= 3 ? atLeast('outlaws', `Take down ${n} outlaws`, n, (t) => t.outlaws) : null;
   },
-  ({ enemies }) => (enemies ? atLeast('headshots', 'Land 2 headshots', 2, (t) => t.headshots) : null),
+  ({ path, enemies }) => {
+    const bandits =
+      path.encounters.reduce((n, e) => n + e.banditCount, 0) +
+      (path.layout.sections.some((s) => s.type === 'chase') ? 2 : 0);
+    return enemies && bandits >= 2 ? atLeast('headshots', 'Land 2 headshots', 2, (t) => t.headshots) : null;
+  },
   ({ path }) =>
     path.encounters.reduce((n, e) => n + e.barrelCount, 0) >= 4
       ? atLeast('barrels', 'Blow up 2 barrels', 2, (t) => t.barrels)

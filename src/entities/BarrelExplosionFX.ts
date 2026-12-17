@@ -6,6 +6,7 @@ uniform float uTime;
 uniform float uAge;
 uniform float uSeed;
 varying vec3 vNormalW;
+varying vec3 vWorldPos;
 varying vec3 vViewDir;
 varying vec3 vLocalPos;
 varying float vCauli;
@@ -62,6 +63,7 @@ void main() {
   vec3 displaced = position + normal * disp;
 
   vec4 wp = modelMatrix * vec4(displaced, 1.0);
+  vWorldPos = wp.xyz;
   vNormalW = normalize(mat3(modelMatrix) * normal);
   vViewDir = normalize(cameraPosition - wp.xyz);
   gl_Position = projectionMatrix * viewMatrix * wp;
@@ -74,6 +76,7 @@ uniform float uAge; // 0..1 normalized lifetime
 uniform float uSeed;
 uniform float uHeatBias;
 varying vec3 vNormalW;
+varying vec3 vWorldPos;
 varying vec3 vViewDir;
 varying vec3 vLocalPos;
 varying float vCauli;
@@ -104,7 +107,12 @@ float noise3(vec3 p) {
 }
 
 void main() {
-  vec3 N = normalize(vNormalW);
+  // Blend displaced screen-space geometric normal with smooth sphere normal so cauliflower smoke catches light cleanly!
+  vec3 gCr = cross(dFdx(vWorldPos), dFdy(vWorldPos));
+  float gLen = length(gCr);
+  vec3 geoN = gLen > 1e-6 ? (gCr / gLen) : normalize(vNormalW);
+  if (dot(geoN, vNormalW) < 0.0) geoN = -geoN;
+  vec3 N = normalize(mix(normalize(vNormalW), geoN, 0.52));
   vec3 V = normalize(vViewDir);
   float ndv = clamp(dot(N, V), 0.0, 1.0);
   float fresnel = pow(1.0 - ndv, 1.35);
@@ -158,6 +166,8 @@ void main() {
   if (alpha < 0.02) discard;
 
   gl_FragColor = vec4(col, alpha);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -165,7 +175,11 @@ const FLAME_SPEAR_VERT = /* glsl */ `
 varying vec2 vUv;
 void main() {
   vUv = uv;
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  vec4 mvPos = vec4(position, 1.0);
+  #ifdef USE_INSTANCING
+    mvPos = instanceMatrix * mvPos;
+  #endif
+  gl_Position = projectionMatrix * modelViewMatrix * mvPos;
 }
 `;
 
@@ -181,6 +195,8 @@ void main() {
   float alpha = pow(core, 0.85) * fade * 0.88;
   if (alpha < 0.01) discard;
   gl_FragColor = vec4(col, alpha);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -220,6 +236,8 @@ void main() {
   float alpha = (razorRim * 0.78 + secondaryRim) * fade * groundCut;
   if (alpha < 0.005) discard;
   gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.76));
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -227,7 +245,11 @@ const GROUND_RING_VERT = /* glsl */ `
 varying vec2 vUv;
 void main() {
   vUv = uv;
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  vec4 mvPos = vec4(position, 1.0);
+  #ifdef USE_INSTANCING
+    mvPos = instanceMatrix * mvPos;
+  #endif
+  gl_Position = projectionMatrix * modelViewMatrix * mvPos;
 }
 `;
 
@@ -275,6 +297,8 @@ void main() {
   float alpha = (band + band2) * fade * (0.72 + n * 0.34);
   if (alpha < 0.008) discard;
   gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.82));
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -282,7 +306,11 @@ const SCORCH_VERT = /* glsl */ `
 varying vec2 vUv;
 void main() {
   vUv = uv;
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  vec4 mvPos = vec4(position, 1.0);
+  #ifdef USE_INSTANCING
+    mvPos = instanceMatrix * mvPos;
+  #endif
+  gl_Position = projectionMatrix * modelViewMatrix * mvPos;
 }
 `;
 
@@ -323,6 +351,8 @@ void main() {
   float alpha = sootMask * 0.84 * uFade;
   if (alpha < 0.01) discard;
   gl_FragColor = vec4(soot + ember, alpha);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -358,10 +388,21 @@ const LOBE_BLUEPRINTS: readonly LobeBlueprint[] = [
   { ox: 0.0, oy: 0.25, oz: 0.0, vx: 0.1, vy: 3.0, vz: 0.1, baseScale: 0.48, maxScale: 2.35, delay: 0.13, duration: 2.10, heatBias: -0.14 },
 ];
 
+const ACTIVE_LOBE_BLUEPRINTS: readonly LobeBlueprint[] = IS_MOBILE_LITE
+  ? [
+      LOBE_BLUEPRINTS[0],
+      LOBE_BLUEPRINTS[1],
+      LOBE_BLUEPRINTS[3],
+      LOBE_BLUEPRINTS[4],
+      LOBE_BLUEPRINTS[5],
+      LOBE_BLUEPRINTS[8],
+    ]
+  : LOBE_BLUEPRINTS;
+
 const POOL_SIZE = 3;
-const SPEAR_COUNT = 7;
-const EMBER_COUNT = 30;
-const SHRAPNEL_COUNT = 12;
+const SPEAR_COUNT = IS_MOBILE_LITE ? 5 : 7;
+const EMBER_COUNT = IS_MOBILE_LITE ? 16 : 30;
+const SHRAPNEL_COUNT = IS_MOBILE_LITE ? 8 : 12;
 
 interface PooledLobe {
   mesh: THREE.Mesh;
@@ -372,14 +413,14 @@ interface PooledLobe {
 }
 
 interface PooledSpear {
-  mesh: THREE.Mesh;
+  quat: THREE.Quaternion;
   dir: THREE.Vector3;
   maxLen: number;
   baseRad: number;
 }
 
 interface PooledEmber {
-  mesh: THREE.Mesh;
+  pos: THREE.Vector3;
   vel: THREE.Vector3;
   life: number;
   maxLife: number;
@@ -387,12 +428,14 @@ interface PooledEmber {
 }
 
 interface PooledShrapnel {
-  mesh: THREE.Mesh;
+  pos: THREE.Vector3;
+  rot: THREE.Euler;
   vel: THREE.Vector3;
   rotVel: THREE.Vector3;
   baseScale: THREE.Vector3;
   life: number;
   maxLife: number;
+  isRed: boolean;
 }
 
 interface ExplosionSlot {
@@ -409,11 +452,15 @@ interface ExplosionSlot {
   scorchDecal: THREE.Mesh;
   scorchMat: THREE.ShaderMaterial;
   spearMat: THREE.ShaderMaterial;
+  spearInst: THREE.InstancedMesh;
   spears: PooledSpear[];
   /** Always-visible persistent PointLight on desktop (null on mobile so NUM_POINT_LIGHTS stays 0!) */
   light: THREE.PointLight | null;
   lobes: PooledLobe[];
+  emberInst: THREE.InstancedMesh;
   embers: PooledEmber[];
+  shrapnelRedInst: THREE.InstancedMesh;
+  shrapnelDarkInst: THREE.InstancedMesh;
   shrapnel: PooledShrapnel[];
 }
 
@@ -454,6 +501,7 @@ export class BarrelExplosionFX {
     metalness: 0.48,
   });
   private readonly tmpLook = new THREE.Vector3();
+  private readonly tmpDummy = new THREE.Object3D();
   private readonly upY = new THREE.Vector3(0, 1, 0);
 
   constructor() {
@@ -502,13 +550,20 @@ export class BarrelExplosionFX {
     });
     spearMat.customProgramCacheKey = () => 'barrel-flame-spear-v1';
 
+    const spearInst = new THREE.InstancedMesh(this.spearGeo, spearMat, SPEAR_COUNT);
+    spearInst.renderOrder = 4;
+    spearInst.frustumCulled = false;
+    spearInst.count = 0;
+    root.add(spearInst);
+
     const spears: PooledSpear[] = [];
     for (let i = 0; i < SPEAR_COUNT; i++) {
-      const mesh = new THREE.Mesh(this.spearGeo, spearMat);
-      mesh.position.set(0, 0.45, 0);
-      mesh.renderOrder = 4;
-      root.add(mesh);
-      spears.push({ mesh, dir: new THREE.Vector3(0, 1, 0), maxLen: 4.0, baseRad: 0.9 });
+      spears.push({
+        quat: new THREE.Quaternion(),
+        dir: new THREE.Vector3(0, 1, 0),
+        maxLen: 4.0,
+        baseRad: 0.9,
+      });
     }
 
     const shockDomeMat = new THREE.ShaderMaterial({
@@ -563,8 +618,8 @@ export class BarrelExplosionFX {
     root.add(scorchDecal);
 
     const lobes: PooledLobe[] = [];
-    for (let i = 0; i < LOBE_BLUEPRINTS.length; i++) {
-      const bp = LOBE_BLUEPRINTS[i];
+    for (let i = 0; i < ACTIVE_LOBE_BLUEPRINTS.length; i++) {
+      const bp = ACTIVE_LOBE_BLUEPRINTS[i];
       const mat = new THREE.ShaderMaterial({
         vertexShader: FIREBALL_VERT,
         fragmentShader: FIREBALL_FRAG,
@@ -590,28 +645,37 @@ export class BarrelExplosionFX {
       });
     }
 
+    const emberInst = new THREE.InstancedMesh(this.emberGeo, this.emberMat, EMBER_COUNT);
+    emberInst.frustumCulled = false;
+    emberInst.count = 0;
+    root.add(emberInst);
     const embers: PooledEmber[] = [];
     for (let i = 0; i < EMBER_COUNT; i++) {
-      const mesh = new THREE.Mesh(this.emberGeo, this.emberMat);
-      root.add(mesh);
-      embers.push({ mesh, vel: new THREE.Vector3(), life: 0, maxLife: 1, baseLen: 0.6 });
+      embers.push({ pos: new THREE.Vector3(), vel: new THREE.Vector3(), life: 0, maxLife: 1, baseLen: 0.6 });
     }
 
+    const redCap = Math.ceil(SHRAPNEL_COUNT / 2);
+    const darkCap = Math.floor(SHRAPNEL_COUNT / 2);
+    const shrapnelRedInst = new THREE.InstancedMesh(this.shrapnelGeo, this.shrapnelRedMat, Math.max(1, redCap));
+    const shrapnelDarkInst = new THREE.InstancedMesh(this.shrapnelGeo, this.shrapnelDarkMat, Math.max(1, darkCap));
+    shrapnelRedInst.castShadow = false;
+    shrapnelDarkInst.castShadow = false;
+    shrapnelRedInst.frustumCulled = false;
+    shrapnelDarkInst.frustumCulled = false;
+    shrapnelRedInst.count = 0;
+    shrapnelDarkInst.count = 0;
+    root.add(shrapnelRedInst, shrapnelDarkInst);
     const shrapnel: PooledShrapnel[] = [];
     for (let i = 0; i < SHRAPNEL_COUNT; i++) {
-      const mesh = new THREE.Mesh(
-        this.shrapnelGeo,
-        i % 2 === 0 ? this.shrapnelRedMat : this.shrapnelDarkMat
-      );
-      mesh.castShadow = false;
-      root.add(mesh);
       shrapnel.push({
-        mesh,
+        pos: new THREE.Vector3(),
+        rot: new THREE.Euler(),
         vel: new THREE.Vector3(),
         rotVel: new THREE.Vector3(),
         baseScale: new THREE.Vector3(1, 1, 1),
         life: 0,
         maxLife: 1,
+        isRed: i % 2 === 0,
       });
     }
 
@@ -629,10 +693,14 @@ export class BarrelExplosionFX {
       scorchDecal,
       scorchMat,
       spearMat,
+      spearInst,
       spears,
       light,
       lobes,
+      emberInst,
       embers,
+      shrapnelRedInst,
+      shrapnelDarkInst,
       shrapnel,
     };
   }
@@ -652,10 +720,15 @@ export class BarrelExplosionFX {
       slot.shockDome.visible = true;
       slot.groundRing.visible = true;
       slot.scorchDecal.visible = true;
-      for (const sp of slot.spears) sp.mesh.visible = true;
+      slot.spearInst.visible = true;
+      slot.spearInst.count = 1;
       for (const l of slot.lobes) l.mesh.visible = true;
-      for (const em of slot.embers) em.mesh.visible = true;
-      for (const sh of slot.shrapnel) sh.mesh.visible = true;
+      slot.emberInst.visible = true;
+      slot.emberInst.count = 1;
+      slot.shrapnelRedInst.visible = true;
+      slot.shrapnelRedInst.count = 1;
+      slot.shrapnelDarkInst.visible = true;
+      slot.shrapnelDarkInst.count = 1;
 
       if (typeof renderer.compileAsync === 'function') {
         void renderer.compileAsync(scene, camera).finally(() => {
@@ -734,8 +807,10 @@ export class BarrelExplosionFX {
     slot.flashCoreMat.opacity = 0.94;
     slot.flashCoreMat.color.setRGB(3.4, 2.1, 0.75);
 
-    // 3. Radial flame-jet spears
+    // 3. Radial flame-jet spears (single InstancedMesh draw call)
     slot.spearMat.uniforms.uAge.value = 0;
+    slot.spearInst.visible = true;
+    slot.spearInst.count = slot.spears.length;
     for (let i = 0; i < slot.spears.length; i++) {
       const sp = slot.spears[i];
       const az = (i / SPEAR_COUNT) * Math.PI * 2 + (Math.random() - 0.5) * 0.42;
@@ -747,10 +822,14 @@ export class BarrelExplosionFX {
       ).normalize();
       sp.maxLen = 3.4 + Math.random() * 2.6;
       sp.baseRad = 0.75 + Math.random() * 0.55;
-      sp.mesh.quaternion.setFromUnitVectors(this.upY, sp.dir);
-      sp.mesh.scale.set(sp.baseRad, 0.5, sp.baseRad);
-      sp.mesh.visible = true;
+      sp.quat.setFromUnitVectors(this.upY, sp.dir);
+      this.tmpDummy.position.set(0, 0.45, 0);
+      this.tmpDummy.quaternion.copy(sp.quat);
+      this.tmpDummy.scale.set(sp.baseRad, 0.5, sp.baseRad);
+      this.tmpDummy.updateMatrix();
+      slot.spearInst.setMatrixAt(i, this.tmpDummy.matrix);
     }
+    slot.spearInst.instanceMatrix.needsUpdate = true;
 
     // 4. Transparent Mach shockwave dome
     slot.shockDome.visible = true;
@@ -791,7 +870,9 @@ export class BarrelExplosionFX {
       l.mat.uniforms.uHeatBias.value = bp.heatBias;
     }
 
-    // 8. Reset 30 molten ballistic ember streaks
+    // 8. Reset molten ballistic ember streaks (single InstancedMesh draw call)
+    slot.emberInst.visible = true;
+    slot.emberInst.count = slot.embers.length;
     for (let i = 0; i < slot.embers.length; i++) {
       const em = slot.embers[i];
       const az = Math.random() * Math.PI * 2;
@@ -802,19 +883,26 @@ export class BarrelExplosionFX {
         Math.sin(elev) * spd + 3.2,
         Math.sin(az) * Math.cos(elev) * spd
       );
-      em.mesh.position.set(
+      em.pos.set(
         (Math.random() - 0.5) * 0.6,
         0.35 + Math.random() * 0.55,
         (Math.random() - 0.5) * 0.6
       );
       em.baseLen = 0.42 + Math.random() * 0.92;
-      em.mesh.scale.set(1, 1, em.baseLen);
       em.maxLife = 0.45 + Math.random() * 0.72;
       em.life = em.maxLife;
-      em.mesh.visible = true;
+      this.tmpDummy.position.copy(em.pos);
+      this.tmpDummy.scale.set(1, 1, em.baseLen);
+      this.tmpLook.copy(em.pos).add(em.vel);
+      this.tmpDummy.lookAt(this.tmpLook);
+      this.tmpDummy.updateMatrix();
+      slot.emberInst.setMatrixAt(i, this.tmpDummy.matrix);
     }
+    slot.emberInst.instanceMatrix.needsUpdate = true;
 
-    // 9. Reset 12 tumbling charred steel drum shrapnel fragments
+    // 9. Reset tumbling charred steel drum shrapnel fragments (2 InstancedMesh draw calls)
+    let redCount = 0;
+    let darkCount = 0;
     for (let i = 0; i < slot.shrapnel.length; i++) {
       const sh = slot.shrapnel[i];
       const az = (i / SHRAPNEL_COUNT) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
@@ -834,13 +922,23 @@ export class BarrelExplosionFX {
         0.8 + Math.random() * 0.7,
         0.65 + Math.random() * 0.85
       );
-      sh.mesh.position.set(Math.cos(az) * 0.35, 0.45 + Math.random() * 0.4, Math.sin(az) * 0.35);
-      sh.mesh.rotation.set(0, 0, 0);
-      sh.mesh.scale.copy(sh.baseScale);
+      sh.pos.set(Math.cos(az) * 0.35, 0.45 + Math.random() * 0.4, Math.sin(az) * 0.35);
+      sh.rot.set(0, 0, 0);
       sh.maxLife = 1.05 + Math.random() * 0.60;
       sh.life = sh.maxLife;
-      sh.mesh.visible = true;
+      this.tmpDummy.position.copy(sh.pos);
+      this.tmpDummy.rotation.copy(sh.rot);
+      this.tmpDummy.scale.copy(sh.baseScale);
+      this.tmpDummy.updateMatrix();
+      if (sh.isRed) slot.shrapnelRedInst.setMatrixAt(redCount++, this.tmpDummy.matrix);
+      else slot.shrapnelDarkInst.setMatrixAt(darkCount++, this.tmpDummy.matrix);
     }
+    slot.shrapnelRedInst.count = redCount;
+    slot.shrapnelRedInst.visible = redCount > 0;
+    slot.shrapnelRedInst.instanceMatrix.needsUpdate = true;
+    slot.shrapnelDarkInst.count = darkCount;
+    slot.shrapnelDarkInst.visible = darkCount > 0;
+    slot.shrapnelDarkInst.instanceMatrix.needsUpdate = true;
 
     // 10. Radial ground-hugging canyon dust wave kicked up by the shockwave
     if (emitDustPuff) {
@@ -908,20 +1006,27 @@ export class BarrelExplosionFX {
         ex.flashCore.visible = false;
       }
 
-      // 3. Jagged radial flame-jet spears
+      // 3. Jagged radial flame-jet spears (instanced)
       if (ex.age < 0.32) {
         const u = ex.age / 0.32;
         ex.spearMat.uniforms.uAge.value = u;
         const shoot = Math.pow(u, 0.40);
+        ex.spearInst.visible = true;
+        ex.spearInst.count = ex.spears.length;
         for (let s = 0; s < ex.spears.length; s++) {
           const sp = ex.spears[s];
-          sp.mesh.visible = true;
           const curLen = 0.5 + shoot * sp.maxLen;
           const curRad = sp.baseRad * (1.0 - u * 0.45);
-          sp.mesh.scale.set(curRad, curLen, curRad);
+          this.tmpDummy.position.set(0, 0.45, 0);
+          this.tmpDummy.quaternion.copy(sp.quat);
+          this.tmpDummy.scale.set(curRad, curLen, curRad);
+          this.tmpDummy.updateMatrix();
+          ex.spearInst.setMatrixAt(s, this.tmpDummy.matrix);
         }
+        ex.spearInst.instanceMatrix.needsUpdate = true;
       } else {
-        for (let s = 0; s < ex.spears.length; s++) ex.spears[s].mesh.visible = false;
+        ex.spearInst.visible = false;
+        ex.spearInst.count = 0;
       }
 
       // 4. Razor-crisp transparent 3D Mach shockwave dome
@@ -976,48 +1081,64 @@ export class BarrelExplosionFX {
         l.mat.uniforms.uAge.value = u;
       }
 
-      // 8. Blazing ballistic ember streaks aligned to flight velocity
+      // 8. Blazing ballistic ember streaks aligned to flight velocity (single InstancedMesh)
+      let activeEmbers = 0;
       for (let e = 0; e < ex.embers.length; e++) {
         const em = ex.embers[e];
-        if (!em.mesh.visible) continue;
+        if (em.life <= 0) continue;
         em.life -= dt;
-        if (em.life <= 0) {
-          em.mesh.visible = false;
-          continue;
-        }
+        if (em.life <= 0) continue;
         em.vel.y -= 18.0 * dt;
         em.vel.multiplyScalar(dragEmber);
-        em.mesh.position.addScaledVector(em.vel, dt);
+        em.pos.addScaledVector(em.vel, dt);
         const frac = em.life / em.maxLife;
         const spd = em.vel.length();
-        em.mesh.scale.set(
+        this.tmpDummy.position.copy(em.pos);
+        this.tmpDummy.scale.set(
           0.6 + frac * 0.6,
           0.6 + frac * 0.6,
           Math.max(0.18, em.baseLen * Math.min(1.4, spd * 0.08) * frac)
         );
-        this.tmpLook.copy(em.mesh.position).add(em.vel);
-        em.mesh.lookAt(this.tmpLook);
+        this.tmpLook.copy(em.pos).add(em.vel);
+        this.tmpDummy.lookAt(this.tmpLook);
+        this.tmpDummy.updateMatrix();
+        ex.emberInst.setMatrixAt(activeEmbers++, this.tmpDummy.matrix);
       }
+      ex.emberInst.count = activeEmbers;
+      ex.emberInst.visible = activeEmbers > 0;
+      if (activeEmbers > 0) ex.emberInst.instanceMatrix.needsUpdate = true;
 
-      // 9. Tumbling charred steel shrapnel scraps
+      // 9. Tumbling charred steel shrapnel scraps (2 InstancedMeshes)
+      let activeRed = 0;
+      let activeDark = 0;
       for (let s = 0; s < ex.shrapnel.length; s++) {
         const sh = ex.shrapnel[s];
-        if (!sh.mesh.visible) continue;
+        if (sh.life <= 0) continue;
         sh.life -= dt;
-        if (sh.life <= 0) {
-          sh.mesh.visible = false;
-          continue;
-        }
+        if (sh.life <= 0) continue;
         sh.vel.y -= 22.0 * dt;
-        sh.mesh.position.addScaledVector(sh.vel, dt);
-        sh.mesh.rotation.x += sh.rotVel.x * dt;
-        sh.mesh.rotation.y += sh.rotVel.y * dt;
-        sh.mesh.rotation.z += sh.rotVel.z * dt;
+        sh.pos.addScaledVector(sh.vel, dt);
+        sh.rot.x += sh.rotVel.x * dt;
+        sh.rot.y += sh.rotVel.y * dt;
+        sh.rot.z += sh.rotVel.z * dt;
+        this.tmpDummy.position.copy(sh.pos);
+        this.tmpDummy.rotation.copy(sh.rot);
         if (sh.life < 0.35) {
           const k = Math.max(0.01, sh.life / 0.35);
-          sh.mesh.scale.copy(sh.baseScale).multiplyScalar(k);
+          this.tmpDummy.scale.copy(sh.baseScale).multiplyScalar(k);
+        } else {
+          this.tmpDummy.scale.copy(sh.baseScale);
         }
+        this.tmpDummy.updateMatrix();
+        if (sh.isRed) ex.shrapnelRedInst.setMatrixAt(activeRed++, this.tmpDummy.matrix);
+        else ex.shrapnelDarkInst.setMatrixAt(activeDark++, this.tmpDummy.matrix);
       }
+      ex.shrapnelRedInst.count = activeRed;
+      ex.shrapnelRedInst.visible = activeRed > 0;
+      if (activeRed > 0) ex.shrapnelRedInst.instanceMatrix.needsUpdate = true;
+      ex.shrapnelDarkInst.count = activeDark;
+      ex.shrapnelDarkInst.visible = activeDark > 0;
+      if (activeDark > 0) ex.shrapnelDarkInst.instanceMatrix.needsUpdate = true;
     }
   }
 
@@ -1036,6 +1157,10 @@ export class BarrelExplosionFX {
       if (ex.light) this.group.remove(ex.light);
       ex.flashCoreMat.dispose();
       ex.spearMat.dispose();
+      ex.spearInst.dispose();
+      ex.emberInst.dispose();
+      ex.shrapnelRedInst.dispose();
+      ex.shrapnelDarkInst.dispose();
       ex.shockDomeMat.dispose();
       ex.groundRingMat.dispose();
       ex.scorchMat.dispose();

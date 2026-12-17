@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
 import type { TextureWorkerRequest, TextureWorkerResponse } from './TextureCompressionWorker';
 
 export interface PlankTextureSet {
@@ -13,20 +12,14 @@ export interface ProceduralRockTextureSet {
   cliffDiff: { value: THREE.Texture };
   cliffNor: { value: THREE.Texture };
   cliffArm: { value: THREE.Texture };
-  cliffDisp: { value: THREE.Texture };
   // Isotropic caprock / slickrock (Poly Haven CC0: rock_boulder_dry)
   caprockDiff: { value: THREE.Texture };
   caprockNor: { value: THREE.Texture };
   caprockArm: { value: THREE.Texture };
-  // Desert hardpan & fine sand (Poly Haven CC0: dense_sand)
-  sandDiff: { value: THREE.Texture };
-  sandNor: { value: THREE.Texture };
   // Desert scree / colluvium pebbles & gravel (Poly Haven CC0: sandy_gravel_02)
   gravelDiff: { value: THREE.Texture };
   gravelNor: { value: THREE.Texture };
-  // Procedural transverse wind-ripple normal + micro-roughness overlay
-  sandRippleNormalRough: THREE.DataTexture;
-  // High-res 512x512 angular faceted rocky gravel + embedded cobbles (RGB=normal, A=height for POM/micro-shadow)
+  // High-res 512x512 angular faceted rocky gravel + embedded cobbles (RGB=normal, A=height for micro-shadow)
   trailGravelNor: THREE.DataTexture;
   // Packed 512x512 gravel metadata (R=crevice AO, G=stone mask, B=mineral tint index, A=roughness)
   trailGravelData: THREE.DataTexture;
@@ -170,17 +163,6 @@ export function createProceduralRockTextures(
   const hasS3tc = renderer ? renderer.extensions.has('WEBGL_compressed_texture_s3tc') : false;
   const hasS3tcSrgb = renderer ? renderer.extensions.has('WEBGL_compressed_texture_s3tc_srgb') : false;
 
-  let ktx2Loader: KTX2Loader | null = null;
-  const getKtx2Loader = (): KTX2Loader | null => {
-    if (!renderer) return null;
-    if (!ktx2Loader) {
-      ktx2Loader = new KTX2Loader();
-      ktx2Loader.setTranscoderPath('./basis/');
-      ktx2Loader.detectSupport(renderer);
-    }
-    return ktx2Loader;
-  };
-
   const configureTex = (tex: THREE.Texture, isSrgb: boolean) => {
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
@@ -194,34 +176,8 @@ export function createProceduralRockTextures(
     return tex;
   };
 
-  // --- 1. Procedural Wind-Blown Sand Ripple Normal + Micro-Roughness Overlay (256x256 desktop / 128x128 mobile) ---
-  const rSize = isMobileLite ? 128 : 256;
-  const rTotal = rSize * rSize;
-  const sandHeight = new Float32Array(rTotal);
-  const sandRough = new Float32Array(rTotal);
+  // --- 1. Angular Faceted Rocky Gravel & Embedded Cobble Height / Normal / AO Maps (512x512 desktop / 256x256 mobile) ---
   const TWO_PI = Math.PI * 2;
-
-  for (let y = 0; y < rSize; y++) {
-    const v = y / rSize;
-    for (let x = 0; x < rSize; x++) {
-      const u = x / rSize;
-      const idx = y * rSize + x;
-      const warp = periodicFbm2(u, v, 4, 3, 503);
-      const fine = periodicNoise2(u, v, 64, 611);
-      const micro = periodicNoise2(u, v, 128, 719);
-      const phase = (u * 6.0 + v * 19.0 + (warp - 0.5) * 2.1) * TWO_PI;
-      const baseWave = 0.5 + 0.5 * Math.sin(phase);
-      const gentleRipple = Math.pow(baseWave, 1.4) + 0.08 * Math.sin(phase * 2.0 + 0.45);
-
-      sandHeight[idx] = gentleRipple * 0.34 + warp * 0.22 + fine * 0.12 + micro * 0.08;
-      sandRough[idx] = clamp01(0.84 + micro * 0.12 - smoothstep(0.65, 0.95, gentleRipple) * 0.06);
-    }
-  }
-  const sandNormalData = buildNormalDataFromHeight(sandHeight, rSize, 1.35, sandRough);
-  const sandRippleNormalRough = new THREE.DataTexture(sandNormalData, rSize, rSize, THREE.RGBAFormat);
-  configureTex(sandRippleNormalRough, false);
-
-  // --- 1b. Angular Faceted Rocky Gravel & Embedded Cobble Height / Normal / AO Maps (512x512 desktop / 256x256 mobile) ---
   const gSize = isMobileLite ? 256 : 512;
   const gScale = gSize / 512;
   const gMask = gSize - 1;
@@ -426,7 +382,6 @@ export function createProceduralRockTextures(
   const fbCliffDiffData = new Uint8Array(pTotal * 4);
   const fbCliffH = new Float32Array(pTotal);
   const fbCliffArmData = new Uint8Array(pTotal * 4);
-  const fbCliffDispData = new Uint8Array(pTotal * 4);
   const fbOnes = new Float32Array(pTotal).fill(1);
 
   for (let y = 0; y < pSize; y++) {
@@ -446,15 +401,10 @@ export function createProceduralRockTextures(
       fbCliffDiffData[p4 + 1] = Math.round(lum * 124);
       fbCliffDiffData[p4 + 2] = Math.round(lum * 88);
       fbCliffDiffData[p4 + 3] = 255;
-      const dByte = Math.round(clamp01(h) * 255);
       fbCliffArmData[p4] = Math.round(ao * 255);
       fbCliffArmData[p4 + 1] = Math.round((0.88 - bed * 0.12) * 255);
-      fbCliffArmData[p4 + 2] = dByte; // Pack displacement height into unused B channel of ARM!
+      fbCliffArmData[p4 + 2] = 0;
       fbCliffArmData[p4 + 3] = 255;
-      fbCliffDispData[p4] = dByte;
-      fbCliffDispData[p4 + 1] = dByte;
-      fbCliffDispData[p4 + 2] = dByte;
-      fbCliffDispData[p4 + 3] = 255;
     }
   }
   const fbCliffNorData = buildNormalDataFromHeight(fbCliffH, pSize, 2.4, fbOnes);
@@ -467,22 +417,16 @@ export function createProceduralRockTextures(
   const fbCliffDiff = makeProcTex(fbCliffDiffData, true);
   const fbCliffNor = makeProcTex(fbCliffNorData, false);
   const fbCliffArm = makeProcTex(fbCliffArmData, false);
-  const fbCliffDisp = makeProcTex(fbCliffDispData, false);
   const neutralDiff = makeSolidDataTexture(148, 136, 118, 255, THREE.SRGBColorSpace);
   const sandFbDiff = makeSolidDataTexture(166, 134, 98, 255, THREE.SRGBColorSpace);
-  const neutralNor = makeSolidDataTexture(128, 128, 255, 255, THREE.NoColorSpace);
-  const neutralArm = makeSolidDataTexture(235, 215, 0, 255, THREE.NoColorSpace);
-  allManaged.push(neutralDiff, sandFbDiff, neutralNor, neutralArm);
+  allManaged.push(neutralDiff, sandFbDiff);
 
   const cliffDiff = { value: fbCliffDiff as THREE.Texture };
   const cliffNor = { value: fbCliffNor as THREE.Texture };
   const cliffArm = { value: fbCliffArm as THREE.Texture };
-  const cliffDisp = { value: fbCliffDisp as THREE.Texture };
   const caprockDiff = { value: neutralDiff as THREE.Texture };
   const caprockNor = { value: fbCliffNor as THREE.Texture };
   const caprockArm = { value: fbCliffArm as THREE.Texture };
-  const sandDiff = { value: sandFbDiff as THREE.Texture };
-  const sandNor = { value: neutralNor as THREE.Texture };
   const gravelDiff = { value: sandFbDiff as THREE.Texture };
   const gravelNor = { value: fbCliffNor as THREE.Texture };
   const photoscanMix = { value: 0.0 };
@@ -564,28 +508,6 @@ export function createProceduralRockTextures(
     allowBlockCompress = true,
     packBlueFile?: string
   ) => {
-    if (file.endsWith('.ktx2')) {
-      const kLoader = getKtx2Loader();
-      if (kLoader) {
-        kLoader.load(
-          `./textures/${file}`,
-          (kTex) => {
-            kTex.wrapS = THREE.RepeatWrapping;
-            kTex.wrapT = THREE.RepeatWrapping;
-            kTex.anisotropy = fastMode ? 1 : aniso;
-            kTex.colorSpace = isSrgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-            kTex.needsUpdate = true;
-            allManaged.push(kTex);
-            holder.value = kTex;
-            if (onReady) onReady();
-          },
-          undefined,
-          () => {}
-        );
-        return;
-      }
-    }
-
     const fallbackLoad = () => {
       loader.load(
         `./textures/${file}`,
@@ -629,6 +551,7 @@ export function createProceduralRockTextures(
         url: resolveTexUrl(file),
         packBlueChannelUrl: packBlueFile ? resolveTexUrl(packBlueFile) : undefined,
         compressBc1: canBc1,
+        isSrgb,
         maxDimension: mobileMaxTexDim,
       };
       texWorker.postMessage(req);
@@ -644,20 +567,15 @@ export function createProceduralRockTextures(
     if (cliffLoadedCount >= 3) photoscanMix.value = 1.0;
   };
 
-  // Diffuse maps use hardware S3TC BC1 (~8x lower VRAM); ARM+Disp & normal maps stay 8-bit lossless
-  // so uncorrelated (AO, Roughness, Displacement) channels never suffer 1D BC1 RGB565 line quantization!
+  // Diffuse maps use hardware S3TC BC1 (~8x lower VRAM, with linear-space sRGB mipmaps & principal-axis fitting);
+  // ARM & normal maps stay 8-bit lossless so uncorrelated channels never suffer BC1 line quantization.
   streamInto(cliffDiff, 'cliff_side_diff_1k.jpg', true, markCliffLoaded, true);
   streamInto(cliffNor, 'cliff_side_nor_gl_1k.jpg', false, markCliffLoaded, false);
-  streamInto(cliffArm, 'cliff_side_arm_1k.jpg', false, markCliffLoaded, false, 'cliff_side_disp_1k.jpg');
+  streamInto(cliffArm, 'cliff_side_arm_1k.jpg', false, markCliffLoaded, false);
 
   streamInto(caprockDiff, 'rock_boulder_dry_diff_1k.jpg', true, undefined, true);
   streamInto(caprockNor, 'rock_boulder_dry_nor_gl_1k.jpg', false, undefined, false);
   streamInto(caprockArm, 'rock_boulder_dry_arm_1k.jpg', false, undefined, false);
-
-  if (!isMobileLite) {
-    streamInto(sandDiff, 'dense_sand_diff_1k.jpg', true, undefined, true);
-    streamInto(sandNor, 'dense_sand_nor_gl_1k.jpg', false, undefined, false);
-  }
 
   streamInto(gravelDiff, 'sandy_gravel_02_diff_1k.jpg', true, undefined, true);
   streamInto(gravelNor, 'sandy_gravel_02_nor_gl_1k.jpg', false, undefined, false);
@@ -726,15 +644,11 @@ export function createProceduralRockTextures(
     cliffDiff,
     cliffNor,
     cliffArm,
-    cliffDisp,
     caprockDiff,
     caprockNor,
     caprockArm,
-    sandDiff,
-    sandNor,
     gravelDiff,
     gravelNor,
-    sandRippleNormalRough,
     trailGravelNor,
     trailGravelData,
     planks,
@@ -751,10 +665,6 @@ export function createProceduralRockTextures(
       if (texWorker) {
         texWorker.terminate();
         texWorker = null;
-      }
-      if (ktx2Loader) {
-        ktx2Loader.dispose();
-        ktx2Loader = null;
       }
       for (const tex of allManaged) {
         if (typeof ImageBitmap !== 'undefined' && tex.image instanceof ImageBitmap) {

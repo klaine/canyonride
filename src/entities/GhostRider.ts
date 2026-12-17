@@ -21,12 +21,13 @@ export class GhostRecorder {
     const due = Math.floor(runTime * RATE) + 1;
     while (this.samples.length / STRIDE < due && due <= MAX_SECONDS * RATE) {
       const q = rider.worldQuat;
+      const enc = (val: number) => THREE.MathUtils.clamp(Math.round(val), -32768, 32767);
       this.samples.push(
         // Tenths of a metre & centimetres, shifted to use the signed 16-bit range
-        Math.round(rider.s * 10) - 32768,
-        Math.round(rider.d * 100),
-        Math.round(rider.y * 100) - 32768,
-        ...[q.x, q.y, q.z, q.w].map((v) => Math.round(v * 32767)),
+        enc(rider.s * 10 - 32768),
+        enc(rider.d * 100),
+        enc(rider.y * 100 - 32768),
+        ...[q.x, q.y, q.z, q.w].map((v) => enc(v * 32767)),
         rider.branch === 'alt' ? 1 : 0
       );
     }
@@ -72,6 +73,8 @@ export class GhostRider {
     });
     this.root = bike.root.clone(true);
     this.root.traverse((o) => {
+      // Ensure GhostRider isn't cloned headless/torsoless if created while in Helmet Cam!
+      o.visible = true;
       o.castShadow = false;
       if (o instanceof THREE.Mesh) o.material = this.material;
     });

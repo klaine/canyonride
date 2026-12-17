@@ -59,11 +59,14 @@ float canyonCloudFieldRaw(vec2 p) {
        + 0.6 * sin((p.x + p.y) * 1.91 + 0.9 * sin(p.x * 1.37 - 0.8))
        + 0.4 * sin((p.x - p.y) * 2.73 + 3.0);
 }
-float canyonCloudSunFactor(vec3 wp) {
+float canyonCloudSunRaw(vec3 wp) {
   vec3 sd = normalize(uSunDir);
   float k = (${CLOUD_LAYER_HEIGHT.toFixed(1)} - wp.y) / max(0.05, sd.y);
   vec2 p = (wp.xz + sd.xz * k + vec2(${CLOUD_WIND.x.toFixed(3)}, ${CLOUD_WIND.y.toFixed(3)}) * uTime) * ${CLOUD_SCALE.toFixed(8)};
   float cover = smoothstep(0.75, 2.05, canyonCloudFieldRaw(p));
-  return (1.0 - cover * uCloudShadowStrength) / max(uCloudSunScale, 0.05);
+  return 1.0 - cover * uCloudShadowStrength;
+}
+float canyonCloudSunFactor(vec3 wp) {
+  return canyonCloudSunRaw(wp) / max(uCloudSunScale, 0.05);
 }
 `;

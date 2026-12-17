@@ -55,9 +55,13 @@ void main() {
   vec3 n = vec3(uv.x, -uv.y, sqrt(max(0.05, 1.0 - r * r)));
   n = normalize(mat3(uCameraWorld) * n);
   vec2 lit = sampleCanyonMacroLight(vWorldPos);
-  float sun = max(0.0, dot(n, normalize(uSunDir))) * lit.x;
-  vec3 col = uDirt * mix(0.45, 1.0, fract(vSeed * 13.7)) * (0.30 * lit.y + 1.55 * sun);
+  float ndl = dot(n, normalize(uSunDir));
+  float sun = max(0.0, ndl) * lit.x;
+  float wrapSun = max(0.0, ndl * 0.5 + 0.5) * lit.x;
+  vec3 col = uDirt * mix(0.62, 1.15, fract(vSeed * 13.7)) * (0.58 * lit.y + 0.42 * wrapSun + 1.45 * sun);
   gl_FragColor = vec4(col, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 

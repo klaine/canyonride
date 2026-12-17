@@ -8,7 +8,7 @@ import type {
 } from './WorldObstacles';
 import { SeededRandom } from '../core/SeededRandom';
 import { createFallenTrunkGeometry, placeHazards } from './HazardProps';
-import { buildTurnSigns } from './TurnSigns';
+import { buildTurnSigns, createWarningBoardTexture } from './TurnSigns';
 import {
   applyCanyonAerialHaze,
   applyCanyonFoliageShader,
@@ -31,7 +31,8 @@ type RockArchetype =
   | 'cliff_overhang'
   | 'river_boulder'
   | 'trail_cobble'
-  | 'trail_flagstone';
+  | 'trail_flagstone'
+  | 'cave_stalagmite';
 
 function rockHash3(ix: number, iy: number, iz: number, seed: number): number {
   let h =
@@ -232,6 +233,19 @@ function createSculptedRockGeometry(
       v.z *= asymZ * lowerHeft;
       v.y = v.y * 0.84 + (ux * tiltX * 1.2 + uz * tiltZ * 1.2);
       creviceDepth = hollow * 2.2 + Math.max(0, -cragFbm) * 0.45;
+    } else if (archetype === 'cave_stalagmite') {
+      // Tapered calcite/sandstone dripstone stalagmite with flared mineral base & vertical drip flutes
+      const ang = Math.atan2(uz, ux);
+      const flute = Math.sin(ang * 7.0 + uy * 2.4 + cragFbm * 2.2) * 0.085;
+      const tier = Math.sin(uy * 9.5 + cragFbm * 2.6) * 0.055;
+      const disp = cragFbm * 0.14 + flute + tier + fineChip * 0.6;
+      v.multiplyScalar(1.0 + disp);
+      const h01 = Math.max(0, Math.min(1, (uy + 1.0) * 0.5));
+      const taper = h01 < 0.28 ? 1.18 - h01 * 0.55 : Math.max(0.16, 1.04 - (h01 - 0.28) * 1.16);
+      v.x *= asymX * taper;
+      v.z *= asymZ * taper;
+      v.y *= 1.14;
+      creviceDepth = Math.max(0, -flute * 3.8) + Math.max(0, -tier * 3.2) + Math.max(0, -cragFbm) * 0.4;
     } else if (archetype === 'trail_flagstone') {
       // Flat weathered broken sandstone slab for flush trail embedding
       const disp = cragFbm * 0.14 + (ridge - 0.5) * 0.08 + fineChip * 0.6;
@@ -1264,6 +1278,89 @@ function getCachedFoliageSprigTextures(
   return created;
 }
 
+interface CachedRockGeoSet {
+  rockVariants: THREE.BufferGeometry[];
+  rockVariantsFar: THREE.BufferGeometry[];
+  rockExtents: { radius: number; minY: number; maxY: number }[];
+}
+const cachedRockGeoSets = new Map<string, CachedRockGeoSet>();
+
+function getCachedRockGeos(
+  heroDetail: number,
+  farBoulderDetail: number,
+  cobbleDetail: number
+): CachedRockGeoSet {
+  const key = `${heroDetail}-${farBoulderDetail}-${cobbleDetail}`;
+  const existing = cachedRockGeoSets.get(key);
+  if (existing) return existing;
+
+  const rockVariants = [
+    createSculptedRockGeometry(1, 'canyon_block', heroDetail),
+    createSculptedRockGeometry(2, 'canyon_block', heroDetail),
+    createSculptedRockGeometry(3, 'cliff_overhang', heroDetail),
+    createSculptedRockGeometry(11, 'river_boulder', heroDetail),
+    createSculptedRockGeometry(12, 'river_boulder', heroDetail),
+    createSculptedRockGeometry(21, 'trail_cobble', cobbleDetail),
+    createSculptedRockGeometry(22, 'trail_flagstone', cobbleDetail),
+    createSculptedRockGeometry(23, 'trail_cobble', 1),
+    createSculptedRockGeometry(31, 'cave_stalagmite', heroDetail),
+  ];
+  const rockVariantsFar = [
+    createSculptedRockGeometry(1, 'canyon_block', farBoulderDetail),
+    createSculptedRockGeometry(2, 'canyon_block', farBoulderDetail),
+    createSculptedRockGeometry(3, 'cliff_overhang', farBoulderDetail),
+    createSculptedRockGeometry(11, 'river_boulder', farBoulderDetail),
+    createSculptedRockGeometry(12, 'river_boulder', farBoulderDetail),
+    createSculptedRockGeometry(31, 'cave_stalagmite', farBoulderDetail),
+  ];
+  const rockExtents = rockVariants.map((geo) => {
+    geo.computeBoundingBox();
+    const { min, max } = geo.boundingBox!;
+    return { radius: (max.x - min.x + max.z - min.z) / 4, minY: min.y, maxY: max.y };
+  });
+
+  const built: CachedRockGeoSet = { rockVariants, rockVariantsFar, rockExtents };
+  cachedRockGeoSets.set(key, built);
+  return built;
+}
+
+interface CachedFloraSignGeos {
+  grassGeo: THREE.BufferGeometry;
+  agaveGeo: THREE.BufferGeometry;
+  cactusGeo: THREE.BufferGeometry;
+  sageRig: ReturnType<typeof createBranchingShrubGeometries>;
+  willowRig: ReturnType<typeof createBranchingShrubGeometries>;
+  sageFarFoliageGeo: THREE.BufferGeometry;
+  willowFarFoliageGeo: THREE.BufferGeometry;
+  driftwoodGeo: THREE.BufferGeometry;
+  trunkGeo: THREE.BufferGeometry;
+  postGeo: THREE.BufferGeometry;
+  signGeo: THREE.BufferGeometry;
+  lanternCageGeo: THREE.BufferGeometry;
+  lanternGlassGeo: THREE.BufferGeometry;
+}
+let cachedFloraSignGeos: CachedFloraSignGeos | null = null;
+
+function getCachedFloraSignGeos(): CachedFloraSignGeos {
+  if (cachedFloraSignGeos) return cachedFloraSignGeos;
+  cachedFloraSignGeos = {
+    grassGeo: createBunchgrassGeometry(),
+    agaveGeo: createAgaveGeometry(),
+    cactusGeo: createPricklyPearGeometry(),
+    sageRig: createBranchingShrubGeometries('sage_juniper'),
+    willowRig: createBranchingShrubGeometries('river_willow'),
+    sageFarFoliageGeo: createFarLodShrubFoliageGeometry('sage_juniper'),
+    willowFarFoliageGeo: createFarLodShrubFoliageGeometry('river_willow'),
+    driftwoodGeo: createGnarledDriftwoodGeometry(),
+    trunkGeo: createFallenTrunkGeometry(),
+    postGeo: new THREE.CylinderGeometry(0.08, 0.1, 2.15, 6),
+    signGeo: new THREE.BoxGeometry(0.84, 0.56, 0.1),
+    lanternCageGeo: new THREE.ConeGeometry(0.12, 0.08, 7),
+    lanternGlassGeo: new THREE.CylinderGeometry(0.074, 0.064, 0.18, 8),
+  };
+  return cachedFloraSignGeos;
+}
+
 export function buildCanyonProps(
   path: CanyonPath,
   uniforms: CanyonShaderUniforms,
@@ -1298,29 +1395,31 @@ export function buildCanyonProps(
   const heroDetail = lowPolyProps ? 2 : 3;
   const farBoulderDetail = isMobileLite ? 1 : 2;
   const cobbleDetail = lowPolyProps ? 1 : 2;
-  const rockVariants = [
-    createSculptedRockGeometry(1, 'canyon_block', heroDetail),
-    createSculptedRockGeometry(2, 'canyon_block', heroDetail),
-    createSculptedRockGeometry(3, 'cliff_overhang', heroDetail),
-    createSculptedRockGeometry(11, 'river_boulder', heroDetail),
-    createSculptedRockGeometry(12, 'river_boulder', heroDetail),
-    createSculptedRockGeometry(21, 'trail_cobble', cobbleDetail),
-    createSculptedRockGeometry(22, 'trail_flagstone', cobbleDetail),
-    createSculptedRockGeometry(23, 'trail_cobble', 1),
-  ];
-  const rockVariantsFar = [
-    createSculptedRockGeometry(1, 'canyon_block', farBoulderDetail),
-    createSculptedRockGeometry(2, 'canyon_block', farBoulderDetail),
-    createSculptedRockGeometry(3, 'cliff_overhang', farBoulderDetail),
-    createSculptedRockGeometry(11, 'river_boulder', farBoulderDetail),
-    createSculptedRockGeometry(12, 'river_boulder', farBoulderDetail),
-  ];
+  const { rockVariants, rockVariantsFar, rockExtents } = getCachedRockGeos(
+    heroDetail,
+    farBoulderDetail,
+    cobbleDetail
+  );
+  const {
+    grassGeo,
+    agaveGeo,
+    cactusGeo,
+    sageRig,
+    willowRig,
+    sageFarFoliageGeo,
+    willowFarFoliageGeo,
+    driftwoodGeo,
+    trunkGeo,
+    postGeo,
+    signGeo,
+    lanternCageGeo,
+    lanternGlassGeo,
+  } = getCachedFloraSignGeos();
   const disposableInstGeos: THREE.BufferGeometry[] = [];
 
   const sampleRockLit = (wx: number, wy: number, wz: number) =>
     worldGeo ? worldGeo.sampleMacroLighting(wx, wy, wz) : { shadowDeficit: 0.15, skyDeficit: 0.18 };
 
-  const grassGeo = createBunchgrassGeometry();
   const grassMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
     roughness: 0.88,
@@ -1336,7 +1435,6 @@ export function buildCanyonProps(
     { normalUpBlend: 0.55, useInstLit: true, tintVariance: 0.18 }
   );
 
-  const agaveGeo = createAgaveGeometry();
   const agaveMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
     roughness: 0.74,
@@ -1352,7 +1450,6 @@ export function buildCanyonProps(
     { normalUpBlend: 0.18, useInstLit: true, tintVariance: 0.14 }
   );
 
-  const cactusGeo = createPricklyPearGeometry();
   const cactusMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
     roughness: 0.68,
@@ -1369,12 +1466,6 @@ export function buildCanyonProps(
 
   const sageSprigTex = getCachedFoliageSprigTextures('sage_juniper');
   const willowSprigTex = getCachedFoliageSprigTextures('river_willow');
-  const sageRig = createBranchingShrubGeometries('sage_juniper');
-  const willowRig = createBranchingShrubGeometries('river_willow');
-  const sageFarFoliageGeo = createFarLodShrubFoliageGeometry('sage_juniper');
-  const willowFarFoliageGeo = createFarLodShrubFoliageGeometry('river_willow');
-  const driftwoodGeo = createGnarledDriftwoodGeometry();
-  const trunkGeo = createFallenTrunkGeometry();
 
   const shrubWoodMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
@@ -1436,12 +1527,6 @@ export function buildCanyonProps(
     { normalUpBlend: 0.58, useInstLit: true, tintVariance: 0.16 }
   );
 
-  const rockExtents = rockVariants.map((geo) => {
-    geo.computeBoundingBox();
-    const { min, max } = geo.boundingBox!;
-    return { radius: (max.x - min.x + max.z - min.z) / 4, minY: min.y, maxY: max.y };
-  });
-
   const propMaxS = path.totalLength + 260;
   const chunkCount = Math.round(propMaxS / 150);
   const chunkSpan = propMaxS / chunkCount;
@@ -1453,14 +1538,23 @@ export function buildCanyonProps(
   for (let ci = 0; ci < chunkCount; ci++) {
     const sStart = ci * chunkSpan;
     const sEnd = (ci + 1) * chunkSpan;
+    // Expand chunk S-bounds to cover long multi-metre hazards (e.g. 114m rock spines) owned by this chunk
+    let chunkMinS = sStart;
+    let chunkMaxS = sEnd;
+    for (const h of path.layout.hazards) {
+      if (h.s >= sStart && h.s < sEnd) {
+        chunkMinS = Math.min(chunkMinS, h.s - h.length * 0.5 - 4);
+        chunkMaxS = Math.max(chunkMaxS, h.s + h.length * 0.5 + 4);
+      }
+    }
     const chunkGroup = new THREE.Group();
     rootGroup.add(chunkGroup);
     const chunkShadowCasters: THREE.InstancedMesh[] = [];
     const chunkNearMeshes: THREE.InstancedMesh[] = [];
     const chunkFarMeshes: THREE.InstancedMesh[] = [];
     propChunks.push({
-      sStart,
-      sEnd,
+      sStart: chunkMinS,
+      sEnd: chunkMaxS,
       group: chunkGroup,
       nearMeshes: chunkNearMeshes,
       farMeshes: chunkFarMeshes,
@@ -1860,14 +1954,17 @@ export function buildCanyonProps(
     // 6. Grounded Riverbank Boulder Clusters, Half-Submerged Waterline Schist Rocks & Riparian Scrub
     placeHazards(path, sStart, sEnd, {
       rockExtent: (v) => rockExtents[v],
-      rock: (v, position, rotation, scale, groundY) => {
+      rock: (v, position, rotation, scale, groundY, sAt) => {
         dummy.position.copy(position);
         dummy.rotation.copy(rotation);
         dummy.scale.copy(scale);
         dummy.updateMatrix();
-        // Freshly broken rock: a little more skylight than its surroundings, so it stands out in deep shade
+        // Freshly broken rock outdoors gets a subtle contrast lift; cave stalagmites darken cleanly under cavern roofs!
         const lit = sampleRockLit(position.x, groundY + 0.5, position.z);
-        pushRock(v, lit.shadowDeficit * 0.7, Math.max(-0.5, lit.skyDeficit - 0.55), -999, groundY);
+        const cover = path.tunnelCover(sAt);
+        const shadowDef = Math.max(lit.shadowDeficit * 0.7, cover * 0.86);
+        const skyDef = Math.max(cover * 0.80, Math.max(-0.5, lit.skyDeficit - 0.55) * (1 - cover * 0.85));
+        pushRock(v, shadowDef, skyDef, -999, groundY);
       },
       log: (position, rotation, scale) => {
         dummy.position.copy(position);
@@ -1910,7 +2007,11 @@ export function buildCanyonProps(
         skyDeficit = env.skyDeficit;
         if (Math.abs(signedDist) >= dwR.riverHalfWidth - 0.5) {
           const meshY = worldGeo.sampleTerrainY(sClamped, bx, bedY + 5.0, bz);
-          if (meshY !== null) bedY = meshY;
+          if (meshY !== null) {
+            // Reject steep gorge-wall hits so riverbank boulders never perch high up vertical cliffs
+            if (meshY > dwR.riverY + 6.5) return;
+            bedY = meshY;
+          }
         }
       }
 
@@ -1950,7 +2051,10 @@ export function buildCanyonProps(
             const env = worldGeo.sampleRiverEnvironment(s, side * bankDist, bx, dw.riverY, bz);
             bushY = Math.max(dw.riverY + 0.08, dw.riverY - env.waterDepth - 0.06);
             const meshY = worldGeo.sampleTerrainY(s, bx, bushY + 4.5, bz);
-            if (meshY !== null && meshY >= dw.riverY - 0.15) bushY = meshY - 0.05;
+            if (meshY !== null) {
+              if (meshY > dw.riverY + 5.5) continue;
+              if (meshY >= dw.riverY - 0.15) bushY = meshY - 0.05;
+            }
             shadowD = env.shadowDeficit;
             skyD = env.skyDeficit;
           }
@@ -2029,10 +2133,11 @@ export function buildCanyonProps(
     for (let v = 0; v < rockVariants.length; v++) {
       const entries = variantEntries[v];
       if (entries.length === 0) continue;
-      if (v < 5) {
-        // Collect solid boulders & outcrops (variants 0..4); tiny flush trail cobbles/flagstones (5..6) don't block shots
+      // Solid boulders, outcrops (0..4) & cave stalagmites (8 -> farSlot 5); flush cobbles/pebbles (5..7) don't block shots
+      const farSlot = v < 5 ? v : v === 8 ? 5 : -1;
+      if (farSlot >= 0) {
         for (let i = 0; i < entries.length; i++) {
-          chunkBoulders.push({ variantIdx: v, matrix: entries[i].matrix });
+          chunkBoulders.push({ variantIdx: farSlot, matrix: entries[i].matrix });
         }
       }
       const baseGeo = rockVariants[v];
@@ -2055,8 +2160,8 @@ export function buildCanyonProps(
       disposableInstGeos.push(instGeo);
 
       const inst = new THREE.InstancedMesh(instGeo, rockMat, entries.length);
-      // Tiny 3..6cm flush trail cobbles/flagstones (v >= 5) are below shadow normalBias (7.5cm) and sub-pixel >135m!
-      const castsShadow = v < 5;
+      // Tiny 3..6cm flush trail cobbles/flagstones (farSlot < 0) are below shadow normalBias (7.5cm) and sub-pixel >135m!
+      const castsShadow = farSlot >= 0;
       inst.castShadow = castsShadow;
       if (castsShadow) chunkShadowCasters.push(inst);
       inst.receiveShadow = true;
@@ -2066,9 +2171,9 @@ export function buildCanyonProps(
       chunkGroup.add(inst);
       chunkNearMeshes.push(inst);
 
-      // 2nd-tier Far LOD for hero boulders (variants 0..4): ~75% fewer vertices beyond 135m!
-      if (v < 5) {
-        const farBase = rockVariantsFar[v];
+      // 2nd-tier Far LOD for hero boulders & cave stalagmites (~75% fewer vertices beyond 135m!)
+      if (farSlot >= 0) {
+        const farBase = rockVariantsFar[farSlot];
         const farInstGeo = new THREE.BufferGeometry();
         farInstGeo.setAttribute('position', farBase.attributes.position);
         farInstGeo.setAttribute('normal', farBase.attributes.normal);
@@ -2087,7 +2192,7 @@ export function buildCanyonProps(
         chunkFarMeshes.push(farInst);
       }
     }
-    boulderChunks.push({ sStart, sEnd, entries: chunkBoulders });
+    boulderChunks.push({ sStart: chunkMinS, sEnd: chunkMaxS, entries: chunkBoulders });
 
     const addPlantInstances = (
       baseGeo: THREE.BufferGeometry,
@@ -2144,15 +2249,19 @@ export function buildCanyonProps(
   // 7. Rustic Weathered Timber Warning Posts before Strata Drops AND Mandatory Gorge Bridge Crossings
   const postMat = new THREE.MeshStandardMaterial({ color: 0x563620, roughness: 0.9 });
   applyCanyonAerialHaze(postMat, uniforms, 'prop-post');
-  const signMat = new THREE.MeshStandardMaterial({ color: 0xd99b38, roughness: 0.7 });
-  applyCanyonAerialHaze(signMat, uniforms, 'prop-sign');
+  const dropSignMat = new THREE.MeshStandardMaterial({
+    map: createWarningBoardTexture('DROP', '#d47e28'),
+    roughness: 0.76,
+  });
+  applyCanyonAerialHaze(dropSignMat, uniforms, 'prop-sign-drop');
+  const bridgeSignMat = new THREE.MeshStandardMaterial({
+    map: createWarningBoardTexture('BRIDGE', '#d6a034'),
+    roughness: 0.76,
+  });
+  applyCanyonAerialHaze(bridgeSignMat, uniforms, 'prop-sign-bridge');
 
-  const postGeo = new THREE.CylinderGeometry(0.08, 0.1, 2.15, 6);
-  const signGeo = new THREE.BoxGeometry(0.78, 0.52, 0.1);
   const turnSigns = buildTurnSigns(path, postGeo, postMat, (mat, key) => applyCanyonAerialHaze(mat, uniforms, key));
   rootGroup.add(turnSigns.group);
-  const lanternCageGeo = new THREE.ConeGeometry(0.12, 0.08, 7);
-  const lanternGlassGeo = new THREE.CylinderGeometry(0.074, 0.064, 0.18, 8);
   const lanternIronMat = new THREE.MeshStandardMaterial({ color: 0x26211e, roughness: 0.55, metalness: 0.78 });
   applyCanyonAerialHaze(lanternIronMat, uniforms, 'prop-lantern-iron');
   const isWarmLitTheme =
@@ -2196,7 +2305,7 @@ export function buildCanyonProps(
       );
       post.castShadow = true;
 
-      const board = new THREE.Mesh(signGeo, signMat);
+      const board = new THREE.Mesh(signGeo, dropSignMat);
       board.position.set(
         ps.trailPos.x + ps.right2D.x * dBoard,
         ps.ledgeY + 1.5,
@@ -2231,7 +2340,7 @@ export function buildCanyonProps(
         ps.trailPos.z + ps.right2D.z * dPost
       );
       post.castShadow = true;
-      const board = new THREE.Mesh(signGeo, signMat);
+      const board = new THREE.Mesh(signGeo, bridgeSignMat);
       board.position.set(
         ps.trailPos.x + ps.right2D.x * dBoard,
         ps.ledgeY + 1.5,
@@ -2257,7 +2366,7 @@ export function buildCanyonProps(
 
   return {
     group: rootGroup,
-    rockVariantGeos: rockVariants.slice(0, 5),
+    rockVariantGeos: rockVariantsFar,
     boulderChunks,
     solidSigns,
     signLanternPositions,
@@ -2292,35 +2401,20 @@ export function buildCanyonProps(
     dispose() {
       rockMat.dispose();
       for (const g of disposableInstGeos) g.dispose();
-      for (const g of rockVariants) g.dispose();
-      for (const g of rockVariantsFar) g.dispose();
-      grassGeo.dispose();
+      // Invariant sculpted rock, flora, trunk & sign geometries are module-cached across seed reloads!
       grassMat.dispose();
-      agaveGeo.dispose();
       agaveMat.dispose();
-      cactusGeo.dispose();
       cactusMat.dispose();
-      driftwoodGeo.dispose();
-      trunkGeo.dispose();
       trunkMat.dispose();
       turnSigns.dispose();
-      sageRig.woodGeo.dispose();
-      sageRig.foliageGeo.dispose();
-      sageFarFoliageGeo.dispose();
-      willowRig.woodGeo.dispose();
-      willowRig.foliageGeo.dispose();
-      willowFarFoliageGeo.dispose();
       shrubWoodMat.dispose();
       sageFoliageMat.dispose();
       willowFoliageMat.dispose();
-      postGeo.dispose();
-      signGeo.dispose();
-      lanternCageGeo.dispose();
-      lanternGlassGeo.dispose();
       lanternIronMat.dispose();
       lanternGlowMat.dispose();
       postMat.dispose();
-      signMat.dispose();
+      dropSignMat.dispose();
+      bridgeSignMat.dispose();
     },
   };
 }

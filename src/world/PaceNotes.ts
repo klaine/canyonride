@@ -8,6 +8,8 @@ export interface PaceNote {
   sStart: number;
   sEnd: number;
   text: string;
+  /** Higher wins when multiple notes overlap in the lead window. */
+  priority: number;
   /** Bend radius (m): the call turns into a warning when the bike is too fast for it. */
   turnRadius?: number;
 }
@@ -35,15 +37,16 @@ const BIG_DROP = 18;
 export function buildPaceNotes(path: CanyonPath): PaceNote[] {
   const notes: PaceNote[] = [];
   for (const dr of path.drops) {
-    const text = dr.dropHeight > BIG_DROP ? 'HUGE DROP · HIT IT STRAIGHT' : 'LEDGE DROP AHEAD';
-    notes.push({ sStart: dr.sLipStart, sEnd: dr.sLipStart + 1, text });
+    const huge = dr.dropHeight > BIG_DROP;
+    const text = huge ? 'HUGE DROP · HIT IT STRAIGHT' : 'LEDGE DROP AHEAD';
+    notes.push({ sStart: dr.sLipStart, sEnd: dr.sLipStart + 1, text, priority: huge ? 5 : 4 });
   }
   const spines = path.layout.hazards.filter((h) => h.kind === 'spine');
   for (const h of spines) {
     const start = h.s - h.length / 2;
     // The spine sits a little toward the wall, so its own offset tells which side that is
     const text = h.d > 0 ? '◀ RISK  ·  SAFE ▶' : '◀ SAFE  ·  RISK ▶';
-    notes.push({ sStart: start - 6, sEnd: start, text });
+    notes.push({ sStart: start - 6, sEnd: start, text, priority: 3 });
   }
   for (const h of path.layout.hazards) {
     if (h.kind !== 'washout') continue;
@@ -53,32 +56,46 @@ export function buildPaceNotes(path: CanyonPath): PaceNote[] {
     const jump = h.d > 0 ? 'TRAIL GONE · JUMP RIGHT OR EDGE LEFT' : 'TRAIL GONE · JUMP LEFT OR EDGE RIGHT';
     const ride = h.d > 0 ? 'WALL RIDE · STAY HIGH LEFT' : 'WALL RIDE · STAY HIGH RIGHT';
     const text = h.length > WALL_RIDE_LENGTH ? ride : jump;
-    notes.push({ sStart: h.s - h.length / 2 - 8, sEnd: h.s - h.length / 2, text });
+    notes.push({ sStart: h.s - h.length / 2 - 8, sEnd: h.s - h.length / 2, text, priority: 3 });
   }
   for (const sec of path.layout.sections) {
     const text = SECTION_CALLS[sec.type];
-    if (text) notes.push({ sStart: sec.sStart + 8, sEnd: sec.sStart + 12, text });
+    if (text) notes.push({ sStart: sec.sStart + 8, sEnd: sec.sStart + 12, text, priority: 1 });
   }
   for (const turn of path.turns) {
     if (turn.radius > CALLED_RADIUS) continue;
     const side = turn.dir > 0 ? 'RIGHT' : 'LEFT';
-    const call = turn.radius < TIGHT_RADIUS ? `TIGHT ${side}` : side;
+    const tight = turn.radius < TIGHT_RADIUS;
+    const call = tight ? `TIGHT ${side}` : side;
     notes.push({
       sStart: turn.sStart,
       sEnd: turn.sApex,
       text: turn.dir > 0 ? `${call} ▶` : `◀ ${call}`,
+      priority: tight ? 4 : 2,
       turnRadius: turn.radius,
     });
   }
   return notes.sort((a, b) => a.sStart - b.sStart);
 }
 
-/** The next call to show at s, or null when the trail ahead is clear. */
-export function currentPaceNote(notes: readonly PaceNote[], s: number, speed: number): PaceNote | null {
+/** The highest-priority call inside the lead window at s, or null when the trail ahead is clear. */
+export function currentPaceNote(
+  notes: readonly PaceNote[],
+  s: number,
+  speed: number,
+  isOverspeedTurn?: (note: PaceNote) => boolean
+): PaceNote | null {
   const lead = Math.max(24, Math.min(66, speed * 2));
+  let best: PaceNote | null = null;
+  let bestScore = -Infinity;
   for (const note of notes) {
     if (note.sEnd < s) continue;
-    return note.sStart - lead <= s ? note : null;
+    if (note.sStart - lead > s) break;
+    const urgency = note.priority + (isOverspeedTurn && isOverspeedTurn(note) ? 4 : 0);
+    if (urgency > bestScore) {
+      bestScore = urgency;
+      best = note;
+    }
   }
-  return null;
+  return best;
 }

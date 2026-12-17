@@ -424,6 +424,15 @@ function muteBlue(color: THREE.Color, amount: number): void {
 function neutralizeCoolLight(theme: CanyonTheme): void {
   muteBlue(theme.hazeCoolColor, 0.68);
   muteBlue(theme.hemiSkyColor, 0.45);
+  // Unify skyHoriz (linear-authored) & haze (sRGB-hex-authored) luminance so distant canyon rims melt smoothly
+  // into the sky horizon instead of reading as 2.5-3x darker silhouettes!
+  const targetCool = theme.skyHorizCool.clone();
+  muteBlue(targetCool, 0.52);
+  targetCool.multiplyScalar(0.84);
+  theme.hazeCoolColor.lerp(targetCool, 0.62);
+
+  const targetWarm = theme.skyHorizWarm.clone().multiplyScalar(0.88);
+  theme.hazeWarmColor.lerp(targetWarm, 0.55);
 }
 
 function applyWeatherPreset(theme: CanyonTheme, weatherId: WeatherId): void {

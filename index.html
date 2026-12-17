@@ -34,6 +34,7 @@
     <!-- Custom Aiming Reticle -->
     <div id="reticle" class="reticle hidden" aria-hidden="true">
       <svg viewBox="0 0 64 64" class="reticle-svg">
+        <circle cx="32" cy="32" r="26" class="reticle-preload-arc" id="reticle-preload-arc" />
         <circle cx="32" cy="32" r="14" class="reticle-ring" />
         <circle cx="32" cy="32" r="21" class="reticle-reload-arc" id="reticle-reload-arc" />
         <line x1="32" y1="6" x2="32" y2="15" class="reticle-tick" />
@@ -69,6 +70,7 @@
           <span id="hud-seed-badge">SEED: KAIBAB-402</span>
           <span id="hud-progress-pct">0% TO RIVER</span>
         </div>
+        <div id="hud-mode-badges" class="hud-mode-badges" aria-live="polite"></div>
         <ul id="hud-goals" class="goal-list goal-list-hud"></ul>
       </div>
 
@@ -206,9 +208,14 @@
           <small>HOLD</small>
         </button>
       </div>
+      <div id="touch-zoom-bar" class="touch-zoom-bar hidden" aria-label="Overhead camera zoom">
+        <button type="button" id="touch-zoom-in" class="touch-zoom-btn" aria-label="Zoom closer">+</button>
+        <button type="button" id="touch-zoom-out" class="touch-zoom-btn" aria-label="Zoom wider">−</button>
+      </div>
     </div>
 
     <div id="drop-alert" class="drop-alert hidden"></div>
+    <div id="hud-toast" class="hud-toast hidden" aria-live="polite"></div>
     <div id="section-banner" class="section-banner hidden" aria-live="polite">
       <small id="section-caption"></small>
       <strong id="section-name"></strong>
@@ -316,6 +323,13 @@
                 <button type="button" class="enemy-pill" data-enemies="off">OFF</button>
               </div>
             </div>
+            <div class="enemies-toggle-row touch-only-toggle" title="Automatically holds throttle on touch screens (pull stick down to brake)">
+              <span class="param-label">AUTO-GAS</span>
+              <div class="enemies-pills" role="group" aria-label="Toggle auto-throttle">
+                <button type="button" class="enemy-pill autogas-pill active" data-autogas="on">ON</button>
+                <button type="button" class="enemy-pill autogas-pill" data-autogas="off">OFF</button>
+              </div>
+            </div>
           </div>
           <div class="blur-params-grid">
             <label class="slider-field" for="motion-blur-range">
@@ -362,12 +376,12 @@
         </div>
 
         <div class="controls-grid controls-grid-desktop">
-          <div class="ctrl-item"><strong>W / S</strong><span>Throttle / Brake (Front &amp; Backflip in Air)</span></div>
-          <div class="ctrl-item"><strong>A / D</strong><span>Steer · Add Brake to Slide (360 Spin in Air)</span></div>
-          <div class="ctrl-item"><strong>SHIFT + A/D</strong><span>Motocross Tailwhip in Air</span></div>
-          <div class="ctrl-item"><strong>SPACE</strong><span>Hold Preload · Release to Pop</span></div>
-          <div class="ctrl-item"><strong>Q / E</strong><span>One-Handed Nac-Nac / Superman Grab</span></div>
-          <div class="ctrl-item"><strong>MOUSE + CLICK</strong><span>Aim &amp; Shoot (R Reload · T Auto-Aim · V Cam)</span></div>
+          <div class="ctrl-item"><strong>W / S</strong><span>Gas / Brake (Fresh Press in Air: Front &amp; Backflip)</span></div>
+          <div class="ctrl-item"><strong>A / D</strong><span>Steer · Brake to Slide (360 Spin in Air)</span></div>
+          <div class="ctrl-item"><strong>SHIFT / Q / E</strong><span>Tailwhip · Hold Q Nac-Nac · Hold E Superman</span></div>
+          <div class="ctrl-item"><strong>SPACE</strong><span>Hold Preload · Release Over Lip to Pop</span></div>
+          <div class="ctrl-item"><strong>MOUSE</strong><span>LMB Shoot · RMB or R Reload (Fast in Air) · Scroll Zoom</span></div>
+          <div class="ctrl-item"><strong>SHORTCUTS</strong><span>T Auto-Aim · V Cam · M Mute · Backspace Restart · Gamepad</span></div>
         </div>
 
         <div class="controls-grid controls-grid-touch">
@@ -424,6 +438,15 @@
           </label>
         </div>
         <div class="assist-inline">
+          <span class="param-label">CAMERA VIEW</span>
+          <div class="camera-mode-pills pause-cam-pills" role="group" aria-label="Camera mode">
+            <button type="button" class="cam-pill active" data-cam="third">3RD</button>
+            <button type="button" class="cam-pill" data-cam="side">SIDE</button>
+            <button type="button" class="cam-pill" data-cam="top">TOP</button>
+            <button type="button" class="cam-pill" data-cam="first">HELMET</button>
+          </div>
+        </div>
+        <div class="assist-inline">
           <span class="param-label">AUTO-AIM · SWINGS THE SIGHT ONTO TARGETS</span>
           <div class="enemies-pills" role="group" aria-label="Toggle auto-aim">
             <button type="button" class="enemy-pill autoaim-pill" data-autoaim="on">ON</button>
@@ -437,6 +460,34 @@
             <button type="button" class="enemy-pill assist-pill active" data-assist="off">OFF</button>
           </div>
         </div>
+        <div class="assist-inline touch-only-toggle">
+          <span class="param-label">AUTO-GAS · HOLDS THROTTLE ON TOUCH</span>
+          <div class="enemies-pills" role="group" aria-label="Toggle auto-throttle">
+            <button type="button" class="enemy-pill autogas-pill active" data-autogas="on">ON</button>
+            <button type="button" class="enemy-pill autogas-pill" data-autogas="off">OFF</button>
+          </div>
+        </div>
+        <div class="assist-inline">
+          <span class="param-label">AUDIO</span>
+          <button type="button" id="pause-mute-btn" class="enemy-pill active">AUDIO ON</button>
+        </div>
+        <details class="pause-controls-details">
+          <summary>CONTROLS REFERENCE</summary>
+          <div class="controls-grid controls-grid-desktop pause-controls-grid">
+            <div class="ctrl-item"><strong>W / S</strong><span>Gas / Brake · Air Flips</span></div>
+            <div class="ctrl-item"><strong>A / D</strong><span>Steer · Air 360 Spin</span></div>
+            <div class="ctrl-item"><strong>SPACE</strong><span>Hold Preload · Pop</span></div>
+            <div class="ctrl-item"><strong>SHIFT / Q / E</strong><span>Whip · Nac · Superman</span></div>
+            <div class="ctrl-item"><strong>LMB / RMB / R</strong><span>Shoot · Reload (Air Fast)</span></div>
+            <div class="ctrl-item"><strong>T / V / M / BKSP</strong><span>Auto-Aim · Cam · Mute · Retry</span></div>
+          </div>
+          <div class="controls-grid controls-grid-touch pause-controls-grid">
+            <div class="ctrl-item"><strong>STICK</strong><span>Carve · Brake · Air Tricks</span></div>
+            <div class="ctrl-item"><strong>TAP / DRAG</strong><span>Aim &amp; Fire · Auto-Aim</span></div>
+            <div class="ctrl-item"><strong>POP / STUNTS</strong><span>Preload Jump · Whip/Nac/Super</span></div>
+            <div class="ctrl-item"><strong>RLD</strong><span>Tap Reload · Fast in Air</span></div>
+          </div>
+        </details>
         <div class="modal-buttons">
           <button type="button" id="resume-btn" class="primary-btn">RESUME RIDE</button>
           <button type="button" id="pause-restart-btn" class="secondary-btn">RESTART SEED</button>
@@ -487,6 +538,7 @@
           <button type="button" id="new-canyon-btn" class="secondary-btn">NEW RANDOM CANYON</button>
         </div>
         <button type="button" id="other-way-btn" class="secondary-btn pause-menu-btn">CLIMB BACK TO THE RIM</button>
+        <button type="button" id="finish-menu-btn" class="secondary-btn pause-menu-btn">CANYON SETUP &amp; SEED</button>
       </div>
     </section>
 

@@ -8,7 +8,7 @@ import type { CanyonBiomeId, CanyonTheme } from './CanyonTheme';
  */
 
 /** Bump whenever the same seed would lay out a different run: old best times & ghosts no longer fit then. */
-export const LAYOUT_VERSION = 5;
+export const LAYOUT_VERSION = 6;
 
 export type SurfaceId = 'dirt' | 'sand' | 'slickrock' | 'water';
 
@@ -205,6 +205,8 @@ class LayoutBuilder {
     this.input = input;
     this.rng = input.rng;
     this.theme = input.theme;
+    // Scale drop height budget with biome dropCount (5..9 -> 175..215m)
+    this.dropBudget = Math.round(125 + input.theme.dropCount * 10);
   }
 
   /** 0 at the rim, 1 at the river: later sections hit harder. */
@@ -603,7 +605,7 @@ const SECTION_SPECS: Record<Exclude<SectionType, MomentSection>, SectionSpec> = 
 
   // A spine of rock divides the trail: gaps & jumps for a big bonus on the gorge side, an easy ride by the wall
   split: {
-    weight: 4,
+    weight: 1.15,
     length: [150, 180],
     build(b, s0, s1) {
       const { rng } = b;
@@ -770,10 +772,14 @@ export function planRun(input: RunLayoutInput): RunLayout {
       continue;
     }
     const length = rng.range(...MOMENT_STAGE.length);
-    // Not right out of the gate: the rider needs a section to warm up first
+    // Not right out of the gate, and not on the parallel main wall bypassed by the alt Y-fork
+    const forkStart = input.forkZone.sSplitDecision - 25;
+    const forkEnd = input.forkZone.sMergeEnd + 25;
+    const momentSpans = spans.filter(([from, to]) => to <= forkStart || from >= forkEnd);
+    const candidateSpans = momentSpans.length > 0 ? momentSpans : spans;
     const room = ([from, to]: [number, number]) => to - Math.max(from, START_CLEAR + 170);
-    const span = [...spans].sort((x, y) => room(y) - room(x))[0];
-    if (room(span) < length) continue;
+    const span = [...candidateSpans].sort((x, y) => room(y) - room(x))[0];
+    if (!span || room(span) < length) continue;
     const earliest = Math.max(span[0], START_CLEAR + 170);
     const sStart = rng.range(earliest, span[1] - length);
     add(chosen[0], sStart, sStart + length, false);

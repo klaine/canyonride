@@ -28,6 +28,9 @@ const WHEEL_OFFSET = 0.7;
 const BUMP_TO_TRAVEL = 1 / 0.16;
 const MIN_SPEED = 6;
 const MAX_SPEED = 32.5;
+const MAX_OVERDRIVE_SPEED = 36.5;
+/** Brief grace period after leaving ground where releasing Space still pops (s). */
+const COYOTE_TIME = 0.095;
 /** Half the bike's width, for hitting things (m). */
 const BIKE_HALF_WIDTH = 0.4;
 /** After a knock, hazards are ignored for this long (s) so one rock can't hit twice. */
@@ -84,6 +87,16 @@ export class BikePhysics {
   /** Sections the rider has been hurt in this run. */
   private readonly spoiledSections = new Set<number>();
   private readonly seenSections = new Set<number>();
+  /** Decaying speed cap boost awarded by stomped tricks, risk lines, wall rides & gap clears (s). */
+  private overdriveTimer = 0;
+  get isOverdrive(): boolean {
+    return this.overdriveTimer > 0.05;
+  }
+  /** Seconds since leaving water/ford; keeps tyres slick on dry waterfall exit aprons. */
+  wetTyreTimer = 0;
+  private coyoteTimer = 0;
+  private forkBonusAwarded = false;
+  private pendingResumeS: number | null = null;
 
   readonly worldPos = new THREE.Vector3();
   readonly worldQuat = new THREE.Quaternion();
@@ -165,6 +178,11 @@ export class BikePhysics {
     this.spoiledSections.clear();
     this.seenSections.clear();
     this.onRiskLine = false;
+    this.overdriveTimer = 0;
+    this.wetTyreTimer = 0;
+    this.coyoteTimer = 0;
+    this.forkBonusAwarded = false;
+    this.pendingResumeS = null;
     this.syncWorldTransform();
     this.snapInterpolationToCurrent();
   }
@@ -244,20 +262,36 @@ export class BikePhysics {
       vy -= gravity * stepDt;
       y += vy * stepDt;
       s = Math.min(this.path.totalLength, s + this.speed * stepDt);
-      if (vy < 0 && y <= this.path.getSurfaceInfo(s, this.d, y, this.branch).groundY) break;
+      const nextSurf = this.path.getSurfaceInfo(s, this.d, y, this.branch);
+      const groundVy = this.speed * nextSurf.slopeTan;
+      if (vy < groundVy && y <= nextSurf.groundY) break;
     }
     return t;
+  }
+
+  /** Grants a short speed overdrive cap boost above MAX_SPEED. */
+  private grantOverdrive(duration: number, impulse = 0): void {
+    this.overdriveTimer = Math.max(this.overdriveTimer, duration);
+    if (impulse > 0) {
+      this.speed = Math.min(MAX_OVERDRIVE_SPEED, this.speed + impulse);
+    }
+  }
+
+  get localWetness(): number {
+    return THREE.MathUtils.clamp(this.wetTyreTimer / 1.5, 0, 1);
   }
 
   step(dt: number, input: InputManager, sideScrollerMode = false): PhysicsEvents {
     const events: PhysicsEvents = {};
     if (this.finished) return events;
 
+    input.tickPhysicsBuffers(dt);
     this.capturePrevState();
     const wasGrounded = this.grounded;
 
     if (this.wallScrapeCooldown > 0) this.wallScrapeCooldown -= dt;
     if (this.hazardGrace > 0) this.hazardGrace -= dt;
+    if (this.overdriveTimer > 0) this.overdriveTimer = Math.max(0, this.overdriveTimer - dt);
 
     if (this.isRespawning) {
       this.respawnTimer -= dt;
@@ -275,27 +309,38 @@ export class BikePhysics {
     const ps = this.path.samplePath(this.s, this.branch);
     const guided = this.assist || sideScrollerMode;
     this.surface = this.flooded ? 'water' : ps.onBridge ? 'dirt' : this.path.surfaceAt(this.s, this.branch);
+    if (this.grounded && this.surface === 'water') {
+      this.wetTyreTimer = 2.6;
+    } else if (this.wetTyreTimer > 0) {
+      this.wetTyreTimer = Math.max(0, this.wetTyreTimer - dt);
+    }
     const rut = this.path.relief.rutAmount(this.s, this.d, ps.halfWidth, this.branch);
 
-    // 1. Speed, Throttle, Slope Gravity & Braking
+    // 1. Speed, Throttle, Slope Gravity & Braking (brake takes priority over throttle on W+S overlap!)
+    const speedCap =
+      this.overdriveTimer > 0
+        ? MAX_SPEED + (MAX_OVERDRIVE_SPEED - MAX_SPEED) * Math.min(1, this.overdriveTimer / 1.2)
+        : MAX_SPEED;
     if (this.grounded) {
       const slopeAccel = -ps.slopeTan * 22.0;
       const drag = 0.012 * this.speed * this.speed + 1.4;
       let drive = 0;
-      if (input.throttle) {
-        // Pulls hard out of corners, then tails off toward top speed
-        drive = 22.5 * (1 - 0.55 * (this.speed / MAX_SPEED) ** 2);
-      } else if (input.brake) {
+      if (input.brake) {
         drive = -26.0;
+      } else if (input.throttle) {
+        // Pulls hard out of corners, then tails off toward top speed
+        drive = 22.5 * (1 - 0.55 * Math.min(1.15, (this.speed / MAX_SPEED) ** 2));
       } else {
-        drive = this.speed < 19.5 ? 7.5 : 0;
+        // On climbs, compensate uphill gravity while coasting so touch/casual riders don't bog down to 21 km/h
+        const climbComp = ps.slopeTan > 0 ? Math.min(8.5, ps.slopeTan * 20) : 0;
+        drive = this.speed < 19.5 ? 7.5 + climbComp : 0;
       }
 
       const scrub = this.grip.drag(this.surface, this.speed, rut) + Math.min(6, Math.abs(this.slideVel) * 0.8);
       this.speed += (drive + slopeAccel - drag * 0.25 - scrub) * dt;
-      this.speed = THREE.MathUtils.clamp(this.speed, MIN_SPEED, MAX_SPEED);
+      this.speed = THREE.MathUtils.clamp(this.speed, MIN_SPEED, speedCap);
     } else {
-      this.speed = Math.max(MIN_SPEED, this.speed * (1 - 0.03 * dt));
+      this.speed = THREE.MathUtils.clamp(this.speed * (1 - 0.03 * dt), MIN_SPEED, MAX_OVERDRIVE_SPEED);
     }
 
     // 2. Spline-Assisted Ledge & Bridge Steering (grounded — supports smooth analog [-1..1] touch stick)
@@ -331,7 +376,10 @@ export class BikePhysics {
         // Finer control at speed, where every degree moves the bike sideways faster
         const targetOffset = steerCmd * THREE.MathUtils.mapLinear(Math.max(18, this.speed), 18, MAX_SPEED, 0.48, 0.34);
         this.headingOffset += (targetOffset - this.headingOffset) * Math.min(1, dt * 6.0);
-      } else if (this.assist && this.hazardWithin(70)) {
+      } else if (
+        this.assist &&
+        (this.hazardWithin(70) || ps.halfWidth < 2.9 || ps.onBridge !== null || Math.abs(this.d) > ps.halfWidth - 1.7)
+      ) {
         this.headingOffset += (this.headingToSafeLine() - this.headingOffset) * (1 - Math.exp(-10 * dt));
       } else {
         // Slightly stronger spline centering on narrow gorge bridges so crossings feel confident & fluid
@@ -376,7 +424,10 @@ export class BikePhysics {
       if (distAltSq < distMainSq) {
         this.switchBranchSeamless('alt');
         this.prevD = this.d;
-        this.tricks.pushCallout('GORGE BRIDGE HIGH LINE!', 200, 'bonus', true);
+        if (!this.forkBonusAwarded) {
+          this.forkBonusAwarded = true;
+          this.tricks.pushCallout('GORGE BRIDGE HIGH LINE!', 200, 'bonus', true);
+        }
         events.switchedBranch = 'alt';
       }
     } else if (this.branch === 'alt' && this.s < br0.sStart - 0.5 && this.s >= fz.sSplitDecision - 14) {
@@ -409,9 +460,17 @@ export class BikePhysics {
       return events;
     }
 
-    // 4. Preload & Pop (Space / Touch POP button)
-    if (this.grounded && (input.jumpHeld || (input.isTouchActive && input.jumpJustPressed))) {
-      if (input.isTouchActive && this.preload < 0.18) {
+    // 4. Preload & Pop (Space / Touch POP button — buffered for 144Hz+ displays + coyote time + desktop quick-tap floor)
+    if (this.grounded) {
+      this.coyoteTimer = COYOTE_TIME;
+    } else if (this.coyoteTimer > 0) {
+      this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
+    }
+
+    const canPop = this.grounded || (this.coyoteTimer > 0 && !this.offCliff);
+    const pressedJump = canPop && input.consumeJumpPress();
+    if (canPop && (input.jumpHeld || pressedJump)) {
+      if (this.preload < 0.18) {
         this.preload = 0.18;
       }
       this.preload = Math.min(1, this.preload + dt / 0.42);
@@ -420,13 +479,17 @@ export class BikePhysics {
     let surf = this.path.getSurfaceInfo(this.s, this.d, this.y, this.branch);
 
     let poppedNow = false;
-    if (this.grounded && input.jumpJustReleased && this.preload > 0.05) {
+    if (canPop && this.preload > 0.05 && input.consumeJumpRelease()) {
       const popVel = 4.6 + this.preload * 4.0;
       this.vy = Math.max(this.vy, this.speed * surf.slopeTan + popVel);
       this.grounded = false;
+      this.coyoteTimer = 0;
       this.airTime = 0.02;
       this.preload = 0;
       poppedNow = true;
+    } else if (!input.jumpHeld && this.preload > 0) {
+      // Smoothly unwind preload if Space was released without popping (e.g. window blur or expired buffer)
+      this.preload = Math.max(0, this.preload - dt * 5.5);
     }
 
     // 5. Generalized Left & Right Boundary Collision (Cliff Wall vs Rope Railing vs Sheer Gorge Drop!)
@@ -616,14 +679,27 @@ export class BikePhysics {
         undefined,
         this.branch
       );
+      // Tunnel/cave/gallery ceiling clearance so huge pops never clip straight through solid rock roofs
+      if (this.branch === 'main') {
+        const roof = this.path.roofAt(this.s);
+        if (roof) {
+          const ceilingH = roof.style === 'cave' ? 11.4 : 5.8;
+          const ceilingY = ps.ledgeY + ceilingH;
+          if (this.y > ceilingY) {
+            this.y = ceilingY;
+            if (this.vy > 0) this.vy = -this.vy * 0.25;
+          }
+        }
+      }
       const targetSlopePitch = Math.atan(aheadSurf.slopeTan);
+      const isDescendingRel = this.vy < this.speed * aheadSurf.slopeTan - 1.0;
       const dPitch = this.tricks.updateAirborne(
         dt,
         this.airTime,
         input,
         this.pitch,
         targetSlopePitch,
-        this.vy < -1.0
+        isDescendingRel
       );
       this.pitch += dPitch;
 
@@ -653,7 +729,8 @@ export class BikePhysics {
         }
       }
 
-      if (this.y <= effectiveGroundY && this.vy < 4.0) {
+      const slopeVy = this.speed * landSurf.slopeTan;
+      if (this.y <= effectiveGroundY && this.vy < slopeVy + 4.0) {
         if (!canLandHere) {
           this.offCliff = true;
         } else {
@@ -671,11 +748,19 @@ export class BikePhysics {
           this.rearComp = 0.92;
           this.airTime = 0;
 
-          if (report.speedBonus !== 0) {
-            this.speed = THREE.MathUtils.clamp(this.speed + report.speedBonus, 7.5, 33.5);
+          if (report.speedBonus > 0) {
+            if (report.grade === 'clean' && report.speedBonus >= 2.0) {
+              this.grantOverdrive(3.0, report.speedBonus);
+            } else {
+              this.speed = THREE.MathUtils.clamp(this.speed + report.speedBonus, 7.5, MAX_OVERDRIVE_SPEED);
+            }
+          } else if (report.speedBonus < 0) {
+            this.overdriveTimer = 0;
+            this.speed = THREE.MathUtils.clamp(this.speed + report.speedBonus, 7.5, MAX_SPEED);
           }
           if (report.healBonus > 0) this.heal(report.healBonus);
           if (report.damage > 0) {
+            this.onRiskLine = false;
             this.applyDamage(report.damage);
             this.triggerWipeoutRespawn(0.95);
             events.crashed = true;
@@ -697,6 +782,7 @@ export class BikePhysics {
       if (this.y < surf.ledgeY - 12.5 && !this.isRespawning) {
         this.tricks.breakCombo();
         this.tricks.pushCallout('CLIFF PLUNGE!', 0, 'crash', false);
+        this.onRiskLine = false;
         this.applyDamage(28);
         this.triggerWipeoutRespawn(1.05);
         events.fellOffCliff = true;
@@ -727,15 +813,16 @@ export class BikePhysics {
     this.leanSlope = this.branch === 'main' ? this.path.crossSlope(this.s, this.d) : 0;
     if (!guided) this.slideVel += (this.shove - this.leanSlope * 8) * dt;
 
+    const localWet = this.localWetness;
     const excess =
-      guided || bridgeNear ? 0 : needed - this.grip.cornering(this.surface, steerIn, braking, rut);
+      guided || bridgeNear ? 0 : needed - this.grip.cornering(this.surface, steerIn, braking, rut, localWet);
 
     if (excess > 0) {
       this.slideVel -= bend * excess * dt;
       // Overloaded front tyre: turning the bars does less and less
       this.headingOffset *= 1 - Math.min(0.5, excess * 0.03) * Math.min(1, dt * 6);
     } else {
-      const hookUp = (3 + Math.abs(this.slideVel) * 2.6) * this.grip.on(this.surface) * dt;
+      const hookUp = (3 + Math.abs(this.slideVel) * 2.6) * this.grip.on(this.surface, localWet) * dt;
       this.slideVel -= Math.sign(this.slideVel) * Math.min(Math.abs(this.slideVel), hookUp);
     }
 
@@ -797,8 +884,10 @@ export class BikePhysics {
       if (h.kind === 'washout') {
         if (passed(h.s + h.length / 2) && !this.grounded && overlap > 0.6) {
           this.tricks.pushCallout('GAP CLEARED', 250, 'bonus', true);
+          this.grantOverdrive(2.5, 2.5);
         } else if (passed(h.s + h.length / 2) && h.length > WALL_RIDE_LENGTH && this.grounded) {
           this.tricks.pushCallout('WALL RIDE', 300, 'bonus', true);
+          this.grantOverdrive(2.8, 3.0);
         }
         continue;
       }
@@ -861,6 +950,7 @@ export class BikePhysics {
     if (prevS < end && this.s >= end && gorgeSide && this.onRiskLine) {
       this.tricks.bumpMultiplier(1);
       this.tricks.pushCallout('RISK LINE', 700, 'bonus', true);
+      this.grantOverdrive(3.2, 3.5);
       events.riskLine = true;
     }
     const start = h.s - h.length / 2;
@@ -901,9 +991,13 @@ export class BikePhysics {
     this.tricks.pushCallout(label, 0, 'crash', false);
     this.applyDamage(damage);
     this.onRiskLine = false;
+    this.pendingResumeS = resumeAt ?? null;
     this.triggerWipeoutRespawn(0.95);
-    // respawnOnLedge backs up by RESPAWN_BACKUP
-    if (resumeAt !== undefined) this.s = resumeAt + RESPAWN_BACKUP;
+  }
+
+  /** Overrides where an active respawn will place the bike (used by BridgeCollapse if wiped out mid-bridge). */
+  overrideRespawnAt(s: number): void {
+    this.pendingResumeS = s;
   }
 
   private crashInto(kind: HazardDef['kind'], label: string, damage: number, events: PhysicsEvents): void {
@@ -914,6 +1008,7 @@ export class BikePhysics {
   private triggerWipeoutRespawn(duration: number): void {
     this.isRespawning = true;
     this.respawnTimer = duration;
+    this.overdriveTimer = 0;
     this.speed = 0;
     this.vy = 0;
   }
@@ -921,7 +1016,12 @@ export class BikePhysics {
   private respawnOnLedge(): void {
     this.isRespawning = false;
     this.offCliff = false;
-    this.s = Math.max(16, this.s - RESPAWN_BACKUP);
+    if (this.pendingResumeS !== null) {
+      this.s = Math.max(16, this.pendingResumeS);
+      this.pendingResumeS = null;
+    } else {
+      this.s = Math.max(16, this.s - RESPAWN_BACKUP);
+    }
     for (const dr of this.path.drops) {
       if (dr.branch === this.branch && this.s >= dr.sLipStart - 3 && this.s <= dr.sLipEnd + 5) {
         this.s = Math.max(16, dr.sLipStart - 16);

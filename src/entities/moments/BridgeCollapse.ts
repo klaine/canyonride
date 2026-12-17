@@ -96,9 +96,16 @@ export class BridgeCollapse implements Moment {
       hooks.thud(1);
     }
 
-    this.elapsed += dt;
-    this.front += Math.min(TOP_SPEED, START_SPEED + SPEED_UP * this.elapsed) * dt;
-    if (rider.assist && on) this.front = Math.min(this.front, rider.s - 7);
+    if (!rider.isRespawning) {
+      this.elapsed += dt;
+      this.front += Math.min(TOP_SPEED, START_SPEED + SPEED_UP * this.elapsed) * dt;
+      if (rider.assist && on) this.front = Math.min(this.front, rider.s - 7);
+    } else if (!this.settled && on) {
+      // If the rider crashed mid-bridge during a collapse, place them safely past the bridge instead of onto vanished planks
+      this.settled = true;
+      hooks.rumble(0);
+      rider.overrideRespawnAt(sEnd + 10);
+    }
 
     if (!this.settled && on && !rider.isRespawning) {
       hooks.tremor(0.34);
@@ -118,6 +125,8 @@ export class BridgeCollapse implements Moment {
       this.settled = true;
       hooks.rumble(0);
       hooks.bonus('BRIDGE OUT BEHIND YOU', 400);
+    } else if (!on || rider.isRespawning) {
+      hooks.rumble(0);
     }
 
     const attr = this.deck.mesh.geometry.attributes.position as THREE.BufferAttribute;

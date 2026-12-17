@@ -163,6 +163,8 @@ const CanyonDepthCinematicShader = {
     uResolution: { value: new THREE.Vector2(1280, 720) },
     uInvViewProj: { value: new THREE.Matrix4() },
     uPrevViewProj: { value: new THREE.Matrix4() },
+    uCamNear: { value: 0.25 },
+    uCamFar: { value: 11000.0 },
     uCamPos: { value: new THREE.Vector3() },
     uBikeCenter: { value: new THREE.Vector3() },
     uSunDir: { value: new THREE.Vector3(0.56, 0.36, -0.74).normalize() },
@@ -199,6 +201,8 @@ const CanyonDepthCinematicShader = {
     uniform vec2 uResolution;
     uniform mat4 uInvViewProj;
     uniform mat4 uPrevViewProj;
+    uniform float uCamNear;
+    uniform float uCamFar;
     uniform vec3 uCamPos;
     uniform vec3 uBikeCenter;
     uniform vec3 uSunDir;
@@ -279,6 +283,10 @@ const CanyonDepthCinematicShader = {
       return fract(spatial + frameIdx * 0.61803398875);
     }
 
+    float linearizeDepth(float d) {
+      return (uCamNear * uCamFar) / max(1e-4, uCamFar - d * (uCamFar - uCamNear));
+    }
+
     vec3 reconstructWorldPos(vec2 uv, float depthVal) {
       vec4 ndc = vec4(uv * 2.0 - 1.0, depthVal * 2.0 - 1.0, 1.0);
       vec4 worldH = uInvViewProj * ndc;
@@ -286,12 +294,25 @@ const CanyonDepthCinematicShader = {
     }
 
     void main() {
-      vec4 baseSample = texture2D(tDiffuse, vUv);
       vec2 texel = 1.0 / max(uResolution, vec2(1.0));
-
       float rawDepth = texture2D(tDepth, vUv).r;
-      bool isSky = rawDepth >= 0.99992;
-      float centerAo = isSky ? 1.0 : mix(1.0, texture2D(tAo, vUv).r, uAoIntensity);
+      float viewZ = linearizeDepth(rawDepth);
+      // World-space sky check works identically in 3rd-person (near=0.25) AND Helmet Cam (near=0.06)!
+      bool isSky = rawDepth >= 0.99999 || viewZ >= uCamFar * 0.85;
+
+      // Subtle hot-desert mirage heat shimmer on distant terrain in dry hot biomes
+      vec2 baseUv = vUv;
+      if (uHeatShimmer > 0.01 && !isSky && viewZ > 45.0) {
+        float shimMask = smoothstep(45.0, 260.0, viewZ) * (1.0 - smoothstep(0.55, 0.95, vUv.y));
+        float wave = sin(vUv.y * 190.0 + uTime * 9.5 + sin(vUv.x * 42.0 - uTime * 3.1) * 2.0);
+        baseUv = clamp(vUv + vec2(wave * 0.00055 * uHeatShimmer * shimMask, 0.0), vec2(0.001), vec2(0.999));
+      }
+
+      vec4 baseSample = texture2D(tDiffuse, baseUv);
+      float peakLuma = max(baseSample.r, max(baseSample.g, baseSample.b));
+      float rawAo = isSky ? 1.0 : mix(1.0, texture2D(tAo, baseUv).r, uAoIntensity);
+      // Protect bright emissive/transparent VFX (explosions, sun shafts, sparks) from inheriting opaque background AO
+      float centerAo = mix(rawAo, 1.0, smoothstep(1.0, 2.4, peakLuma));
       vec3 color = baseSample.rgb * centerAo;
       vec3 worldPos = reconstructWorldPos(vUv, rawDepth);
       vec3 toFrag = worldPos - uCamPos;
@@ -332,12 +353,15 @@ const CanyonDepthCinematicShader = {
             float rad = (i < 4 ? 0.56 : 1.0) * radiusPx;
             vec2 tapUv = clamp(vUv + vec2(cos(ang), sin(ang)) * texel * rad, vec2(0.001), vec2(0.999));
             float tapD = texture2D(tDepth, tapUv).r;
-            // Prevent sharp foreground from bleeding onto blurred background (and vice-versa on far CoC)
+            float tapLinZ = linearizeDepth(tapD);
+            bool tapSky = tapD >= 0.99999 || tapLinZ >= uCamFar * 0.85;
+            // Relative metric depth-leak guard (consistent across all camera near planes & distances!)
+            float relZ = (tapLinZ - viewZ) / max(viewZ, 1.0);
             float depthOk = nearCoc > farCoc
               ? 1.0
-              : smoothstep(-0.00018, 0.00004, tapD - rawDepth + 0.00008);
+              : smoothstep(-0.18, 0.04, relZ + 0.06);
             float w = mix(0.25, 1.0, depthOk);
-            float tapAo = tapD >= 0.99992 ? 1.0 : mix(1.0, texture2D(tAo, tapUv).r, uAoIntensity);
+            float tapAo = tapSky ? 1.0 : mix(1.0, texture2D(tAo, tapUv).r, uAoIntensity);
             dofSum += texture2D(tDiffuse, tapUv).rgb * tapAo * w;
             dofW += w;
           }
@@ -384,10 +408,12 @@ const CanyonDepthCinematicShader = {
             float t = (float(i) + jitter * 0.65) / 7.5 - 0.5;
             vec2 sUv = clamp(vUv + motionVec * t * 1.75, vec2(0.001), vec2(0.999));
             float sDepth = texture2D(tDepth, sUv).r;
-            // Soft depth-discontinuity guard so bike silhouette never halos onto planks
-            float dDiff = abs(sDepth - rawDepth);
-            float w = 1.0 - smoothstep(0.0006, 0.0045, dDiff) * 0.65;
-            float tapAo = sDepth >= 0.99992 ? 1.0 : mix(1.0, texture2D(tAo, sUv).r, uAoIntensity);
+            float sLinZ = linearizeDepth(sDepth);
+            bool sSky = sDepth >= 0.99999 || sLinZ >= uCamFar * 0.85;
+            // Soft metric depth-discontinuity guard so bike silhouette never halos onto planks (works in Helmet Cam too!)
+            float relDiff = abs(sLinZ - viewZ) / max(viewZ, 1.0);
+            float w = 1.0 - smoothstep(0.12, 0.55, relDiff) * 0.65;
+            float tapAo = sSky ? 1.0 : mix(1.0, texture2D(tAo, sUv).r, uAoIntensity);
             mbSum += texture2D(tDiffuse, sUv).rgb * tapAo * w;
             mbW += w;
           }
@@ -408,8 +434,9 @@ const CanyonDepthCinematicShader = {
         for (int i = 0; i < 12; i++) {
           if (sampleUv.x >= 0.0 && sampleUv.x <= 1.0 && sampleUv.y >= 0.0 && sampleUv.y <= 1.0) {
             float sd = texture2D(tDepth, sampleUv).r;
-            // Sky gaps (sd ~ 1.0) & far backlit canyon openings emit sunlit atmospheric shafts
-            float openSky = smoothstep(0.9988, 0.99985, sd);
+            float sLin = linearizeDepth(sd);
+            // Sky gaps & far backlit canyon openings (>1400m) emit sunlit shafts — stops Helmet Cam 50m cliff bleed!
+            float openSky = sd >= 0.99999 ? 1.0 : smoothstep(1400.0, 3200.0, sLin);
             shaftOcc += openSky * decay;
           }
           sampleUv += rayStep;
@@ -864,12 +891,11 @@ export function createPostProcessing(
       if (!directFallback) {
         composer.setPixelRatio(pr);
         composer.setSize(w, h);
-        bloomPass.resolution.set(w, h);
+        const pw = Math.max(1, Math.floor(w * pr));
+        const ph = Math.max(1, Math.floor(h * pr));
+        bloomPass.resolution.set(pw, ph);
         gradePass.uniforms.uAspect.value = w / Math.max(1, h);
-        depthCinematicPass.uniforms.uResolution.value.set(
-          Math.max(1, Math.floor(w * pr)),
-          Math.max(1, Math.floor(h * pr))
-        );
+        depthCinematicPass.uniforms.uResolution.value.set(pw, ph);
         hasPrevMatrix = false;
       }
     },
@@ -914,6 +940,8 @@ export function createPostProcessing(
         depthCinematicPass.uniforms.tAo.value = gtaoPass.gtaoMap;
         depthCinematicPass.uniforms.uInvViewProj.value.copy(invViewProj);
         depthCinematicPass.uniforms.uPrevViewProj.value.copy(prevViewProj);
+        depthCinematicPass.uniforms.uCamNear.value = camera.near;
+        depthCinematicPass.uniforms.uCamFar.value = camera.far;
         depthCinematicPass.uniforms.uCamPos.value.copy(camera.position);
 
         // Project sun direction to screen UV for volumetric crepuscular rays

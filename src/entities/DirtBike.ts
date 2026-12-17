@@ -1560,7 +1560,8 @@ export class DirtBike {
     buildLeg(-1, this.leftLegGroup);
     buildLeg(1, this.rightLegGroup);
 
-    for (const m of [brassMetal, armorPolymer, buckleAlum, helmetStripe, goggleIridium, gloveLeather, darkLeather, bootDark, bootPlate, bedrollCanvas]) {
+    // Keep helmetStripe & goggleIridium out of swatches so their clearcoat/iridium emissive survive bakeJoint!
+    for (const m of [brassMetal, armorPolymer, buckleAlum, gloveLeather, darkLeather, bootDark, bootPlate, bedrollCanvas]) {
       this.swatches.add(m);
     }
   }
@@ -1589,6 +1590,10 @@ export class DirtBike {
 
   createOutlaw(): OutlawBike {
     const root = this.root.clone(true);
+    // Ensure Outlaw bikes never clone headless/torsoless when built while player is in Helmet Cam!
+    root.traverse((o) => {
+      o.visible = true;
+    });
     // clone() keeps the hierarchy's order, so parts can be matched up by position
     const mine: THREE.Object3D[] = [];
     const theirs: THREE.Object3D[] = [];
@@ -1871,6 +1876,8 @@ export class DirtBike {
   dispose(): void {
     for (const g of this.geometries) g.dispose();
     for (const m of this.materials) m.dispose();
-    for (const t of this.textures) t.dispose();
+    for (const t of this.textures) {
+      if (!t.userData?.sharedCached) t.dispose();
+    }
   }
 }

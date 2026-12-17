@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { InputManager } from '../core/InputManager';
+import { IS_MOBILE_LITE } from '../core/DeviceProfile';
 import { DirtBike } from './DirtBike';
 import type { WorldObstacleIndex } from '../world/WorldObstacles';
 
@@ -61,7 +62,7 @@ export class PistolCombat {
   private readonly tmpToOther = new THREE.Vector3();
 
   private readonly flashGroup = new THREE.Group();
-  private readonly flashLight: THREE.PointLight;
+  private readonly flashLight: THREE.PointLight | null;
   private readonly flashGeos: THREE.BufferGeometry[] = [];
   private readonly flashMats: THREE.Material[] = [];
   private readonly scene: THREE.Scene;
@@ -116,8 +117,13 @@ export class PistolCombat {
     this.flashGroup.visible = false;
     scene.add(this.flashGroup);
 
-    this.flashLight = new THREE.PointLight(0xffb84d, 0, 16);
-    scene.add(this.flashLight);
+    // Keep mobile NUM_POINT_LIGHTS === 0 invariant intact (avoid triggering PointLight shader variant on phones!)
+    if (!IS_MOBILE_LITE) {
+      this.flashLight = new THREE.PointLight(0xffb84d, 0, 16);
+      scene.add(this.flashLight);
+    } else {
+      this.flashLight = null;
+    }
   }
 
   reset(): void {
@@ -131,7 +137,7 @@ export class PistolCombat {
     this.hitMarkerTimer = 0;
     this.muzzleFlashTimer = 0;
     this.flashGroup.visible = false;
-    this.flashLight.intensity = 0;
+    if (this.flashLight) this.flashLight.intensity = 0;
     for (const tr of this.tracerPool) {
       tr.active = false;
       tr.life = 0;
@@ -171,10 +177,10 @@ export class PistolCombat {
       this.muzzleFlashTimer -= dt;
       if (this.muzzleFlashTimer <= 0) {
         this.flashGroup.visible = false;
-        this.flashLight.intensity = 0;
+        if (this.flashLight) this.flashLight.intensity = 0;
       } else {
         const frac = this.muzzleFlashTimer / 0.06;
-        this.flashLight.intensity = frac * 7.2;
+        if (this.flashLight) this.flashLight.intensity = frac * 7.2;
         this.flashGroup.scale.setScalar(0.75 + frac * 0.65);
       }
     }
@@ -361,13 +367,11 @@ export class PistolCombat {
 
     if (candidates.length === 0) return null;
 
-    // Sort so closer direct physical hits beat targets hidden behind them, while preserving headshot priority on the same bandit
+    // Strict weak ordering: rank by composite score where direct hits get strong priority and closer beats farther
     candidates.sort((a, b) => {
-      if (a.target.id !== b.target.id && Math.abs(a.along - b.along) > 1.5) {
-        if (a.directHit && a.along < b.along) return -1;
-        if (b.directHit && b.along < a.along) return 1;
-      }
-      return a.score - b.score;
+      const keyA = (a.directHit ? -2.0 : 0) + a.score + a.along * 0.008;
+      const keyB = (b.directHit ? -2.0 : 0) + b.score + b.along * 0.008;
+      return keyA - keyB;
     });
 
     // Pick the first candidate with unobstructed line-of-sight from BOTH camera and gun muzzle
@@ -419,8 +423,10 @@ export class PistolCombat {
     this.flashGroup.scale.setScalar(0.95 + Math.random() * 0.40);
     this.flashGroup.visible = true;
 
-    this.flashLight.position.copy(pos);
-    this.flashLight.intensity = 7.2;
+    if (this.flashLight) {
+      this.flashLight.position.copy(pos);
+      this.flashLight.intensity = 7.2;
+    }
     this.muzzleFlashTimer = 0.06;
   }
 
@@ -445,6 +451,8 @@ export class PistolCombat {
       this.scene.remove(tr.mesh);
       tr.mat.dispose();
     }
+    this.scene.remove(this.flashGroup);
+    if (this.flashLight) this.scene.remove(this.flashLight);
     for (const g of this.flashGeos) g.dispose();
     for (const m of this.flashMats) m.dispose();
   }

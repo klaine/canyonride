@@ -60,6 +60,8 @@ void main() {
   float halo = pow(max(0.0, 1.0 - r), 2.4) * 0.48;
   vec3 col = mix(vec3(1.0, 0.46, 0.10), vec3(1.0, 0.88, 0.58), core);
   gl_FragColor = vec4(col, (core + halo) * uCoronaOpacity * vFlicker);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -68,7 +70,9 @@ varying vec3 vWorldDir;
 void main() {
   vWorldDir = position;
   vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-  gl_Position = projectionMatrix * mvPosition;
+  vec4 clip = projectionMatrix * mvPosition;
+  // Pin sky dome to clip depth 1.0 so drawing it LAST skips 65-85% occluded canyon pixels!
+  gl_Position = clip.xyww;
 }
 `;
 
@@ -161,6 +165,8 @@ void main() {
   }
 
   gl_FragColor = vec4(skyCol, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -249,7 +255,9 @@ void main() {
       float tFar = min(CLOUD_TOP / dir.y, tNear + 9000.0);
       const int STEPS = 56;
       float stepLen = (tFar - tNear) / float(STEPS);
-      float t = tNear + stepLen * hash31(vec3(gl_FragCoord.xy, 1.7));
+      // Interleaved gradient noise (much cleaner than white-noise hash31 in static baked clouds)
+      float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+      float t = tNear + stepLen * ign;
       float cosSun = dot(dir, sunDir);
       float phase = mix(henyey(cosSun, 0.72), henyey(cosSun, -0.2), 0.45) * 12.56;
       vec3 sunCol = uSunGlowColor * uCloudTint * mix(1.75, 0.75, smoothstep(0.6, 1.0, uCloudCoverage));
@@ -308,6 +316,8 @@ void main() {
   float glow = (pow(sunDot, 9.0) * 0.26 + pow(sunDot, 64.0) * 0.76) * (0.20 + 0.80 * uSunDiscScale);
   float disc = smoothstep(0.9982, 0.9994, sunDot) * 4.4 * uSunDiscScale;
   gl_FragColor = vec4(sky.rgb + uSunGlowColor * (glow * mix(0.45, 1.0, sky.a) + disc * sky.a * sky.a), 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -340,7 +350,9 @@ export function createSkyEnvironment(
     fragmentShader: SKY_FRAG,
     uniforms: skyUniforms,
     side: THREE.BackSide,
+    depthTest: true,
     depthWrite: false,
+    depthFunc: THREE.LessEqualDepth,
     fog: false,
   });
 
@@ -359,7 +371,9 @@ export function createSkyEnvironment(
     fragmentShader: SKY_CUBE_FRAG,
     uniforms: { ...skyUniforms, uSkyCube: { value: skyCube?.texture ?? null } },
     side: THREE.BackSide,
+    depthTest: true,
     depthWrite: false,
+    depthFunc: THREE.LessEqualDepth,
     fog: false,
   });
   let bakedSkyKey = '';
@@ -388,15 +402,19 @@ export function createSkyEnvironment(
     dome.geometry.dispose();
     bakeMat.dispose();
   };
-  bakeSkyCube(renderer);
 
   const skyMesh = new THREE.Mesh(skyGeo, bakesSky ? cubeSkyMat : skyMat);
   skyMesh.frustumCulled = false;
-  skyMesh.renderOrder = -10;
+  // Draw sky AFTER opaque canyon geometry so early-Z rejects 65-85% occluded sky pixels!
+  skyMesh.renderOrder = 1000;
   scene.add(skyMesh);
 
   let envRT: THREE.WebGLRenderTarget | null = null;
+  let bakedPmremKey = '';
   const bakePMREM = (targetRenderer: THREE.WebGLRenderer, targetScene: THREE.Scene) => {
+    const key = bakedSkyKey || JSON.stringify([skyUniforms.uSkyZenith.value, skyUniforms.uSkyHorizWarm.value, skyUniforms.uCloudCoverage.value]);
+    if (envRT && key === bakedPmremKey) return;
+    bakedPmremKey = key;
     const pmrem = new THREE.PMREMGenerator(targetRenderer);
     pmrem.compileEquirectangularShader();
     // Suppress the direct HDR sun disc inside IBL so scene.environment provides natural sky + canyon bounce
@@ -414,7 +432,8 @@ export function createSkyEnvironment(
     bakeSky.geometry.dispose();
     pmrem.dispose();
   };
-  bakePMREM(renderer, scene);
+  // Initial sky/PMREM bake is deferred until applyTheme() runs immediately after createSkyEnvironment()!
+  void renderer;
 
   const sunLight = new THREE.DirectionalLight(0xffe7c6, 4.1);
   sunLight.castShadow = true;
@@ -440,13 +459,14 @@ export function createSkyEnvironment(
   const farCascadeHalf = 225;
   const farCascadeRes = 1024;
   let farShadowTarget: THREE.WebGLRenderTarget | null = null;
+  // Tight depth range (50..900m = 850m) since far cascade only renders elevated structures near the trail (3x less peter-panning!)
   const farShadowCam = new THREE.OrthographicCamera(
     -farCascadeHalf,
     farCascadeHalf,
     farCascadeHalf,
     -farCascadeHalf,
-    60,
-    2700
+    50,
+    900
   );
   const farDepthMat = new THREE.MeshBasicMaterial({ colorWrite: false });
   const farFocus = new THREE.Vector3();
@@ -558,7 +578,8 @@ export function createSkyEnvironment(
         theme.timeOfDayId === 'sunset' ||
         theme.rainIntensity > 0.15;
       const isGolden = theme.timeOfDayId === 'golden';
-      lanternBaseIntensity = isWarmNightfall ? 7.8 : isGolden ? 2.4 : 0.0;
+      // Always keep a warm minimum intensity so interior tunnel lamps, cave crystals & campfires illuminate shadows at any hour!
+      lanternBaseIntensity = isWarmNightfall ? 7.8 : isGolden ? 3.8 : 2.6;
 
       if (registeredLanterns.length > 0 && lanternBaseIntensity > 0.1) {
         const posArr = new Float32Array(registeredLanterns.length * 3);
@@ -572,7 +593,7 @@ export function createSkyEnvironment(
         }
         coronaGeo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
         coronaGeo.setAttribute('aSeed', new THREE.BufferAttribute(seedArr, 1));
-        coronaMat.uniforms.uCoronaOpacity.value = isWarmNightfall ? 0.52 : 0.22;
+        coronaMat.uniforms.uCoronaOpacity.value = isWarmNightfall ? 0.52 : isGolden ? 0.24 : 0.14;
         coronaMat.uniforms.uCoronaScale.value = isWarmNightfall ? 0.85 : 0.52;
         coronaPoints.visible = true;
       } else {
@@ -607,7 +628,7 @@ export function createSkyEnvironment(
         .addScaledVector(lightY, Math.round(fy / farTexel) * farTexel - fy)
         .addScaledVector(lightZ, Math.round(fz / farTexel) * farTexel - fz);
 
-      farSunOffset.copy(lightZ).multiplyScalar(1550);
+      farSunOffset.copy(lightZ).multiplyScalar(450);
       farShadowCam.up.copy(lightY);
       farShadowCam.position.copy(farFocus).add(farSunOffset);
       farShadowCam.lookAt(farFocus);
@@ -624,8 +645,8 @@ export function createSkyEnvironment(
         uniforms.uHasFarShadow.value = 1;
       }
 
-      // Render ONLY elevated structures (bridges, arches, kickers, camps) into the 2nd cascade;
-      // terrain-on-terrain macro shadows >46m are already handled acne-free by the 16-ray baked DEM!
+      // Render ONLY opaque elevated structures (bridges, arches, kickers, camps) into the 2nd cascade;
+      // traverse descendants so nested transparent FX (waterfalls, mist, cave light shafts, campfires) never cast solid shadows!
       hiddenTopChildren.length = 0;
       for (let i = 0; i < targetScene.children.length; i++) {
         const ch = targetScene.children[i];
@@ -634,13 +655,23 @@ export function createSkyEnvironment(
           hiddenTopChildren.push(ch);
         }
       }
-      for (let i = 0; i < macroOnlyGroup.children.length; i++) {
-        const mch = macroOnlyGroup.children[i];
-        if (mch.visible && mch.userData?.skipFarCascade === true) {
-          mch.visible = false;
-          hiddenTopChildren.push(mch);
+      const hideSkipped = (node: THREE.Object3D) => {
+        for (let i = 0; i < node.children.length; i++) {
+          const ch = node.children[i];
+          if (!ch.visible) continue;
+          if (
+            ch.userData?.skipFarCascade === true ||
+            ch instanceof THREE.Sprite ||
+            ch instanceof THREE.Points
+          ) {
+            ch.visible = false;
+            hiddenTopChildren.push(ch);
+          } else if (ch.children.length > 0) {
+            hideSkipped(ch);
+          }
         }
-      }
+      };
+      hideSkipped(macroOnlyGroup);
 
       const prevTarget = targetRenderer.getRenderTarget();
       const prevOverride = targetScene.overrideMaterial;

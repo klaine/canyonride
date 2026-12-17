@@ -12,8 +12,10 @@ import type { SolidStructureColliderData } from './WorldObstacles';
 export interface SectionLandmarksRig {
   /** Everything here hides itself when far away and blocks bullets. */
   structures: SolidStructureColliderData[];
-  /** Roofed sections, hidden while a camera looks down or in from outside. */
+  /** Roofed sections + roof-anchored props, hidden while a camera looks down or in from outside. */
   roofs: THREE.Object3D[];
+  /** Tunnel lamps, glowing cave crystals, and bandit campfires for pooled point lights. */
+  lanternPositions: THREE.Vector3[];
   dispose: () => void;
 }
 
@@ -28,23 +30,27 @@ export function buildSectionLandmarks(
   const disposables: { dispose: () => void }[] = [];
   const structures: SolidStructureColliderData[] = [];
   const roofs: THREE.Object3D[] = [];
+  const lanternPositions: THREE.Vector3[] = [];
   const track = <T extends { dispose: () => void }>(item: T): T => {
     disposables.push(item);
     return item;
   };
 
   if (tunnels.length > 0) {
-    const dresser = track(createRoofDresser(path, uniforms));
+    const dresser = track(createRoofDresser(path, uniforms, cliffAt));
     for (const zone of tunnels) {
       const group = new THREE.Group();
+      const roofGroup = new THREE.Group();
       const roof = new THREE.Mesh(track(buildRoofGeometry(path, zone)), rockMaterial);
       roof.castShadow = true;
       roof.receiveShadow = true;
-      group.add(roof);
-      roofs.push(roof);
-      dresser.dress(zone, group);
+      roofGroup.add(roof);
+      group.add(roofGroup);
+      roofs.push(roofGroup);
+      dresser.dress(zone, group, roofGroup);
       structures.push({ sStart: zone.sStart - 4, sEnd: zone.sEnd + 4, object: group });
     }
+    lanternPositions.push(...dresser.lanternPositions);
   }
 
   if (fords.length > 0) {
@@ -95,7 +101,8 @@ export function buildSectionLandmarks(
     // Camps keep adding to this list while they are being built
     disposables.push({ dispose: () => builder.disposables.forEach((d) => d.dispose()) });
     for (const camp of camps) structures.push({ sStart: camp.sStart - 2, sEnd: camp.sEnd + 2, object: builder.build(camp) });
+    lanternPositions.push(...builder.lanternPositions);
   }
 
-  return { structures, roofs, dispose: () => disposables.forEach((d) => d.dispose()) };
+  return { structures, roofs, lanternPositions, dispose: () => disposables.forEach((d) => d.dispose()) };
 }

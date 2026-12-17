@@ -44,8 +44,9 @@ export class DynamicResolution {
   private gpuMs: number[] = [];
   private wallMs: number[] = [];
   private cpuMs: number[] = [];
+  private recentWalls: number[] = [];
   private cpuStart = 0;
-  /** Shortest typical frame interval seen so far, i.e. the display's refresh interval. */
+  /** Steady typical frame interval seen so far, i.e. the display's refresh interval. */
   private refreshMs = 1000 / 60;
 
   // Frame-interval fallback only: wait longer after each raise that turned out to be too much
@@ -109,7 +110,15 @@ export class DynamicResolution {
 
     const wall = median(this.wallMs);
     const cpu = median(this.cpuMs);
-    this.refreshMs = Math.max(4, Math.min(this.refreshMs, wall));
+    // Require 3 consistently fast windows (<14ms) before dropping below 60Hz budget so one
+    // jittery/short window never permanently ratchets a 60Hz display onto a 90fps target.
+    this.recentWalls.push(wall);
+    if (this.recentWalls.length > 10) this.recentWalls.shift();
+    if (this.recentWalls.length >= 3) {
+      const sortedWalls = [...this.recentWalls].sort((a, b) => a - b);
+      const steadyFast = sortedWalls[Math.min(2, sortedWalls.length - 1)];
+      this.refreshMs = steadyFast < 14.0 ? Math.max(4, Math.min(1000 / 60, steadyFast)) : 1000 / 60;
+    }
     this.wallMs.length = 0;
     this.cpuMs.length = 0;
 

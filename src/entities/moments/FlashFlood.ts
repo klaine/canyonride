@@ -30,6 +30,8 @@ export class FlashFlood implements Moment {
   private readonly stretch: Stretch;
   private readonly stage: MomentStage;
   private done = false;
+  private enteredStretch = false;
+  private rumbleActive = false;
 
   constructor(
     stretch: Stretch,
@@ -52,6 +54,8 @@ export class FlashFlood implements Moment {
 
   reset(): void {
     this.done = false;
+    this.enteredStretch = false;
+    this.rumbleActive = false;
     for (const t of this.torrents) {
       t.front = 0;
       t.running = false;
@@ -62,6 +66,9 @@ export class FlashFlood implements Moment {
   update(dt: number, _time: number, rider: BikePhysics): void {
     const { hooks, path } = this.stage;
     const onTrail = rider.branch === 'main' && rider.s > this.stretch.sStart - 60 && rider.s < this.stretch.sEnd + 30;
+    if (rider.branch === 'main' && rider.s >= this.stretch.sStart && rider.s <= this.stretch.sEnd) {
+      this.enteredStretch = true;
+    }
     let shove = 0;
     let wet = false;
     let nearest = Infinity;
@@ -94,18 +101,24 @@ export class FlashFlood implements Moment {
       }
     }
     if (!onTrail && !wet) {
-      if (!this.done && rider.s >= this.stretch.sEnd && rider.branch === 'main' && this.torrents[0].running) {
-        this.done = true;
+      if (this.rumbleActive) {
+        this.rumbleActive = false;
         rider.shove = 0;
         rider.flooded = false;
         hooks.rumble(0);
+      }
+      if (!this.done && this.enteredStretch && rider.s >= this.stretch.sEnd && rider.branch === 'main' && this.torrents[0].running) {
+        this.done = true;
         hooks.bonus('BEAT THE FLOOD', 500);
       }
       return;
     }
     rider.shove = shove;
     rider.flooded = wet;
-    if (nearest < Infinity) hooks.rumble(0.35 + 0.5 * Math.max(0, 1 - nearest / 60));
+    if (nearest < Infinity) {
+      this.rumbleActive = true;
+      hooks.rumble(0.35 + 0.5 * Math.max(0, 1 - nearest / 60));
+    }
   }
 
   dispose(): void {

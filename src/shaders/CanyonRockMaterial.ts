@@ -9,15 +9,11 @@ export interface CanyonShaderUniforms {
   uCliffDiff: { value: THREE.Texture };
   uCliffNor: { value: THREE.Texture };
   uCliffArm: { value: THREE.Texture };
-  uCliffDisp: { value: THREE.Texture };
   uCaprockDiff: { value: THREE.Texture };
   uCaprockNor: { value: THREE.Texture };
   uCaprockArm: { value: THREE.Texture };
-  uSandDiff: { value: THREE.Texture };
-  uSandNor: { value: THREE.Texture };
   uGravelDiff: { value: THREE.Texture };
   uGravelNor: { value: THREE.Texture };
-  uSandRippleNor: { value: THREE.DataTexture };
   uTrailGravelNor: { value: THREE.DataTexture };
   uTrailGravelData: { value: THREE.DataTexture };
   planks: PlankTextureSet;
@@ -42,7 +38,20 @@ export interface CanyonShaderUniforms {
   uFarShadowMatrix?: { value: THREE.Matrix4 };
   /** 1.0 when uFarShadowMap is active, 0.0 in software fallback or before first cascade render. */
   uHasFarShadow?: { value: number };
+  /** Biome ground-bounce color for shadow inter-reflection & prop dust (replaces hardcoded orange). */
+  uBiomeBounceColor?: { value: THREE.Color };
 }
+
+/**
+ * Splits PointLight direct lighting from DirectionalLight sun lighting inside Three.js's lights_fragment_begin
+ * so sun shadows, cloud shadows & macro DEM occlusion never dim local lanterns, campfires, or muzzle flashes!
+ */
+export const LIGHTS_BEGIN_SPLIT_PT = THREE.ShaderChunk.lights_fragment_begin.replace(
+  '#if ( NUM_DIR_LIGHTS > 0 ) && defined( RE_Direct )',
+  `vec3 canyonPtDirectDiff = reflectedLight.directDiffuse;
+  vec3 canyonPtDirectSpec = reflectedLight.directSpecular;
+  #if ( NUM_DIR_LIGHTS > 0 ) && defined( RE_Direct )`
+);
 
 function createDefaultWhiteDepthStub(): THREE.DataTexture {
   const tex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat);
@@ -75,15 +84,11 @@ export function createCanyonShaderUniforms(
     uCliffDiff: textures.cliffDiff,
     uCliffNor: textures.cliffNor,
     uCliffArm: textures.cliffArm,
-    uCliffDisp: textures.cliffDisp,
     uCaprockDiff: textures.caprockDiff,
     uCaprockNor: textures.caprockNor,
     uCaprockArm: textures.caprockArm,
-    uSandDiff: textures.sandDiff,
-    uSandNor: textures.sandNor,
     uGravelDiff: textures.gravelDiff,
     uGravelNor: textures.gravelNor,
-    uSandRippleNor: { value: textures.sandRippleNormalRough },
     uTrailGravelNor: { value: textures.trailGravelNor },
     uTrailGravelData: { value: textures.trailGravelData },
     planks: textures.planks,
@@ -101,6 +106,7 @@ export function createCanyonShaderUniforms(
     uFarShadowMap: { value: createDefaultWhiteDepthStub() },
     uFarShadowMatrix: { value: new THREE.Matrix4() },
     uHasFarShadow: { value: 0 },
+    uBiomeBounceColor: { value: new THREE.Color(0.58, 0.34, 0.20) },
   };
 }
 
@@ -191,7 +197,7 @@ float sampleCanyonFarShadow(vec3 biasedWorldPos, float camDist) {
   float mask = edgeX * edgeY * distBlend;
   if (mask <= 0.005 || sc.z <= 0.002 || sc.z >= 0.998) return 1.0;
 
-  float refZ = sc.z - 0.00095;
+  float refZ = sc.z - 0.00038;
   const float texel = 1.0 / 1024.0;
   float lit = 0.0;
   lit += refZ <= texture2D(uFarShadowMap, sc.xy + vec2(-0.65, -0.35) * texel).r ? 1.0 : 0.0;
@@ -232,11 +238,8 @@ export function applyCanyonAerialHaze(
       uniforms.uMacroLightTex ?? { value: createDefaultMacroLightTexture() };
     shader.uniforms.uMacroLightBounds =
       uniforms.uMacroLightBounds ?? { value: new THREE.Vector4(0, 0, 0.001, 0.001) };
-    shader.uniforms.uFarShadowMap =
-      uniforms.uFarShadowMap ?? { value: createDefaultWhiteDepthStub() };
-    shader.uniforms.uFarShadowMatrix =
-      uniforms.uFarShadowMatrix ?? { value: new THREE.Matrix4() };
-    shader.uniforms.uHasFarShadow = uniforms.uHasFarShadow ?? { value: 0 };
+    shader.uniforms.uBiomeBounceColor =
+      uniforms.uBiomeBounceColor ?? { value: new THREE.Color(0.58, 0.34, 0.20) };
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -259,11 +262,13 @@ export function applyCanyonAerialHaze(
       .replace(
         '#include <common>',
         `#include <common>
+        uniform vec3 uBiomeBounceColor;
         ${CANYON_AERIAL_HAZE_PARS}
         ${CANYON_CLOUD_PARS}
         ${CANYON_MACRO_PROBE_PARS}
         ${CANYON_FAR_SHADOW_PARS}`
       )
+      .replace('#include <lights_fragment_begin>', LIGHTS_BEGIN_SPLIT_PT)
       .replace(
         '#include <aomap_fragment>',
         `#include <aomap_fragment>
@@ -273,12 +278,14 @@ export function applyCanyonAerialHaze(
           float farVis = sampleCanyonFarShadow(vCanyonWorldPos + vec3(0.0, 0.34, 0.0), length(vCanyonWorldPos - cameraPosition));
           float sunVis = min(macroLit.x, farVis);
           float directVis = cloudSun * sunVis;
-          reflectedLight.directDiffuse *= directVis;
-          reflectedLight.directSpecular *= directVis;
+          vec3 sunDiff = max(vec3(0.0), reflectedLight.directDiffuse - canyonPtDirectDiff);
+          vec3 sunSpec = max(vec3(0.0), reflectedLight.directSpecular - canyonPtDirectSpec);
+          reflectedLight.directDiffuse = canyonPtDirectDiff + sunDiff * directVis;
+          reflectedLight.directSpecular = canyonPtDirectSpec + sunSpec * directVis;
           reflectedLight.indirectDiffuse *= macroLit.y;
           reflectedLight.indirectSpecular *= macroLit.y;
-          // Warm sunlit terracotta canyon-wall bounce light inside deep gorge shadows
-          reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(1.0, 0.58, 0.34) * ((1.0 - sunVis) * 0.22 * macroLit.y);
+          // Biome-matched canyon-wall bounce light inside deep gorge shadows
+          reflectedLight.indirectDiffuse += diffuseColor.rgb * (uBiomeBounceColor * 1.65) * ((1.0 - sunVis) * 0.22 * macroLit.y);
         }`
       )
       .replace(
@@ -317,11 +324,8 @@ export function applyCanyonFoliageShader(
     shader.uniforms.uCloudSunScale = uniforms.uCloudSunScale;
     shader.uniforms.uCloudShadowStrength = uniforms.uCloudShadowStrength ?? { value: 0.62 };
     shader.uniforms.uWetness = uniforms.uWetness ?? { value: 0 };
-    shader.uniforms.uFarShadowMap =
-      uniforms.uFarShadowMap ?? { value: createDefaultWhiteDepthStub() };
-    shader.uniforms.uFarShadowMatrix =
-      uniforms.uFarShadowMatrix ?? { value: new THREE.Matrix4() };
-    shader.uniforms.uHasFarShadow = uniforms.uHasFarShadow ?? { value: 0 };
+    shader.uniforms.uBiomeBounceColor =
+      uniforms.uBiomeBounceColor ?? { value: new THREE.Color(0.58, 0.34, 0.20) };
     shader.uniforms.uFoliageTransCol = { value: translucencyTint };
 
     const litAttrDecl = useInstLit ? 'attribute vec2 aInstLit;' : '';
@@ -380,6 +384,7 @@ export function applyCanyonFoliageShader(
         '#include <common>',
         `#include <common>
         uniform vec3 uFoliageTransCol;
+        uniform vec3 uBiomeBounceColor;
         varying float vTipMask;
         varying float vRootAO;
         varying vec2 vInstLit;
@@ -387,6 +392,7 @@ export function applyCanyonFoliageShader(
         ${CANYON_AERIAL_HAZE_PARS}
         ${CANYON_CLOUD_PARS}`
       )
+      .replace('#include <lights_fragment_begin>', LIGHTS_BEGIN_SPLIT_PT)
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
@@ -403,20 +409,28 @@ export function applyCanyonFoliageShader(
         `#include <aomap_fragment>
         {
           float cloudSun = canyonCloudSunFactor(vCanyonWorldPos);
+          float cloudSunRaw = canyonCloudSunRaw(vCanyonWorldPos);
           float macroSunVis = 1.0 - clamp(vInstLit.x, 0.0, 0.86);
           float macroSkyVis = 1.0 - clamp(vInstLit.y, 0.0, 0.58);
           float sunFactor = cloudSun * macroSunVis;
 
-          reflectedLight.directDiffuse *= sunFactor * mix(0.65, 1.0, vRootAO);
-          reflectedLight.directSpecular *= sunFactor * vRootAO;
+          vec3 sunDiff = max(vec3(0.0), reflectedLight.directDiffuse - canyonPtDirectDiff);
+          vec3 sunSpec = max(vec3(0.0), reflectedLight.directSpecular - canyonPtDirectSpec);
+          reflectedLight.directDiffuse =
+            canyonPtDirectDiff * mix(0.65, 1.0, vRootAO) +
+            sunDiff * (sunFactor * mix(0.65, 1.0, vRootAO));
+          reflectedLight.directSpecular =
+            canyonPtDirectSpec * vRootAO +
+            sunSpec * (sunFactor * vRootAO);
           reflectedLight.indirectDiffuse *= vRootAO * macroSkyVis;
           reflectedLight.indirectSpecular *= vRootAO * macroSkyVis;
-          // Warm light bounced off sunlit dirt & cliffs, so shaded leaves read dusty olive instead of sky-blue teal
-          reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(1.0, 0.78, 0.54) * (0.20 * vRootAO * macroSkyVis);
+          // Biome-matched light bounced off sunlit dirt & cliffs, so shaded leaves read natural across all biomes
+          vec3 foliageBounce = mix(vec3(0.66, 0.62, 0.54), uBiomeBounceColor * 1.65, 0.72);
+          reflectedLight.indirectDiffuse += diffuseColor.rgb * foliageBounce * (0.20 * vRootAO * macroSkyVis);
 
           vec3 viewRay = normalize(vCanyonWorldPos - cameraPosition);
           float backLit = pow(max(dot(viewRay, normalize(uSunDir)), 0.0), 3.6);
-          reflectedLight.directDiffuse += diffuseColor.rgb * uFoliageTransCol * backLit * vTipMask * 0.78 * sunFactor;
+          reflectedLight.directDiffuse += diffuseColor.rgb * uFoliageTransCol * backLit * vTipMask * 0.78 * (cloudSunRaw * macroSunVis);
         }`
       )
       .replace(
@@ -680,6 +694,17 @@ void sampleHexAlbedoNormal(
   }
 }
 
+// Cap desktop triplanar hex sampling to the top-2 dominant axes (~33% fewer texture fetches on 45-deg cliff bevels)
+vec3 topTwoTriWeights(vec3 triW) {
+  vec3 actW = step(vec3(0.045), triW) * triW;
+  if (actW.x > 0.0 && actW.y > 0.0 && actW.z > 0.0) {
+    if (actW.x <= actW.y && actW.x <= actW.z) actW.x = 0.0;
+    else if (actW.y <= actW.z) actW.y = 0.0;
+    else actW.z = 0.0;
+  }
+  return actW / max(actW.x + actW.y + actW.z, 1e-5);
+}
+
 void sampleTriplanarHexPBR(
   sampler2D diffSide,
   sampler2D diffTop,
@@ -701,8 +726,7 @@ void sampleTriplanarHexPBR(
   vec2 dxY = dFdx(uvY), dyY = dFdy(uvY);
   vec2 dxZ = dFdx(uvZ), dyZ = dFdy(uvZ);
 
-  vec3 actW = step(vec3(0.045), triW) * triW;
-  actW /= max(actW.x + actW.y + actW.z, 1e-5);
+  vec3 actW = topTwoTriWeights(triW);
 
   outCol = vec3(0.0);
   outArm = vec2(0.0);
@@ -750,8 +774,7 @@ void sampleTriplanarHexAlbedoNormal(
   vec2 dxY = dFdx(uvY), dyY = dFdy(uvY);
   vec2 dxZ = dFdx(uvZ), dyZ = dFdy(uvZ);
 
-  vec3 actW = step(vec3(0.045), triW) * triW;
-  actW /= max(actW.x + actW.y + actW.z, 1e-5);
+  vec3 actW = topTwoTriWeights(triW);
 
   outCol = vec3(0.0);
   outOffW = vec3(0.0);
@@ -785,8 +808,7 @@ vec3 sampleTriplanarHexWorldNormalOffset(sampler2D norSide, sampler2D norTop, ve
   vec2 dxY = dFdx(uvY), dyY = dFdy(uvY);
   vec2 dxZ = dFdx(uvZ), dyZ = dFdy(uvZ);
 
-  vec3 actW = step(vec3(0.045), triW) * triW;
-  actW /= max(actW.x + actW.y + actW.z, 1e-5);
+  vec3 actW = topTwoTriWeights(triW);
 
   vec3 res = vec3(0.0);
   if (actW.x > 0.0) {
@@ -893,6 +915,8 @@ export function createCanyonRockMaterial(
     shader.uniforms.uFarShadowMatrix =
       uniforms.uFarShadowMatrix ?? { value: new THREE.Matrix4() };
     shader.uniforms.uHasFarShadow = uniforms.uHasFarShadow ?? { value: 0 };
+    shader.uniforms.uBiomeBounceColor =
+      uniforms.uBiomeBounceColor ?? { value: new THREE.Color(0.58, 0.34, 0.20) };
 
     const trailAttrVert = isPropRock
       ? `attribute float aVertexAO;
@@ -1000,6 +1024,7 @@ export function createCanyonRockMaterial(
           varying vec4 vBounce;
         #endif
         uniform float uWetness;
+        uniform vec3 uBiomeBounceColor;
         varying vec3 vCanyonWorldNormal;
         varying vec2 vTrailInfo;
         varying vec3 vGeoMeta;
@@ -1026,6 +1051,8 @@ export function createCanyonRockMaterial(
         // trail and the faces touching it: on open cliffs this would expose the mesh's triangles.
         // (Rock lighting keeps using the smooth wNorm.)
         vec3 shapeNorm = wNorm;
+        vec3 cachedFacetNorm = wNorm;
+        bool hasCachedFacet = false;
         #ifdef CANYON_HAS_TRAIL
           vec3 facetCross = cross(dFdx(wPos), dFdy(wPos));
           float facetLen = length(facetCross);
@@ -1033,6 +1060,8 @@ export function createCanyonRockMaterial(
           if (nearTrail > 0.0 && facetLen > 1e-9) {
             vec3 facetNorm = facetCross / facetLen;
             if (dot(facetNorm, wNorm) < 0.0) facetNorm = -facetNorm;
+            cachedFacetNorm = facetNorm;
+            hasCachedFacet = true;
             float slopeMismatch = smoothstep(0.08, 0.26, abs(wNorm.y - facetNorm.y));
             shapeNorm = normalize(mix(wNorm, facetNorm, slopeMismatch * nearTrail));
           }
@@ -1272,26 +1301,18 @@ export function createCanyonRockMaterial(
           }
 
           #ifndef CANYON_FAR_MESA
-            // Horizon-mapped self-shadowing inside cliff joints & bedding seams (domain-warped to prevent grid repeats!)
+            // Rock-locked normal-map horizon self-shadowing (zero extra texture fetches & 100% locked to hex cracks!)
             if (cliffVertical > 0.15 && camDist < 260.0) {
               vec3 sd = normalize(uSunDir);
-              bool xMajor = abs(wNorm.x) > abs(wNorm.z);
-              float uvScale = mix(0.20, scA, smoothstep(55.0, 105.0, camDist));
-              vec2 rawWallUv = (xMajor ? rockSamplePos.zy : rockSamplePos.xy) * uvScale;
-              vec2 wallUv = rawWallUv + vec2((macroNoise - 0.5) * 0.42, (midNoise - 0.5) * 0.24);
-              vec2 sun2D = xMajor ? vec2(sd.z, sd.y) : vec2(sd.x, sd.y);
-              float wallOut = xMajor ? sd.x * sign(wNorm.x) : sd.z * sign(wNorm.z);
-              float sunLen2D = length(sun2D);
-              if (sunLen2D > 0.05 && wallOut > -0.30) {
-                vec2 stepDir = sun2D / sunLen2D;
-                float graze = clamp(1.0 - max(0.0, wallOut) * 0.85, 0.30, 1.0);
-                float h0 = texture2D(uCliffArm, wallUv).b;
-                float h1 = texture2D(uCliffArm, wallUv + stepDir * 0.014).b;
-                float h2 = texture2D(uCliffArm, wallUv + stepDir * 0.032).b;
-                float rise = max(0.0, wallOut) * 0.13;
-                float occ = max(h1 - h0 - rise, (h2 - h0 - rise * 2.1) * 0.88) * graze;
+              float baseNdl = dot(wNorm, sd);
+              if (baseNdl > -0.25) {
+                vec3 microN = normalize(wNorm + macroOffW * 1.15 + microOffW * 0.75 + chiselFacetOffW * 0.65);
+                float microNdl = dot(microN, sd);
+                float cavityDepth = 1.0 - clamp(rockArm.x * chiselJointAO, 0.15, 1.0);
+                float graze = clamp(1.0 - max(0.0, baseNdl) * 0.80, 0.30, 1.0);
+                float slopeOcc = max(0.0, baseNdl - microNdl) * 1.15 + cavityDepth * graze * 0.62;
                 float fadeMs = (1.0 - smoothstep(150.0, 260.0, camDist)) * cliffVertical;
-                microSunShadow = 1.0 - clamp(occ * 3.1, 0.0, 0.62) * fadeMs;
+                microSunShadow = 1.0 - clamp(slopeOcc, 0.0, 0.60) * fadeMs;
               }
             }
           #endif
@@ -1544,7 +1565,7 @@ export function createCanyonRockMaterial(
           if (closeGritFade > 0.01) {
             vec4 fNorH = texture2D(uTrailGravelNor, fineUv);
             vec4 fDat = texture2D(uTrailGravelData, fineUv);
-            fineNor = (fNorH.xy * 2.0 - 1.0) * closeGritFade;
+            fineNor = ((fNorH.xy * 2.0 - 1.0) * CANYON_ANTI_ROT) * closeGritFade;
             fineCav = mix(1.0, fDat.r, closeGritFade * 0.58);
             fineStone = fDat.g * closeGritFade;
             fineTint = fDat.b;
@@ -1683,18 +1704,18 @@ export function createCanyonRockMaterial(
               riverWetMask = max(riverWetMask, propWet);
             }
 
-            // 3. Dusty desert ground-contact collar & sunlit dust cap so boulders sit physically buried in the dirt/sand
+            // 3. Dusty desert ground-contact collar & sunlit dust cap (biome-matched across all 6 biomes!)
             if (vRockExtra.z > -500.0) {
               float hAboveGnd = wPos.y - vRockExtra.z;
               float dryBaseMask = (1.0 - smoothstep(-0.04, 0.38 + midNoise * 0.22, hAboveGnd)) * (1.0 - propWet);
-              vec3 canyonDust = mix(vec3(0.38, 0.22, 0.115), vec3(0.46, 0.28, 0.15), midNoise);
+              vec3 canyonDust = uBiomeBounceColor * mix(0.66, 0.84, midNoise);
               rockAlbedo = mix(rockAlbedo, canyonDust, dryBaseMask * 0.62);
               rockCavityAO *= mix(0.68, 1.0, smoothstep(-0.08, 0.34, hAboveGnd));
             }
 
-            // Subtle warm wind-blown sand dust settling on dry upward-facing rock ledges
+            // Subtle biome-matched wind-blown dust settling on dry upward-facing rock ledges
             float topDust = smoothstep(0.62, 0.92, slopeUp) * (1.0 - propWet) * (0.14 + 0.18 * midNoise);
-            rockAlbedo = mix(rockAlbedo, vec3(0.44, 0.26, 0.138), topDust);
+            rockAlbedo = mix(rockAlbedo, uBiomeBounceColor * 0.78, topDust);
           }
         #endif
 
@@ -1759,14 +1780,18 @@ export function createCanyonRockMaterial(
             float chiselMask = 0.08 * rockMask * (1.0 - slickrockMask) * (1.0 - smoothstep(14.0, 38.0, camDist));
           #endif
           if (chiselMask > 0.005) {
-            vec3 dPosWpX = dFdx(vCanyonWorldPos);
-            vec3 dPosWpY = dFdy(vCanyonWorldPos);
-            vec3 cr = cross(dPosWpX, dPosWpY);
-            float crLen = length(cr);
-            if (crLen > 1e-6) {
-              vec3 faceNorm = cr / crLen;
-              if (dot(faceNorm, wNorm) < 0.0) faceNorm = -faceNorm;
-              rockBaseW = normalize(mix(wNorm, faceNorm, chiselMask));
+            if (hasCachedFacet) {
+              rockBaseW = normalize(mix(wNorm, cachedFacetNorm, chiselMask));
+            } else {
+              vec3 dPosWpX = dFdx(vCanyonWorldPos);
+              vec3 dPosWpY = dFdy(vCanyonWorldPos);
+              vec3 cr = cross(dPosWpX, dPosWpY);
+              float crLen = length(cr);
+              if (crLen > 1e-6) {
+                vec3 faceNorm = cr / crLen;
+                if (dot(faceNorm, wNorm) < 0.0) faceNorm = -faceNorm;
+                rockBaseW = normalize(mix(wNorm, faceNorm, chiselMask));
+              }
             }
           }
 
@@ -1779,8 +1804,7 @@ export function createCanyonRockMaterial(
             chiselFacetOffW +
             rubbleOffW * rubbleMask +
             shrubNormOff +
-            sandWorldOff * (slickrockMask * 0.34) +
-            vec3(slickEdgeGrad * 0.25, 0.0, slickEdgeGrad * 0.25)
+            sandWorldOff * (slickrockMask * 0.34)
           );
 
           // Follows the corrected slope, or the trail's outer edge would catch light like the cliff below it
@@ -1791,11 +1815,14 @@ export function createCanyonRockMaterial(
         }
         `
       )
+      .replace('#include <lights_fragment_begin>', LIGHTS_BEGIN_SPLIT_PT)
       .replace(
         '#include <aomap_fragment>',
         `#include <aomap_fragment>
         {
-          float macroShadowWeight = smoothstep(28.0, 46.0, camDist);
+          // Keep indoor tunnel/cave darkness active even inside 28m (protects cave gloom & Top/Side roof-hidden views)
+          float indoorCover = smoothstep(0.56, 0.80, vGeoMeta.z);
+          float macroShadowWeight = max(smoothstep(28.0, 46.0, camDist), indoorCover);
           float demSunVis = 1.0 - clamp(vGeoMeta.y, 0.0, 0.86) * macroShadowWeight;
           #if defined(CANYON_FAR_MESA) || defined(CANYON_MOBILE_LITE)
             float macroSunVis = demSunVis;
@@ -1821,8 +1848,11 @@ export function createCanyonRockMaterial(
           // Micro-cavity specular occlusion prevents grazing F0=0.04 Fresnel white glare on dry porous rock walls facing the low sun
           float specOcc = mix(0.16, 0.52, clamp(max(riverWetMask, uWetness), 0.0, 1.0)) * mix(0.55, 1.0, finalAO);
           float directVis = mix(0.46, 1.0, finalAO) * microSunShadow * shrubShadowAO * macroSunVis * cloudSun;
-          reflectedLight.directDiffuse *= directVis * orenNayarBoost;
-          reflectedLight.directSpecular *= directVis * specOcc;
+          vec3 sunDiff = max(vec3(0.0), reflectedLight.directDiffuse - canyonPtDirectDiff);
+          vec3 sunSpec = max(vec3(0.0), reflectedLight.directSpecular - canyonPtDirectSpec);
+          float ptAO = mix(0.55, 1.0, finalAO);
+          reflectedLight.directDiffuse = canyonPtDirectDiff * ptAO + sunDiff * (directVis * orenNayarBoost);
+          reflectedLight.directSpecular = canyonPtDirectSpec * specOcc + sunSpec * (directVis * specOcc);
 
           // Directional sky-vault normal response inside shadows: upward-tilted rock shelves & stepped benches
           // catch cool bright sky while undercut overhangs & deep vertical ravines drop into crisp shadow!
@@ -1831,12 +1861,11 @@ export function createCanyonRockMaterial(
           reflectedLight.indirectDiffuse *= finalAO * macroAlcoveAO * skyDirectionalContrast;
           reflectedLight.indirectSpecular *= finalAO * macroAlcoveAO * skyDirectionalContrast * (0.28 + 0.35 * clamp(max(riverWetMask, uWetness), 0.0, 1.0));
 
-          // Warm canyon wall inter-reflection using sculpted finalWorldNormal so shadowed lower-gorge buttresses,
-          // rock fins, and vertical flutes catch vivid sunlit-opposite-wall bounce on one side & cool shade on the other!
+          // Biome-matched canyon wall inter-reflection using sculpted finalWorldNormal
           vec2 awayFromSun = -normalize(uSunDir.xz);
           float bounceFacing = clamp(dot(finalWorldNormal.xz, awayFromSun) * 0.78 + 0.22, 0.0, 1.0) * (1.0 - slopeUp * 0.62);
           float downFacing = clamp(0.5 - 0.5 * finalWorldNormal.y, 0.0, 1.0);
-          vec3 bounceLight = vec3(1.0, 0.62, 0.36) * (bounceFacing * 0.30 + downFacing * 0.14);
+          vec3 bounceLight = (uBiomeBounceColor * 1.65) * (bounceFacing * 0.30 + downFacing * 0.14);
           #ifdef CANYON_HAS_TRAIL
             // Baked: real light from the sunlit rock around this spot, tinted by the local stone (BounceLight.ts)
             if (vBounce.w < 0.0) {

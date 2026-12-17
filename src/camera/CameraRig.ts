@@ -30,6 +30,7 @@ export class CameraRig {
   private topTargetDist = 25.0;
   private topSmoothDist = 25.0;
   private topGorgeBias = 1.0;
+  private lastRearSweepW = 0;
   private initialized = false;
   private trauma = 0;
   private shakeTime = 0;
@@ -39,6 +40,9 @@ export class CameraRig {
   private readonly tmpLookTarget = new THREE.Vector3();
   private readonly tmpEyePos = new THREE.Vector3();
   private readonly tmpBikeQuat = new THREE.Quaternion();
+  private readonly tmpHorizonQuat = new THREE.Quaternion();
+  private readonly tmpHorizonMat = new THREE.Matrix4();
+  private readonly tmpUp = new THREE.Vector3(0, 1, 0);
   private readonly tmpChaseDir = new THREE.Vector3();
   private readonly tmpChaseRight = new THREE.Vector3();
   private readonly tmpDesiredPos = new THREE.Vector3();
@@ -81,6 +85,11 @@ export class CameraRig {
 
   get topDistance(): number {
     return this.topTargetDist;
+  }
+
+  /** True when Side-Scroller camera is sweeping behind the rider on a bridge crossing (edge-on side plane invalid). */
+  get isBridgeRearSweep(): boolean {
+    return this.mode === 'side' && this.lastRearSweepW > 0.35;
   }
 
   setTopDistance(distance: number, instant = false): number {
@@ -243,16 +252,18 @@ export class CameraRig {
       }
 
       const orbitAngle = Math.sin(elapsed * 0.22) * 0.22;
+      const psAheadTitle = path.samplePath(Math.min(path.totalLength, physics.s + 26), physics.branch);
+      const titleRise = Math.max(0, psAheadTitle.ledgeY - ps.ledgeY);
       const camPos = this.tmpCamPos
         .copy(physics.worldPos)
         .addScaledVector(ps.tangent2D, -6.4)
         .addScaledVector(ps.right2D, 2.6 + Math.sin(orbitAngle) * 2.0);
-      camPos.y += 2.75;
+      camPos.y += 2.75 + Math.min(1.4, titleRise * 0.14);
       const lookTarget = this.tmpLookTarget
         .copy(physics.worldPos)
         .addScaledVector(ps.tangent2D, 32)
         .addScaledVector(ps.right2D, 8);
-      lookTarget.y -= 3.5;
+      lookTarget.y += Math.min(8.0, titleRise * 0.56) - 3.5 * (1 - Math.min(1, titleRise / 5.5));
 
       this.camera.position.copy(camPos);
       this.camera.lookAt(lookTarget);
@@ -264,9 +275,26 @@ export class CameraRig {
     }
 
     if (this.mode === 'first' && bike) {
+      this.lastRearSweepW = 0;
       bike.getHelmetCameraPose(this.tmpEyePos, this.tmpBikeQuat);
 
       this.camera.position.copy(this.tmpEyePos);
+      // Stabilize horizon softly during extreme mid-air flips/spins so Helmet Cam stays readable & shootable
+      if (!physics.grounded) {
+        const psFirst = path.samplePath(physics.renderS, physics.branch);
+        const psFirstAhead = path.samplePath(Math.min(path.totalLength, physics.renderS + 16), physics.branch);
+        this.tmpLookTarget
+          .copy(this.tmpEyePos)
+          .addScaledVector(psFirst.tangent2D, 16);
+        this.tmpLookTarget.y += (psFirstAhead.ledgeY - psFirst.ledgeY) * 0.55 - 0.35;
+        this.tmpHorizonMat.lookAt(this.tmpEyePos, this.tmpLookTarget, this.tmpUp);
+        this.tmpHorizonQuat.setFromRotationMatrix(this.tmpHorizonMat);
+        const devAngle = this.tmpBikeQuat.angleTo(this.tmpHorizonQuat);
+        const stuntIntensity = Math.min(1, Math.max(0, (devAngle - 0.42) / 0.95));
+        if (stuntIntensity > 0.01) {
+          this.tmpBikeQuat.slerp(this.tmpHorizonQuat, stuntIntensity * 0.68);
+        }
+      }
       this.camera.quaternion.copy(this.tmpBikeQuat);
 
       if (shakeAmp > 0.001) {
@@ -292,21 +320,29 @@ export class CameraRig {
     }
 
     if (this.mode === 'top') {
+      this.lastRearSweepW = 0;
       this.updateTopDownCamera(dt, physics, path, shakeAmp);
       return;
     }
 
-    // 3rd-Person Over-Shoulder Chase Camera (branch- & wallSide-aware, temporally interpolated, zero heap allocations!)
+    // 3rd-Person Over-Shoulder Chase Camera (branch- & wallSide-aware, gimbal-free airborne tracking!)
+    this.lastRearSweepW = 0;
     const sNow = physics.renderS;
     const bikePos = physics.renderPos;
     const ps = path.samplePath(sNow, physics.branch);
     const aheadS = Math.min(path.totalLength, sNow + 18);
     const psAhead = path.samplePath(aheadS, physics.branch);
 
-    this.tmpVec.set(physics.renderForwardDir.x, 0, physics.renderForwardDir.z).normalize();
+    // Derive horizontal heading from trail tangent + headingOffset so mid-air flips/spins never hit +-90deg gimbal jumps
+    const headingBlend = physics.grounded ? physics.headingOffset * 0.55 : physics.headingOffset * 0.24;
+    const cosH = Math.cos(headingBlend);
+    const sinH = Math.sin(headingBlend);
     const chaseDir = this.tmpChaseDir
-      .copy(ps.tangent2D)
-      .lerp(this.tmpVec, physics.grounded ? 0.52 : 0.20)
+      .set(
+        ps.tangent2D.x * cosH + ps.right2D.x * sinH,
+        0,
+        ps.tangent2D.z * cosH + ps.right2D.z * sinH
+      )
       .normalize();
     const chaseRight = this.tmpChaseRight.set(-chaseDir.z, 0, chaseDir.x);
 
@@ -316,20 +352,23 @@ export class CameraRig {
     const dropAhead = Math.max(0, ps.ledgeY - psAhead.ledgeY);
     const dropExtraHeight = Math.min(2.6, dropAhead * 0.18);
     const bridgeExtraHeight = ps.onBridge ? 0.38 : 0.0;
+    const backDist3rd = ps.onBridge ? 5.55 : 5.15;
 
     const desiredPos = this.tmpDesiredPos
       .copy(bikePos)
-      .addScaledVector(chaseDir, ps.onBridge ? -5.55 : -5.15)
+      .addScaledVector(chaseDir, -backDist3rd)
       .addScaledVector(chaseRight, this.smoothShoulder);
     desiredPos.y += 2.22 + dropExtraHeight + bridgeExtraHeight + Math.min(0.7, Math.max(0, psAhead.ledgeY - ps.ledgeY) * 0.1);
 
-    const lateralFromCenter = this.tmpVec.subVectors(desiredPos, ps.trailPos).dot(ps.right2D);
-    if (ps.leftBound === 'wall' && lateralFromCenter < -ps.halfWidth + 1.0) {
-      const push = -ps.halfWidth + 1.0 - lateralFromCenter;
-      desiredPos.addScaledVector(ps.right2D, push);
-    } else if (ps.rightBound === 'wall' && lateralFromCenter > ps.halfWidth - 1.0) {
-      const push = lateralFromCenter - (ps.halfWidth - 1.0);
-      desiredPos.addScaledVector(ps.right2D, -push);
+    // Check inner cliff clearance at both the bike's sNow AND the camera's actual sBehind (prevents inner-bend clipping!)
+    const psBehind3rd = path.samplePath(Math.max(0, sNow - backDist3rd), physics.branch);
+    for (const refPs of [ps, psBehind3rd]) {
+      const lat = this.tmpVec.subVectors(desiredPos, refPs.trailPos).dot(refPs.right2D);
+      if (refPs.leftBound === 'wall' && lat < -refPs.halfWidth + 1.05) {
+        desiredPos.addScaledVector(refPs.right2D, -refPs.halfWidth + 1.05 - lat);
+      } else if (refPs.rightBound === 'wall' && lat > refPs.halfWidth - 1.05) {
+        desiredPos.addScaledVector(refPs.right2D, -(lat - (refPs.halfWidth - 1.05)));
+      }
     }
 
     const desiredLook = this.tmpDesiredLook
@@ -415,11 +454,13 @@ export class CameraRig {
     const speedNorm = Math.min(1, physics.speed / 31);
     const airBoost = Math.min(1, Math.max(0, physics.airTime - 0.08) / 0.85);
     const dropAhead = Math.max(0, ps.ledgeY - psFar.ledgeY);
+    const riseAhead = Math.max(0, psFar.ledgeY - ps.ledgeY);
 
     const gorgeSpan = dw.leftPos.distanceTo(dw.rightPos);
     const safeMaxSideDist = Math.max(11.5, gorgeSpan * 0.56 - 4.0);
 
     const rearSweepW = Math.pow(Math.max(0, Math.sin(this.sideTheta)), 2.2);
+    this.lastRearSweepW = rearSweepW;
 
     const sideBaseDist = Math.min(
       safeMaxSideDist,
@@ -443,6 +484,7 @@ export class CameraRig {
       speedNorm * 0.8 +
       airBoost * 1.8 +
       Math.min(2.6, dropAhead * 0.16) +
+      Math.min(1.6, riseAhead * 0.12) +
       rearSweepW * 1.1;
 
     const trailBackBias = (1.15 + speedNorm * 1.65) * (1 - rearSweepW);
@@ -454,9 +496,10 @@ export class CameraRig {
 
     const lookAhead = 4.6 + speedNorm * 3.4 + airBoost * 1.4 + rearSweepW * 5.6;
     const lookDropBias = Math.min(5.2, dropAhead * 0.28);
+    const lookRiseBias = Math.min(5.4, riseAhead * 0.42);
     const desiredRelLook = this.tmpDesiredLook.set(
       fwd.x * lookAhead + (bikePos.x - anchorX) * 0.35,
-      1.45 - lookDropBias - airBoost * 0.5,
+      1.45 - lookDropBias + lookRiseBias - airBoost * 0.5,
       fwd.z * lookAhead + (bikePos.z - anchorZ) * 0.35
     );
 
@@ -536,11 +579,12 @@ export class CameraRig {
     const speedNorm = Math.min(1, physics.speed / 31);
     const airBoost = Math.min(1, Math.max(0, physics.airTime - 0.10) / 0.90);
     const dropAhead = Math.max(0, ps.ledgeY - psFar.ledgeY);
+    const riseAhead = Math.max(0, psFar.ledgeY - ps.ledgeY);
 
     const effDist =
       this.topSmoothDist + airBoost * 2.4 + Math.min(3.4, dropAhead * 0.16);
     const backDist = effDist * 0.46;
-    const camHeight = effDist * 0.87 + Math.min(2.2, dropAhead * 0.12);
+    const camHeight = effDist * 0.87 + Math.min(2.2, dropAhead * 0.12) + Math.min(2.6, riseAhead * 0.18);
 
     const sBehind = Math.max(0, sNow - backDist);
     const psBehind = path.samplePath(sBehind, physics.branch);
@@ -583,9 +627,10 @@ export class CameraRig {
 
     const lookAhead = effDist * 0.24 + 2.6 + speedNorm * 4.2 + airBoost * 1.2;
     const lookDropBias = Math.min(4.6, dropAhead * 0.24);
+    const lookRiseBias = Math.min(5.0, riseAhead * 0.40);
     const desiredLook = this.tmpDesiredLook.set(
       anchorX + fwd.x * lookAhead + right.x * (gorgeOffset * 0.22),
-      this.smoothBikeY + 0.95 - lookDropBias,
+      this.smoothBikeY + 0.95 - lookDropBias + lookRiseBias,
       anchorZ + fwd.z * lookAhead + right.z * (gorgeOffset * 0.22)
     );
 

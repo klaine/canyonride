@@ -199,10 +199,11 @@ void main() {
             if (vertOpticalDepth < effDepth + 0.35) {
               float prevEff = effDepth;
               effDepth = min(effDepth, vertOpticalDepth + lapPulse * 0.45);
-              // Detect 3D rock obstacle emerging mid-stream (shallow optical depth where riverbed was deep!)
+              // Detect 3D rock obstacle emerging mid-stream (smoothly faded out over 95..125m!)
+              float depthFade = 1.0 - smoothstep(95.0, 125.0, camDist);
               float obstacleRise = smoothstep(0.18, 0.88, prevEff - vertOpticalDepth);
-              boulderContactMask = obstacleRise * (1.0 - smoothstep(0.06, 0.55, vertOpticalDepth));
-              opticalBedClarity = 1.0 - smoothstep(0.04, 0.68, vertOpticalDepth);
+              boulderContactMask = obstacleRise * (1.0 - smoothstep(0.06, 0.55, vertOpticalDepth)) * depthFade;
+              opticalBedClarity = (1.0 - smoothstep(0.04, 0.68, vertOpticalDepth)) * depthFade;
             }
           }
         }
@@ -244,8 +245,8 @@ void main() {
   // Physically accurate Schlick Fresnel for pure water (F0 = 0.02)
   float fresnel = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
 
-  // True canyon illumination (seamless with DEM wall shadows + drifting cloud shadows on the banks!)
-  float cloudSun = canyonCloudSunFactor(vCanyonWorldPos);
+  // True canyon illumination using UNCOMPENSATED cloud shadow so river never surges 2.63x brighter when a cloud passes over the rider!
+  float cloudSun = canyonCloudSunRaw(vCanyonWorldPos);
   float sunVis = clamp((1.0 - shadowDeficit * 1.08) * cloudSun, 0.0, 1.0);
   float skyOpen = clamp(1.0 - skyDeficit * 1.10, 0.24, 1.0);
 
@@ -357,6 +358,8 @@ void main() {
   ${CANYON_AERIAL_HAZE_FRAG}
 
   gl_FragColor = vec4(max(outgoingLight, vec3(0.0)), outAlpha);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -399,11 +402,12 @@ export function createRiverMesh(
     // Extend generously into both gently sloping sandbars (waterDepth <= 0 feathers cleanly to alpha = 0!)
     const hw = dw.riverHalfWidth + 6.5;
 
-    // Local downstream tangent derived strictly perpendicular to riverRight2D (1:1 coupled with CanyonTerrainKernel!)
+    // Local downstream tangent derived strictly perpendicular to riverRight2D (flipped on climb to match aFlowCoord.y = -s!)
+    const flowSign = path.climbs ? -1 : 1;
     const rRightX = dw.riverRight2D.x;
     const rRightZ = dw.riverRight2D.z;
-    const rTangX = rRightZ;
-    const rTangZ = -rRightX;
+    const rTangX = rRightZ * flowSign;
+    const rTangZ = -rRightX * flowSign;
 
     // Whitewater rapid intensity peaks in gorge bridge narrows + periodic rocky riffle reaches
     let bridgeRapid = 0;

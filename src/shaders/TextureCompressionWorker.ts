@@ -5,6 +5,7 @@ export interface TextureWorkerRequest {
   url: string;
   packBlueChannelUrl?: string;
   compressBc1: boolean;
+  isSrgb?: boolean;
   maxDimension?: number;
 }
 
@@ -33,6 +34,20 @@ export type TextureWorkerResponse =
       message: string;
     };
 
+// Fast sRGB <-> linear LUTs so sRGB mipmap downsampling preserves physical albedo luminance at distance
+const SRGB_TO_LIN = new Float32Array(256);
+for (let i = 0; i < 256; i++) {
+  const s = i / 255;
+  SRGB_TO_LIN[i] = s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+}
+const LIN_LUT_SIZE = 4096;
+const LIN_TO_SRGB = new Uint8Array(LIN_LUT_SIZE);
+for (let i = 0; i < LIN_LUT_SIZE; i++) {
+  const l = i / (LIN_LUT_SIZE - 1);
+  const s = l <= 0.0031308 ? l * 12.92 : 1.055 * Math.pow(l, 1 / 2.4) - 0.055;
+  LIN_TO_SRGB[i] = Math.min(255, Math.max(0, Math.round(s * 255)));
+}
+
 function packRgb565(r: number, g: number, b: number): number {
   const r5 = (r * 31 + 127) / 255 | 0;
   const g6 = (g * 63 + 127) / 255 | 0;
@@ -41,8 +56,8 @@ function packRgb565(r: number, g: number, b: number): number {
 }
 
 /**
- * Fast, high-quality 4x4 S3TC BC1/DXT1 block encoder with 1/16th inset bounding-box endpoints
- * (4 bits/pixel = ~8x lower GPU VRAM than RGBA8, running 100% off the main UI thread).
+ * High-quality 4x4 S3TC BC1/DXT1 block encoder with covariance principal-axis endpoint fitting
+ * (4 bits/pixel = ~8x lower GPU VRAM than RGBA8, running 100% off the main UI thread without hue-diagonal skew).
  */
 function encodeRgbaToBc1(rgba: Uint8ClampedArray | Uint8Array, width: number, height: number): Uint8Array {
   const blocksX = Math.max(1, (width + 3) >> 2);
@@ -60,6 +75,7 @@ function encodeRgbaToBc1(rgba: Uint8ClampedArray | Uint8Array, width: number, he
     const yBase = by << 2;
     for (let bx = 0; bx < blocksX; bx++) {
       const xBase = bx << 2;
+      let sumR = 0, sumG = 0, sumB = 0;
       let minR = 255, minG = 255, minB = 255;
       let maxR = 0, maxG = 0, maxB = 0;
 
@@ -76,6 +92,9 @@ function encodeRgbaToBc1(rgba: Uint8ClampedArray | Uint8Array, width: number, he
           pxR[k] = r;
           pxG[k] = g;
           pxB[k] = b;
+          sumR += r;
+          sumG += g;
+          sumB += b;
           if (r < minR) minR = r;
           if (g < minG) minG = g;
           if (b < minB) minB = b;
@@ -85,19 +104,60 @@ function encodeRgbaToBc1(rgba: Uint8ClampedArray | Uint8Array, width: number, he
         }
       }
 
-      // 1/16th bounding-box inset reduces outlier skew on micro-grained rock/sand blocks
-      const inR = (maxR - minR) >> 4;
-      const inG = (maxG - minG) >> 4;
-      const inB = (maxB - minB) >> 4;
-      minR = Math.min(255, minR + inR);
-      minG = Math.min(255, minG + inG);
-      minB = Math.min(255, minB + inB);
-      maxR = Math.max(0, maxR - inR);
-      maxG = Math.max(0, maxG - inG);
-      maxB = Math.max(0, maxB - inB);
+      let e0R = maxR, e0G = maxG, e0B = maxB;
+      let e1R = minR, e1G = minG, e1B = minB;
 
-      let c0 = packRgb565(maxR, maxG, maxB);
-      let c1 = packRgb565(minR, minG, minB);
+      if (maxR - minR > 2 || maxG - minG > 2 || maxB - minB > 2) {
+        const mR = sumR * 0.0625;
+        const mG = sumG * 0.0625;
+        const mB = sumB * 0.0625;
+        let cRR = 0, cRG = 0, cRB = 0, cGG = 0, cGB = 0, cBB = 0;
+        for (let k = 0; k < 16; k++) {
+          const dr = pxR[k] - mR;
+          const dg = pxG[k] - mG;
+          const db = pxB[k] - mB;
+          cRR += dr * dr;
+          cRG += dr * dg;
+          cRB += dr * db;
+          cGG += dg * dg;
+          cGB += dg * db;
+          cBB += db * db;
+        }
+        // 3 power-iterations find the dominant color axis in the 4x4 block
+        let ax = maxR - minR;
+        let ay = maxG - minG;
+        let az = maxB - minB;
+        for (let it = 0; it < 3; it++) {
+          const nx = cRR * ax + cRG * ay + cRB * az;
+          const ny = cRG * ax + cGG * ay + cGB * az;
+          const nz = cRB * ax + cGB * ay + cBB * az;
+          const len = Math.hypot(nx, ny, nz);
+          if (len > 1e-5) {
+            ax = nx / len;
+            ay = ny / len;
+            az = nz / len;
+          }
+        }
+        let minP = 1e9;
+        let maxP = -1e9;
+        for (let k = 0; k < 16; k++) {
+          const proj = (pxR[k] - mR) * ax + (pxG[k] - mG) * ay + (pxB[k] - mB) * az;
+          if (proj < minP) minP = proj;
+          if (proj > maxP) maxP = proj;
+        }
+        const inset = (maxP - minP) * 0.055;
+        const hiP = maxP - inset;
+        const loP = minP + inset;
+        e0R = Math.min(255, Math.max(0, Math.round(mR + ax * hiP)));
+        e0G = Math.min(255, Math.max(0, Math.round(mG + ay * hiP)));
+        e0B = Math.min(255, Math.max(0, Math.round(mB + az * hiP)));
+        e1R = Math.min(255, Math.max(0, Math.round(mR + ax * loP)));
+        e1G = Math.min(255, Math.max(0, Math.round(mG + ay * loP)));
+        e1B = Math.min(255, Math.max(0, Math.round(mB + az * loP)));
+      }
+
+      let c0 = packRgb565(e0R, e0G, e0B);
+      let c1 = packRgb565(e1R, e1G, e1B);
       if (c0 < c1) {
         const tmp = c0;
         c0 = c1;
@@ -164,10 +224,16 @@ function encodeRgbaToBc1(rgba: Uint8ClampedArray | Uint8Array, width: number, he
   return out;
 }
 
-function downsample2xRgba(src: Uint8ClampedArray | Uint8Array, srcW: number, srcH: number): Uint8Array {
+function downsample2xRgba(
+  src: Uint8ClampedArray | Uint8Array,
+  srcW: number,
+  srcH: number,
+  isSrgb: boolean
+): Uint8Array {
   const dstW = Math.max(1, srcW >> 1);
   const dstH = Math.max(1, srcH >> 1);
   const dst = new Uint8Array(dstW * dstH * 4);
+  const lutScale = LIN_LUT_SIZE - 1;
   for (let y = 0; y < dstH; y++) {
     const y0 = Math.min(srcH - 1, y << 1);
     const y1 = Math.min(srcH - 1, y0 + 1);
@@ -179,9 +245,18 @@ function downsample2xRgba(src: Uint8ClampedArray | Uint8Array, srcW: number, src
       const p01 = (y1 * srcW + x0) << 2;
       const p11 = (y1 * srcW + x1) << 2;
       const d4 = (y * dstW + x) << 2;
-      dst[d4] = (src[p00] + src[p10] + src[p01] + src[p11] + 2) >> 2;
-      dst[d4 + 1] = (src[p00 + 1] + src[p10 + 1] + src[p01 + 1] + src[p11 + 1] + 2) >> 2;
-      dst[d4 + 2] = (src[p00 + 2] + src[p10 + 2] + src[p01 + 2] + src[p11 + 2] + 2) >> 2;
+      if (isSrgb) {
+        const lr = (SRGB_TO_LIN[src[p00]] + SRGB_TO_LIN[src[p10]] + SRGB_TO_LIN[src[p01]] + SRGB_TO_LIN[src[p11]]) * 0.25;
+        const lg = (SRGB_TO_LIN[src[p00 + 1]] + SRGB_TO_LIN[src[p10 + 1]] + SRGB_TO_LIN[src[p01 + 1]] + SRGB_TO_LIN[src[p11 + 1]]) * 0.25;
+        const lb = (SRGB_TO_LIN[src[p00 + 2]] + SRGB_TO_LIN[src[p10 + 2]] + SRGB_TO_LIN[src[p01 + 2]] + SRGB_TO_LIN[src[p11 + 2]]) * 0.25;
+        dst[d4] = LIN_TO_SRGB[Math.min(lutScale, (lr * lutScale + 0.5) | 0)];
+        dst[d4 + 1] = LIN_TO_SRGB[Math.min(lutScale, (lg * lutScale + 0.5) | 0)];
+        dst[d4 + 2] = LIN_TO_SRGB[Math.min(lutScale, (lb * lutScale + 0.5) | 0)];
+      } else {
+        dst[d4] = (src[p00] + src[p10] + src[p01] + src[p11] + 2) >> 2;
+        dst[d4 + 1] = (src[p00 + 1] + src[p10 + 1] + src[p01 + 1] + src[p11 + 1] + 2) >> 2;
+        dst[d4 + 2] = (src[p00 + 2] + src[p10 + 2] + src[p01 + 2] + src[p11 + 2] + 2) >> 2;
+      }
       dst[d4 + 3] = 255;
     }
   }
@@ -191,7 +266,7 @@ function downsample2xRgba(src: Uint8ClampedArray | Uint8Array, srcW: number, src
 const workerScope = self as unknown as DedicatedWorkerGlobalScope;
 
 workerScope.onmessage = async (ev: MessageEvent<TextureWorkerRequest>) => {
-  const { id, url, packBlueChannelUrl, compressBc1, maxDimension } = ev.data;
+  const { id, url, packBlueChannelUrl, compressBc1, isSrgb = false, maxDimension } = ev.data;
   try {
     const resp = await fetch(url);
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -294,7 +369,7 @@ workerScope.onmessage = async (ev: MessageEvent<TextureWorkerRequest>) => {
       mipmaps.push({ data: encoded, width: curW, height: curH });
       transfers.push(encoded.buffer);
       if (curW === 1 && curH === 1) break;
-      curPixels = downsample2xRgba(curPixels, curW, curH);
+      curPixels = downsample2xRgba(curPixels, curW, curH, isSrgb);
       curW = Math.max(1, curW >> 1);
       curH = Math.max(1, curH >> 1);
     }

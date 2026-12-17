@@ -33,6 +33,7 @@ export class TouchControls {
 
   private readonly jumpBtn = document.getElementById('touch-jump-btn')!;
   private readonly jumpLabel = document.getElementById('touch-jump-label')!;
+  private readonly jumpSubLabel = this.jumpBtn.querySelector('small');
   private readonly preloadRing = document.getElementById('touch-preload-ring') as unknown as SVGCircleElement;
 
   private readonly fireBtn = document.getElementById('touch-fire-btn')!;
@@ -114,6 +115,9 @@ export class TouchControls {
   }
 
   private bindPointerEvents(): void {
+    // Suppress OS long-press context menu on touch pads
+    this.root.addEventListener('contextmenu', (e) => e.preventDefault());
+
     // 1. Left Floating Analog Joystick
     this.stickZone.addEventListener('pointerdown', (e) => {
       if (this.phase !== 'playing') return;
@@ -153,8 +157,7 @@ export class TouchControls {
       this.onTouchOrPenEvent(e);
       this.jumpPointers.add(e.pointerId);
       if (!this.input.touchJumpHeld) {
-        this.input.touchJumpHeld = true;
-        this.input.touchJumpJustPressed = true;
+        this.input.markTouchJumpPressed();
         this.jumpBtn.classList.add('pressed');
         this.vibrate(8);
       }
@@ -270,8 +273,7 @@ export class TouchControls {
 
       if (this.jumpPointers.delete(id) && this.jumpPointers.size === 0) {
         if (this.input.touchJumpHeld) {
-          this.input.touchJumpHeld = false;
-          this.input.touchJumpJustReleased = true;
+          this.input.markTouchJumpReleased();
         }
         this.jumpBtn.classList.remove('pressed');
       }
@@ -297,9 +299,33 @@ export class TouchControls {
   }
 
   private updateStickFromPoint(clientX: number, clientY: number): void {
-    const rawDx = clientX - this.stickOriginX;
-    const rawDy = clientY - this.stickOriginY;
-    const dist = Math.hypot(rawDx, rawDy);
+    let rawDx = clientX - this.stickOriginX;
+    let rawDy = clientY - this.stickOriginY;
+    let dist = Math.hypot(rawDx, rawDy);
+    // Gentle floating-origin follow when over-dragged so thumb stays centered around natural reach
+    const followLimit = STICK_MAX_RADIUS * 1.35;
+    if (dist > followLimit) {
+      const excess = dist - followLimit;
+      const ux = rawDx / dist;
+      const uy = rawDy / dist;
+      const zoneRect = this.stickZone.getBoundingClientRect();
+      const pad = 54;
+      this.stickOriginX = THREE.MathUtils.clamp(
+        this.stickOriginX + ux * excess,
+        zoneRect.left + pad,
+        Math.max(zoneRect.left + pad, zoneRect.right - pad)
+      );
+      this.stickOriginY = THREE.MathUtils.clamp(
+        this.stickOriginY + uy * excess,
+        zoneRect.top + pad,
+        Math.max(zoneRect.top + pad, zoneRect.bottom - pad)
+      );
+      this.stickBase.style.left = `${this.stickOriginX - zoneRect.left}px`;
+      this.stickBase.style.top = `${this.stickOriginY - zoneRect.top}px`;
+      rawDx = clientX - this.stickOriginX;
+      rawDy = clientY - this.stickOriginY;
+      dist = Math.hypot(rawDx, rawDy);
+    }
     const clampedDist = Math.min(STICK_MAX_RADIUS, dist);
     const angle = dist > 1e-4 ? Math.atan2(rawDy, rawDx) : 0;
     const visualDx = Math.cos(angle) * clampedDist;
@@ -386,7 +412,7 @@ export class TouchControls {
     this.superBtn.classList.toggle('pressed', sup);
   }
 
-  private resetAllPointers(): void {
+  resetAllPointers(): void {
     this.releaseStick();
     this.jumpPointers.clear();
     this.firePadPointerId = null;
@@ -416,6 +442,9 @@ export class TouchControls {
       this.prevAirborne = airborne;
       this.root.classList.toggle('is-airborne', airborne);
       this.jumpLabel.textContent = airborne ? 'AIR' : 'POP';
+      if (this.jumpSubLabel) {
+        this.jumpSubLabel.textContent = airborne ? 'IN FLIGHT' : 'HOLD';
+      }
     }
 
     const clampedPreload = THREE.MathUtils.clamp(preload, 0, 1);

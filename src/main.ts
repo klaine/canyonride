@@ -55,8 +55,10 @@ import { DynamicResolution } from './core/DynamicResolution';
 
 const ASSIST_KEY = 'canyonride_assist_v1';
 const AUTO_AIM_KEY = 'canyonride_autoaim_v1';
+const AUTO_GAS_KEY = 'canyonride_autogas_v1';
 /** Average speed (m/s) of a clean, quick run; sets the time bonus & ranks. */
 const PAR_SPEED = 27;
+const CLIMB_PAR_SPEED = 24.5;
 
 interface WorldBundle {
   path: CanyonPath;
@@ -109,8 +111,12 @@ class CanyonRideApp {
   private runTime = 0;
   /** Easy riding: holds corners and steers around hazards. */
   private assist = false;
-  /** Assist was on at some point in this run, so it counts as an Assist run. */
+  /** Assist (or Side-Scroller guided cornering) was active in this run. */
   private runAssisted = false;
+  /** Touch-mode auto-throttle preference (keeps gas on automatically; pull down to brake). */
+  private autoThrottlePref = true;
+  private prevAutoAimLocked = false;
+  private prevGoalDone: boolean[] = [];
   private goalsDueIn = 0;
   private paceNotes: PaceNote[] = [];
   private route: Route = 'descent';
@@ -136,6 +142,7 @@ class CanyonRideApp {
   private pendingTerrainDoneCb: (() => void) | null = null;
   private readonly tmpTitleAim = new THREE.Vector3();
   private readonly tmpPlayerVel = new THREE.Vector3();
+  private readonly tmpMuzzlePos = new THREE.Vector3();
   private readonly tmpSidePlane = { point: new THREE.Vector3(), normal: new THREE.Vector3() };
 
   constructor() {
@@ -163,7 +170,11 @@ class CanyonRideApp {
     if (urlWeather && validWeathers.includes(urlWeather)) this.customOptions.weather = urlWeather as WeatherId;
     this.assist = this.loadSwitch(ASSIST_KEY, params.get('assist'), false);
     // Dragging a sight around with a thumb at 100 km/h is no fun, so touch screens start with help
-    this.autoAim.enabled = this.loadSwitch(AUTO_AIM_KEY, params.get('autoaim'), this.input.isTouchActive);
+    const urlAutoAim = params.get('autoaim');
+    this.autoAim.enabled = this.loadSwitch(AUTO_AIM_KEY, urlAutoAim, this.input.isTouchActive);
+    const urlAutoGas = params.get('autogas');
+    this.autoThrottlePref = this.loadSwitch(AUTO_GAS_KEY, urlAutoGas, true);
+    this.input.autoThrottle = this.input.isTouchActive && this.autoThrottlePref;
     if (urlEnemies === 'off' || urlEnemies === 'false' || urlEnemies === '0') {
       this.enemiesEnabled = false;
     }
@@ -204,9 +215,27 @@ class CanyonRideApp {
     this.hud.setRouteUI(this.route);
     this.hud.setAssistUI(this.assist);
     this.hud.setAutoAimUI(this.autoAim.enabled);
+    this.hud.setAutoGasUI(this.autoThrottlePref);
+    this.hud.setMutedUI(this.audio.isMuted);
     this.hud.setBlurSettingsUI(this.motionBlurPct, this.depthBlurPct);
     this.touchControls = new TouchControls(this.input, this.canvas);
     installZoomGuard(() => this.phase === 'playing');
+    this.input.setTouchActivatedListener(() => {
+      // Lazy touch activation (tablets / 2-in-1s): auto-enable Auto-Aim if not explicitly saved/overridden
+      let hasSavedAutoAim = false;
+      try {
+        hasSavedAutoAim = window.localStorage.getItem(AUTO_AIM_KEY) !== null;
+      } catch {
+        // ignore storage errors
+      }
+      if (!urlAutoAim && !hasSavedAutoAim && !this.autoAim.enabled) {
+        this.autoAim.enabled = true;
+        this.hud.setAutoAimUI(true);
+      }
+      this.input.autoThrottle = this.autoThrottlePref;
+      this.hud.setPhase(this.phase);
+      this.touchControls.setPhase(this.phase);
+    });
 
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
@@ -279,6 +308,18 @@ class CanyonRideApp {
     this.hud.setPhase('title');
 
     window.addEventListener('resize', () => this.handleResize());
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        this.touchControls.resetAllPointers();
+        if (this.phase === 'playing') this.setPhase('paused');
+      }
+    });
+    window.addEventListener('blur', () => {
+      this.touchControls.resetAllPointers();
+      if (this.phase === 'playing' && !this.isSoftware && this.devShotFreezeAt < 0) {
+        this.setPhase('paused');
+      }
+    });
     this.exposeTelemetry();
 
     const isDevShot = import.meta.env.DEV && params.has('shot');
@@ -375,6 +416,14 @@ class CanyonRideApp {
       this.terrainWorker.onerror = () => {
         this.terrainWorker?.terminate();
         this.terrainWorker = null;
+        if (this.activeTerrainReqId !== 0) {
+          this.activeTerrainReqId = 0;
+          const cb = this.pendingTerrainDoneCb;
+          this.pendingTerrainDoneCb = null;
+          this.loadSeedWorld(this.seed);
+          this.hud.setStartButtonLoading(false);
+          if (cb) cb();
+        }
       };
     } catch {
       this.terrainWorker = null;
@@ -460,6 +509,9 @@ class CanyonRideApp {
     }
     if (this.shaderUniforms.uWetness) {
       this.shaderUniforms.uWetness.value = THREE.MathUtils.clamp(theme.rainIntensity * 0.85, 0, 0.85);
+    }
+    if (this.shaderUniforms.uBiomeBounceColor) {
+      this.shaderUniforms.uBiomeBounceColor.value.copy(theme.groundBounceColor);
     }
     this.renderer.toneMappingExposure = theme.exposure;
 
@@ -614,6 +666,14 @@ class CanyonRideApp {
         this.hud.setBiomePreview(preview.displayName, preview.timeLabel, preview.weatherLabel);
       }
     });
+    this.hud.seedInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        this.hud.seedInput.blur();
+        const typed = this.hud.seedInput.value.trim().toUpperCase();
+        if (typed.length > 0) this.requestSeedWorldAsync(typed);
+      }
+    });
 
     const onCustomParamChange = () => {
       this.customOptions = this.hud.getCustomOptions();
@@ -642,8 +702,10 @@ class CanyonRideApp {
         if (nextEnabled !== this.enemiesEnabled) {
           this.enemiesEnabled = nextEnabled;
           this.hud.setEnemiesUI(this.enemiesEnabled);
-          this.reloadEncounters();
-          this.refreshChallenge();
+          if (this.worldReady) {
+            this.reloadEncounters();
+            this.refreshChallenge();
+          }
         }
       });
     }
@@ -675,6 +737,32 @@ class CanyonRideApp {
       });
     }
 
+    for (const pill of this.hud.autoGasPills) {
+      pill.addEventListener('click', () => {
+        pill.blur();
+        this.setAutoGas(pill.dataset.autogas === 'on');
+      });
+    }
+
+    this.hud.pauseMuteBtn?.addEventListener('click', () => {
+      this.audio.unlock();
+      this.hud.pauseMuteBtn?.blur();
+      const muted = this.audio.toggleMute();
+      this.hud.setMutedUI(muted);
+    });
+
+    this.hud.finishMenuBtn?.addEventListener('click', () => {
+      this.audio.unlock();
+      this.setPhase('title');
+    });
+
+    this.hud.touchZoomInBtn?.addEventListener('click', () => {
+      this.cameraRig.adjustTopDistance(-2.0);
+    });
+    this.hud.touchZoomOutBtn?.addEventListener('click', () => {
+      this.cameraRig.adjustTopDistance(2.0);
+    });
+
     for (const slider of this.hud.motionBlurInputs) {
       slider.addEventListener('input', () => {
         this.applyBlurSettings(parseFloat(slider.value) || 0, this.depthBlurPct);
@@ -694,7 +782,8 @@ class CanyonRideApp {
     this.hud.muteBtn.addEventListener('click', () => {
       this.audio.unlock();
       this.hud.muteBtn.blur();
-      this.audio.toggleMute();
+      const muted = this.audio.toggleMute();
+      this.hud.setMutedUI(muted);
     });
 
     this.hud.pauseBtn.addEventListener('click', () => {
@@ -761,24 +850,25 @@ class CanyonRideApp {
     }
   }
 
-  /** Best times, medals & ghosts are kept per canyon, and apart for Assist runs, which corner faster than anyone can. */
+  /** Best times, medals & ghosts are kept per canyon, and apart for Assist/Side-guided & Peaceful (no-enemy) runs. */
   private recordKey(): string {
-    return `${LAYOUT_VERSION}|${this.loadedWorldKey}${this.runAssisted ? '|assist' : ''}`;
+    return `${LAYOUT_VERSION}|${this.loadedWorldKey}${this.runAssisted ? '|assist' : ''}${this.enemiesEnabled ? '' : '|peaceful'}`;
   }
 
   private parTime(): number {
-    return this.world.path.totalLength / PAR_SPEED;
+    return this.world.path.totalLength / (this.route === 'climb' ? CLIMB_PAR_SPEED : PAR_SPEED);
   }
 
   /** Sets up goals, record and ghost for the canyon that's loaded, and starts the tally over. */
   private refreshChallenge(): void {
-    this.runAssisted = this.assist;
+    this.runAssisted = this.assist || this.cameraRig.mode === 'side';
     const key = this.recordKey();
     this.goals = chooseGoals(this.world.path, this.parTime(), this.enemiesEnabled);
     this.tally = createTally();
+    this.prevGoalDone = this.goals.map(() => false);
     this.recorder.reset();
     this.world.ghost.load(loadGhost(key));
-    this.showGoals();
+    this.showGoals(false);
 
     const record = getRecord(key);
     const parts: string[] = [];
@@ -790,15 +880,24 @@ class CanyonRideApp {
     this.hud.setDailyButton(streak, doneToday);
   }
 
-  private showGoals(): void {
-    this.hud.setGoals(
-      this.goals.map((goal) => ({
+  private showGoals(celebrate = true): void {
+    const views = this.goals.map((goal, idx) => {
+      const state = goalState(goal, this.tally);
+      if (celebrate && state === 'done' && !this.prevGoalDone[idx]) {
+        this.prevGoalDone[idx] = true;
+        if (this.phase === 'playing') {
+          this.audio.playGoalDone();
+          this.hud.showToast(`GOAL COMPLETE · ${goal.text.toUpperCase()}`, 'goal');
+        }
+      }
+      return {
         text: goal.text,
         progress: goal.count(this.tally),
         target: goal.target,
-        state: goalState(goal, this.tally),
-      }))
-    );
+        state,
+      };
+    });
+    this.hud.setGoals(views);
   }
 
   private createMomentHooks(theme: CanyonTheme): MomentHooks {
@@ -865,8 +964,16 @@ class CanyonRideApp {
   private setAutoAim(enabled: boolean): void {
     this.autoAim.enabled = enabled;
     this.autoAim.reset();
+    this.prevAutoAimLocked = false;
     this.hud.setAutoAimUI(enabled);
     this.saveSwitch(AUTO_AIM_KEY, enabled);
+  }
+
+  private setAutoGas(enabled: boolean): void {
+    this.autoThrottlePref = enabled;
+    this.input.autoThrottle = this.input.isTouchActive && enabled;
+    this.hud.setAutoGasUI(enabled);
+    this.saveSwitch(AUTO_GAS_KEY, enabled);
   }
 
   private setAssist(enabled: boolean): void {
@@ -946,6 +1053,7 @@ class CanyonRideApp {
 
   private setPhase(phase: GamePhase): void {
     this.phase = phase;
+    this.input.isPlaying = phase === 'playing';
     this.hud.setPhase(phase);
     if (phase === 'title' && this.worldReady) this.refreshChallenge();
     this.touchControls.setPhase(phase);
@@ -966,12 +1074,20 @@ class CanyonRideApp {
     const next = this.cameraRig.setMode(mode);
     this.bike.setFirstPersonView(next === 'first');
     this.hud.setCameraModeUI(next);
+    if (next === 'side') {
+      if (this.phase === 'playing') this.runAssisted = true;
+      else if (this.phase === 'title' && this.worldReady) this.refreshChallenge();
+    } else if (this.phase === 'title' && this.worldReady) {
+      this.refreshChallenge();
+    }
   }
 
   private toggleCameraMode(): void {
     const mode = this.cameraRig.toggleMode();
     this.bike.setFirstPersonView(mode === 'first');
     this.hud.setCameraModeUI(mode);
+    if (mode === 'side' && this.phase === 'playing') this.runAssisted = true;
+    else if (this.phase === 'title' && this.worldReady) this.refreshChallenge();
   }
 
   private renderPixelRatio(): number {
@@ -989,6 +1105,7 @@ class CanyonRideApp {
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(w, h);
     this.post.resize(w, h, pr);
+    this.input.syncAimOnResize();
   }
 
   private loop(nowMs: number): void {
@@ -1000,21 +1117,46 @@ class CanyonRideApp {
     const instFps = 1 / rawDt;
     this.fpsAvg = this.fpsAvg * 0.94 + instFps * 0.06;
 
-    // Global hotkeys
-    if (this.input.wasPressed('KeyT')) {
+    // Poll standard HTML5 Gamepad API (if connected) & keep auto-throttle gated strictly to touch mode
+    this.input.pollGamepad(rawDt);
+    this.input.autoThrottle = this.input.isTouchActive && this.autoThrottlePref;
+
+    // Global hotkeys (gated by active phase)
+    if (this.input.wasPressed('KeyT') && (this.phase === 'playing' || this.phase === 'title')) {
       this.setAutoAim(!this.autoAim.enabled);
-      this.hud.showSection(this.autoAim.enabled ? 'AUTO-AIM ON' : 'AUTO-AIM OFF', 'PRESS T TO SWITCH');
+      this.hud.showToast(this.autoAim.enabled ? 'AUTO-AIM ON · [T]' : 'AUTO-AIM OFF · [T]');
     }
     if (this.input.wasPressed('KeyM')) {
       this.audio.unlock();
-      this.audio.toggleMute();
+      const muted = this.audio.toggleMute();
+      this.hud.setMutedUI(muted);
     }
-    if (this.input.wasPressed('KeyV') || this.input.wasPressed('KeyC')) {
+    if (
+      (this.input.wasPressed('KeyV') || this.input.wasPressed('KeyC') || this.input.cameraToggleJustPressed) &&
+      (this.phase === 'playing' || this.phase === 'title' || this.phase === 'paused')
+    ) {
       this.toggleCameraMode();
     }
     if (this.input.pauseJustPressed) {
       if (this.phase === 'playing') this.setPhase('paused');
       else if (this.phase === 'paused') this.setPhase('playing');
+      else if (this.phase === 'finished' || this.phase === 'gameover') this.setPhase('title');
+    }
+    if (
+      this.input.quickRestartJustPressed &&
+      this.worldReady &&
+      (this.phase === 'playing' || this.phase === 'paused' || this.phase === 'finished' || this.phase === 'gameover')
+    ) {
+      this.audio.unlock();
+      this.restartCurrentSeed();
+      this.startPlaying();
+    }
+    if (
+      this.phase === 'title' &&
+      this.input.wasPressed('Enter') &&
+      document.activeElement === document.body
+    ) {
+      this.hud.startBtn.click();
     }
 
     let zoomSteps = this.input.consumeWheelDelta();
@@ -1098,7 +1240,7 @@ class CanyonRideApp {
           this.renderer.setSize(window.innerWidth, Math.max(1, window.innerHeight));
           this.renderer.shadowMap.type = THREE.BasicShadowMap;
           this.skyRig.sunLight.shadow.mapSize.set(512, 512);
-          this.skyRig.sunLight.shadow.bias = -0.0024;
+          this.skyRig.sunLight.shadow.bias = -0.0008;
           this.skyRig.sunLight.shadow.normalBias = 0.24;
           this.skyRig.sunLight.shadow.map?.dispose();
           this.skyRig.sunLight.shadow.map = null;
@@ -1162,9 +1304,11 @@ class CanyonRideApp {
       }
 
       if (pEvents.enteredSection) {
-        const { id, name, finale } = pEvents.enteredSection;
-        const total = this.world.path.layout.sections.length;
-        this.hud.showSection(name, finale ? 'FINALE' : `SECTION ${id + 1} OF ${total}`);
+        const { id, name, finale, type } = pEvents.enteredSection;
+        if (type !== 'chase' || this.enemiesEnabled) {
+          const total = this.world.path.layout.sections.length;
+          this.hud.showSection(name, finale ? 'FINALE' : `SECTION ${id + 1} OF ${total}`);
+        }
       }
 
       if (pEvents.cleanSection) this.audio.playTrickChime(this.tricks.multiplier);
@@ -1228,9 +1372,9 @@ class CanyonRideApp {
     this.cameraRig.camera.updateMatrixWorld();
 
     // Update Pistol Gunplay (projects cursor onto 2.5D vertical trail plane in Side-Scroller mode
-    // or sloped chest-height trail plane in From Above mode so rider aims horizontally toward reticle!)
+    // unless sweeping behind on a bridge where right2D goes edge-on, or sloped chest-height plane in From Above mode!)
     let sideAimPlane: { point: THREE.Vector3; normal: THREE.Vector3 } | undefined;
-    if (this.cameraRig.mode === 'side') {
+    if (this.cameraRig.mode === 'side' && !this.cameraRig.isBridgeRearSweep) {
       this.tmpSidePlane.point.copy(curSample.trailPos);
       this.tmpSidePlane.normal.copy(curSample.right2D);
       sideAimPlane = this.tmpSidePlane;
@@ -1249,6 +1393,7 @@ class CanyonRideApp {
         .normalize();
       sideAimPlane = this.tmpSidePlane;
     }
+    this.bike.getMuzzleWorldPos(this.tmpMuzzlePos);
     const assisted = this.autoAim.update(dt, {
       camera: this.cameraRig.camera,
       targets: this.world.encounters.activeTargets,
@@ -1256,7 +1401,13 @@ class CanyonRideApp {
       riderS: this.physics.s,
       aim: this.input.mouseNDC,
       sinceManualAim: this.input.sinceManualAim,
+      muzzlePos: this.tmpMuzzlePos,
+      airborne: !this.physics.grounded,
     });
+    if (this.autoAim.locked && !this.prevAutoAimLocked) {
+      this.audio.playLockOnTick();
+    }
+    this.prevAutoAimLocked = this.autoAim.locked;
     if (assisted) this.input.setAssistedAim(assisted.x, assisted.y);
 
     this.combat.update(
@@ -1323,6 +1474,12 @@ class CanyonRideApp {
         surface: this.physics.surface,
       }
     );
+    if (encRes.enemyFired) {
+      this.audio.playEnemyShot();
+    }
+    if (encRes.bulletWhiz) {
+      this.audio.playBulletWhiz();
+    }
     if (encRes.barrelExploded) {
       this.audio.playExplosion();
       const dist = encRes.explosionPos ? this.physics.worldPos.distanceTo(encRes.explosionPos) : 25;
@@ -1345,10 +1502,11 @@ class CanyonRideApp {
 
     // Update World Chunks, Props, Atmosphere, Sky Shadows, Audio & Post
     const speedNorm = Math.min(1, this.physics.speed / 31);
+    const tunnelCover = this.world.path.tunnelCover(this.physics.s);
     this.world.worldGeo.updateVisibility(this.physics.s);
     this.world.worldGeo.setRoofsVisible(this.cameraRig.mode === 'third' || this.cameraRig.mode === 'first');
     this.world.props.updateVisibility(this.physics.s);
-    this.world.atmosphere.update(this.cameraRig.camera.position, this.elapsed, speedNorm);
+    this.world.atmosphere.update(this.cameraRig.camera.position, this.elapsed, speedNorm, tunnelCover);
     this.skyRig.update(this.physics.renderPos, this.physics.renderForwardDir, this.elapsed);
     this.skyRig.renderFarCascade(
       this.renderer,
@@ -1367,7 +1525,10 @@ class CanyonRideApp {
       this.physics.speed,
       this.input.throttle,
       this.physics.grounded,
-      slip
+      slip,
+      this.physics.surface,
+      Boolean(onWoodBridge),
+      tunnelCover
     );
 
     const radialStreak =
@@ -1418,20 +1579,30 @@ class CanyonRideApp {
       aimLocked: this.autoAim.locked,
       reticleX: this.input.mouseScreen.x,
       reticleY: this.input.mouseScreen.y,
+      overdrive: this.physics.isOverdrive,
+      autoAimOn: this.autoAim.enabled,
+      assistOn: this.assist,
+      autoThrottleOn: this.autoThrottlePref,
+      isTouch: this.input.isTouchActive,
     });
   }
 
   private currentTrailNote(): { text: string; warning: boolean } | null {
-    const { s, speed, branch, assist, grip } = this.physics;
+    const { s, speed, branch, assist, grip, wetTyreTimer } = this.physics;
     if (branch !== 'main') return null;
-    const note = currentPaceNote(this.paceNotes, s, speed);
-    if (!note) return null;
     const guided = assist || this.cameraRig.mode === 'side';
-    const tooFast =
+    const isOverspeedTurn = (note: PaceNote) =>
       !guided &&
       note.turnRadius !== undefined &&
-      speed > grip.safeSpeed(this.world.path.surfaceAt(note.sStart + 5, 'main'), note.turnRadius);
-    return { text: note.text, warning: tooFast };
+      speed >
+        grip.safeSpeed(
+          this.world.path.surfaceAt(note.sStart + 5, 'main'),
+          note.turnRadius,
+          wetTyreTimer > 0 ? Math.min(1, wetTyreTimer / 2.2) : 0
+        );
+    const note = currentPaceNote(this.paceNotes, s, speed, isOverspeedTurn);
+    if (!note) return null;
+    return { text: note.text, warning: isOverspeedTurn(note) };
   }
 
   /**
@@ -1492,7 +1663,11 @@ class CanyonRideApp {
     const key = this.recordKey();
     const result = saveRun(key, { time: won ? this.runTime : null, score, medal }, now.getTime());
     if (result.newBestTime) saveGhost(key, this.recorder.encode());
-    if (won && this.route === 'descent' && this.seed === dailySeed(now)) {
+    const defaultDailyEnv =
+      (!this.customOptions.biome || this.customOptions.biome === 'auto') &&
+      (!this.customOptions.timeOfDay || this.customOptions.timeOfDay === 'auto') &&
+      (!this.customOptions.weather || this.customOptions.weather === 'auto');
+    if (won && this.route === 'descent' && this.seed === dailySeed(now) && this.enemiesEnabled && defaultDailyEnv) {
       const { streak } = finishDaily(now);
       this.hud.setDailyButton(streak, true);
     }

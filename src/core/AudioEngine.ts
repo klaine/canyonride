@@ -1,10 +1,15 @@
-// Procedural Web Audio Synthesizer: dirt bike engine, wind rush, gravel, gunfire + canyon echo
+import type { SurfaceId } from '../world/RunLayout';
+
+// Procedural Web Audio Synthesizer: dirt bike engine, wind rush, surface traction, gunfire + canyon/cave echo
 
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private sfxBus: GainNode | null = null;
   private echoDelay: DelayNode | null = null;
+  private echoFeedback: GainNode | null = null;
+  private echoWet: GainNode | null = null;
+  private echoFilter: BiquadFilterNode | null = null;
 
   private engineOscA: OscillatorNode | null = null;
   private engineOscB: OscillatorNode | null = null;
@@ -51,9 +56,17 @@ export class AudioEngine {
     this.ctx = ctx;
     this.initialized = true;
 
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.value = -8;
+    compressor.knee.value = 12;
+    compressor.ratio.value = 8;
+    compressor.attack.value = 0.003;
+    compressor.release.value = 0.14;
+    compressor.connect(ctx.destination);
+
     const master = ctx.createGain();
     master.gain.value = this.muted ? 0 : 0.72;
-    master.connect(ctx.destination);
+    master.connect(compressor);
     this.masterGain = master;
 
     // Shared white/pink noise buffer
@@ -93,7 +106,9 @@ export class AudioEngine {
     echoFilter.connect(echoWet);
     echoWet.connect(master);
     this.echoDelay = delay;
-    void this.echoDelay;
+    this.echoFeedback = fb;
+    this.echoWet = echoWet;
+    this.echoFilter = echoFilter;
 
     // Dirt Bike 250cc 4-stroke thumper engine loop
     const engineGain = ctx.createGain();
@@ -192,7 +207,10 @@ export class AudioEngine {
     speed: number,
     throttle: boolean,
     grounded: boolean,
-    slipFactor: number
+    slipFactor: number,
+    surface: SurfaceId = 'dirt',
+    onWoodBridge = false,
+    tunnelCover = 0
   ): void {
     if (!this.ctx || !this.engineOscA || !this.engineOscB || !this.engineFilter || !this.engineGain) {
       return;
@@ -217,13 +235,45 @@ export class AudioEngine {
 
     if (this.windFilter && this.windGain) {
       const airBoost = grounded ? 1.0 : 1.45;
+      const caveWindDamp = Math.max(0.35, 1.0 - tunnelCover * 0.55);
       this.windFilter.frequency.setTargetAtTime(280 + speedNorm * 950 * airBoost, now, 0.08);
-      this.windGain.gain.setTargetAtTime(Math.min(0.18, speedNorm * 0.11 * airBoost), now, 0.08);
+      this.windGain.gain.setTargetAtTime(Math.min(0.18, speedNorm * 0.11 * airBoost * caveWindDamp), now, 0.08);
     }
 
     if (this.gravelFilter && this.gravelGain) {
-      const gVol = grounded ? (0.015 + speedNorm * 0.03 + slipFactor * 0.075) : 0.0;
-      this.gravelGain.gain.setTargetAtTime(gVol, now, 0.04);
+      let freq = 1150;
+      let q = 0.7;
+      let surfGain = 1.0;
+      if (onWoodBridge) {
+        freq = 520 + speedNorm * 240;
+        q = 1.8;
+        surfGain = 1.35;
+      } else if (surface === 'water') {
+        freq = 760 + speedNorm * 320;
+        q = 0.55;
+        surfGain = 1.95;
+      } else if (surface === 'sand') {
+        freq = 660;
+        q = 0.65;
+        surfGain = 0.78;
+      } else if (surface === 'slickrock') {
+        freq = 1820 + slipFactor * 550;
+        q = 1.25;
+        surfGain = 0.65 + slipFactor * 0.85;
+      }
+      this.gravelFilter.frequency.setTargetAtTime(freq, now, 0.05);
+      this.gravelFilter.Q.setTargetAtTime(q, now, 0.06);
+      const gVol = grounded ? (0.015 + speedNorm * 0.03 + slipFactor * 0.075) * surfGain : 0.0;
+      this.gravelGain.gain.setTargetAtTime(Math.min(0.22, gVol), now, 0.04);
+    }
+
+    // Morph canyon slapback into tighter, denser cavern reverb inside rock tunnels & caves
+    if (this.echoDelay && this.echoFeedback && this.echoWet && this.echoFilter) {
+      const cav = Math.max(0, Math.min(1, tunnelCover));
+      this.echoDelay.delayTime.setTargetAtTime(0.23 - cav * 0.135, now, 0.12);
+      this.echoFeedback.gain.setTargetAtTime(0.34 + cav * 0.24, now, 0.12);
+      this.echoWet.gain.setTargetAtTime(0.38 + cav * 0.26, now, 0.12);
+      this.echoFilter.frequency.setTargetAtTime(1450 + cav * 850, now, 0.12);
     }
   }
 
@@ -406,6 +456,83 @@ export class AudioEngine {
     g.connect(this.masterGain);
     osc.start(now);
     osc.stop(now + 0.25);
+  }
+
+  /** Distant bandit rifle/revolver crack echoing across the gorge. */
+  playEnemyShot(): void {
+    if (!this.ctx || !this.sfxBus || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1750, now);
+    bp.frequency.exponentialRampToValueAtTime(520, now + 0.11);
+    bp.Q.value = 1.1;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.24, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.sfxBus);
+    src.start(now);
+    src.stop(now + 0.14);
+  }
+
+  /** Sharp Doppler bullet zip when enemy fire passes close to the rider. */
+  playBulletWhiz(): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(2400, now);
+    osc.frequency.exponentialRampToValueAtTime(540, now + 0.105);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.11, now + 0.025);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.12);
+  }
+
+  /** Warm 3-note triumph arpeggio when a run goal flips to complete mid-run. */
+  playGoalDone(): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const notes = [587.33, 739.99, 880.0];
+    notes.forEach((freq, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t0 = now + idx * 0.065;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t0);
+      g.gain.setValueAtTime(0.14, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.34);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + 0.36);
+    });
+  }
+
+  /** Crisp subtle iron-sight tick when Auto-Aim locks onto a new target. */
+  playLockOnTick(): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1640, now);
+    osc.frequency.exponentialRampToValueAtTime(1180, now + 0.028);
+    g.gain.setValueAtTime(0.055, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.036);
   }
 
   dispose(): void {

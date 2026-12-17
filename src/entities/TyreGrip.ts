@@ -35,10 +35,11 @@ export class TyreGrip {
     this.dust = weather.dustIntensity > 2 ? 0.92 : 1;
   }
 
-  /** Grip relative to dry hardpack. */
-  on(surface: SurfaceId): number {
+  /** Grip relative to dry hardpack (`localWet` adds localized water-apron slickness even in dry weather). */
+  on(surface: SurfaceId, localWet = 0): number {
     const feel = SURFACES[surface];
-    return (feel.dry + (feel.wet - feel.dry) * this.wetness) * this.dust;
+    const wet = Math.max(this.wetness, Math.min(1, localWet));
+    return (feel.dry + (feel.wet - feel.dry) * wet) * this.dust;
   }
 
   /** Deceleration (m/s^2) from soft ground. The packed rut rolls much easier. */
@@ -47,13 +48,13 @@ export class TyreGrip {
   }
 
   /** Most sideways acceleration available. `steerIn` is 0..1, how hard the rider steers into the bend. */
-  cornering(surface: SurfaceId, steerIn: number, braking: boolean, rut: number): number {
+  cornering(surface: SurfaceId, steerIn: number, braking: boolean, rut: number, localWet = 0): number {
     const slide = braking ? BRAKE_SLIDE * Math.min(1, steerIn * 2) : 0;
-    return (HANDS_OFF + STEERING_IN * steerIn + slide) * this.on(surface) + RUT_WALL * rut;
+    return (HANDS_OFF + STEERING_IN * steerIn + slide) * this.on(surface, localWet) + RUT_WALL * rut;
   }
 
   /** Highest speed (m/s) that holds a bend of this radius while steering into it. */
-  safeSpeed(surface: SurfaceId, radius: number): number {
-    return Math.sqrt(this.cornering(surface, 1, false, 0) * radius);
+  safeSpeed(surface: SurfaceId, radius: number, localWet = 0): number {
+    return Math.sqrt(this.cornering(surface, 1, false, 0, localWet) * radius);
   }
 }

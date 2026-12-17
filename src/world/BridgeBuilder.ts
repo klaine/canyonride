@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { BridgeDef, CanyonPath } from './CanyonPath';
 import { SeededRandom } from '../core/SeededRandom';
 import { applyCanyonAerialHaze, CanyonShaderUniforms } from '../shaders/CanyonRockMaterial';
+import { createArrowBoardTexture } from './TurnSigns';
 import type { SolidStructureColliderData } from './WorldObstacles';
 
 /** A rope bridge's walkway and which vertices & stretch of trail each plank covers. */
@@ -29,15 +30,21 @@ function buildTubeAlongPoints(
   return new THREE.TubeGeometry(curve, Math.max(12, points.length * 2), radius, radialSegments, false);
 }
 
-/**
- * Generates a tileable twisted 3-strand weathered hemp rope diffuse + normal + roughness texture set
- * so foreground bridge handrails and catenary cables read as tactile woven rope instead of flat tubes.
- */
-function createTwistedRopeTextures(): {
+interface CachedRopeTextures {
   map: THREE.DataTexture;
   normalMap: THREE.DataTexture;
   roughnessMap: THREE.DataTexture;
-} {
+  hangerMap: THREE.DataTexture;
+  hangerNor: THREE.DataTexture;
+}
+let cachedRopeTextures: CachedRopeTextures | null = null;
+
+/**
+ * Generates (and caches across seed reloads) a tileable twisted 3-strand weathered hemp rope
+ * diffuse + normal + roughness texture set for bridge handrails, catenaries, and vertical hangers.
+ */
+function getCachedTwistedRopeTextures(): CachedRopeTextures {
+  if (cachedRopeTextures) return cachedRopeTextures;
   const size = 128;
   const diff = new Uint8Array(size * size * 4);
   const norm = new Uint8Array(size * size * 4);
@@ -114,11 +121,18 @@ function createTwistedRopeTextures(): {
     return tex;
   };
 
-  return {
-    map: setup(diff, true),
-    normalMap: setup(norm, false),
-    roughnessMap: setup(rough, false),
-  };
+  const map = setup(diff, true);
+  const normalMap = setup(norm, false);
+  const roughnessMap = setup(rough, false);
+  const hangerMap = map.clone();
+  hangerMap.repeat.set(2, 6);
+  hangerMap.needsUpdate = true;
+  const hangerNor = normalMap.clone();
+  hangerNor.repeat.set(2, 6);
+  hangerNor.needsUpdate = true;
+
+  cachedRopeTextures = { map, normalMap, roughnessMap, hangerMap, hangerNor };
+  return cachedRopeTextures;
 }
 
 /**
@@ -237,8 +251,7 @@ export function buildCanyonBridges(
   applyCanyonAerialHaze(heavyTimberMat, uniforms, 'bridge-heavy-timber');
   disposables.push(heavyTimberMat);
 
-  const ropeTex = createTwistedRopeTextures();
-  disposables.push(ropeTex.map, ropeTex.normalMap, ropeTex.roughnessMap);
+  const ropeTex = getCachedTwistedRopeTextures();
 
   const ropeMat = new THREE.MeshStandardMaterial({
     map: ropeTex.map,
@@ -254,16 +267,9 @@ export function buildCanyonBridges(
   disposables.push(ropeMat);
 
   // Shorter-repeat rope material for vertical hangers so hemp spiral stays proportional to length
-  const hangerMap = ropeTex.map.clone();
-  hangerMap.repeat.set(2, 6);
-  hangerMap.needsUpdate = true;
-  const hangerNor = ropeTex.normalMap.clone();
-  hangerNor.repeat.set(2, 6);
-  hangerNor.needsUpdate = true;
-  disposables.push(hangerMap, hangerNor);
   const hangerRopeMat = new THREE.MeshStandardMaterial({
-    map: hangerMap,
-    normalMap: hangerNor,
+    map: ropeTex.hangerMap,
+    normalMap: ropeTex.hangerNor,
     normalScale: new THREE.Vector2(1.0, 1.0),
     color: 0xcab494,
     roughness: 0.96,
@@ -905,21 +911,26 @@ function buildRopeSuspensionBridge(
     const sadR = new THREE.Mesh(saddleGeo, ironMat);
     sadR.position.set(railOffset, towerHeightAboveDeck + 0.42, 0);
 
-    // Backstay anchor bollards & tensioned anchor cables splayed cleanly outside even the widest biome trail shoulders
+    // Backstay anchor bollards & tensioned anchor cables grounded cleanly onto solid approach rock (clamped inside gorge drop lip!)
     const backZ = isEnd ? -4.8 : 4.8;
     const sApproach = isEnd ? Math.min(path.totalLength, sTower + 5) : Math.max(0, sTower - 5);
     const psApproach = path.samplePath(sApproach, br.branch);
-    const backSpread = Math.max(railOffset + 1.15, psApproach.halfWidth + 0.65);
+    const approachDy = THREE.MathUtils.clamp(psApproach.ledgeY - tower.position.y, -2.5, 2.5);
     for (const side of [-1, 1]) {
+      const isGorgeDrop =
+        (side < 0 && psApproach.leftBound === 'drop') || (side > 0 && psApproach.rightBound === 'drop');
+      const spread = isGorgeDrop
+        ? Math.min(railOffset + 0.45, Math.max(railOffset + 0.15, psApproach.halfWidth - 0.15))
+        : Math.max(railOffset + 1.15, psApproach.halfWidth + 0.55);
       const bollard = new THREE.Mesh(bollardGeo, timberMat);
-      bollard.position.set(side * backSpread, -0.1, backZ);
+      bollard.position.set(side * spread, approachDy - 0.15, backZ);
       bollard.castShadow = true;
       tower.add(bollard);
 
       const backCableGeo = buildTubeAlongPoints(
         [
           new THREE.Vector3(side * railOffset, towerHeightAboveDeck, 0),
-          new THREE.Vector3(side * backSpread, 0.25, backZ),
+          new THREE.Vector3(side * spread, approachDy + 0.2, backZ),
         ],
         0.065,
         5
@@ -1048,6 +1059,12 @@ function buildNaturalSandstoneArch(
       indices.push(a, b, d, b, e, d);
     }
   }
+  // Cap both ends of the sandstone arch tube so open rock ribs never expose hollow interiors
+  const endRing = rings * profileCols;
+  for (let c = 1; c < profileCols - 1; c++) {
+    indices.push(0, c + 1, c);
+    indices.push(endRing, endRing + c, endRing + c + 1);
+  }
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
@@ -1090,11 +1107,13 @@ function buildForkJunctionSignpost(
   forkGroup.position.set(midX, baseY, midZ);
   forkGroup.rotation.y = yaw;
 
-  const boardMainMat = new THREE.MeshStandardMaterial({ color: 0xc88a32, roughness: 0.72 });
-  const boardAltMat = new THREE.MeshStandardMaterial({ color: 0xc44522, roughness: 0.72 });
+  const mainBoardTex = createArrowBoardTexture('LEDGE', '#b47824', -1);
+  const altBoardTex = createArrowBoardTexture('HIGH LINE', '#b83c1c', 1);
+  const boardMainMat = new THREE.MeshStandardMaterial({ map: mainBoardTex, roughness: 0.72 });
+  const boardAltMat = new THREE.MeshStandardMaterial({ map: altBoardTex, roughness: 0.72 });
   applyCanyonAerialHaze(boardMainMat, uniforms, 'fork-sign-main');
   applyCanyonAerialHaze(boardAltMat, uniforms, 'fork-sign-alt');
-  disposables.push(boardMainMat, boardAltMat);
+  disposables.push(mainBoardTex, altBoardTex, boardMainMat, boardAltMat);
 
   // Stacked sandstone cairn base
   for (let k = 0; k < 3; k++) {

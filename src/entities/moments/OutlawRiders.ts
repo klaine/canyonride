@@ -44,6 +44,8 @@ interface Stick {
   to: THREE.Vector3;
   s: number;
   d: number;
+  target: ShootableTarget;
+  detonated: boolean;
 }
 
 /** Outlaws on bikes come past, lean on the rider, then ride ahead tossing dynamite over their shoulders. */
@@ -62,8 +64,10 @@ export class OutlawRiders implements Moment {
   private readonly euler = new THREE.Euler(0, 0, 0, 'YXZ');
   private started = false;
   private finished = false;
+  private clearBonusPaid = false;
   private clock = 0;
   private dustIn = 0;
+  private nextStickId = -500;
 
   constructor(stretch: Stretch, stage: MomentStage, bikes: OutlawBike[], encounters: () => EncounterManager) {
     this.stretch = stretch;
@@ -104,12 +108,17 @@ export class OutlawRiders implements Moment {
   reset(): void {
     this.started = false;
     this.finished = false;
+    this.clearBonusPaid = false;
     this.clock = 0;
     for (const o of this.outlaws) {
       this.retire(o);
       o.state = 'waiting';
     }
-    for (const stick of this.sticks.splice(0)) this.group.remove(stick.mesh);
+    for (const stick of this.sticks.splice(0)) {
+      stick.target.active = false;
+      this.encounters().removeExternalTarget(stick.target);
+      this.group.remove(stick.mesh);
+    }
   }
 
   update(dt: number, _time: number, rider: BikePhysics): void {
@@ -132,9 +141,12 @@ export class OutlawRiders implements Moment {
     }
     this.updateSticks(dt, rider);
 
+    if (!this.clearBonusPaid && this.outlaws.every((o) => o.hp <= 0)) {
+      this.clearBonusPaid = true;
+      this.stage.hooks.bonus('OUTLAW RIDERS CLEARED', 500);
+    }
     if (this.outlaws.every((o) => o.state === 'gone') && this.sticks.length === 0) {
       this.finished = true;
-      if (this.outlaws.every((o) => o.hp <= 0)) this.stage.hooks.bonus('OUTLAW RIDERS CLEARED', 500);
     }
   }
 
@@ -183,8 +195,17 @@ export class OutlawRiders implements Moment {
     o.vy = 5.5;
     o.head.active = false;
     o.body.active = false;
-    this.encounters().banditsEliminated++;
-    hooks.bonus(headshot ? 'RIDER HEADSHOT' : 'RIDER DOWN', (headshot ? 550 : 400) + (airborne ? 200 : 0));
+    const enc = this.encounters();
+    enc.banditsEliminated++;
+    enc.bumpCombo(1);
+    const label = airborne
+      ? headshot
+        ? 'AIRBORNE RIDER HEADSHOT'
+        : 'AIRBORNE RIDER DOWN'
+      : headshot
+        ? 'RIDER HEADSHOT'
+        : 'RIDER DOWN';
+    hooks.bonus(label, (headshot ? 550 : 400) + (airborne ? 200 : 0));
   }
 
   private ride(o: Outlaw, dt: number, rider: BikePhysics, leaving: boolean, puff: boolean): void {
@@ -297,26 +318,69 @@ export class OutlawRiders implements Moment {
     spark.position.x = 0.3;
     mesh.add(body, spark);
     this.group.add(mesh);
-    this.sticks.push({ mesh, age: 0, from: o.bike.root.position.clone().setY(o.y + 1.5), to, s, d });
+    const from = o.bike.root.position.clone().setY(o.y + 1.5);
+    const target: ShootableTarget = {
+      id: this.nextStickId--,
+      kind: 'barrel',
+      worldPos: from.clone(),
+      radius: 0.62,
+      active: true,
+    };
+    const stick: Stick = { mesh, age: 0, from, to, s, d, target, detonated: false };
+    this.encounters().addExternalTarget(target, (_headshot, airborne) => this.shootStick(stick, airborne));
+    this.sticks.push(stick);
+  }
+
+  /** Shooting a thrown stick mid-air detonates it early and can blast nearby Outlaw Riders off their bikes! */
+  private shootStick(stick: Stick, airborne: boolean): void {
+    if (stick.detonated) return;
+    stick.detonated = true;
+    stick.target.active = false;
+    this.encounters().removeExternalTarget(stick.target);
+    this.group.remove(stick.mesh);
+    const idx = this.sticks.indexOf(stick);
+    if (idx >= 0) this.sticks.splice(idx, 1);
+
+    const pos = stick.mesh.position.clone();
+    this.stage.hooks.explode(pos, stick.to.y - 0.12);
+    this.encounters().bumpCombo(1);
+    this.stage.hooks.bonus(airborne ? 'AIRBORNE DYNAMITE SHOT' : 'MID-AIR DYNAMITE', airborne ? 650 : 500);
+
+    for (const o of this.outlaws) {
+      if (o.state === 'riding' && o.bike.root.position.distanceTo(pos) < 12) {
+        this.shot(o, true, airborne);
+      }
+    }
   }
 
   private updateSticks(dt: number, rider: BikePhysics): void {
     const { hooks } = this.stage;
     for (let i = this.sticks.length - 1; i >= 0; i--) {
       const stick = this.sticks[i];
+      if (stick.detonated) continue;
       stick.age += dt;
       const t = Math.min(1, stick.age / THROW_FLIGHT);
       stick.mesh.position.lerpVectors(stick.from, stick.to, t);
       stick.mesh.position.y += Math.sin(t * Math.PI) * 2.2;
+      stick.target.worldPos.copy(stick.mesh.position);
       stick.mesh.rotation.y = stick.age * 11 * (1 - t * 0.9);
       // The fuse sputters
       stick.mesh.children[1].scale.setScalar(0.7 + 0.9 * Math.abs(Math.sin(stick.age * 38)));
       if (stick.age < FUSE) continue;
+      stick.detonated = true;
+      stick.target.active = false;
+      this.encounters().removeExternalTarget(stick.target);
       this.group.remove(stick.mesh);
       this.sticks.splice(i, 1);
       hooks.explode(stick.to, stick.to.y - 0.12);
       const side = rider.d - stick.d;
-      if (Math.hypot(rider.s - stick.s, side) < BLAST_RADIUS && rider.y < stick.to.y + 2.5) {
+      if (
+        rider.branch === 'main' &&
+        !rider.assist &&
+        !rider.isRespawning &&
+        Math.hypot(rider.s - stick.s, side) < BLAST_RADIUS &&
+        rider.y < stick.to.y + 2.5
+      ) {
         rider.knock(12, (Math.sign(side) || 1) * 5, 0.72);
         hooks.hurt();
       }

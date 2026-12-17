@@ -11,7 +11,7 @@ import { SeededRandom } from '../core/SeededRandom';
 
 export interface CanyonAtmosphereRig {
   group: THREE.Group;
-  update: (cameraPos: THREE.Vector3, time: number, speedNorm: number) => void;
+  update: (cameraPos: THREE.Vector3, time: number, speedNorm: number, tunnelCover?: number) => void;
   dispose: () => void;
 }
 
@@ -66,6 +66,8 @@ void main() {
   float backlit = pow(max(dot(viewRay, normalize(uSunDir)), 0.0), 3.0);
   vec3 col = mix(uDustTint * 0.88, uDustTint * 1.24, backlit);
   gl_FragColor = vec4(col, clamp(soft * vAlpha * (0.28 + 0.42 * backlit) * uDustOpacity, 0.0, 0.72));
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -106,6 +108,8 @@ void main() {
   float tipFade = smoothstep(0.0, 0.35, vEndpoint) * (1.0 - smoothstep(0.85, 1.0, vEndpoint) * 0.35);
   vec3 rainCol = vec3(0.74, 0.82, 0.90);
   gl_FragColor = vec4(rainCol, vAlpha * tipFade * 0.42);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -300,6 +304,7 @@ export function buildCanyonAtmosphere(
       ? new THREE.Color(0.95, 0.72, 0.44)
       : new THREE.Color(0.94, 0.80, 0.60);
 
+  const baseDustOpacity = Math.min(2.0, 0.4 + dustIntensity * 0.6);
   const moteMat = new THREE.ShaderMaterial({
     vertexShader: DUST_MOTE_VERT,
     fragmentShader: DUST_MOTE_FRAG,
@@ -310,7 +315,7 @@ export function buildCanyonAtmosphere(
       uSunDir: uniforms.uSunDir,
       uWindStrength: { value: windStrength },
       uDustScale: { value: dustIntensity > 1.8 ? 1.55 : 1.0 },
-      uDustOpacity: { value: Math.min(2.0, 0.4 + dustIntensity * 0.6) },
+      uDustOpacity: { value: baseDustOpacity },
       uDustTint: { value: dustTint },
     },
     transparent: true,
@@ -486,6 +491,7 @@ export function buildCanyonAtmosphere(
     shader.uniforms.uHazeCoolColor = uniforms.uHazeCoolColor;
     shader.uniforms.uHazeWarmColor = uniforms.uHazeWarmColor;
     shader.uniforms.uHazeDensity = uniforms.uHazeDensity;
+    shader.uniforms.uTime = uniforms.uTime;
     shader.uniforms.uCloudSunScale = uniforms.uCloudSunScale;
     shader.uniforms.uCloudShadowStrength = uniforms.uCloudShadowStrength ?? { value: 0.62 };
     shader.vertexShader = shader.vertexShader
@@ -555,9 +561,15 @@ export function buildCanyonAtmosphere(
 
   return {
     group,
-    update(cameraPos: THREE.Vector3, time: number, _speedNorm: number) {
+    update(cameraPos: THREE.Vector3, time: number, _speedNorm: number, tunnelCover = 0) {
       moteMat.uniforms.uCamPos.value.copy(cameraPos);
-      if (rainMat) rainMat.uniforms.uCamPos.value.copy(cameraPos);
+      // Attenuate outdoor rain & blowing desert dust inside covered caves & rock tunnels!
+      const outdoor = Math.max(0, 1 - tunnelCover * 1.35);
+      moteMat.uniforms.uDustOpacity.value = baseDustOpacity * (0.25 + 0.75 * outdoor);
+      if (rainMat) {
+        rainMat.uniforms.uCamPos.value.copy(cameraPos);
+        rainMat.uniforms.uRainIntensity.value = rainIntensity * outdoor;
+      }
 
       let activeCount = 0;
       const maxDistSq = 920 * 920;
