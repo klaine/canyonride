@@ -337,8 +337,9 @@ export class CameraRig {
     const aheadS = path.advanceS(sNow, 18);
     const psAhead = path.samplePath(aheadS, physics.branch);
 
-    // Derive horizontal heading from trail tangent + headingOffset so mid-air flips/spins never hit +-90deg gimbal jumps
-    const headingBlend = physics.grounded ? physics.headingOffset * 0.55 : physics.headingOffset * 0.24;
+    // Derive horizontal chase heading from actual travel direction so drifting sideways frames the bike's tail swinging out!
+    const chaseHeading = physics.travelHeading;
+    const headingBlend = physics.grounded ? chaseHeading * 0.56 : physics.headingOffset * 0.24;
     const cosH = Math.cos(headingBlend);
     const sinH = Math.sin(headingBlend);
     const chaseDir = this.tmpChaseDir

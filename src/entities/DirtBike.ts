@@ -341,7 +341,10 @@ export class DirtBike {
   private pistolRecoil = 0;
   private cylinderTargetAngle = 0;
   private cylinderCurAngle = 0;
-  private wheelAngle = 0;
+  private frontWheelAngle = 0;
+  private rearWheelAngle = 0;
+  private frontWheelSpeed = 0;
+  private rearWheelSpeed = 0;
   private nacBlend = 0;
   private superBlend = 0;
   private windClock = 0;
@@ -1749,18 +1752,31 @@ export class DirtBike {
     aimWorldTarget: THREE.Vector3,
     grounded = true,
     braking = false,
-    onWoodBridge = false
+    onWoodBridge = false,
+    wheelSpin = 0,
+    rearLock = 0,
+    driftAngle = 0
   ): void {
     this.windClock += dt;
 
-    // Spin wheels proportionally to linear ground speed
-    const angularVel = speed / 0.33;
-    this.wheelAngle = (this.wheelAngle - angularVel * dt) % (Math.PI * 2);
-    this.frontWheel.rotation.x = this.wheelAngle;
-    this.rearWheel.rotation.x = this.wheelAngle;
+    // Independent front & rear wheel spin: rear rips faster under wheelspin and locks under heavy braking!
+    const targetFrontSpeed = grounded ? speed : this.frontWheelSpeed * Math.exp(-1.2 * dt);
+    this.frontWheelSpeed += (targetFrontSpeed - this.frontWheelSpeed) * Math.min(1, dt * 18);
+    const targetRearSpeed = grounded
+      ? Math.max(0, speed * (1 - rearLock * 0.84) + wheelSpin * 24.0)
+      : braking
+        ? 0
+        : Math.max(0, this.rearWheelSpeed * Math.exp(-1.5 * dt) + wheelSpin * 20.0 * Math.min(1, dt * 5));
+    this.rearWheelSpeed += (targetRearSpeed - this.rearWheelSpeed) * Math.min(1, dt * (grounded ? 20 : 12));
 
-    // Steering, suspension compression & subtle wooden plank chatter
-    this.steeringGroup.rotation.y = -steerVisual * 0.35;
+    this.frontWheelAngle = (this.frontWheelAngle - (this.frontWheelSpeed / 0.33) * dt) % (Math.PI * 2);
+    this.rearWheelAngle = (this.rearWheelAngle - (this.rearWheelSpeed / 0.33) * dt) % (Math.PI * 2);
+    this.frontWheel.rotation.x = this.frontWheelAngle;
+    this.rearWheel.rotation.x = this.rearWheelAngle;
+
+    // Steering with authentic motocross counter-steer into sideways drifts + suspension compression & plank chatter
+    const barAngle = THREE.MathUtils.clamp(-steerVisual * 0.34 + driftAngle * 0.68, -0.52, 0.52);
+    this.steeringGroup.rotation.y = barAngle;
     const plankRattle =
       grounded && onWoodBridge && speed > 4
         ? Math.sin(this.windClock * (24 + speed * 1.4)) * 0.016 * Math.min(1, speed / 22)

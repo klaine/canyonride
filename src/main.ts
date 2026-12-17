@@ -3257,7 +3257,10 @@ class CanyonRideApp {
       this.combat.aimWorldPoint,
       this.physics.grounded,
       this.input.brake,
-      onWoodBridge
+      onWoodBridge,
+      this.physics.wheelSpin,
+      this.physics.rearLock,
+      this.physics.renderDriftAngle
     );
 
     // Update Camera BEFORE aiming/shooting so raycaster uses current view matrix
@@ -3364,6 +3367,7 @@ class CanyonRideApp {
         braking: this.input.brake,
         throttle: this.input.throttle,
         sliding: this.physics.sliding,
+        wheelSpin: this.physics.wheelSpin,
         surface: this.physics.surface,
       }
     );
@@ -3414,7 +3418,8 @@ class CanyonRideApp {
     this.updateCloudLighting();
 
     const slip =
-      Math.abs(this.physics.headingOffset) * 1.4 + Math.max(this.input.brake ? 0.8 : 0, this.physics.sliding * 1.3);
+      Math.abs(this.physics.driftAngle) * 1.85 +
+      Math.max(this.input.brake ? 0.8 : 0, this.physics.sliding * 1.35, this.physics.wheelSpin * 0.85);
     this.audio.updateContinuous(
       !this.physics.isRespawning,
       this.physics.speed,
@@ -3423,7 +3428,8 @@ class CanyonRideApp {
       slip,
       this.physics.surface,
       Boolean(onWoodBridge),
-      tunnelCover
+      tunnelCover,
+      this.physics.wheelSpin
     );
 
     const radialStreak =
@@ -3701,7 +3707,10 @@ class CanyonRideApp {
         sl.combat.aimWorldPoint,
         sl.physics.grounded,
         sl.input.brake,
-        onWood
+        onWood,
+        sl.physics.wheelSpin,
+        sl.physics.rearLock,
+        sl.physics.renderDriftAngle
       );
     }
 
@@ -3942,6 +3951,7 @@ class CanyonRideApp {
           braking: sl.input.brake,
           throttle: sl.input.throttle,
           sliding: sl.physics.sliding,
+          wheelSpin: sl.physics.wheelSpin,
           surface: sl.physics.surface,
         },
       });
@@ -3960,6 +3970,7 @@ class CanyonRideApp {
         braking: p1.input.brake,
         throttle: p1.input.throttle,
         sliding: p1.physics.sliding,
+        wheelSpin: p1.physics.wheelSpin,
         surface: p1.physics.surface,
       },
       extraRiders
@@ -4017,8 +4028,12 @@ class CanyonRideApp {
     const audioSlot = slots[audioSlotIdx];
     const audioCover = this.world.path.tunnelCover(audioSlot.physics.s, audioSlot.physics.branch);
     const slip =
-      Math.abs(audioSlot.physics.headingOffset) * 1.4 +
-      Math.max(audioSlot.input.brake ? 0.8 : 0, audioSlot.physics.sliding * 1.3);
+      Math.abs(audioSlot.physics.driftAngle) * 1.85 +
+      Math.max(
+        audioSlot.input.brake ? 0.8 : 0,
+        audioSlot.physics.sliding * 1.35,
+        audioSlot.physics.wheelSpin * 0.85
+      );
     this.audio.updateContinuous(
       !audioSlot.physics.isRespawning,
       audioSlot.physics.speed,
@@ -4027,7 +4042,8 @@ class CanyonRideApp {
       slip,
       audioSlot.physics.surface,
       Boolean(onWoodBridges[audioSlotIdx]),
-      audioCover
+      audioCover,
+      audioSlot.physics.wheelSpin
     );
 
     // Update Split-Screen HUD for all active viewports

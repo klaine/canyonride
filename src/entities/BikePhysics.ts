@@ -107,11 +107,23 @@ export class BikePhysics {
   assist = false;
   /** Auto Throttle (hands-free gas unless braking); OFF by default for true manual throttle/coasting/braking to 0 km/h. */
   autoThrottle = false;
-  /** Sideways speed (m/s, + to the rider's right) from running wide in a bend. */
+  /** Bike-local sideways slip velocity (m/s, + sliding to the chassis's right). */
   slideVel = 0;
+  /** 0..1 rear-tyre wheelspin above ground speed (launch chirp, sand/wet, corner power-oversteer). */
+  wheelSpin = 0;
+  /** 0..1 rear-tyre brake lock / skid intensity. */
+  rearLock = 0;
+  /** Physical chassis slip angle relative to travel velocity (rad; + nose right, tail kicked left). */
+  driftAngle = 0;
   surface: SurfaceId = 'dirt';
   readonly grip: TyreGrip;
   private slideYaw = 0;
+  /** Smooth angular steering velocity (rad/s) for physical lean-in inertia. */
+  private steerRateCur = 0;
+  /** Longitudinal weight transfer (-1 = forward nose-dive / front bite, +1 = rear squat / light front). */
+  private weightTransfer = 0;
+  /** Smoothed lateral tire acceleration (m/s^2, + turning right) for lean angle during drifts. */
+  private latAccelVisual = 0;
   /** Sideways tilt of the ground under the bike (rise per metre toward +d). */
   private leanSlope = 0;
   private hazardGrace = 0;
@@ -172,6 +184,7 @@ export class BikePhysics {
   renderSteerVisual = 0;
   renderFrontComp = 0;
   renderRearComp = 0;
+  renderDriftAngle = 0;
 
   private readonly prevWorldPos = new THREE.Vector3();
   private readonly prevWorldQuat = new THREE.Quaternion();
@@ -181,6 +194,7 @@ export class BikePhysics {
   private prevSteerVisual = 0;
   private prevFrontComp = 0;
   private prevRearComp = 0;
+  private prevDriftAngle = 0;
 
   private readonly euler = new THREE.Euler(0, 0, 0, 'YXZ');
   private readonly path: CanyonPath;
@@ -267,6 +281,12 @@ export class BikePhysics {
     this.hazardGrace = 0;
     this.slideVel = 0;
     this.slideYaw = 0;
+    this.wheelSpin = 0;
+    this.rearLock = 0;
+    this.driftAngle = 0;
+    this.steerRateCur = 0;
+    this.weightTransfer = 0;
+    this.latAccelVisual = 0;
     this.shove = 0;
     this.flooded = false;
     this.surface = 'dirt';
@@ -315,6 +335,13 @@ export class BikePhysics {
     this.speed = 18;
     this.headingOffset = 0;
     this.slideVel = 0;
+    this.slideYaw = 0;
+    this.wheelSpin = 0;
+    this.rearLock = 0;
+    this.driftAngle = 0;
+    this.steerRateCur = 0;
+    this.weightTransfer = 0;
+    this.latAccelVisual = 0;
     this.pitch = Math.atan(surf.slopeTan);
     this.roll = 0;
     this.grounded = true;
@@ -443,7 +470,7 @@ export class BikePhysics {
     this.shotSpeedBrake = Math.max(0, this.speed - targetSpeed);
     // Lateral kick & chassis wobble
     const kick = opts?.lateralKick ?? 3.4;
-    this.slideVel += this.shotSpinDir * kick;
+    this.addRoadLateralVel(this.shotSpinDir * kick);
     this.wallRollKick = -this.shotSpinDir * (opts?.source === 'barrel' ? 0.42 : 0.34);
     // Light non-lethal grit chip so PvP spinouts focus on momentum & control loss rather than instant KO
     const maxChip = opts?.damage ?? 8;
@@ -462,6 +489,20 @@ export class BikePhysics {
 
   get localWetness(): number {
     return THREE.MathUtils.clamp(this.wetTyreTimer / 1.5, 0, 1);
+  }
+
+  /** Actual horizontal direction of travel relative to the trail tangent (chassis heading + drift slip). */
+  get travelHeading(): number {
+    if (this.speed < 1.5 && Math.abs(this.slideVel) < 0.4) return this.headingOffset;
+    return this.headingOffset + Math.atan2(this.slideVel, Math.max(1.5, this.speed));
+  }
+
+  /** Projects a road-crosswise velocity impulse (+ toward +d) into the bike-local (speed, slideVel) frame. */
+  private addRoadLateralVel(dvRight: number): void {
+    const c = Math.cos(this.headingOffset);
+    const s = Math.sin(this.headingOffset);
+    this.slideVel = THREE.MathUtils.clamp(this.slideVel + dvRight * c, -18, 18);
+    this.speed = THREE.MathUtils.clamp(this.speed + dvRight * s, 0, MAX_OVERDRIVE_SPEED);
   }
 
   step(dt: number, input: PlayerInput, sideScrollerMode = false, elapsedTime = 0): PhysicsEvents {
@@ -536,6 +577,61 @@ export class BikePhysics {
       this.wetTyreTimer = Math.max(0, this.wetTyreTimer - dt);
     }
     const rut = this.path.relief.rutAmount(this.s, this.d, ps.halfWidth, this.branch);
+    const localWet = this.localWetness;
+    const longTraction = this.grip.traction(this.surface, rut, localWet);
+    const steerCmd = input.steerAxis;
+    const hasSteer = Math.abs(steerCmd) > 0.01;
+    const spinThrottleScale =
+      this.shotSpinTimer > 0
+        ? THREE.MathUtils.smoothstep(
+            1 - this.shotSpinTimer / Math.max(0.05, this.shotSpinDuration),
+            0.48,
+            1.0
+          )
+        : 1.0;
+
+    // 0. Weight Transfer, Rear Wheelspin & Brake Lock (traction circle couples throttle/brake to cornering!)
+    if (this.grounded) {
+      const targetWeight = input.brake
+        ? -0.88
+        : input.throttle
+          ? 0.76 * (1 - 0.35 * Math.min(1, this.speed / MAX_SPEED))
+          : this.speed > 5
+            ? -0.34
+            : 0;
+      this.weightTransfer += (targetWeight - this.weightTransfer) * (1 - Math.exp(-9.5 * dt));
+
+      const leanLoad = Math.min(1, Math.abs(this.roll) / 0.54);
+      const slideLoad = Math.min(1, Math.abs(this.slideVel) / 7.5);
+      const availRearTraction = Math.max(0.22, longTraction * (1 - 0.34 * leanLoad - 0.28 * slideLoad));
+
+      if (input.throttle && !input.brake) {
+        const speedFrac = Math.min(1, this.speed / MAX_SPEED);
+        const climbTorque = ps.slopeTan > 0.06 ? Math.min(0.24, ps.slopeTan * 0.7) : 0;
+        const torqueDemand = (1.22 - 0.40 * speedFrac + climbTorque) * spinThrottleScale;
+        const spinExcess = Math.max(0, torqueDemand - availRearTraction * 0.86);
+        const targetSpin = THREE.MathUtils.clamp(spinExcess * 1.48, 0, 1);
+        const spinRate = targetSpin > this.wheelSpin ? 10.5 : 13.5;
+        this.wheelSpin += (targetSpin - this.wheelSpin) * (1 - Math.exp(-spinRate * dt));
+      } else {
+        this.wheelSpin *= Math.exp(-15.5 * dt);
+      }
+
+      if (input.brake && this.speed > 3.5) {
+        const lockDemand =
+          (0.84 - longTraction * 0.42) * Math.min(1, this.speed / 11) +
+          Math.abs(steerCmd) * 0.36;
+        const targetLock = THREE.MathUtils.clamp(lockDemand, 0, 1);
+        this.rearLock += (targetLock - this.rearLock) * (1 - Math.exp(-12.0 * dt));
+      } else {
+        this.rearLock *= Math.exp(-16.0 * dt);
+      }
+    } else {
+      this.weightTransfer *= Math.exp(-6.0 * dt);
+      const airSpinTarget = input.brake ? 0 : input.throttle ? 0.65 : 0;
+      this.wheelSpin += (airSpinTarget - this.wheelSpin) * (1 - Math.exp(-8.0 * dt));
+      this.rearLock = input.brake ? 0.85 : 0;
+    }
 
     // 1. Speed, Throttle, Slope Gravity & Braking (brake takes priority over throttle on W+S overlap!)
     const activeTrestle = this.branch === 'main' ? this.path.trestleAt(this.s) : null;
@@ -553,36 +649,34 @@ export class BikePhysics {
       // Rolling resistance + aerodynamic drag (zero when stationary so bike rests cleanly at 0 km/h)
       const drag = this.speed > 0.05 ? 0.012 * this.speed * this.speed + 1.4 : 0;
       let drive = 0;
-      const spinThrottleScale =
-        this.shotSpinTimer > 0
-          ? THREE.MathUtils.smoothstep(
-              1 - this.shotSpinTimer / Math.max(0.05, this.shotSpinDuration),
-              0.48,
-              1.0
-            )
-          : 1.0;
       if (input.brake) {
-        drive = -26.0;
+        // Braking scales mildly with surface bite so wet rock & sand take slightly longer to haul down
+        drive = -26.5 * (0.74 + 0.26 * Math.min(1.2, longTraction));
       } else if (input.throttle) {
-        // Pulls hard off the line & out of corners, then tails off toward top speed
-        drive = 22.5 * (1 - 0.55 * Math.min(1.15, (this.speed / MAX_SPEED) ** 2)) * spinThrottleScale;
+        // Pulls hard off the line & out of corners; excessive rear wheelspin wastes some forward drive
+        const tractionEfficiency = 1 - 0.32 * this.wheelSpin;
+        drive =
+          23.2 *
+          (1 - 0.54 * Math.min(1.15, (this.speed / MAX_SPEED) ** 2)) *
+          tractionEfficiency *
+          spinThrottleScale;
       } else if (this.autoThrottle) {
         // Auto Throttle cruise compensation when enabled
         const climbComp = ps.slopeTan > 0 ? Math.min(8.5, ps.slopeTan * 20) : 0;
         drive = (this.speed < 19.5 ? 7.5 + climbComp : 0) * spinThrottleScale;
       } else {
-        // Pure manual throttle: zero phantom drive while coasting! Bike slows naturally on flats/uphills and rolls on downhills.
-        drive = 0;
+        // Pure manual throttle: realistic 4-stroke thumper engine braking when chopping the gas at speed,
+        // decaying cleanly near rest so the bike rolls gently on downhills and stops naturally on flats.
+        drive = this.speed > 2.5 ? -3.6 * Math.min(1, (this.speed - 2.5) / 14) : 0;
       }
       if (this.shotSpinTimer > 0) {
         // Scrub momentum while sliding sideways in a shot spinout
         drive -= 8.5 * (this.shotSpinTimer / Math.max(0.05, this.shotSpinDuration));
       }
 
-      const scrub =
-        this.speed > 0.05
-          ? this.grip.drag(this.surface, this.speed, rut) + Math.min(6, Math.abs(this.slideVel) * 0.8)
-          : 0;
+      // Geometric inertial rotation already supplies natural cornering drag; add only mild tyre scrub
+      const driftDrag = Math.min(1.8, Math.abs(this.slideVel) * 0.14);
+      const scrub = this.speed > 0.05 ? this.grip.drag(this.surface, this.speed, rut) + driftDrag : 0;
       // When holding brake at rest, or sitting still on flat/mild terrain without gas, hold cleanly at 0 km/h
       if (input.brake && this.speed <= 0.15) {
         this.speed = 0;
@@ -631,9 +725,10 @@ export class BikePhysics {
       this.shotSpeedBrake = 0;
     }
 
-    // 2. Steering: Side-Scroller / Auto Steering (spline-guided) vs True Manual World-Space Steering (default!)
-    const steerCmd = input.steerAxis;
-    const hasSteer = Math.abs(steerCmd) > 0.01;
+    // 2. Steering & Drift Dynamics: Guided (Side-Scroller / Auto Steering) vs True Manual Drift Physics (default!)
+    const bridgeNear = this.path.bridges.some(
+      (br) => br.branch === this.branch && this.s > br.sStart - 18 && this.s < br.sEnd + 18
+    );
     if (this.grounded) {
       if (sideScrollerMode) {
         // Side-Scroller Smart Lane Assist: keeps bike safely centered on narrow cliff shelves & bridges
@@ -664,6 +759,7 @@ export class BikePhysics {
         }
         const steerRate = hasSteer ? 7.5 : 10;
         this.headingOffset += (targetOffset - this.headingOffset) * (1 - Math.exp(-steerRate * dt));
+        this.steerRateCur = 0;
       } else if (this.assist) {
         // Auto Steering ON: spline-following corner assist & safe-line hazard guidance
         if (hasSteer) {
@@ -680,45 +776,104 @@ export class BikePhysics {
           const centerRate = ps.onBridge ? 8.2 : 6.2;
           this.headingOffset *= Math.exp(-centerRate * dt);
         }
+        this.steerRateCur = 0;
       } else {
-        // Pure Manual Steering (default): direct handlebar yaw rate with ZERO automatic spline-centering!
-        // Moving along a curve preserves world-space straight-line heading (road rotation subtracted below after advancing s).
-        if (hasSteer && this.speed > 0.25) {
-          const lowSpeedScale = THREE.MathUtils.clamp(this.speed / 3.2, 0, 1);
-          const turnRate = THREE.MathUtils.mapLinear(
-            THREE.MathUtils.clamp(this.speed, 6, MAX_SPEED),
-            6,
-            MAX_SPEED,
-            2.25,
-            1.42
-          );
-          // Briefly soften steering back INTO the wall during the initial post-hit rebound ease so it doesn't jitter.
-          let bounceSteerScale = 1;
-          if (this.wallBounceTimer > 0 && this.wallBounceDir !== 0 && steerCmd * this.wallBounceDir < 0) {
-            const u = THREE.MathUtils.clamp(this.wallBounceTimer / Math.max(0.05, this.wallBounceDuration), 0, 1);
-            const ease = u * u * (3 - 2 * u);
-            bounceSteerScale = 1 - ease * 0.65;
+        // Pure Manual Steering (default): real steering inertia, weight-transfer turn-in,
+        // inertial sideways drift momentum & caster self-alignment (zero spline-centering!).
+        const lowSpeedScale = THREE.MathUtils.clamp(this.speed / 2.8, 0, 1);
+        const baseTurnRate = THREE.MathUtils.mapLinear(
+          THREE.MathUtils.clamp(this.speed, 6, MAX_SPEED),
+          6,
+          MAX_SPEED,
+          2.25,
+          1.36
+        );
+        // Weight transfer: lifting off gas / braking loads the front wheel for sharper bite;
+        // staying pinned on full throttle makes the front light (mild power-understeer).
+        const weightTurnMult =
+          1.0 -
+          Math.max(0, this.weightTransfer) * 0.22 +
+          Math.max(0, -this.weightTransfer) * 0.22;
+        const brakeKickMult = input.brake && this.speed > 8 ? 1.18 : 1.0;
+
+        // Caster self-alignment / bounded drift envelope (~35 deg max controlled slide, crisp counter-steering!)
+        const curSlip = this.speed > 2.5 ? -Math.atan2(this.slideVel, this.speed) : 0;
+        const maxDrift = bridgeNear ? 0.44 : 0.62;
+        let slipSteerScale = 1.0;
+        if (hasSteer && Math.abs(curSlip) > 0.08) {
+          if (steerCmd * curSlip > 0) {
+            const used = THREE.MathUtils.clamp((Math.abs(curSlip) - 0.14) / Math.max(0.12, maxDrift - 0.14), 0, 1);
+            slipSteerScale = 1.0 - used * 0.82;
+          } else {
+            slipSteerScale = 1.24;
           }
-          this.headingOffset = THREE.MathUtils.clamp(
-            this.headingOffset + steerCmd * turnRate * lowSpeedScale * bounceSteerScale * dt,
-            -1.18,
-            1.18
-          );
+        }
+
+        // Briefly soften steering back INTO the wall during the initial post-hit rebound ease so it doesn't jitter.
+        let bounceSteerScale = 1;
+        if (this.wallBounceTimer > 0 && this.wallBounceDir !== 0 && steerCmd * this.wallBounceDir < 0) {
+          const u = THREE.MathUtils.clamp(this.wallBounceTimer / Math.max(0.05, this.wallBounceDuration), 0, 1);
+          const ease = u * u * (3 - 2 * u);
+          bounceSteerScale = 1 - ease * 0.65;
+        }
+
+        let targetTurnRate =
+          hasSteer && this.speed > 0.25
+            ? steerCmd * baseTurnRate * lowSpeedScale * weightTurnMult * brakeKickMult * slipSteerScale * bounceSteerScale
+            : 0;
+
+        // Power-oversteer: pinning gas with rear wheelspin in a bend kicks & holds the tail out in a drift
+        if (input.throttle && !input.brake && this.wheelSpin > 0.14 && this.speed > 7 && !bridgeNear) {
+          const driftDir =
+            Math.abs(curSlip) > 0.06 ? Math.sign(curSlip) : Math.abs(steerCmd) > 0.08 ? Math.sign(steerCmd) : 0;
+          if (driftDir !== 0 && Math.abs(curSlip) < maxDrift * 0.92) {
+            const room = 1 - THREE.MathUtils.clamp(Math.abs(curSlip) / (maxDrift * 0.92), 0, 1);
+            targetTurnRate += driftDir * this.wheelSpin * 0.42 * room;
+          }
+        }
+
+        // Natural fork caster alignment: releasing steering lets the bike smoothly straighten into its travel vector
+        if (Math.abs(steerCmd) < 0.12 && Math.abs(curSlip) > 0.02 && this.speed > 3) {
+          const alignRate = (2.1 + 1.4 * this.grip.on(this.surface, localWet)) * (1 - Math.abs(steerCmd) / 0.12);
+          targetTurnRate -= curSlip * alignRate;
+        }
+
+        const steerResp = Math.abs(targetTurnRate) > Math.abs(this.steerRateCur) ? 15.5 : 18.5;
+        this.steerRateCur += (targetTurnRate - this.steerRateCur) * (1 - Math.exp(-steerResp * dt));
+
+        const prevHeading = this.headingOffset;
+        this.headingOffset = THREE.MathUtils.clamp(this.headingOffset + this.steerRateCur * dt, -1.22, 1.22);
+        const dYaw = this.headingOffset - prevHeading;
+
+        // Exact 2D inertial rotation: turning the chassis transfers forward momentum into lateral slip
+        // until the tyres' traction-limited lateral grip pulls the velocity vector around!
+        if (Math.abs(dYaw) > 1e-6) {
+          const cY = Math.cos(dYaw);
+          const sY = Math.sin(dYaw);
+          const nextFwd = this.speed * cY + this.slideVel * sY;
+          const nextLat = -this.speed * sY + this.slideVel * cY;
+          this.speed = Math.max(minGroundSpeed, nextFwd);
+          this.slideVel = nextLat;
         }
       }
       this.steerVisual += (steerCmd - this.steerVisual) * Math.min(1, dt * 10.0);
-      this.updateSlide(dt, steerCmd, input.brake, rut, guided);
-      const bendLean = guided ? -ps.curvature * this.speed * this.speed * 0.016 : 0;
+      this.updateSlide(dt, steerCmd, input.throttle, input.brake, rut, guided, bridgeNear);
+      const bendLean = guided
+        ? -ps.curvature * this.speed * this.speed * 0.016
+        : -this.latAccelVisual * 0.022 - this.driftAngle * 0.24;
       const lean = THREE.MathUtils.clamp(
-        -this.steerVisual * 0.38 + bendLean,
-        -0.6,
-        0.6
+        -this.steerVisual * (guided ? 0.38 : 0.28) + bendLean,
+        -0.64,
+        0.64
       );
       const targetRoll = lean + Math.atan(this.leanSlope) * 0.9 + this.wallRollKick;
       this.roll += (targetRoll - this.roll) * Math.min(1, dt * 9.0);
     } else {
       this.steerVisual += ((this.tricks.autoTricks ? steerCmd * 0.45 : 0) - this.steerVisual) * Math.min(1, dt * 6.0);
+      this.steerRateCur *= Math.exp(-8 * dt);
       this.slideYaw *= Math.exp(-5 * dt);
+      this.driftAngle *= Math.exp(-4.5 * dt);
+      this.latAccelVisual *= Math.exp(-6 * dt);
       if (guided) {
         // Guided / Auto Steering gently straightens out heading in flight
         this.headingOffset *= Math.exp(-1.8 * dt);
@@ -728,10 +883,10 @@ export class BikePhysics {
         // but never lets a rider air-steer back uphill after dropping off a cliff below the trail deck!
         const fallenOffCliff = this.offCliff && (this.cliffSlideTime > 0 || this.y < ps.ledgeY - 0.45);
         if (this.tricks.autoTricks && hasSteer && !fallenOffCliff) {
-          this.headingOffset = THREE.MathUtils.clamp(this.headingOffset + steerCmd * 0.65 * dt, -1.18, 1.18);
+          this.headingOffset = THREE.MathUtils.clamp(this.headingOffset + steerCmd * 0.65 * dt, -1.22, 1.22);
         }
         if (this.cliffSlideTime <= 0) {
-          this.slideVel *= Math.exp(-1.0 * dt);
+          this.slideVel *= Math.exp(-0.55 * dt);
         }
       }
     }
@@ -740,8 +895,12 @@ export class BikePhysics {
     const prevS = this.s;
     const prevBaseYaw = Math.atan2(-ps.tangent2D.x, -ps.tangent2D.z);
     const arcScale = Math.max(0.45, ps.arcScale ?? 1.0);
-    const ds = (this.speed * Math.cos(this.headingOffset) * dt) / arcScale;
-    const dd = (this.speed * Math.sin(this.headingOffset) + this.slideVel) * dt;
+    const cosH = Math.cos(this.headingOffset);
+    const sinH = Math.sin(this.headingOffset);
+    const vAlong = this.speed * cosH - this.slideVel * sinH;
+    const vCross = this.speed * sinH + this.slideVel * cosH;
+    const ds = (vAlong * dt) / arcScale;
+    const dd = vCross * dt;
     this.s += ds;
     this.d += dd;
 
@@ -754,7 +913,7 @@ export class BikePhysics {
       let dRoadYaw = nextBaseYaw - prevBaseYaw;
       if (dRoadYaw > Math.PI) dRoadYaw -= Math.PI * 2;
       else if (dRoadYaw < -Math.PI) dRoadYaw += Math.PI * 2;
-      this.headingOffset = THREE.MathUtils.clamp(this.headingOffset + dRoadYaw, -1.18, 1.18);
+      this.headingOffset = THREE.MathUtils.clamp(this.headingOffset + dRoadYaw, -1.22, 1.22);
     }
 
     if (this.path.isCircuit) {
@@ -1067,7 +1226,7 @@ export class BikePhysics {
             this.roll += (Math.atan(crossSlope) * 0.9 - this.roll) * Math.min(1, dt * 10.0);
             // Off-camber gravel shoulder scrubs speed and gently pulls tires downslope toward the drop edge
             if (!guided) {
-              this.slideVel += crossDot * GRAVITY * 0.42 * dt;
+              this.addRoadLateralVel(crossDot * GRAVITY * 0.42 * dt);
             }
             this.speed = Math.max(minGroundSpeed, this.speed * Math.exp(-0.55 * dt));
             this.frontComp += (0.20 - this.frontComp) * Math.min(1, dt * 16);
@@ -1098,8 +1257,8 @@ export class BikePhysics {
             const slopeVel = this.speed * surf.slopeTan;
             this.vy = slopeVel;
 
-            const wheelie = input.throttle ? 0.055 : 0;
-            const targetPitch = Math.atan(surf.slopeTan) + wheelie;
+            const squatPitch = this.weightTransfer * 0.068 + this.wheelSpin * 0.045;
+            const targetPitch = Math.atan(surf.slopeTan) + squatPitch;
             this.pitch += (targetPitch - this.pitch) * Math.min(1, dt * 13.0);
 
             // Subtle plank vibration feedback when riding across rope suspension bridges or timber trestle decking
@@ -1120,8 +1279,20 @@ export class BikePhysics {
             const workR = THREE.MathUtils.clamp((bumpR - this.rearBodyH) * BUMP_TO_TRAVEL, -0.3, 0.5);
             this.roughness += (Math.min(1, (Math.abs(workF) + Math.abs(workR)) * 1.6) - this.roughness) * Math.min(1, dt * 6);
 
-            const frontTarget = 0.12 + this.preload * 0.55 + (input.brake ? 0.18 : 0) + plankJitter + workF;
-            const rearTarget = 0.14 + this.preload * 0.55 + (input.throttle ? 0.15 : 0) - plankJitter + workR;
+            const frontTarget =
+              0.12 +
+              this.preload * 0.55 +
+              Math.max(0, -this.weightTransfer) * 0.26 -
+              Math.max(0, this.weightTransfer) * 0.08 +
+              plankJitter +
+              workF;
+            const rearTarget =
+              0.14 +
+              this.preload * 0.55 +
+              Math.max(0, this.weightTransfer) * 0.20 +
+              this.wheelSpin * 0.08 -
+              plankJitter +
+              workR;
             // Quick enough to show individual stones; landings still settle over a few tenths
             const response = Math.min(1, dt * 26);
             this.frontComp += (frontTarget - this.frontComp) * response;
@@ -1251,7 +1422,7 @@ export class BikePhysics {
             const dropSign = fellRight ? 1 : fellLeft ? -1 : 1;
             const crossDot = hit.nx * rightX + hit.nz * rightZ;
             const downhillDir = Math.abs(crossDot) > 0.15 ? crossDot : dropSign * 0.45;
-            this.slideVel += downhillDir * GRAVITY * 1.15 * dt;
+            this.addRoadLateralVel(downhillDir * GRAVITY * 1.15 * dt);
             this.speed *= Math.exp(-3.2 * dt);
             const slopeRoll = Math.atan(-crossDot / Math.max(0.25, hit.ny));
             this.roll += (THREE.MathUtils.clamp(slopeRoll, -1.15, 1.15) - this.roll) * Math.min(1, dt * 14.0);
@@ -1381,7 +1552,7 @@ export class BikePhysics {
         } else if (dist <= vent.radius + 1.15 && this.grounded) {
           this.wetTyreTimer = Math.max(this.wetTyreTimer, 1.6);
           if (!guided) {
-            this.slideVel += Math.sign(ddVent || 1) * st.erupt * 9.5 * dt;
+            this.addRoadLateralVel(Math.sign(ddVent || 1) * st.erupt * 9.5 * dt);
           }
         }
       }
@@ -1405,6 +1576,10 @@ export class BikePhysics {
             this.grounded = true;
             this.airTime = 0;
             this.slideVel = 0;
+            this.driftAngle = 0;
+            this.wheelSpin = 0;
+            this.rearLock = 0;
+            this.steerRateCur = 0;
             this.headingOffset = 0;
             this.stepActiveStunt(0, input, events);
             return events;
@@ -1537,6 +1712,10 @@ export class BikePhysics {
       this.vy = this.speed * psExit.slopeTan;
       this.headingOffset = 0;
       this.slideVel = 0;
+      this.driftAngle = 0;
+      this.wheelSpin = 0;
+      this.rearLock = 0;
+      this.steerRateCur = 0;
       this.pitch = Math.atan(psExit.slopeTan);
       this.roll = 0;
       this.grounded = true;
@@ -1569,7 +1748,9 @@ export class BikePhysics {
     minGroundSpeed: number,
     events: PhysicsEvents
   ): void {
-    const lateralVel = this.speed * Math.sin(this.headingOffset) + this.slideVel;
+    const cosH = Math.cos(this.headingOffset);
+    const sinH = Math.sin(this.headingOffset);
+    const lateralVel = this.speed * sinH + this.slideVel * cosH;
     const intoWallVel = -lateralVel * pushDir;
     const inwardAngle = -this.headingOffset * pushDir;
     const impact = THREE.MathUtils.clamp((Math.max(0, intoWallVel) - 0.5) / 8.5, 0, 1);
@@ -1582,15 +1763,19 @@ export class BikePhysics {
       const turnRate = (isRailing ? 10.0 : 9.2) + Math.min(9.5, Math.max(0, inwardAngle) * 10.5);
       this.headingOffset += headingDiff * (1 - Math.exp(-turnRate * dt));
     }
+    if (this.steerRateCur * pushDir < 0) {
+      this.steerRateCur *= Math.exp(-16.0 * dt);
+    }
 
     // Cushion inward lateral slide and apply a gentle outward rebound velocity
-    if (this.slideVel * pushDir < 0) {
+    const slideRoad = this.slideVel * cosH;
+    if (slideRoad * pushDir < 0) {
       const reboundSlide = pushDir * Math.min(isRailing ? 2.6 : 3.6, 0.7 + impact * (isRailing ? 1.6 : 2.3));
-      this.slideVel += (reboundSlide - this.slideVel) * (1 - Math.exp(-18.0 * dt));
+      this.slideVel += (reboundSlide * cosH - this.slideVel) * (1 - Math.exp(-18.0 * dt));
     } else if (intoWallVel > 0.6) {
       const minOutSlide = 0.55 + impact * (isRailing ? 1.3 : 1.9);
-      if (this.slideVel * pushDir < minOutSlide) {
-        this.slideVel += (pushDir * minOutSlide - this.slideVel) * (1 - Math.exp(-14.0 * dt));
+      if (slideRoad * pushDir < minOutSlide) {
+        this.slideVel += (pushDir * minOutSlide * cosH - this.slideVel) * (1 - Math.exp(-14.0 * dt));
       }
     }
 
@@ -1632,58 +1817,95 @@ export class BikePhysics {
     }
   }
 
-  /** Runs the bike wide when carving asks for more than the tyres can give, and lets it hook back up after. */
+  /** Applies traction-limited lateral tyre grip, banking forces & slip-angle drift damping. */
   private updateSlide(
     dt: number,
     steerCmd: number,
+    throttling: boolean,
     braking: boolean,
     rut: number,
-    guided: boolean
+    guided: boolean,
+    bridgeNear: boolean
   ): void {
-    // Bridges meet the cliff at an angle; nobody should be thrown off for that
-    const bridgeNear = this.path.bridges.some(
-      (br) => br.branch === this.branch && this.s > br.sStart - 18 && this.s < br.sEnd + 18
-    );
     // Banked ground pulls the bike back down toward the trail
     this.leanSlope = this.branch === 'main' ? this.path.crossSlope(this.s, this.d) : 0;
-    if (!guided) this.slideVel += (this.shove - this.leanSlope * 8) * dt;
-
     const localWet = this.localWetness;
+
     if (guided) {
-      // Guided / Auto Steering: hooks up smoothly on corners
-      const hookUp = (3 + Math.abs(this.slideVel) * 2.6) * this.grip.on(this.surface, localWet) * dt;
+      // Guided / Auto Steering: hooks up cleanly while keeping a touch of expressive rear brake-slide feel
+      const hookUp = (3.4 + Math.abs(this.slideVel) * 2.8) * this.grip.on(this.surface, localWet) * dt;
       this.slideVel -= Math.sign(this.slideVel) * Math.min(Math.abs(this.slideVel), hookUp);
-    } else {
-      // Manual Steering: tyre overload comes from actual rider carving (steerCmd), never spline-rail curvature!
-      const manualTurnRate = THREE.MathUtils.mapLinear(
-        THREE.MathUtils.clamp(this.speed, 6, MAX_SPEED),
-        6,
-        MAX_SPEED,
-        2.25,
-        1.42
-      );
-      const carvingAccel = this.speed * Math.abs(steerCmd) * manualTurnRate * 0.52;
-      const availableGrip = this.grip.cornering(this.surface, Math.abs(steerCmd) > 0.05 ? 1 : 0, braking, rut, localWet);
-      const excess = bridgeNear ? 0 : carvingAccel - availableGrip;
-      if (excess > 0 && Math.abs(steerCmd) > 0.05) {
-        this.slideVel -= Math.sign(steerCmd) * excess * 0.45 * dt;
-      } else {
-        const hookUp = (3.4 + Math.abs(this.slideVel) * 2.8) * this.grip.on(this.surface, localWet) * dt;
-        this.slideVel -= Math.sign(this.slideVel) * Math.min(Math.abs(this.slideVel), hookUp);
-      }
+      const brakeSlide = braking && this.speed > 10 ? steerCmd * 0.24 : 0;
+      const targetYaw = THREE.MathUtils.clamp(brakeSlide - this.slideVel * 0.055, -0.38, 0.38);
+      this.slideYaw += (targetYaw - this.slideYaw) * Math.min(1, dt * 7);
+      this.driftAngle = this.slideYaw;
+      this.latAccelVisual *= Math.exp(-8 * dt);
+      return;
     }
 
-    // The rear steps out: nose into the bend
-    const brakeSlide = braking && this.speed > 10 ? steerCmd * 0.26 : 0;
-    const targetYaw = THREE.MathUtils.clamp(brakeSlide - this.slideVel * 0.06, -0.45, 0.45);
-    this.slideYaw += (targetYaw - this.slideYaw) * Math.min(1, dt * 7);
+    // Manual Steering: external sideways forces (wind/flood shove & banked trail slope) in bike-local frame
+    const cosH = Math.cos(this.headingOffset);
+    this.slideVel += (this.shove - this.leanSlope * 9.0) * cosH * dt;
+
+    // Traction circle: lateral cornering grip depends on surface, rut berm, AND whether you lifted off throttle!
+    const curSlip = this.speed > 2.5 ? Math.abs(Math.atan2(this.slideVel, this.speed)) : 0;
+    const steerIn = Math.min(1, Math.max(Math.abs(steerCmd), curSlip * 1.8));
+    let availLatGrip = this.grip.cornering(this.surface, steerIn, braking, rut, localWet);
+    if (throttling && !braking) {
+      // Staying pinned on gas shares the tyre's friction circle with drive & wheelspin -> drifts wider!
+      availLatGrip *= Math.max(0.68, 0.85 - this.wheelSpin * 0.18);
+    } else if (!braking) {
+      // Lifting off throttle frees 100% of the traction circle + front weight bite -> carves much tighter!
+      availLatGrip *= 1.12;
+    } else {
+      // Trail-braking / brake-slide: strong front bite while the rear steps out smoothly
+      availLatGrip *= 0.98;
+    }
+    if (bridgeNear) availLatGrip *= 1.32;
+
+    // Progressive slip-angle tyre curve: crisp at small slip (snappy obstacle dodges),
+    // then gently plateaus past peak slip so big sideways drifts hold smoothly instead of snapping!
+    const absLat = Math.abs(this.slideVel);
+    const slipTan = absLat / Math.max(4.0, this.speed);
+    const lowSlipRamp = Math.min(1, absLat / 0.65);
+    const peakDropoff = slipTan > 0.25 ? Math.max(0.88, 1 - (slipTan - 0.25) * 0.28) : 1.0;
+    const lowSpeedFloor = this.speed < 5 ? (1 - this.speed / 5) * 10.0 : 0;
+    const latForce = (availLatGrip * peakDropoff + lowSpeedFloor) * lowSlipRamp;
+    const prevSign = Math.sign(this.slideVel);
+    const latApplied = Math.min(absLat, latForce * dt);
+    this.slideVel -= prevSign * latApplied;
+    this.slideVel = THREE.MathUtils.clamp(this.slideVel, -16, 16);
+
+    // Track smoothed lateral tyre acceleration (+ turning right) so bike stays leaned through drifts
+    const signedLatAccel = -prevSign * (dt > 1e-5 ? latApplied / dt : 0);
+    this.latAccelVisual += (signedLatAccel - this.latAccelVisual) * (1 - Math.exp(-10 * dt));
+
+    // True physical slip angle (+ = nose right, tail kicked left)
+    const rawDrift = this.speed > 2.0 ? -Math.atan2(this.slideVel, this.speed) : 0;
+    this.driftAngle += (THREE.MathUtils.clamp(rawDrift, -0.72, 0.72) - this.driftAngle) * Math.min(1, dt * 16);
+
+    // Subtle extra tail-whip visual angle on rear brake lock & power-oversteer (headingOffset already holds main drift!)
+    const extraWhip =
+      (braking && this.speed > 9 ? steerCmd * 0.085 * this.rearLock : 0) +
+      (throttling && this.wheelSpin > 0.2 ? Math.sign(this.driftAngle || steerCmd) * this.wheelSpin * 0.065 : 0);
+    this.slideYaw += (THREE.MathUtils.clamp(extraWhip, -0.15, 0.15) - this.slideYaw) * Math.min(1, dt * 10);
   }
 
-  /** 0..1 how much the tyres are sliding, for dust & sound. */
+  /** 0..1 how much the tyres are sliding or spinning, for dust, skid marks & sound. */
   get sliding(): number {
     if (!this.grounded) return 0;
     const spinBoost = this.shotSpinTimer > 0 ? 0.92 : 0;
-    return Math.min(1, Math.max(spinBoost, Math.abs(this.slideYaw) * 2.2 + Math.abs(this.slideVel) * 0.12));
+    return Math.min(
+      1,
+      Math.max(
+        spinBoost,
+        Math.abs(this.driftAngle) * 1.95 +
+          Math.abs(this.slideYaw) * 1.6 +
+          Math.abs(this.slideVel) * 0.085 +
+          this.wheelSpin * 0.45 +
+          this.rearLock * 0.55
+      )
+    );
   }
 
   /** Riding a section start to end without a scratch pays points and patches you up a little. */
@@ -1868,7 +2090,7 @@ export class BikePhysics {
     if (this.isRespawning || this.finished) return;
     this.applyDamage(damage);
     this.speed = Math.max(this.autoThrottle ? MIN_SPEED : 0, this.speed * keepSpeed);
-    if (!this.assist) this.slideVel += sideways;
+    if (!this.assist) this.addRoadLateralVel(sideways);
   }
 
   /** Puts the rider down. They get back up at `resumeAt`, or a little way back from here. */
@@ -1953,6 +2175,12 @@ export class BikePhysics {
     this.d = this.branch === 'main' ? this.path.safeLine(this.s) : 0;
     this.slideVel = 0;
     this.slideYaw = 0;
+    this.wheelSpin = 0;
+    this.rearLock = 0;
+    this.driftAngle = 0;
+    this.steerRateCur = 0;
+    this.weightTransfer = 0;
+    this.latAccelVisual = 0;
     this.resetWallBounce();
     this.resetShotSpinout();
     this.y = ps.ledgeY;
@@ -2101,18 +2329,22 @@ export class BikePhysics {
     b.d = clampD(b, surfB, b.d + ddB);
 
     // Compute world horizontal velocities & elastic rub/bump impulse along collision normal
+    const cosA = Math.cos(a.headingOffset);
+    const sinA = Math.sin(a.headingOffset);
+    const cosB = Math.cos(b.headingOffset);
+    const sinB = Math.sin(b.headingOffset);
     const vAx =
-      psA.tangent2D.x * (a.speed * Math.cos(a.headingOffset)) +
-      psA.right2D.x * (a.speed * Math.sin(a.headingOffset) + a.slideVel);
+      psA.tangent2D.x * (a.speed * cosA - a.slideVel * sinA) +
+      psA.right2D.x * (a.speed * sinA + a.slideVel * cosA);
     const vAz =
-      psA.tangent2D.z * (a.speed * Math.cos(a.headingOffset)) +
-      psA.right2D.z * (a.speed * Math.sin(a.headingOffset) + a.slideVel);
+      psA.tangent2D.z * (a.speed * cosA - a.slideVel * sinA) +
+      psA.right2D.z * (a.speed * sinA + a.slideVel * cosA);
     const vBx =
-      psB.tangent2D.x * (b.speed * Math.cos(b.headingOffset)) +
-      psB.right2D.x * (b.speed * Math.sin(b.headingOffset) + b.slideVel);
+      psB.tangent2D.x * (b.speed * cosB - b.slideVel * sinB) +
+      psB.right2D.x * (b.speed * sinB + b.slideVel * cosB);
     const vBz =
-      psB.tangent2D.z * (b.speed * Math.cos(b.headingOffset)) +
-      psB.right2D.z * (b.speed * Math.sin(b.headingOffset) + b.slideVel);
+      psB.tangent2D.z * (b.speed * cosB - b.slideVel * sinB) +
+      psB.right2D.z * (b.speed * sinB + b.slideVel * cosB);
 
     const vRelN = (vBx - vAx) * bestNx + (vBz - vAz) * bestNz;
     const closingSpeed = Math.max(0, -vRelN);
@@ -2121,8 +2353,8 @@ export class BikePhysics {
     // Lateral slide + heading deflection + chassis roll kick
     const latA = -bestNx * psA.right2D.x - bestNz * psA.right2D.z;
     const latB = bestNx * psB.right2D.x + bestNz * psB.right2D.z;
-    a.slideVel = THREE.MathUtils.clamp(a.slideVel + latA * impulse * 0.72, -10, 10);
-    b.slideVel = THREE.MathUtils.clamp(b.slideVel + latB * impulse * 0.72, -10, 10);
+    a.addRoadLateralVel(latA * impulse * 0.72);
+    b.addRoadLateralVel(latB * impulse * 0.72);
 
     const yawKick = THREE.MathUtils.clamp(impulse * 0.022, 0.02, 0.14);
     a.headingOffset = THREE.MathUtils.clamp(a.headingOffset + Math.sign(latA || -1) * yawKick, -1.18, 1.18);
@@ -2160,6 +2392,7 @@ export class BikePhysics {
     this.prevSteerVisual = this.steerVisual;
     this.prevFrontComp = this.frontComp;
     this.prevRearComp = this.rearComp;
+    this.prevDriftAngle = this.driftAngle;
   }
 
   snapInterpolationToCurrent(): void {
@@ -2173,6 +2406,7 @@ export class BikePhysics {
     this.renderSteerVisual = this.steerVisual;
     this.renderFrontComp = this.frontComp;
     this.renderRearComp = this.rearComp;
+    this.renderDriftAngle = this.driftAngle;
   }
 
   /**
@@ -2190,5 +2424,6 @@ export class BikePhysics {
     this.renderSteerVisual = this.prevSteerVisual + (this.steerVisual - this.prevSteerVisual) * a;
     this.renderFrontComp = this.prevFrontComp + (this.frontComp - this.prevFrontComp) * a;
     this.renderRearComp = this.prevRearComp + (this.rearComp - this.prevRearComp) * a;
+    this.renderDriftAngle = this.prevDriftAngle + (this.driftAngle - this.prevDriftAngle) * a;
   }
 }

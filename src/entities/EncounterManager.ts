@@ -333,10 +333,12 @@ export interface RidingState {
   throttle: boolean;
   /** 0..1 */
   sliding: number;
+  /** 0..1 rear-wheel spin excess above ground speed */
+  wheelSpin?: number;
   surface: SurfaceId;
 }
 
-const RIDING_IDLE: RidingState = { braking: false, throttle: false, sliding: 0, surface: 'dirt' };
+const RIDING_IDLE: RidingState = { braking: false, throttle: false, sliding: 0, wheelSpin: 0, surface: 'dirt' };
 const SURFACE_DUST: Record<SurfaceId, number> = { dirt: 1, sand: 1.6, slickrock: 0.3, water: 1.5 };
 
 export interface ExtraRiderInfo {
@@ -1983,7 +1985,7 @@ export class EncounterManager {
     grounded = true,
     onWoodBridge = false,
     obstacles?: WorldObstacleIndex,
-    { braking, throttle, sliding, surface }: RidingState = RIDING_IDLE,
+    { braking, throttle, sliding, wheelSpin = 0, surface }: RidingState = RIDING_IDLE,
     extraRiders?: readonly ExtraRiderInfo[]
   ): EncounterUpdateResult {
     const extraCount = extraRiders ? Math.min(extraRiders.length, this.tmpExtraChests.length) : 0;
@@ -2290,8 +2292,8 @@ export class EncounterManager {
         const fwdZ = playerVel.z / Math.max(0.1, speed);
         const rightX = -fwdZ;
         const rightZ = fwdX;
-        const skid = Math.max(braking ? 0.48 : 0, sliding * 0.8) + this.landingSkidBoost;
-        const halfW = 0.095 + skid * 0.032;
+        const skid = Math.max(braking ? 0.52 : 0, sliding * 0.92, wheelSpin * 0.72) + this.landingSkidBoost;
+        const halfW = 0.095 + skid * 0.045;
 
         const vBase = this.trackCursor * 2;
         this.trackPosArr[vBase * 3] = rearX - rightX * halfW;
@@ -2335,20 +2337,25 @@ export class EncounterManager {
       this.trackWasGrounded = false;
     }
 
-    const digging = grounded && !onWoodBridge ? THREE.MathUtils.clamp((speed - 5) / 20, 0, 1) : 0;
+    const digging =
+      grounded && !onWoodBridge
+        ? Math.max(THREE.MathUtils.clamp((speed - 5) / 20, 0, 1), wheelSpin * 0.95, sliding * 0.65)
+        : 0;
     this.tmpRearTyre.copy(playerPos);
-    this.tmpRearTyre.x -= (playerVel.x / Math.max(0.1, speed)) * 0.78;
-    this.tmpRearTyre.z -= (playerVel.z / Math.max(0.1, speed)) * 0.78;
+    const velLen = Math.max(0.1, speed);
+    this.tmpRearTyre.x -= (playerVel.x / velLen) * 0.78;
+    this.tmpRearTyre.z -= (playerVel.z / velLen) * 0.78;
     const loose = SURFACE_DUST[surface];
-    const spin = Math.max(throttle ? 1 : braking ? 0.8 : 0.22, sliding * 1.4);
-    this.roost.update(dt, time, Math.min(1.6, digging * spin * loose), this.tmpRearTyre, playerVel);
+    const spin = Math.max(throttle ? 0.82 : braking ? 0.85 : 0.2, sliding * 1.55, wheelSpin * 1.85);
+    this.roost.update(dt, time, Math.min(1.85, digging * spin * loose), this.tmpRearTyre, playerVel);
 
-    if (grounded && speed > 7.5) {
+    if (grounded && (speed > 7.5 || wheelSpin > 0.22)) {
       const bridgeScale = onWoodBridge ? (isWetSpray ? 0.65 : 0.46) : 1.0;
-      const brakeRoost = Math.max(braking ? 1.45 : 1.0, 1 + sliding) * loose;
+      const brakeRoost = Math.max(braking ? 1.45 : 1.0, 1 + sliding * 1.25 + wheelSpin * 0.85) * loose;
       const wetRateBoost = isWetSpray ? 1.45 : 1.0;
+      const effSpeed = Math.max(speed, wheelSpin * 22);
       const rate =
-        THREE.MathUtils.clamp((speed - 7.0) * (isWetSpray ? 1.55 : 3.6), 6, isWetSpray ? 42 : 85) * bridgeScale * brakeRoost * wetRateBoost;
+        THREE.MathUtils.clamp((effSpeed - 7.0) * (isWetSpray ? 1.55 : 3.6), 6, isWetSpray ? 45 : 95) * bridgeScale * brakeRoost * wetRateBoost;
       this.tireDustAccum += dt * rate;
       const fwdX = playerVel.x / Math.max(0.1, speed);
       const fwdZ = playerVel.z / Math.max(0.1, speed);

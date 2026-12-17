@@ -212,7 +212,8 @@ export class AudioEngine {
     slipFactor: number,
     surface: SurfaceId = 'dirt',
     onWoodBridge = false,
-    tunnelCover = 0
+    tunnelCover = 0,
+    wheelSpin = 0
   ): void {
     if (!this.ctx || !this.engineOscA || !this.engineOscB || !this.engineFilter || !this.engineGain) {
       return;
@@ -228,14 +229,15 @@ export class AudioEngine {
     this.gliderVarioGain?.gain.setTargetAtTime(0, now, 0.08);
 
     const speedNorm = Math.min(1, speed / 30);
-    // Simulate shifting gears smoothly across speed range
+    // Simulate shifting gears smoothly across speed range + crisp RPM rev-flare when rear tyre spins loose
     const gearMod = ((speedNorm * 3.2) % 1.0) * 0.35 + speedNorm * 0.65;
-    const baseFreq = 46 + gearMod * 88 + (throttle ? 18 : 0) + (!grounded && throttle ? 26 : 0);
+    const spinRev = grounded ? wheelSpin * 34 : 0;
+    const baseFreq = 46 + gearMod * 88 + (throttle ? 18 : 0) + (!grounded && throttle ? 26 : 0) + spinRev;
 
     this.engineOscA.frequency.setTargetAtTime(baseFreq, now, 0.045);
     this.engineOscB.frequency.setTargetAtTime(baseFreq * 1.98, now, 0.045);
-    this.engineFilter.frequency.setTargetAtTime(240 + speedNorm * 580 + (throttle ? 240 : 0), now, 0.05);
-    this.engineGain.gain.setTargetAtTime(0.065 + (throttle ? 0.045 : 0.01), now, 0.06);
+    this.engineFilter.frequency.setTargetAtTime(240 + speedNorm * 580 + (throttle ? 240 : 0) + wheelSpin * 260, now, 0.05);
+    this.engineGain.gain.setTargetAtTime(0.065 + (throttle ? 0.045 : 0.01) + wheelSpin * 0.018, now, 0.06);
 
     if (this.windFilter && this.windGain) {
       const airBoost = grounded ? 1.0 : 1.45;
