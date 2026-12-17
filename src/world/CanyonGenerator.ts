@@ -1243,6 +1243,163 @@ function buildStartAndFinishLandmarks(
     archGroup.position.set(ps.trailPos.x, ps.ledgeY, ps.trailPos.z);
     archGroup.rotation.y = yaw;
 
+    const isAlpineGate = theme.biomeId === 'alpine_gorge';
+    const isHimalayaGate = theme.biomeId === 'himalaya';
+
+    if (isHimalayaGate) {
+      // Iconic Tibetan Himalayan High-Pass Torana Gate: whitewashed stone piers, crimson monastery frieze, gilded finial & 5-color Lungta prayer flags!
+      const whiteStoneMat = new THREE.MeshStandardMaterial({ color: 0xe6ecf2, roughness: 0.88 });
+      const crimsonMat = new THREE.MeshStandardMaterial({ color: 0x8f1d18, roughness: 0.78 });
+      const himGoldMat = new THREE.MeshStandardMaterial({ color: 0xe2b038, roughness: 0.34, metalness: 0.78 });
+      applyCanyonAerialHaze(whiteStoneMat, uniforms, 'himalaya-gate-stone');
+      applyCanyonAerialHaze(crimsonMat, uniforms, 'himalaya-gate-crimson');
+      applyCanyonAerialHaze(himGoldMat, uniforms, 'himalaya-gate-gold');
+
+      const pierGeo = new THREE.BoxGeometry(1.05, 6.8, 1.05);
+      const pierCapGeo = new THREE.BoxGeometry(1.38, 0.55, 1.38);
+      const lintelGeo = new THREE.BoxGeometry(span + 2.2, 0.62, 0.78);
+      const corniceGeo = new THREE.BoxGeometry(span + 2.8, 0.34, 1.12);
+      const spireGeo = new THREE.ConeGeometry(0.45, 1.85, 8);
+      const flagGeo = new THREE.PlaneGeometry(0.46, 0.62);
+      disposables.push(whiteStoneMat, crimsonMat, himGoldMat, pierGeo, pierCapGeo, lintelGeo, corniceGeo, spireGeo, flagGeo);
+
+      for (const side of [-1, 1]) {
+        const pier = new THREE.Mesh(pierGeo, whiteStoneMat);
+        pier.position.set(side * (span * 0.5), 2.5, 0);
+        pier.castShadow = true;
+        pier.receiveShadow = true;
+        const cap = new THREE.Mesh(pierCapGeo, crimsonMat);
+        cap.position.set(side * (span * 0.5), 5.65, 0);
+        const lantern = buildLanternUnit();
+        const lx = side * (span * 0.5 - 0.95);
+        lantern.position.set(lx, 4.65, 0.36);
+        archGroup.add(pier, cap, lantern);
+        campLanternPositions.push(
+          new THREE.Vector3(lx, 4.65, 0.36).applyAxisAngle(new THREE.Vector3(0, 1, 0), yaw).add(archGroup.position)
+        );
+      }
+
+      const lintel = new THREE.Mesh(lintelGeo, crimsonMat);
+      lintel.position.set(0, 6.05, 0);
+      lintel.castShadow = true;
+      const cornice = new THREE.Mesh(corniceGeo, whiteStoneMat);
+      cornice.position.set(0, 6.52, 0);
+      const spire = new THREE.Mesh(spireGeo, himGoldMat);
+      spire.position.set(0, 7.62, 0);
+      archGroup.add(lintel, cornice, spire);
+
+      // 5-color Tibetan Lungta prayer flags strung cleanly across the pass gate opening
+      const lungtaColors = [0x1c5ec8, 0xf2f4f8, 0xcc2c24, 0x228444, 0xe8b422];
+      const flagCount = Math.max(10, Math.floor(span * 1.45));
+      for (let f = 0; f < flagCount; f++) {
+        const u = (f + 0.5) / flagCount;
+        const fx = (u - 0.5) * (span - 1.2);
+        const sag = Math.sin(u * Math.PI) * 0.65;
+        const fMat = new THREE.MeshStandardMaterial({
+          color: lungtaColors[f % lungtaColors.length],
+          roughness: 0.85,
+          side: THREE.DoubleSide,
+        });
+        applyCanyonAerialHaze(fMat, uniforms, 'himalaya-gate-flag');
+        disposables.push(fMat);
+        const flag = new THREE.Mesh(flagGeo, fMat);
+        flag.position.set(fx, 5.45 - sag, 0.06);
+        flag.rotation.x = 0.14;
+        archGroup.add(flag);
+      }
+
+      // Roadside stacked Tibetan stone mani cairn beside the mountain pass gate
+      const cairnX = campSide * (span * 0.5 + 1.65);
+      for (let c = 0; c < 4; c++) {
+        const r = 0.72 - c * 0.14;
+        const stGeo = new THREE.CylinderGeometry(r * 0.86, r, 0.36, 7);
+        disposables.push(stGeo);
+        const st = new THREE.Mesh(stGeo, whiteStoneMat);
+        st.position.set(cairnX, 0.18 + c * 0.34, 0.4);
+        st.rotation.y = c * 0.8;
+        st.castShadow = true;
+        archGroup.add(st);
+      }
+
+      group.add(archGroup);
+      solidStructures.push({ sStart: s - 8, sEnd: s + 8, object: archGroup });
+      return;
+    }
+
+    if (isAlpineGate) {
+      // Swiss / Dolomites Alpine Mountain Pass Timber & Stone Chalet Archway with red-slate gable roof & white cross crest
+      const alpineStoneMat = new THREE.MeshStandardMaterial({ color: 0x8d9396, roughness: 0.92 });
+      const alpineRoofMat = new THREE.MeshStandardMaterial({ color: 0x7c2822, roughness: 0.80 });
+      const swissRedMat = new THREE.MeshStandardMaterial({ color: 0xb82222, roughness: 0.74 });
+      const swissWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf4f6f8, roughness: 0.78 });
+      applyCanyonAerialHaze(alpineStoneMat, uniforms, 'alpine-gate-stone');
+      applyCanyonAerialHaze(alpineRoofMat, uniforms, 'alpine-gate-roof');
+      applyCanyonAerialHaze(swissRedMat, uniforms, 'alpine-gate-red');
+      applyCanyonAerialHaze(swissWhiteMat, uniforms, 'alpine-gate-white');
+
+      const stoneBaseGeo = new THREE.BoxGeometry(1.15, 2.6, 1.15);
+      const beamGeo = new THREE.BoxGeometry(span + 2.2, 0.48, 0.52);
+      const roofSlopeGeo = new THREE.BoxGeometry(span + 2.8, 0.22, 1.65);
+      const shieldGeo = new THREE.BoxGeometry(2.2, 1.35, 0.16);
+      const crossVGeo = new THREE.BoxGeometry(0.28, 0.88, 0.20);
+      const crossHGeo = new THREE.BoxGeometry(0.88, 0.28, 0.20);
+      disposables.push(
+        alpineStoneMat,
+        alpineRoofMat,
+        swissRedMat,
+        swissWhiteMat,
+        stoneBaseGeo,
+        beamGeo,
+        roofSlopeGeo,
+        shieldGeo,
+        crossVGeo,
+        crossHGeo
+      );
+
+      for (const side of [-1, 1]) {
+        const base = new THREE.Mesh(stoneBaseGeo, alpineStoneMat);
+        base.position.set(side * (span * 0.5), 0.7, 0);
+        base.castShadow = true;
+        const post = new THREE.Mesh(postGeo, timberMat);
+        post.position.set(side * (span * 0.5), 2.5, 0);
+        post.castShadow = true;
+        const brace = new THREE.Mesh(kneeBraceGeo, timberMat);
+        brace.position.set(side * (span * 0.5 - 0.58), 5.15, 0);
+        brace.rotation.z = side * 0.72;
+        const lantern = buildLanternUnit();
+        const lx = side * (span * 0.5 - 0.85);
+        lantern.position.set(lx, 4.45, 0.26);
+        archGroup.add(base, post, brace, lantern);
+        campLanternPositions.push(
+          new THREE.Vector3(lx, 4.45, 0.26).applyAxisAngle(new THREE.Vector3(0, 1, 0), yaw).add(archGroup.position)
+        );
+      }
+
+      const crossBeam = new THREE.Mesh(beamGeo, timberMat);
+      crossBeam.position.set(0, 5.85, 0);
+      crossBeam.castShadow = true;
+      const roofF = new THREE.Mesh(roofSlopeGeo, alpineRoofMat);
+      roofF.position.set(0, 6.45, 0.65);
+      roofF.rotation.x = 0.52;
+      roofF.castShadow = true;
+      const roofB = new THREE.Mesh(roofSlopeGeo, alpineRoofMat);
+      roofB.position.set(0, 6.45, -0.65);
+      roofB.rotation.x = -0.52;
+      roofB.castShadow = true;
+
+      const shield = new THREE.Mesh(shieldGeo, isFinish ? goldMat : swissRedMat);
+      shield.position.set(0, 5.25, 0.14);
+      const crossV = new THREE.Mesh(crossVGeo, swissWhiteMat);
+      crossV.position.set(0, 5.25, 0.16);
+      const crossH = new THREE.Mesh(crossHGeo, swissWhiteMat);
+      crossH.position.set(0, 5.25, 0.16);
+
+      archGroup.add(crossBeam, roofF, roofB, shield, crossV, crossH);
+      group.add(archGroup);
+      solidStructures.push({ sStart: s - 8, sEnd: s + 8, object: archGroup });
+      return;
+    }
+
     const postL = new THREE.Mesh(postGeo, timberMat);
     postL.position.set(-span * 0.5, 2.3, 0);
     postL.castShadow = true;
@@ -1869,18 +2026,18 @@ function buildHorizonMesas(
     const pickStyleDims = (isFar: boolean) => {
       if (theme.mesaStyle === 'himalaya_massif') {
         return {
-          baseR: isFar ? mesaRng.range(540, 820) : mesaRng.range(380, 560),
-          topRatio: 0.02,
-          h: isFar ? mesaRng.range(1220, 1680) : mesaRng.range(1120, 1520),
-          elong: mesaRng.range(1.22, 1.65),
+          baseR: isFar ? mesaRng.range(600, 920) : mesaRng.range(420, 620),
+          topRatio: 0.015,
+          h: isFar ? mesaRng.range(1380, 1880) : mesaRng.range(1220, 1660),
+          elong: mesaRng.range(1.24, 1.70),
         };
       }
       if (theme.mesaStyle === 'alpine_peak') {
         return {
-          baseR: isFar ? mesaRng.range(380, 560) : mesaRng.range(260, 390),
-          topRatio: 0.03,
-          h: isFar ? mesaRng.range(860, 1220) : mesaRng.range(820, 1140),
-          elong: mesaRng.range(1.16, 1.52),
+          baseR: isFar ? mesaRng.range(420, 620) : mesaRng.range(290, 440),
+          topRatio: 0.02,
+          h: isFar ? mesaRng.range(940, 1340) : mesaRng.range(880, 1240),
+          elong: mesaRng.range(1.18, 1.56),
         };
       }
       if (theme.mesaStyle === 'spire') {
@@ -1918,9 +2075,9 @@ function buildHorizonMesas(
       const dwM = path.sampleExtendedDualWall(sPos);
       const dims = pickStyleDims(false);
       const flankDist = isHimalayaMassifs
-        ? mesaRng.range(1150, 1560)
+        ? mesaRng.range(920, 1340)
         : isAlpinePeaks
-          ? mesaRng.range(1020, 1380)
+          ? mesaRng.range(820, 1160)
           : mesaRng.range(980, 1260);
       rawButteSpecs.push({
         wx: dwM.riverCenter.x + dwM.riverRight2D.x * side * flankDist,

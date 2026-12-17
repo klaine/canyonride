@@ -1469,19 +1469,30 @@ export function buildBiomeTrees(
     // 1. Trail-Edge Hero Trees, Saguaros & Ocotillos (strictly outside the riding lane & grounded on real terrain!)
     const lo = Math.max(14, sStart);
     const hi = Math.min(path.isCircuit ? path.totalLength - 8 : path.totalLength - 18, sEnd);
-    for (let s = lo; s < hi; s += rng.range(10, 17) * stepMult) {
+    const trailTreeStepLo = theme.biomeId === 'alpine_gorge' ? 6.5 : 10;
+    const trailTreeStepHi = theme.biomeId === 'alpine_gorge' ? 11.5 : 17;
+    for (let s = lo; s < hi; s += rng.range(trailTreeStepLo, trailTreeStepHi) * stepMult) {
       if (isTrailBusy(s)) continue;
       const ps = path.samplePath(s, 'main');
       const wallSign = ps.wallSide === 1 ? -1 : 1; // -wallSign = inner cliff apron
       const onInnerWall = rng.chance(0.84) || ps.halfWidth < 3.4;
       const dSide = onInnerWall
-        ? -wallSign * (ps.halfWidth + rng.range(2.2, 4.8))
+        ? -wallSign * (ps.halfWidth + rng.range(2.2, theme.biomeId === 'alpine_gorge' ? 18.0 : 4.8))
         : wallSign * (ps.halfWidth + rng.range(1.6, 3.0));
       const wx = ps.trailPos.x + ps.right2D.x * dSide;
       const wz = ps.trailPos.z + ps.right2D.z * dSide;
 
-      const surf = worldGeo ? worldGeo.sampleTerrainSurface(s, wx, ps.ledgeY + 2.0, wz, 14.0) : null;
-      if (!surf || surf.ny < 0.50 || surf.y < ps.ledgeY - 1.2 || surf.y > ps.ledgeY + 5.5) continue;
+      const surf = worldGeo
+        ? worldGeo.sampleTerrainSurface(s, wx, ps.ledgeY + 2.0, wz, theme.biomeId === 'alpine_gorge' ? 26.0 : 14.0)
+        : null;
+      if (
+        !surf ||
+        surf.ny < (theme.biomeId === 'alpine_gorge' ? 0.42 : 0.50) ||
+        surf.y < ps.ledgeY - 1.2 ||
+        surf.y > ps.ledgeY + (theme.biomeId === 'alpine_gorge' ? 16.0 : 5.5)
+      ) {
+        continue;
+      }
 
       const elevAboveRiver = surf.y - ps.riverY;
       const isHighRim = surf.y > 235;
@@ -1522,23 +1533,24 @@ export function buildBiomeTrees(
       }
     }
 
-    // 2. Mid-Ground Canyon Benches, Talus Slopes & Opposite Rim Ecology (gives massive 3D scale!)
+    // 2. Mid-Ground Canyon Benches, Mountain Slopes & Opposite Rim Ecology (gives massive 3D scale!)
     if (mix.benchDensity > 0.1) {
       const benchStep = (isMobileLite ? 22 : 10) / mix.benchDensity;
-      const samplesPerRow = isMobileLite ? 3 : 7;
+      const samplesPerRow = isMobileLite ? 4 : theme.biomeId === 'alpine_gorge' ? 13 : 7;
+      const maxLat = theme.isColdMountain ? 440 : 165;
+      const minTreeNy = theme.biomeId === 'alpine_gorge' ? 0.50 : 0.66;
       for (let s = Math.max(16, sStart); s < Math.min(maxS - 16, sEnd); s += rng.range(benchStep * 0.75, benchStep * 1.25)) {
         const dw = path.sampleExtendedDualWall(s);
 
         for (let k = 0; k < samplesPerRow; k++) {
           const side = k % 2 === 0 ? -1 : 1;
-          // Sweep from lower canyon benches (16m) out to high rim terraces (165m)
-          const latDist = dw.riverHalfWidth + rng.range(16, 165);
+          // Sweep from lower valley floor (16m) out across wide mountain flanks & pastures
+          const latDist = dw.riverHalfWidth + rng.range(16, maxLat);
           const wx = dw.riverCenter.x + dw.riverRight2D.x * side * latDist;
           const wz = dw.riverCenter.z + dw.riverRight2D.z * side * latDist;
 
           const surf = worldGeo ? worldGeo.sampleTerrainSurface(s, wx, dw.riverY + 6.0, wz, 760.0) : null;
-          // Strictly place trees ONLY on real ledges/benches/plateaus (ny > 0.66 => slope < 48 deg)
-          if (!surf || surf.ny < 0.66 || surf.y < dw.riverY + 4.5) continue;
+          if (!surf || surf.ny < minTreeNy || surf.y < dw.riverY + 4.5) continue;
 
           const isHigh = surf.y > 225;
           const roll = rng.next();

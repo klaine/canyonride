@@ -1201,15 +1201,34 @@ export function createCanyonRockMaterial(
         float midNoise = canyonNoise2(wPos.xz * 0.052);
         // Break concentric topographic contour rings on rounded/horizontal cliff crests
         float crestWarp = triW.y * (canyonFbm2(wPos.xz * 0.032 + vec2(3.1, 7.4)) - 0.5) * 0.058;
-        // Steep tectonic thrust tilt for Himalayan gneiss/granite bands (eliminates horizontal canyon layer-cake look!)
-        float tectonicTilt = uBiomeGeoStyle.x * ((wPos.x * 0.42 + wPos.z * 0.26) * 0.00145);
-        float rawStrata = canyonStrataCoord(wPos) + crestWarp + tectonicTilt;
-        float strataCoord = uBiomeGeoStyle.x > 0.3 ? fract(rawStrata * 1.15) : clamp(rawStrata, 0.0, 1.0);
+        float strataCoord = clamp(canyonStrataCoord(wPos) + crestWarp, 0.0, 1.0);
         vec4 strataSample = texture2D(uStrataLUT, vec2(strataCoord, 0.5));
+        float isMountainBiome = uBiomeGeoStyle.y;
         float stLum = dot(strataSample.rgb, vec3(0.30, 0.59, 0.11));
-        vec3 capTint = mix(vec3(1.14, 1.00, 0.84), vec3(0.96, 1.00, 1.06), uBiomeGeoStyle.z);
-        vec3 capWeathered = mix(strataSample.rgb * mix(vec3(1.05, 1.00, 0.93), vec3(0.98, 1.00, 1.03), uBiomeGeoStyle.z), vec3(stLum) * capTint, 0.30);
-        strataSample.rgb = mix(strataSample.rgb, capWeathered, smoothstep(0.30, 0.82, triW.y) * 0.52);
+        if (isMountainBiome > 0.5) {
+          // Completely eliminate horizontal canyon sedimentary bands on mountain ranges:
+          // synthesize 3D isotropic Dolomite/granite (Alpine) or steeply sheared 3D dark gneiss & leucogranite (Himalaya)
+          float m3dA = canyonFbm2(wPos.xz * 0.008 + vec2(wPos.y * 0.006, -wPos.y * 0.004));
+          float m3dB = canyonFbm2(vec2(wPos.x * 0.022 + wPos.y * 0.016, wPos.z * 0.022 - wPos.y * 0.012));
+          if (uBiomeParams.x > 6.5) {
+            // Himalaya: stark high-contrast charcoal-indigo metamorphic gneiss sheared by diagonal pale leucogranite veins
+            float diagShear = canyonFbm2(vec2((wPos.x * 0.6 + wPos.z * 0.5) * 0.014 + wPos.y * 0.012, wPos.y * 0.008 - wPos.x * 0.009));
+            float paleBand = smoothstep(0.56, 0.78, diagShear);
+            vec3 darkGneiss = mix(vec3(0.065, 0.078, 0.105), vec3(0.145, 0.165, 0.205), m3dA);
+            vec3 paleGranite = mix(vec3(0.32, 0.36, 0.42), vec3(0.48, 0.52, 0.58), m3dB);
+            strataSample.rgb = mix(darkGneiss, paleGranite, paleBand * 0.65);
+          } else {
+            // Alpine Gorge: clean pale silver-ivory Dolomite limestone & crisp cool alpine granite (zero horizontal desert stripes!)
+            vec3 darkGranite = vec3(0.20, 0.22, 0.23);
+            vec3 paleDolomite = vec3(0.46, 0.47, 0.45);
+            strataSample.rgb = mix(darkGranite, paleDolomite, clamp(m3dA * 0.65 + m3dB * 0.35 + smoothstep(250.0, 680.0, wPos.y) * 0.25, 0.0, 1.0));
+          }
+          strataSample.a = 0.88;
+          stLum = dot(strataSample.rgb, vec3(0.30, 0.59, 0.11));
+        } else {
+          vec3 capWeathered = mix(strataSample.rgb * vec3(1.05, 1.00, 0.93), vec3(stLum) * vec3(1.14, 1.00, 0.84), 0.30);
+          strataSample.rgb = mix(strataSample.rgb, capWeathered, smoothstep(0.30, 0.82, triW.y) * 0.52);
+        }
         float formationHardness = strataSample.a;
 
         float talusMask = clamp(vGeoMeta.x, 0.0, 1.0);
@@ -1294,9 +1313,15 @@ export function createCanyonRockMaterial(
 
           #ifdef CANYON_MOBILE_LITE
             // Fast-compiling mobile triplanar rock path (~10x fewer texture instructions for instant iOS Metal PSO compile!)
-            rockPhotoCol = sampleTriplanarAlbedo(uCliffDiff, uCaprockDiff, rockSamplePos, triW, scA);
-            rockArm = sampleTriplanarAoRough(uCliffArm, uCaprockArm, rockSamplePos, triW, scA);
-            macroOffW = sampleTriplanarWorldNormalOffset(uCliffNor, uCaprockNor, rockSamplePos, triW, scA);
+            if (isMountainBiome > 0.5) {
+              rockPhotoCol = sampleTriplanarAlbedo(uCaprockDiff, uCaprockDiff, rockSamplePos, triW, scA * 1.15);
+              rockArm = sampleTriplanarAoRough(uCaprockArm, uCaprockArm, rockSamplePos, triW, scA * 1.15);
+              macroOffW = sampleTriplanarWorldNormalOffset(uCaprockNor, uCaprockNor, rockSamplePos, triW, scA * 1.15);
+            } else {
+              rockPhotoCol = sampleTriplanarAlbedo(uCliffDiff, uCaprockDiff, rockSamplePos, triW, scA);
+              rockArm = sampleTriplanarAoRough(uCliffArm, uCaprockArm, rockSamplePos, triW, scA);
+              macroOffW = sampleTriplanarWorldNormalOffset(uCliffNor, uCaprockNor, rockSamplePos, triW, scA);
+            }
             #ifndef CANYON_FAR_MESA
               if (camDist < 135.0) {
                 float microFade = 1.0 - smoothstep(65.0, 135.0, camDist);
@@ -1318,14 +1343,25 @@ export function createCanyonRockMaterial(
               }
             #endif
           #else
-          // Unified single-pass stochastic hex-tile cliff & caprock sampling (~13.5m base scale — ZERO wallpaper repeat!)
-          sampleTriplanarHexPBR(
-            uCliffDiff, uCaprockDiff,
-            uCliffArm, uCaprockArm,
-            uCliffNor, uCaprockNor,
-            rockSamplePos, triW, scA,
-            rockPhotoCol, rockArm, macroOffW
-          );
+          // Unified single-pass stochastic hex-tile rock sampling:
+          // Desert canyons use horizontally-layered cliff_side; mountain ranges use isotropic fractured granite/boulder rock (zero horizontal canyon stripes!)
+          if (isMountainBiome > 0.5) {
+            sampleTriplanarHexPBR(
+              uCaprockDiff, uCaprockDiff,
+              uCaprockArm, uCaprockArm,
+              uCaprockNor, uCaprockNor,
+              rockSamplePos, triW, scA * 1.15,
+              rockPhotoCol, rockArm, macroOffW
+            );
+          } else {
+            sampleTriplanarHexPBR(
+              uCliffDiff, uCaprockDiff,
+              uCliffArm, uCaprockArm,
+              uCliffNor, uCaprockNor,
+              rockSamplePos, triW, scA,
+              rockPhotoCol, rockArm, macroOffW
+            );
+          }
 
           #ifndef CANYON_FAR_MESA
             // Crisp stochastic ~4.2m fracture & block detail out to 270m (unified single-pass hex Albedo+Normal!)
@@ -1337,23 +1373,42 @@ export function createCanyonRockMaterial(
               vec3 mOff;
               if (camDist < 105.0) {
                 vec2 mArm;
-                sampleTriplanarHexPBR(
-                  uCliffDiff, uCaprockDiff,
-                  uCliffArm, uCaprockArm,
-                  uCliffNor, uCaprockNor,
-                  mPos, triW, scMicro,
-                  mCol, mArm, mOff
-                );
+                if (isMountainBiome > 0.5) {
+                  sampleTriplanarHexPBR(
+                    uCaprockDiff, uCaprockDiff,
+                    uCaprockArm, uCaprockArm,
+                    uCaprockNor, uCaprockNor,
+                    mPos, triW, scMicro,
+                    mCol, mArm, mOff
+                  );
+                } else {
+                  sampleTriplanarHexPBR(
+                    uCliffDiff, uCaprockDiff,
+                    uCliffArm, uCaprockArm,
+                    uCliffNor, uCaprockNor,
+                    mPos, triW, scMicro,
+                    mCol, mArm, mOff
+                  );
+                }
                 float armFade = (1.0 - smoothstep(65.0, 105.0, camDist)) * microFade;
                 rockArm.x *= mix(1.0, clamp(mArm.x * 1.10, 0.30, 1.0), armFade * 0.78);
                 rockArm.y = mix(rockArm.y, mArm.y, armFade * 0.55);
               } else {
-                sampleTriplanarHexAlbedoNormal(
-                  uCliffDiff, uCaprockDiff,
-                  uCliffNor, uCaprockNor,
-                  mPos, triW, scMicro,
-                  mCol, mOff
-                );
+                if (isMountainBiome > 0.5) {
+                  sampleTriplanarHexAlbedoNormal(
+                    uCaprockDiff, uCaprockDiff,
+                    uCaprockNor, uCaprockNor,
+                    mPos, triW, scMicro,
+                    mCol, mOff
+                  );
+                } else {
+                  sampleTriplanarHexAlbedoNormal(
+                    uCliffDiff, uCaprockDiff,
+                    uCliffNor, uCaprockNor,
+                    mPos, triW, scMicro,
+                    mCol, mOff
+                  );
+                }
               }
 
               rockPhotoCol = mix(rockPhotoCol, rockPhotoCol * 0.54 + mCol * 0.46, microFade * 0.72);
@@ -1405,8 +1460,8 @@ export function createCanyonRockMaterial(
             float bC2 = canyonNoise2(vec2((hStrat + 0.55) * 0.740, 11.3));
             float bedFieldUp = bA2 * 0.52 + bB2 * 0.32 + bC2 * 0.16 * nearChiselW;
             float bedSlopeY = clamp((bedFieldUp - bedField) * 4.4, -0.85, 0.85);
-            float bedUndercut = smoothstep(0.32, 0.14, bedField) * bedScaleMix;
-            float ledgeTiltY = (bedSlopeY * 0.78 - bedUndercut * 0.55) * bedScaleMix;
+            float bedUndercut = smoothstep(0.32, 0.14, bedField) * bedScaleMix * (1.0 - isMountainBiome);
+            float ledgeTiltY = (bedSlopeY * 0.78 - bedUndercut * 0.55) * bedScaleMix * (1.0 - isMountainBiome);
 
             // Coordinate-invariant vertical rock joints, dihedral cliff columns & broad flutings (pure wPos.xz + slow wPos.y!)
             vec2 fPosA = wPos.xz * 0.036 + vec2(wPos.y * 0.0022, -wPos.y * 0.0018);
@@ -1702,20 +1757,20 @@ export function createCanyonRockMaterial(
           float mtnDetail = canyonFbm2(wPos.xz * 0.042 + vec2(3.7, -8.2));
           float mtnMicro = canyonNoise2(wPos.xz * 0.22 + vec2(wPos.y * 0.14, 1.9));
 
-          // 1. Lush Alpine Meadow Grass & Moss (Alpine Gorge: verdant benches & mountain shoulders, never on sheer vertical cliffs or active trail)
+          // 1. Lush Alpine Meadow Grass & Moss (Alpine Gorge: sweeping green mountain pastures across slopes & valley floor, bare Dolomite rock on sheer walls!)
           if (uBiomeSurfaceParams.z > 0.01) {
-            float timberlineFade = 1.0 - smoothstep(uBiomeSurfaceParams.x - 65.0, uBiomeSurfaceParams.x + 85.0, wPos.y + (mtnPatch - 0.5) * 105.0);
-            float grassSlope = smoothstep(0.36, 0.66, slopeUp + (mtnDetail - 0.5) * 0.20);
-            float riverClear = isRiverBank > 0.5 ? smoothstep(1.2, 4.2, hAboveRiver) : 1.0;
-            alpineGrassMask = grassSlope * timberlineFade * riverClear * (1.0 - trailPresence * 0.92) * uBiomeSurfaceParams.z;
+            float timberlineFade = 1.0 - smoothstep(uBiomeSurfaceParams.x - 50.0, uBiomeSurfaceParams.x + 95.0, wPos.y + (mtnPatch - 0.5) * 110.0);
+            float grassSlope = smoothstep(0.24, 0.52, slopeUp + (mtnDetail - 0.5) * 0.22);
+            float riverClear = isRiverBank > 0.5 ? smoothstep(0.8, 3.2, hAboveRiver) : 1.0;
+            alpineGrassMask = grassSlope * timberlineFade * riverClear * (1.0 - trailPresence * 0.90) * uBiomeSurfaceParams.z;
             // Subtle dark mossy streaks tucked into wet cliff ledges
-            float ledgeMoss = smoothstep(0.22, 0.50, slopeUp) * (1.0 - grassSlope) * smoothstep(0.42, 0.76, mtnDetail) * timberlineFade * uBiomeSurfaceParams.z * 0.48;
-            vec3 emeraldGrass = mix(vec3(0.062, 0.145, 0.044), vec3(0.145, 0.245, 0.068), clamp(mtnPatch * 0.65 + mtnDetail * 0.35, 0.0, 1.0));
-            vec3 sunMeadow = mix(emeraldGrass, vec3(0.215, 0.285, 0.085), smoothstep(0.56, 0.86, mtnDetail) * (0.45 + 0.55 * mtnMicro));
-            vec3 darkMoss = vec3(0.048, 0.105, 0.040) * (0.75 + 0.50 * mtnMicro);
+            float ledgeMoss = smoothstep(0.14, 0.38, slopeUp) * (1.0 - grassSlope) * smoothstep(0.36, 0.70, mtnDetail) * timberlineFade * uBiomeSurfaceParams.z * 0.45;
+            vec3 emeraldGrass = mix(vec3(0.068, 0.165, 0.045), vec3(0.165, 0.275, 0.072), clamp(mtnPatch * 0.60 + mtnDetail * 0.40, 0.0, 1.0));
+            vec3 sunMeadow = mix(emeraldGrass, vec3(0.245, 0.325, 0.092), smoothstep(0.52, 0.84, mtnDetail) * (0.45 + 0.55 * mtnMicro));
+            vec3 darkMoss = vec3(0.050, 0.115, 0.042) * (0.75 + 0.50 * mtnMicro);
             rockAlbedo = mix(rockAlbedo, darkMoss, ledgeMoss);
-            rockAlbedo = mix(rockAlbedo, sunMeadow * mix(0.84, 1.14, mtnMicro), alpineGrassMask * 0.94);
-            rockCavityAO = mix(rockCavityAO, clamp(0.68 + 0.32 * mtnMicro, 0.48, 1.0), alpineGrassMask * 0.55);
+            rockAlbedo = mix(rockAlbedo, sunMeadow * mix(0.85, 1.15, mtnMicro), alpineGrassMask * 0.96);
+            rockCavityAO = mix(rockCavityAO, clamp(0.72 + 0.28 * mtnMicro, 0.52, 1.0), alpineGrassMask * 0.60);
           }
 
           // 2. Blue Glacial Serac Ice (Himalaya steep ice-couloirs, frozen cliff veins & high glacial walls)

@@ -1069,15 +1069,16 @@ export class CanyonPath {
 
     let dist = baseRetreat + alcoveWave;
 
-    // Dramatic rock headland narrows around each bridge crossing (narrows lateral span to ~58..68m)
-    const narrowsScale = 0.86 + 0.14 * this.theme.canyonWidthScale;
+    // Dramatic rock headland narrows around each bridge crossing (keeps bridge spans realistic even in wide mountain valleys!)
+    const narrowsScale = Math.min(1.14, 0.86 + 0.14 * this.theme.canyonWidthScale);
+    const pinchStrength = this.theme.canyonWidthScale > 1.6 ? 0.96 : 0.88;
     for (const br of this.bridges) {
       const mid = (br.sStart + br.sEnd) * 0.5;
       const halfSpan = (br.sEnd - br.sStart) * 0.5;
       const dMid = Math.abs(s - mid);
-      const pinch = Math.exp(-Math.pow(dMid / (halfSpan + 24.0), 2.0));
+      const pinch = Math.exp(-Math.pow(dMid / (halfSpan + (this.theme.canyonWidthScale > 1.6 ? 48.0 : 24.0)), 2.0));
       const narrowsTarget = (28.5 + elevNorm * 5.2) * narrowsScale;
-      dist = dist * (1.0 - pinch * 0.88) + narrowsTarget * (pinch * 0.88);
+      dist = dist * (1.0 - pinch * pinchStrength) + narrowsTarget * (pinch * pinchStrength);
     }
 
     // As the shelf descends near river elevation (<60m above water), guarantee a wide natural sloping riverbank

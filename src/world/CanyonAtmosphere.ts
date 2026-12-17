@@ -165,6 +165,64 @@ void main() {
 }
 `;
 
+// Drifting Himalayan valley "Sea of Clouds" floating far below the high mountain pass (fades smoothly as you descend through it!)
+const CLOUD_SEA_VERT = /* glsl */ `
+varying vec3 vWorldPos;
+void main() {
+  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vWorldPos = wp.xyz;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}
+`;
+
+const CLOUD_SEA_FRAG = /* glsl */ `
+uniform float uTime;
+uniform vec3 uSunDir;
+uniform vec3 uHazeCoolColor;
+uniform vec3 uHazeWarmColor;
+uniform float uCloudY;
+varying vec3 vWorldPos;
+
+float cHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float cNoise(vec2 p) {
+  vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(cHash(i), cHash(i + vec2(1.0, 0.0)), f.x), mix(cHash(i + vec2(0.0, 1.0)), cHash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float cFbm(vec2 p) {
+  float v = 0.0; float a = 0.5;
+  for (int i = 0; i < 4; i++) {
+    v += a * cNoise(p);
+    p = p * 2.05 + vec2(11.3, 4.7);
+    a *= 0.5;
+  }
+  return v;
+}
+
+void main() {
+  vec2 p = vWorldPos.xz * 0.0028 + vec2(uTime * 0.012, uTime * 0.007);
+  float n1 = cFbm(p);
+  float n2 = cFbm(p * 2.1 - vec2(uTime * 0.018, -uTime * 0.009));
+  float billow = smoothstep(0.28, 0.78, n1 * 0.68 + n2 * 0.32);
+
+  // Fade out gracefully if camera approaches or descends below the cloud deck so there is zero hard plane clip!
+  float camAbove = cameraPosition.y - uCloudY;
+  float altFade = smoothstep(-25.0, 65.0, camAbove);
+  float dist = length(vWorldPos - cameraPosition);
+  float nearFade = smoothstep(45.0, 190.0, dist);
+  float farFade = 1.0 - smoothstep(2600.0, 4800.0, dist);
+
+  float alpha = billow * altFade * nearFade * farFade * 0.76;
+  if (alpha < 0.01) discard;
+
+  vec3 cloudShadow = mix(vec3(0.56, 0.66, 0.80), uHazeCoolColor * 1.15, 0.45);
+  vec3 cloudLit = mix(vec3(0.95, 0.97, 1.0), uHazeWarmColor * 1.18, 0.25);
+  vec3 col = mix(cloudShadow, cloudLit, clamp(0.35 + n2 * 0.65, 0.0, 1.0));
+  gl_FragColor = vec4(col, alpha);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`;
+
 /**
  * Low-poly swept-wing canyon condor / red-tailed hawk geometry (wings lie in XZ plane, beak toward -Z).
  */
@@ -484,6 +542,39 @@ export function buildCanyonAtmosphere(
     group.add(snowPoints);
   }
 
+  // 2c. Himalayan High-Altitude "Sea of Clouds" swirling in the deep glacial valley below the pass!
+  const cloudSeaMeshes: { mesh: THREE.Mesh; geo: THREE.BufferGeometry; mat: THREE.ShaderMaterial }[] = [];
+  if (effTheme.biomeId === 'himalaya' && !path.isCircuit) {
+    const midPt = path.samplePath(path.totalLength * 0.45, 'main').riverCenter;
+    for (const [layerY, size] of [
+      [230, 8200],
+      [268, 7600],
+    ] as const) {
+      const cGeo = new THREE.PlaneGeometry(size, size, 1, 1);
+      cGeo.rotateX(-Math.PI * 0.5);
+      const cMat = new THREE.ShaderMaterial({
+        vertexShader: CLOUD_SEA_VERT,
+        fragmentShader: CLOUD_SEA_FRAG,
+        uniforms: {
+          uTime: uniforms.uTime,
+          uSunDir: uniforms.uSunDir,
+          uHazeCoolColor: uniforms.uHazeCoolColor,
+          uHazeWarmColor: uniforms.uHazeWarmColor,
+          uCloudY: { value: layerY },
+        },
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const cMesh = new THREE.Mesh(cGeo, cMat);
+      cMesh.position.set(midPt.x, layerY, midPt.z);
+      cMesh.renderOrder = 2;
+      cMesh.frustumCulled = false;
+      group.add(cMesh);
+      cloudSeaMeshes.push({ mesh: cMesh, geo: cGeo, mat: cMat });
+    }
+  }
+
   // 3. Soaring hawks / Alpine Golden Eagles / Himalayan Griffons circling high over the chasm
   const hawkGeo = createHawkGeometry();
   const hawkMat = new THREE.MeshStandardMaterial({
@@ -751,6 +842,10 @@ export function buildCanyonAtmosphere(
       if (rainMat) rainMat.dispose();
       if (snowGeo) snowGeo.dispose();
       if (snowMat) snowMat.dispose();
+      for (const cs of cloudSeaMeshes) {
+        cs.geo.dispose();
+        cs.mat.dispose();
+      }
       hawkGeo.dispose();
       hawkMat.dispose();
       tumbleGeo.dispose();

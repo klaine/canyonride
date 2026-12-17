@@ -738,18 +738,39 @@ export function computeCanyonTerrainPayload(
 
       const nCoordA = path.isRingCanyon ? ringCos * 1.4 : s * 0.0035;
       const nCoordB = path.isRingCanyon ? ringSin * 1.4 : 1.7;
+      // On mountain ranges, keep the near rim undulating through mountain saddles/cols so the open sky & soaring
+      // outer peaks dominate the view instead of an enclosing flat canyon box wall!
       const leftRimY = path.isRingCanyon
         ? path.mesaCapY + path.noise.noise2D(nCoordA * 1.6, nCoordB * 1.6) * 8
+        : isMountain
+          ? Math.max(
+              (dw.leftHighY ?? dw.leftY) + (isHimalaya ? 62 : 48),
+              (path.isCircuit ? 360 : isHimalaya ? 545 : 530) +
+                effTheme.rimHeightOffset +
+                path.noise.fbm2D(nCoordA * 0.9, nCoordB * 0.9, 3) * (isHimalaya ? 95 : 70)
+            )
+          : Math.max(
+              (dw.leftHighY ?? dw.leftY) + 90,
+              (path.isCircuit ? 380 : 588) + effTheme.rimHeightOffset + path.noise.noise2D(nCoordA, nCoordB) * 24
+            );
+      const rightRimY = isMountain
+        ? Math.max(
+            (dw.rightHighY ?? dw.rightY) + (isHimalaya ? 62 : 48),
+            (path.isCircuit ? 355 : isHimalaya ? 535 : 520) +
+              effTheme.rimHeightOffset +
+              path.noise.fbm2D(
+                path.isRingCanyon ? nCoordA + 19 : s * 0.0028,
+                path.isRingCanyon ? nCoordB + 19 : 44.2,
+                3
+              ) *
+                (isHimalaya ? 105 : 75)
+          )
         : Math.max(
-            (dw.leftHighY ?? dw.leftY) + 90,
-            (path.isCircuit ? 380 : 588) + effTheme.rimHeightOffset + path.noise.noise2D(nCoordA, nCoordB) * 24
+            (dw.rightHighY ?? dw.rightY) + 90,
+            (path.isCircuit ? 375 : 584) +
+              effTheme.rimHeightOffset +
+              path.noise.noise2D(path.isRingCanyon ? nCoordA + 19 : s * 0.0032, path.isRingCanyon ? nCoordB + 19 : 44.2) * 28
           );
-      const rightRimY = Math.max(
-        (dw.rightHighY ?? dw.rightY) + 90,
-        (path.isCircuit ? 375 : 584) +
-          effTheme.rimHeightOffset +
-          path.noise.noise2D(path.isRingCanyon ? nCoordA + 19 : s * 0.0032, path.isRingCanyon ? nCoordB + 19 : 44.2) * 28
-      );
 
       const dwPrev = sampleDualClamped(s - 3);
       const dwNext = sampleDualClamped(s + 3);
@@ -867,18 +888,27 @@ export function computeCanyonTerrainPayload(
       const rightSideCut = Math.pow(rightSideDrain, 1.45) * (105.0 + (1.0 - rightActiveUpperW) * 135.0) * effTheme.sideCanyonScale;
       const rightTalusTop = Math.max(0.28, Math.min(0.60, 0.40 + rightSideDrain * 0.24));
 
-      const upperSpanScale = 0.72 + 0.28 * effTheme.canyonWidthScale;
+      const upperSpanScale = isMountain ? (isHimalaya ? 2.15 : 2.45) : 0.72 + 0.28 * effTheme.canyonWidthScale;
       const leftHighYVal = dw.leftHighY ?? dw.leftY + 80;
       const rightHighYVal = dw.rightHighY ?? dw.rightY + 80;
       const totalLeftWallH = Math.max(38, leftRimY - (hasUpper ? leftHighYVal : dw.leftY));
       const leftHeroTopH = hasUpper
         ? Math.min(28, Math.max(12, (leftHighYVal - dw.leftY) * 0.48))
-        : Math.min(totalLeftWallH * 0.78, 38.0);
+        : Math.min(totalLeftWallH * 0.78, isMountain ? 34.0 : 38.0);
       const leftHighHeroTopH = Math.min(totalLeftWallH * 0.78, 38.0);
-      const heroBaseRetreat = 12.5 * (0.82 + 0.18 * effTheme.canyonWidthScale);
+      // Natural 42..50 deg mountainside slope beside the road instead of a 72 deg sheer canyon cliff!
+      const heroBaseRetreat = isAlpine
+        ? 38.0
+        : isHimalaya
+          ? 30.0
+          : 12.5 * (0.82 + 0.18 * effTheme.canyonWidthScale);
       const leftInnerDistFromRiver =
         -(leftInnerX - dw.riverCenter.x) * rRight.x - (leftInnerZ - dw.riverCenter.z) * rRight.z;
-      const rawLeftUpperSpan = Math.max(34, (totalLeftWallH - (hasUpper ? leftHighHeroTopH : leftHeroTopH)) * 0.38 * upperSpanScale) + leftSideCut;
+      const rawLeftUpperSpan =
+        Math.max(
+          isMountain ? 120 : 34,
+          (totalLeftWallH - (hasUpper ? leftHighHeroTopH : leftHeroTopH)) * (isMountain ? 0.68 : 0.38) * upperSpanScale
+        ) + leftSideCut;
       const leftUpperSpan = path.isRingCanyon
         ? Math.max(18, Math.min(rawLeftUpperSpan, Math.max(22, (dw.innerMaxDist ?? 260) - leftInnerDistFromRiver - heroBaseRetreat - 16)))
         : rawLeftUpperSpan;
@@ -886,9 +916,13 @@ export function computeCanyonTerrainPayload(
       const totalRightWallH = Math.max(38, rightRimY - (hasUpper ? rightHighYVal : dw.rightY));
       const rightHeroTopH = hasUpper
         ? Math.min(28, Math.max(12, (rightHighYVal - dw.rightY) * 0.48))
-        : Math.min(totalRightWallH * 0.78, 38.0);
+        : Math.min(totalRightWallH * 0.78, isMountain ? 34.0 : 38.0);
       const rightHighHeroTopH = Math.min(totalRightWallH * 0.78, 38.0);
-      const rightUpperSpan = Math.max(36, (totalRightWallH - (hasUpper ? rightHighHeroTopH : rightHeroTopH)) * 0.40 * upperSpanScale) + rightSideCut;
+      const rightUpperSpan =
+        Math.max(
+          isMountain ? 125 : 36,
+          (totalRightWallH - (hasUpper ? rightHighHeroTopH : rightHeroTopH)) * (isMountain ? 0.70 : 0.40) * upperSpanScale
+        ) + rightSideCut;
 
       const angularButtress = (nVal: number) => {
         const q = Math.round(nVal * 3.5) / 3.5;
@@ -906,24 +940,24 @@ export function computeCanyonTerrainPayload(
           : [340, 145, 22];
 
       const evalMountainRidgeY = (wx: number, wz: number, rimY: number, outFrac: number): number => {
-        // outFrac in (0..1]: 0 at gorge lip, 1 at far ridge boundary.
-        // Smooth rise out of the gorge lip into soaring serrated peaks, cols, and arêtes (never a flat tabletop!).
-        const riseEnv = smoothstep(0.0, 0.22, outFrac);
+        // outFrac in (0..1]: 0 at mountain shoulder, 1 at far massif boundary.
+        // Dramatic alpine/Himalayan peaks separated by deep sweeping glacial saddles & passes!
+        const riseEnv = smoothstep(0.0, 0.16, outFrac);
         if (isHimalaya) {
-          // Colossal razor-edged Himalayan arêtes & pyramidal massifs climbing +360..840m above gorge shoulder
-          const r1 = Math.pow(path.noise.ridgeNoise2D(wx * 0.00145 + 1.3, wz * 0.00145 - 2.7), 1.50);
-          const r2 = Math.pow(path.noise.ridgeNoise2D(wx * 0.0036 - 4.1, wz * 0.0036 + 6.2), 1.72);
-          const detail = path.noise.fbm2D(wx * 0.0068, wz * 0.0068, 3);
-          const baseSlope = Math.pow(outFrac, 0.88) * 380.0;
-          const peaks = (r1 * 420.0 + r2 * 165.0 + detail * 62.0) * (0.35 + 0.65 * outFrac);
+          // Colossal razor-edged Himalayan arêtes & pyramidal massifs soaring +420..940m above deep snowy saddles
+          const r1 = Math.pow(path.noise.ridgeNoise2D(wx * 0.00135 + 1.3, wz * 0.00135 - 2.7), 1.65);
+          const r2 = Math.pow(path.noise.ridgeNoise2D(wx * 0.0034 - 4.1, wz * 0.0034 + 6.2), 1.80);
+          const saddle = path.noise.fbm2D(wx * 0.0018 + 9.2, wz * 0.0018 - 3.1, 2);
+          const baseSlope = Math.pow(outFrac, 0.90) * 320.0;
+          const peaks = (r1 * 560.0 + r2 * 195.0 + saddle * 110.0) * (0.28 + 0.72 * outFrac);
           return rimY + (baseSlope + peaks) * riseEnv;
         }
-        // Alpine Gorge: dramatic Dolomite/Alps sawtooth crests, hanging glacial cirques & green saddles (+180..430m)
-        const r1 = Math.pow(path.noise.ridgeNoise2D(wx * 0.0021 + 5.7, wz * 0.0021 + 3.1), 1.62);
-        const r2 = Math.pow(path.noise.ridgeNoise2D(wx * 0.0052 - 2.4, wz * 0.0052 + 8.3), 1.55);
-        const cirque = Math.max(0, path.noise.fbm2D(wx * 0.0032 + 11.1, wz * 0.0032 - 4.4, 2));
-        const baseSlope = Math.pow(outFrac, 0.92) * 155.0;
-        const peaks = (r1 * 245.0 + r2 * 96.0 - cirque * 48.0) * (0.30 + 0.70 * outFrac);
+        // Alpine Gorge: rolling green foothill saddles rising into jagged Dolomite teeth & snow-dusted horns (+200..520m)
+        const r1 = Math.pow(path.noise.ridgeNoise2D(wx * 0.0020 + 5.7, wz * 0.0020 + 3.1), 1.85);
+        const r2 = Math.pow(path.noise.ridgeNoise2D(wx * 0.0048 - 2.4, wz * 0.0048 + 8.3), 1.70);
+        const pasture = path.noise.fbm2D(wx * 0.0028 + 11.1, wz * 0.0028 - 4.4, 2);
+        const baseSlope = Math.pow(outFrac, 0.95) * 145.0;
+        const peaks = (r1 * 340.0 + r2 * 125.0 + pasture * 65.0) * (0.24 + 0.76 * outFrac);
         return rimY + (baseSlope + peaks) * riseEnv;
       };
       let col = 0;
@@ -1041,15 +1075,15 @@ export function computeCanyonTerrainPayload(
         const st = computeStrataCoord(approxX, wy, approxZ);
         let horizFrac: number;
         if (isAlpine) {
-          // Smooth U-shaped glacial trough wall with broad mossy lower apron & steep water-carved granite flank
-          const uTrough = Math.pow(hNorm, 0.72) * 0.76 + smoothstep(0.0, 0.45, hNorm) * 0.24;
-          const glacialWave = sNoise2D(0.015, hNorm * 2.4, seedOff) * 0.06;
+          // Continuous sweeping U-shaped Alpine mountainside from meadow valley floor up into grassy slopes (no sharp top crease!)
+          const uTrough = Math.pow(hNorm, 1.08) * 0.80 + smoothstep(0.0, 0.90, hNorm) * 0.20;
+          const glacialWave = sNoise2D(0.012, hNorm * 2.1, seedOff) * 0.045;
           horizFrac = Math.max(0, Math.min(1, uTrough + glacialWave));
         } else if (isHimalaya) {
-          // Steep dramatic V-shaped tectonic gorge with sweeping scree fan base & faceted high-angle rock walls
-          const vWall = Math.pow(hNorm, 0.96) * 0.82 + smoothstep(0.0, 0.35, hNorm) * 0.18;
-          const thrustStep = Math.sin((wy * 0.045 + approxX * 0.018 + approxZ * 0.012)) * 0.032;
-          horizFrac = Math.max(0, Math.min(1, vWall + thrustStep));
+          // Seamless sweeping glaciated Himalayan valley flank with broad moraine/snow slopes rising smoothly into upper ridges
+          const vWall = Math.pow(hNorm, 1.10) * 0.82 + smoothstep(0.0, 0.88, hNorm) * 0.18;
+          const moraineSpur = sFbm2D(0.009, hNorm * 1.8 + 4.1, 2, seedOff) * 0.055;
+          horizFrac = Math.max(0, Math.min(1, vWall + moraineSpur));
         } else {
           const stBot = computeStrataCoord(approxX, dw.riverY + 0.5, approxZ);
           const stTop = computeStrataCoord(approxX, dw.riverY + 0.5 + dropH, approxZ);

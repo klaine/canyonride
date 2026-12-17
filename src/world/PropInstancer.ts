@@ -1717,13 +1717,13 @@ export function buildCanyonProps(
           dummy.scale.set(inSX, inSY, inSZ);
           dummy.updateMatrix();
           const inLit = sampleRockLit(inX, ps.ledgeY + 0.6, inZ);
-          // Broad-based canyon_block variants (0 or 1) on circuits so outcrops never cantilever into thin air
-          pushRock(path.isCircuit ? propRng.int(0, 1) : propRng.int(0, 2), inLit.shadowDeficit, inLit.skyDeficit, -999, ps.ledgeY);
+          // Broad-based canyon_block variants (0 or 1) on circuits & mountain slopes so outcrops never cantilever into thin air
+          pushRock(path.isCircuit || effTheme.isColdMountain ? propRng.int(0, 1) : propRng.int(0, 2), inLit.shadowDeficit, inLit.skyDeficit, -999, ps.ledgeY);
         }
 
         // Protruding 3D sandstone cliff-face ledges high up (8..18m) & deeply embedded so they NEVER block path or camera.
-        // Skip on circuits where stepped multi-tier cliff geometry & monoliths already frame vertical walls (prevents floating crags!).
-        if (propRng.chance(0.50) && !path.isCircuit) {
+        // Skip on circuits and sloped mountain ranges (which use angled mountainsides instead of sheer 72-deg canyon walls!).
+        if (propRng.chance(0.50) && !path.isCircuit && !effTheme.isColdMountain) {
           const cliffH = propRng.range(8.0, 18.0);
           const retreatEst = Math.pow(cliffH / 38.0, 1.12) * 12.5;
           const crSX = propRng.range(3.0, 5.2);

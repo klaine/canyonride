@@ -1041,6 +1041,45 @@ function buildHimalayaChortenGeo(): { whiteGeo: THREE.BufferGeometry; goldGeo: T
 }
 
 /**
+ * Traditional Alpine Wooden Chalet / Mountain Pasture Hut (steep overhanging gable roof, dark timber upper story, stone base).
+ */
+function buildAlpineChaletGeo(): {
+  stoneGeo: THREE.BufferGeometry;
+  timberGeo: THREE.BufferGeometry;
+  roofGeo: THREE.BufferGeometry;
+} {
+  const stoneParts: THREE.BufferGeometry[] = [];
+  const timberParts: THREE.BufferGeometry[] = [];
+  const roofParts: THREE.BufferGeometry[] = [];
+
+  // Deep grounded stone cellar foundation so mountain slopes never leave a corner floating
+  stoneParts.push(new THREE.BoxGeometry(6.8, 4.4, 8.6).translate(0, 0.2, 0));
+  // Warm alpine timber living floor & front balcony
+  timberParts.push(new THREE.BoxGeometry(6.6, 2.8, 8.4).translate(0, 3.6, 0));
+  timberParts.push(new THREE.BoxGeometry(7.0, 0.9, 1.4).translate(0, 2.9, 4.6));
+  // Broad overhanging pitched Alpine chalet gable roof
+  roofParts.push(new THREE.BoxGeometry(5.2, 0.28, 10.2).rotateZ(0.48).translate(-2.1, 6.0, 0));
+  roofParts.push(new THREE.BoxGeometry(5.2, 0.28, 10.2).rotateZ(-0.48).translate(2.1, 6.0, 0));
+
+  const mergeClean = (list: THREE.BufferGeometry[]) => {
+    const norm = list.map((g) => {
+      const ng = g.index ? g.toNonIndexed() : g;
+      ng.computeVertexNormals();
+      return ng;
+    });
+    const m = mergeGeometries(norm, false)!;
+    list.forEach((g) => g.dispose());
+    norm.forEach((g) => g.dispose());
+    return m;
+  };
+  return {
+    stoneGeo: mergeClean(stoneParts),
+    timberGeo: mergeClean(timberParts),
+    roofGeo: mergeClean(roofParts),
+  };
+}
+
+/**
  * Builds instanced biome-specific cliff kitbash buttresses, hoodoo clusters, hexagonal basalt stacks,
  * Navajo fins, badland mounds, marble slot ribs, grand chasm arches, and hero sightline landmarks.
  */
@@ -1567,6 +1606,138 @@ export function buildBiomeFormations(
         towerGroup.add(woodMesh, ironMesh);
       }
       rootGroup.add(towerGroup);
+    }
+  }
+
+  // 6. Signature Regional Roadside & Valley Architecture (makes Alpine vs Himalaya unmistakable every 100m!)
+  if (!isMobileLite) {
+    if (theme.biomeId === 'alpine_gorge') {
+      // Scattered Swiss/Dolomites Alpine Wooden Chalets & Mountain Pasture Huts perched across green meadow benches
+      const { stoneGeo, timberGeo, roofGeo } = buildAlpineChaletGeo();
+      const chStoneMat = new THREE.MeshStandardMaterial({ color: 0xdedbd4, roughness: 0.90 });
+      const chTimberMat = new THREE.MeshStandardMaterial({ color: 0x5c3c24, roughness: 0.88 });
+      const chRoofMat = new THREE.MeshStandardMaterial({ color: 0x6e2b24, roughness: 0.82 });
+      applyCanyonAerialHaze(chStoneMat, uniforms, 'alpine-chalet-stone');
+      applyCanyonAerialHaze(chTimberMat, uniforms, 'alpine-chalet-timber');
+      applyCanyonAerialHaze(chRoofMat, uniforms, 'alpine-chalet-roof');
+      disposables.push(stoneGeo, timberGeo, roofGeo, chStoneMat, chTimberMat, chRoofMat);
+
+      const chaletMatrices: THREE.Matrix4[] = [];
+      for (let s = 110; s < path.totalLength - 120; s += rng.range(165, 250)) {
+        const dw = path.sampleExtendedDualWall(s);
+        const ps = path.samplePath(s, 'main');
+        const oppSide = ps.wallSide === 1 ? -1 : 1;
+        const lat = dw.riverHalfWidth + rng.range(24, 145);
+        const cx = dw.riverCenter.x + dw.riverRight2D.x * oppSide * lat;
+        const cz = dw.riverCenter.z + dw.riverRight2D.z * oppSide * lat;
+        const surf = worldGeo ? worldGeo.sampleTerrainSurface(s, cx, dw.riverY + 4.0, cz, 760.0) : null;
+        if (!surf || surf.ny < 0.64 || surf.y < dw.riverY + 3.0 || surf.y > 575) continue;
+        if (clearance.overlapsTrack(cx, cz, 9.5, surf.y - 3, surf.y + 9, 4.0)) continue;
+        const sc = rng.range(0.85, 1.35);
+        dummy.position.set(cx, surf.y - 0.6, cz);
+        dummy.rotation.set(0, rng.range(0, Math.PI * 2), 0);
+        dummy.scale.setScalar(sc);
+        dummy.updateMatrix();
+        chaletMatrices.push(dummy.matrix.clone());
+      }
+      if (chaletMatrices.length > 0) {
+        for (const [geo, mat] of [
+          [stoneGeo, chStoneMat],
+          [timberGeo, chTimberMat],
+          [roofGeo, chRoofMat],
+        ] as const) {
+          const inst = new THREE.InstancedMesh(geo, mat, chaletMatrices.length);
+          inst.castShadow = true;
+          inst.receiveShadow = true;
+          for (let i = 0; i < chaletMatrices.length; i++) inst.setMatrixAt(i, chaletMatrices[i]);
+          inst.instanceMatrix.needsUpdate = true;
+          inst.computeBoundingSphere();
+          rootGroup.add(inst);
+        }
+      }
+    } else if (theme.biomeId === 'himalaya') {
+      // Iconic Himalayan Roadside Stone Mani Cairns & Fluttering 5-Color Tibetan Prayer-Flag Masts along the mountain pass!
+      const cairnGeo = new THREE.CylinderGeometry(0.45, 0.95, 1.25, 7);
+      cairnGeo.translate(0, 0.45, 0);
+      const mastGeo = new THREE.CylinderGeometry(0.055, 0.085, 6.2, 6);
+      mastGeo.translate(0, 3.1, 0);
+      const flagPlaneGeo = new THREE.PlaneGeometry(0.42, 0.56);
+      const cairnMat = new THREE.MeshStandardMaterial({ color: 0xd8dfe6, roughness: 0.92 });
+      const mastMat = new THREE.MeshStandardMaterial({ color: 0x564638, roughness: 0.92 });
+      const flagMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.84,
+        side: THREE.DoubleSide,
+      });
+      applyCanyonAerialHaze(cairnMat, uniforms, 'himalaya-mani-cairn');
+      applyCanyonAerialHaze(mastMat, uniforms, 'himalaya-flag-mast');
+      applyCanyonAerialHaze(flagMat, uniforms, 'himalaya-road-flag');
+      disposables.push(cairnGeo, mastGeo, flagPlaneGeo, cairnMat, mastMat, flagMat);
+
+      const cairnMats: THREE.Matrix4[] = [];
+      const flagItems: { matrix: THREE.Matrix4; color: number }[] = [];
+      const lungta = [0x1c5ec8, 0xf2f4f8, 0xcc2c24, 0x228444, 0xe8b422];
+      const tmpCol = new THREE.Color();
+
+      for (let s = 48; s < path.totalLength - 60; s += rng.range(72, 122)) {
+        if (isTrailBusy(s)) continue;
+        const ps = path.samplePath(s, 'main');
+        const wallSign = ps.wallSide === 1 ? -1 : 1;
+        const onOuterEdge = rng.chance(0.52);
+        const dSide = onOuterEdge
+          ? wallSign * (ps.halfWidth + 0.55)
+          : -wallSign * (ps.halfWidth + 1.55);
+        const px = ps.trailPos.x + ps.right2D.x * dSide;
+        const pz = ps.trailPos.z + ps.right2D.z * dSide;
+        const surf = worldGeo ? worldGeo.sampleTerrainSurface(s, px, ps.ledgeY + 1.5, pz, 8.0) : null;
+        if (!surf || surf.y < ps.ledgeY - 1.5 || surf.y > ps.ledgeY + 3.2) continue;
+        if (clearance.overlapsTrack(px, pz, 0.65, surf.y - 0.5, surf.y + 6.5, 0.35)) continue;
+
+        const yaw = Math.atan2(-ps.tangent2D.x, -ps.tangent2D.z) + rng.range(-0.4, 0.4);
+        dummy.position.set(px, surf.y - 0.15, pz);
+        dummy.rotation.set(0, yaw, 0);
+        dummy.scale.setScalar(rng.range(0.88, 1.18));
+        dummy.updateMatrix();
+        cairnMats.push(dummy.matrix.clone());
+
+        // Stream 5 fluttering Tibetan Lungta flags diagonally off the mast!
+        for (let f = 0; f < 5; f++) {
+          const t = (f + 1) / 5;
+          const fx = px + Math.cos(yaw) * (t * 2.1);
+          const fz = pz - Math.sin(yaw) * (t * 2.1);
+          const fy = surf.y + 5.7 - t * 1.4;
+          dummy.position.set(fx, fy, fz);
+          dummy.rotation.set(0.18, yaw, 0);
+          dummy.scale.setScalar(1.0);
+          dummy.updateMatrix();
+          flagItems.push({ matrix: dummy.matrix.clone(), color: lungta[f] });
+        }
+      }
+
+      if (cairnMats.length > 0) {
+        const cInst = new THREE.InstancedMesh(cairnGeo, cairnMat, cairnMats.length);
+        const mInst = new THREE.InstancedMesh(mastGeo, mastMat, cairnMats.length);
+        cInst.castShadow = true;
+        mInst.castShadow = true;
+        for (let i = 0; i < cairnMats.length; i++) {
+          cInst.setMatrixAt(i, cairnMats[i]);
+          mInst.setMatrixAt(i, cairnMats[i]);
+        }
+        cInst.instanceMatrix.needsUpdate = true;
+        mInst.instanceMatrix.needsUpdate = true;
+        rootGroup.add(cInst, mInst);
+      }
+      if (flagItems.length > 0) {
+        const fInst = new THREE.InstancedMesh(flagPlaneGeo, flagMat, flagItems.length);
+        for (let i = 0; i < flagItems.length; i++) {
+          fInst.setMatrixAt(i, flagItems[i].matrix);
+          tmpCol.setHex(flagItems[i].color);
+          fInst.setColorAt(i, tmpCol);
+        }
+        fInst.instanceMatrix.needsUpdate = true;
+        if (fInst.instanceColor) fInst.instanceColor.needsUpdate = true;
+        rootGroup.add(fInst);
+      }
     }
   }
 
