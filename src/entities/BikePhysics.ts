@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CanyonPath, JumpCrossingDef, PathBranch, StuntDef, SurfaceQuery } from '../world/CanyonPath';
+import { CanyonPath, evalInnerBerm, JumpCrossingDef, PathBranch, StuntDef, SurfaceQuery } from '../world/CanyonPath';
 import type { TerrainSurfaceSample } from '../world/CanyonGenerator';
 import { WALL_RIDE_LENGTH } from '../world/RunLayout';
 import type { HazardDef, SurfaceId, TrailSection } from '../world/RunLayout';
@@ -51,6 +51,8 @@ export interface PhysicsEvents {
 const WHEEL_OFFSET = 0.7;
 /** Metres of bump to suspension compression units (DirtBike maps 1.0 to 0.16 m of fork travel). */
 const BUMP_TO_TRAVEL = 1 / 0.16;
+/** Maximum suspension droop extension (m) before tyres physically leave the ground over a crest or ledge. */
+const SUSPENSION_DROOP = 0.12;
 const MIN_SPEED = 6;
 const MAX_SPEED = 36.15;
 const MAX_OVERDRIVE_SPEED = 40.5;
@@ -268,6 +270,7 @@ export class BikePhysics {
     this.vy = 0;
     // Start rolling when Auto Throttle is ON; start ready at 0 km/h (pure gravity/throttle) when Manual Throttle!
     this.speed = this.autoThrottle ? 11 : 0;
+    this.vy = ps.slopeTan * this.speed;
     this.headingOffset = 0;
     this.pitch = Math.atan(ps.slopeTan);
     this.roll = 0;
@@ -1323,23 +1326,50 @@ export class BikePhysics {
             this.preload = 0;
           }
         } else {
-          const prevSlopeVel = this.vy;
+          const prevY = this.y;
+          const prevVy = this.vy;
           const targetGroundY = surf.groundY;
-          const verticalGap = this.y - targetGroundY;
+          const onBankableDirt = !surf.onBridgeStyle && !surf.isKicker && !surf.isDropLip;
+          const bankSlope = onBankableDirt && this.branch === 'main' ? this.path.crossSlope(this.s, this.d) : 0;
+          const bermSlope =
+            onBankableDirt && surf.wallSide !== 0
+              ? (evalInnerBerm(this.d + 0.25, surf.halfWidth, surf.wallSide) -
+                  evalInnerBerm(this.d - 0.25, surf.halfWidth, surf.wallSide)) /
+                0.5
+              : 0;
+          const latSlope = THREE.MathUtils.clamp(bankSlope + bermSlope, -1.5, 1.5);
+          const groundVy = vAlong * surf.slopeTan + (dClamped ? 0 : vCross * latSlope);
 
-          if (verticalGap > 0.36 && this.y + prevSlopeVel * dt > targetGroundY + 0.25) {
+          // True ballistic separation: tyres only stay on the ground while gravity can hold the bike within
+          // suspension droop travel; crests, bumps, banked lips & ledges that drop away faster launch naturally!
+          const ballisticVy = prevVy - GRAVITY * dt;
+          const ballisticY = prevY + prevVy * dt - 0.5 * GRAVITY * dt * dt;
+          const droopGap = ballisticY - targetGroundY;
+
+          if (droopGap > SUSPENSION_DROOP) {
             this.grounded = false;
             this.airTime = 0.02;
             const popBoost = this.preload > 0.05 ? 2.5 + this.preload * 3.5 : 0;
-            this.vy = Math.max(prevSlopeVel, this.speed * surf.slopeTan * 0.95) + popBoost;
+            this.vy = Math.max(prevVy, groundVy * 0.95) + popBoost;
             this.preload = 0;
           } else {
-            this.y = targetGroundY;
-            const slopeVel = this.speed * surf.slopeTan;
-            this.vy = slopeVel;
+            const unweighting = droopGap > 0;
+            const droopFrac = unweighting ? droopGap / SUSPENSION_DROOP : 0;
+            if (unweighting) {
+              // Tyres still lightly touching via extended suspension — preserve upward ballistic momentum
+              // across 120Hz ticks so smooth crests & rollers build cleanly into lift-off instead of gluing!
+              this.y = ballisticY;
+              this.vy = ballisticVy;
+            } else {
+              this.y = targetGroundY;
+              this.vy = groundVy;
+            }
 
             const squatPitch = this.weightTransfer * 0.068 + this.wheelSpin * 0.045;
-            const targetPitch = Math.atan(surf.slopeTan) + squatPitch;
+            const slopePitch = Math.atan(surf.slopeTan) + squatPitch;
+            const targetPitch = unweighting
+              ? THREE.MathUtils.lerp(slopePitch, Math.atan2(this.vy, Math.max(4, this.speed)), droopFrac * 0.85)
+              : slopePitch;
             this.pitch += (targetPitch - this.pitch) * Math.min(1, dt * 13.0);
 
             // Subtle plank vibration feedback when riding across rope suspension bridges or timber trestle decking
@@ -1358,22 +1388,28 @@ export class BikePhysics {
             this.rearBodyH += (bumpR - this.rearBodyH) * settle;
             const workF = THREE.MathUtils.clamp((bumpF - this.frontBodyH) * BUMP_TO_TRAVEL, -0.3, 0.5);
             const workR = THREE.MathUtils.clamp((bumpR - this.rearBodyH) * BUMP_TO_TRAVEL, -0.3, 0.5);
-            this.roughness += (Math.min(1, (Math.abs(workF) + Math.abs(workR)) * 1.6) - this.roughness) * Math.min(1, dt * 6);
+            const targetRough =
+              droopFrac > 0.35 ? 0 : Math.min(1, (Math.abs(workF) + Math.abs(workR)) * 1.6) * (1 - droopFrac);
+            this.roughness += (targetRough - this.roughness) * Math.min(1, dt * 6);
 
-            const frontTarget =
+            let frontTarget =
               0.12 +
               this.preload * 0.55 +
               Math.max(0, -this.weightTransfer) * 0.26 -
               Math.max(0, this.weightTransfer) * 0.08 +
               plankJitter +
               workF;
-            const rearTarget =
+            let rearTarget =
               0.14 +
               this.preload * 0.55 +
               Math.max(0, this.weightTransfer) * 0.20 +
               this.wheelSpin * 0.08 -
               plankJitter +
               workR;
+            if (droopFrac > 0) {
+              frontTarget = THREE.MathUtils.lerp(frontTarget, -0.12, droopFrac);
+              rearTarget = THREE.MathUtils.lerp(rearTarget, -0.12, droopFrac);
+            }
             // Quick enough to show individual stones; landings still settle over a few tenths
             const response = Math.min(1, dt * 26);
             this.frontComp += (frontTarget - this.frontComp) * response;
@@ -1530,16 +1566,18 @@ export class BikePhysics {
         }
       }
 
-      const slopeVy = this.speed * landSurf.slopeTan;
+      const slopeVy = vAlong * landSurf.slopeTan;
       if (!landSurf.isGapAir && this.y <= effectiveGroundY && this.vy < slopeVy + 4.0) {
         if (!canLandHere) {
           this.offCliff = true;
         } else {
+          const impactSpeed = Math.max(0, slopeVy - this.vy);
+          const impactIntensity = THREE.MathUtils.clamp((impactSpeed - 1.5) / 11.0, 0.18, 1.0);
           this.y = effectiveGroundY;
           this.grounded = true;
           this.offCliff = false;
           const landPitch = Math.atan(landSurf.slopeTan);
-          const report = this.tricks.evaluateLanding(this.airTime, this.pitch, landPitch);
+          const report = this.tricks.evaluateLanding(this.airTime, this.pitch, landPitch, impactIntensity);
           events.landed = report;
 
           // Reward clearing a multi-level chasm / tier-drop / step-up jump cleanly!
@@ -1562,9 +1600,9 @@ export class BikePhysics {
 
           this.pitch = landPitch;
           this.roll = 0;
-          this.vy = this.speed * landSurf.slopeTan;
-          this.frontComp = 0.85;
-          this.rearComp = 0.92;
+          this.vy = slopeVy;
+          this.frontComp = THREE.MathUtils.lerp(0.24, 0.85, impactIntensity);
+          this.rearComp = THREE.MathUtils.lerp(0.28, 0.92, impactIntensity);
           this.airTime = 0;
 
           if (report.speedBonus > 0) {

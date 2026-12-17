@@ -3205,16 +3205,20 @@ class CanyonRideApp {
       this.physicsAccum -= fixedStep;
 
       if (pEvents.landed) {
-        this.audio.playLandingThud(pEvents.landed.grade === 'clean' ? 0.65 : 1.0);
-        this.input.rumblePlayer(
-          0,
-          pEvents.landed.grade === 'crash' ? 0.9 : 0.25,
-          pEvents.landed.grade === 'crash' ? 0.7 : 0.15,
-          pEvents.landed.grade === 'crash' ? 240 : 90
-        );
+        const imp = pEvents.landed.impact;
+        const clean = pEvents.landed.grade === 'clean';
+        this.audio.playLandingThud(clean ? 0.22 + 0.43 * imp : 1.0);
+        if (!clean || imp >= 0.25) {
+          this.input.rumblePlayer(
+            0,
+            pEvents.landed.grade === 'crash' ? 0.9 : 0.25 * imp,
+            pEvents.landed.grade === 'crash' ? 0.7 : 0.15 * imp,
+            pEvents.landed.grade === 'crash' ? 240 : Math.round(45 + 45 * imp)
+          );
+        }
         this.world.encounters.spawnLandingDust(
           this.physics.worldPos,
-          pEvents.landed.grade === 'clean' ? 1.0 : 1.6
+          clean ? 0.35 + 0.65 * imp : 1.6
         );
         if (pEvents.landed.grade === 'clean' && pEvents.landed.pointsAwarded > 0) {
           this.audio.playTrickChime(this.tricks.multiplier);
@@ -3687,14 +3691,18 @@ class CanyonRideApp {
       const cam = slot.cameraRig;
 
       if (ev.landed) {
-        this.audio.playLandingThud(ev.landed.grade === 'clean' ? 0.65 : 1.0);
-        this.input.rumblePlayer(
-          slot.idx,
-          ev.landed.grade === 'crash' ? 0.9 : 0.25,
-          ev.landed.grade === 'crash' ? 0.7 : 0.15,
-          ev.landed.grade === 'crash' ? 240 : 90
-        );
-        this.world.encounters.spawnLandingDust(phys.worldPos, ev.landed.grade === 'clean' ? 1.0 : 1.6);
+        const imp = ev.landed.impact;
+        const clean = ev.landed.grade === 'clean';
+        this.audio.playLandingThud(clean ? 0.22 + 0.43 * imp : 1.0);
+        if (!clean || imp >= 0.25) {
+          this.input.rumblePlayer(
+            slot.idx,
+            ev.landed.grade === 'crash' ? 0.9 : 0.25 * imp,
+            ev.landed.grade === 'crash' ? 0.7 : 0.15 * imp,
+            ev.landed.grade === 'crash' ? 240 : Math.round(45 + 45 * imp)
+          );
+        }
+        this.world.encounters.spawnLandingDust(phys.worldPos, clean ? 0.35 + 0.65 * imp : 1.6);
         if (ev.landed.grade === 'clean' && ev.landed.pointsAwarded > 0) {
           this.audio.playTrickChime(tricks.multiplier);
         } else if (ev.landed.grade === 'crash') {

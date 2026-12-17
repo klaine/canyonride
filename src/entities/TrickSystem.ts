@@ -15,6 +15,8 @@ export interface LandingReport {
   healBonus: number;
   damage: number;
   summaryLabel: string;
+  /** 0..1 touchdown severity from relative vertical impact speed (scales thud, dust, rumble & fork soak). */
+  impact: number;
 }
 
 /** Predicted air time (s) from which a take-off counts as a real jump (kickers & ledges give 0.8+), enabling adaptive flip speed. */
@@ -545,11 +547,13 @@ export class TrickSystem {
   evaluateLanding(
     airTime: number,
     bikePitch: number,
-    groundSlopePitch: number
+    groundSlopePitch: number,
+    impact = 1.0
   ): LandingReport {
     const pitchErr = Math.abs(wrapAngle(bikePitch - groundSlopePitch));
     const yawErr = Math.abs(wrapAngle(this.spinYaw));
     const whipErr = Math.abs(this.whipYaw);
+    const clampedImpact = clamp01(impact);
     // Auto Tricks guarantees a cleanly landable attitude even if an unexpected ridge/bump shortens airtime
     const totalErr =
       this.autoTricks && this.autoPlan !== null
@@ -573,6 +577,7 @@ export class TrickSystem {
         healBonus: 0,
         damage: 24,
         summaryLabel: 'WIPEOUT',
+        impact: 1.0,
       };
     } else if (totalErr > 0.56 && airTime > 0.35) {
       // Sloppy / sketchy landing
@@ -587,6 +592,7 @@ export class TrickSystem {
           healBonus: 0,
           damage: 0,
           summaryLabel: 'SKETCHY',
+          impact: Math.max(0.7, clampedImpact),
         };
       } else {
         report = {
@@ -596,6 +602,7 @@ export class TrickSystem {
           healBonus: 0,
           damage: 0,
           summaryLabel: 'HEAVY',
+          impact: Math.max(0.7, clampedImpact),
         };
       }
     } else {
@@ -614,6 +621,7 @@ export class TrickSystem {
           healBonus: heal,
           damage: 0,
           summaryLabel: label,
+          impact: Math.max(0.55, clampedImpact),
         };
       } else if (airTime > 0.85) {
         const awarded = this.pushCallout('CLEAN DROP', 120, 'trick', true);
@@ -624,15 +632,18 @@ export class TrickSystem {
           healBonus: 0,
           damage: 0,
           summaryLabel: 'CLEAN DROP',
+          impact: Math.max(0.6, clampedImpact),
         };
       } else {
+        const hopBonus = clamp01((airTime - 0.22) / 0.30) * 0.8;
         report = {
           grade: 'clean',
           pointsAwarded: 0,
-          speedBonus: 0.8,
+          speedBonus: hopBonus,
           healBonus: 0,
           damage: 0,
           summaryLabel: '',
+          impact: clampedImpact,
         };
       }
     }
