@@ -65,6 +65,16 @@ export interface HudSnapshot {
   playerFwd?: { x: number; z: number };
   ghostPos?: { x: number; z: number };
   ghostVisible?: boolean;
+  isGlider?: boolean;
+  ringsPassed?: number;
+  totalRings?: number;
+  climbRate?: number;
+  inThermal?: boolean;
+  flaring?: boolean;
+  tucking?: boolean;
+  barrelRolling?: boolean;
+  proximity?: number;
+  boostCharge?: number;
 }
 
 export interface GoalView {
@@ -94,6 +104,9 @@ export interface FinishSummary {
   lapTimes?: number[];
   bestLap?: number | null;
   newBestLap?: boolean;
+  isGlider?: boolean;
+  ringsPassed?: number;
+  totalRings?: number;
 }
 
 export class HUDController {
@@ -354,28 +367,43 @@ export class HUDController {
     this.route = route;
     this.climbing = route === 'climb';
     const isCircuit = route === 'circuit';
+    const isGlider = route === 'glider';
     const isHotLap = isCircuit && this.circuitMode === 'hotlap';
+    document.body.classList.toggle('mode-glider', isGlider);
     for (const btn of this.routePills) btn.classList.toggle('active', btn.dataset.route === route);
     this.circuitOptionsRow?.classList.toggle('hidden', !isCircuit);
     this.pauseGapsRow?.classList.toggle('hidden', !isCircuit);
     this.pauseFinishHotlapBtn?.classList.toggle('hidden', !isHotLap);
     this.circuitMinimap?.classList.toggle('hidden', !isCircuit);
-    this.hudTo.textContent = isCircuit ? 'LAP' : this.climbing ? 'RIM' : 'RIVER';
-    this.hudToElev.textContent = isCircuit ? (isHotLap ? '1 · ∞' : '1 / 3') : this.climbing ? '535m' : '10m';
-    this.prevToElevStr = this.hudToElev.textContent;
-    this.otherWayBtn.textContent = isCircuit
-      ? 'RIDE RIM TO RIVER'
-      : this.climbing
-        ? 'RACE A CANYON CIRCUIT'
-        : 'CLIMB BACK TO THE RIM';
-    if (!this.startLoading) {
-      this.startBtn.textContent = isCircuit
+    this.respawnBanner.textContent = isGlider ? 'RECOVERING IN FLIGHT...' : 'RECOVERING ON LEDGE...';
+    this.hudTo.textContent = isGlider ? 'RINGS' : isCircuit ? 'LAP' : this.climbing ? 'RIM' : 'RIVER';
+    this.hudToElev.textContent = isGlider
+      ? '0 / 0'
+      : isCircuit
         ? isHotLap
-          ? 'START HOT LAP ∞'
-          : 'RACE THE CIRCUIT'
+          ? '1 · ∞'
+          : '1 / 3'
         : this.climbing
-          ? 'CLIMB THE CANYON'
-          : 'DROP INTO CANYON';
+          ? '535m'
+          : '10m';
+    this.prevToElevStr = this.hudToElev.textContent;
+    this.otherWayBtn.textContent = isGlider
+      ? 'RIDE RIM TO RIVER'
+      : isCircuit
+        ? 'FLY THE GLIDER'
+        : this.climbing
+          ? 'RACE A CANYON CIRCUIT'
+          : 'CLIMB BACK TO THE RIM';
+    if (!this.startLoading) {
+      this.startBtn.textContent = isGlider
+        ? 'LAUNCH GLIDER'
+        : isCircuit
+          ? isHotLap
+            ? 'START HOT LAP ∞'
+            : 'RACE THE CIRCUIT'
+          : this.climbing
+            ? 'CLIMB THE CANYON'
+            : 'DROP INTO CANYON';
     }
   }
 
@@ -714,13 +742,15 @@ export class HUDController {
     this.startLoading = loading;
     this.startBtn.textContent = loading
       ? 'PREPARING CANYON...'
-      : this.route === 'circuit'
-        ? this.circuitMode === 'hotlap'
-          ? 'START HOT LAP ∞'
-          : 'RACE THE CIRCUIT'
-        : this.climbing
-          ? 'CLIMB THE CANYON'
-          : 'DROP INTO CANYON';
+      : this.route === 'glider'
+        ? 'LAUNCH GLIDER'
+        : this.route === 'circuit'
+          ? this.circuitMode === 'hotlap'
+            ? 'START HOT LAP ∞'
+            : 'RACE THE CIRCUIT'
+          : this.climbing
+            ? 'CLIMB THE CANYON'
+            : 'DROP INTO CANYON';
   }
 
   setPhase(phase: GamePhase): void {
@@ -881,16 +911,25 @@ export class HUDController {
       this.hudSeedBadge.textContent = seedBadge;
     }
 
-    const progressPct = snap.isCircuit
-      ? snap.infiniteLaps
-        ? snap.bestLapTime != null
-          ? `BEST ${formatTime(snap.bestLapTime)} · ${Math.round(pct)}%`
-          : `LAP ${snap.lap ?? 1} · ${Math.round(pct)}%`
-        : `LAP ${snap.lap ?? 1}/${snap.totalLaps ?? 3} · ${Math.round(pct)}%`
-      : `${Math.round(pct)}% TO ${this.climbing ? 'RIM' : 'RIVER'}`;
+    const progressPct = snap.isGlider
+      ? `${Math.round(pct)}% TO MOUTH`
+      : snap.isCircuit
+        ? snap.infiniteLaps
+          ? snap.bestLapTime != null
+            ? `BEST ${formatTime(snap.bestLapTime)} · ${Math.round(pct)}%`
+            : `LAP ${snap.lap ?? 1} · ${Math.round(pct)}%`
+          : `LAP ${snap.lap ?? 1}/${snap.totalLaps ?? 3} · ${Math.round(pct)}%`
+        : `${Math.round(pct)}% TO ${this.climbing ? 'RIM' : 'RIVER'}`;
     if (progressPct !== this.prevProgressPct) {
       this.prevProgressPct = progressPct;
       this.hudProgressPct.textContent = progressPct;
+    }
+    if (snap.isGlider) {
+      const ringsStr = `${snap.ringsPassed ?? 0} / ${snap.totalRings ?? 0}`;
+      if (ringsStr !== this.prevToElevStr) {
+        this.prevToElevStr = ringsStr;
+        this.hudToElev.textContent = ringsStr;
+      }
     }
     if (snap.isCircuit) {
       const toElevStr = snap.infiniteLaps
@@ -988,17 +1027,32 @@ export class HUDController {
       this.hudSpeed.classList.toggle('overdrive', overdrive);
     }
 
-    const airState = snap.grounded
-      ? snap.preload > 0.08
-        ? 'PRELOADING'
-        : 'ON LEDGE'
-      : `AIR ${snap.airTime.toFixed(1)}S`;
+    const airState = snap.isGlider
+      ? snap.inThermal
+        ? `THERMAL +${Math.max(1, Math.round(snap.climbRate ?? 0))}M/S`
+        : snap.barrelRolling
+          ? 'BARREL ROLL'
+          : (snap.proximity ?? 0) > 0.35
+            ? 'SKIMMING!'
+            : snap.tucking
+              ? 'SPEED TUCK'
+              : snap.flaring
+                ? 'FLARING'
+                : (snap.climbRate ?? 0) < -7
+                  ? `DIVING ${Math.round(snap.climbRate ?? 0)}M/S`
+                  : `VARIO ${(snap.climbRate ?? 0) >= 0 ? '+' : ''}${Math.round(snap.climbRate ?? 0)}M/S`
+      : snap.grounded
+        ? snap.preload > 0.08
+          ? 'PRELOADING'
+          : 'ON LEDGE'
+        : `AIR ${snap.airTime.toFixed(1)}S`;
     if (airState !== this.prevAirState) {
       this.prevAirState = airState;
       this.hudAirState.textContent = airState;
     }
 
-    const preloadWidth = `${(snap.preload * 100).toFixed(0)}%`;
+    const barVal = snap.isGlider ? (snap.boostCharge ?? 1) : snap.preload;
+    const preloadWidth = `${(barVal * 100).toFixed(0)}%`;
     if (preloadWidth !== this.prevPreloadWidth) {
       this.prevPreloadWidth = preloadWidth;
       this.preloadFill.style.width = preloadWidth;
@@ -1037,6 +1091,11 @@ export class HUDController {
 
     if (this.hudModeBadges) {
       const badges: Array<{ text: string; cls: string }> = [];
+      if (snap.isGlider) {
+        badges.push({ text: 'GLIDER FLIGHT', cls: 'mode-badge glider' });
+        if (snap.inThermal) badges.push({ text: 'THERMAL LIFT', cls: 'mode-badge thermal' });
+        if ((snap.proximity ?? 0) > 0.35) badges.push({ text: 'PROXIMITY SKIM', cls: 'mode-badge skim' });
+      }
       if (snap.isCircuit && snap.infiniteLaps) {
         badges.push({ text: 'HOT LAP ∞', cls: 'mode-badge hotlap' });
       }
@@ -1046,11 +1105,11 @@ export class HUDController {
       if (snap.isCircuit && snap.forgivingGaps) {
         badges.push({ text: 'FORGIVING GAPS', cls: 'mode-badge forgiving' });
       }
-      if (snap.overdrive) badges.push({ text: 'OVERDRIVE', cls: 'mode-badge overdrive' });
+      if (snap.overdrive) badges.push({ text: snap.isGlider ? 'AIR BOOST' : 'OVERDRIVE', cls: 'mode-badge overdrive' });
       if (snap.autoAimOn) badges.push({ text: 'AUTO-AIM', cls: 'mode-badge' });
-      if (snap.assistOn) badges.push({ text: 'AUTO-STEER', cls: 'mode-badge' });
-      if (snap.autoThrottleOn) badges.push({ text: 'AUTO-THROTTLE', cls: 'mode-badge' });
-      if (snap.autoTricksOn === false) badges.push({ text: 'MANUAL TRICKS', cls: 'mode-badge' });
+      if (snap.assistOn) badges.push({ text: snap.isGlider ? 'FLIGHT ASSIST' : 'AUTO-STEER', cls: 'mode-badge' });
+      if (!snap.isGlider && snap.autoThrottleOn) badges.push({ text: 'AUTO-THROTTLE', cls: 'mode-badge' });
+      if (!snap.isGlider && snap.autoTricksOn === false) badges.push({ text: 'MANUAL TRICKS', cls: 'mode-badge' });
       const badgeKey = badges.map((b) => `${b.text}:${b.cls}`).join('|');
       if (badgeKey !== this.prevModeBadges) {
         this.prevModeBadges = badgeKey;
@@ -1149,23 +1208,31 @@ export class HUDController {
     this.setPhase(summary.won ? 'finished' : 'gameover');
     const lapCount = summary.lapTimes?.length ?? 0;
     this.finishEyebrow.textContent = summary.won
-      ? summary.isCircuit
-        ? summary.infiniteLaps
-          ? `${(summary.archetypeLabel ?? 'CANYON CIRCUIT').toUpperCase()} · HOT LAP ∞ · ${lapCount} LAP${lapCount === 1 ? '' : 'S'}`
-          : `${(summary.archetypeLabel ?? 'CANYON CIRCUIT').toUpperCase()} · ${lapCount || 3} LAPS`
-        : this.climbing
-          ? 'BACK ON THE RIM'
-          : 'CANYON RIVER REACHED'
-      : 'OUT OF GRIT ON THE LEDGE';
+      ? summary.isGlider
+        ? `CANYON MOUTH REACHED · ${summary.ringsPassed ?? 0}/${summary.totalRings ?? 0} RINGS`
+        : summary.isCircuit
+          ? summary.infiniteLaps
+            ? `${(summary.archetypeLabel ?? 'CANYON CIRCUIT').toUpperCase()} · HOT LAP ∞ · ${lapCount} LAP${lapCount === 1 ? '' : 'S'}`
+            : `${(summary.archetypeLabel ?? 'CANYON CIRCUIT').toUpperCase()} · ${lapCount || 3} LAPS`
+          : this.climbing
+            ? 'BACK ON THE RIM'
+            : 'CANYON RIVER REACHED'
+      : summary.isGlider
+        ? 'GLIDER DOWN IN THE CANYON'
+        : 'OUT OF GRIT ON THE LEDGE';
     this.finishTitle.textContent = !summary.won
-      ? 'WIPED OUT'
-      : summary.isCircuit
-        ? summary.infiniteLaps
-          ? 'HOT LAP COMPLETE'
-          : 'CIRCUIT COMPLETE'
-        : this.climbing
-          ? 'CLIMB COMPLETE'
-          : 'DESCENT COMPLETE';
+      ? summary.isGlider
+        ? 'CRASHED'
+        : 'WIPED OUT'
+      : summary.isGlider
+        ? 'FLIGHT COMPLETE'
+        : summary.isCircuit
+          ? summary.infiniteLaps
+            ? 'HOT LAP COMPLETE'
+            : 'CIRCUIT COMPLETE'
+          : this.climbing
+            ? 'CLIMB COMPLETE'
+            : 'DESCENT COMPLETE';
     this.otherWayBtn.classList.toggle('hidden', !summary.won);
 
     if (this.finishLapsRow) {

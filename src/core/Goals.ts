@@ -32,6 +32,11 @@ export interface RunTally {
   gapJumpsCleared: number;
   bestLap: number | null;
   lapTimes: number[];
+  ringsPassed: number;
+  thermalsCaught: number;
+  bridgesUnder: number;
+  barrelRolls: number;
+  skims: number;
   finishTime: number | null;
 }
 
@@ -62,6 +67,11 @@ export function createTally(): RunTally {
     gapJumpsCleared: 0,
     bestLap: null,
     lapTimes: [],
+    ringsPassed: 0,
+    thermalsCaught: 0,
+    bridgesUnder: 0,
+    barrelRolls: 0,
+    skims: 0,
     finishTime: null,
   };
 }
@@ -103,6 +113,15 @@ export function tallyCallout(tally: RunTally, { label, kind }: CalloutItem): voi
   else if (label === 'RISK LINE') tally.riskLines++;
   else if (label === 'BARREL BLAST' || label === 'CHAIN BLAST') tally.barrels++;
   else if (label === 'BULLSEYE' || label === 'AIRBORNE DEADEYE' || label === 'BLAST TARGET') tally.targets++;
+  else if (label === 'SKY RING' || label === 'RIVER GATE') tally.ringsPassed++;
+  else if (label === 'UNDER THE BRIDGE!' || label === 'THREADED ARCH!') {
+    tally.bridgesUnder++;
+    tally.ringsPassed++;
+  } else if (label === 'THERMAL SOAR') tally.thermalsCaught++;
+  else if (label === 'BARREL ROLL' || label === 'PROXIMITY BARREL ROLL!') {
+    tally.barrelRolls++;
+    tally.tricksLanded++;
+  } else if (label === 'CLIFF SKIM' || label === 'RIVER SKIM') tally.skims++;
 
   if (label.startsWith('AIRBORNE ') && label !== 'AIRBORNE TRICK RELOAD') tally.airborneHits++;
   if (label.includes('HEADSHOT')) tally.headshots++;
@@ -132,6 +151,8 @@ interface GoalContext {
   parTime: number;
   /** Run length relative to a 2.3 km run, for scaling counts. */
   scale: number;
+  /** Available glider Sky Rings (excluding finish gate). */
+  totalRings: number;
 }
 
 type GoalMaker = (ctx: GoalContext, rng: SeededRandom) => Goal | null;
@@ -299,16 +320,71 @@ const GUNS: readonly GoalMaker[] = [
       : null,
 ];
 
+const GLIDER_FLIGHT: readonly GoalMaker[] = [
+  ({ totalRings }) => {
+    const n = Math.max(4, Math.round(totalRings * 0.55));
+    return atLeast('glider_rings', `Fly through ${n} sky rings`, n, (t) => t.ringsPassed);
+  },
+  ({ parTime }) => {
+    const limit = Math.round(parTime * 1.12);
+    return {
+      id: 'glider_time',
+      text: `Reach the canyon mouth in ${clock(limit)}`,
+      target: 1,
+      count: (t) => (t.finishTime !== null && t.finishTime <= limit ? 1 : 0),
+      state: (t) => (t.finishTime === null ? 'open' : t.finishTime <= limit ? 'done' : 'failed'),
+    };
+  },
+  () => ({
+    id: 'glider_clean',
+    text: 'Soar to the canyon mouth without crashing',
+    target: 1,
+    count: (t) => (t.crashes === 0 && t.finishTime !== null ? 1 : 0),
+    state: (t) => (t.crashes > 0 ? 'failed' : t.finishTime !== null ? 'done' : 'open'),
+  }),
+];
+
+const GLIDER_STYLE: readonly GoalMaker[] = [
+  () => atLeast('glider_rolls', 'Perform 3 barrel rolls', 3, (t) => t.barrelRolls),
+  () => atLeast('glider_skims', 'Score 3 cliff or river skims', 3, (t) => t.skims),
+  ({ path }) =>
+    path.bridges.some((b) => b.branch === 'main')
+      ? atLeast('glider_bridge', 'Swoop under a canyon bridge', 1, (t) => t.bridgesUnder)
+      : null,
+  (_ctx, rng) => {
+    const n = rng.int(5, 7);
+    return atLeast('glider_combo', `Build a x${n} flight combo`, n, (t) => t.bestMultiplier);
+  },
+];
+
+const GLIDER_SKY: readonly GoalMaker[] = [
+  ({ scale }) => {
+    const n = Math.max(2, Math.round(3 * scale));
+    return atLeast('glider_thermals', `Ride ${n} canyon thermals`, n, (t) => t.thermalsCaught);
+  },
+  ({ path }) =>
+    path.encounters.reduce((n, e) => n + e.targetCount + (e.hasAerialTarget ? 1 : 0), 0) >= 4
+      ? atLeast('glider_targets', 'Shoot 3 targets in flight', 3, (t) => t.targets)
+      : null,
+  ({ path }) =>
+    path.encounters.reduce((n, e) => n + e.barrelCount, 0) >= 3
+      ? atLeast('glider_barrels', 'Detonate 2 fuel barrels from the air', 2, (t) => t.barrels)
+      : null,
+];
+
 /** Three goals for this canyon: one for riding, one for style, one for shooting. The same seed always sets the same three. */
-export function chooseGoals(path: CanyonPath, parTime: number, enemies: boolean): Goal[] {
-  const rng = new SeededRandom(`${path.seed}${path.infiniteLaps ? '-hotlap' : ''}-goals-v1`);
+export function chooseGoals(path: CanyonPath, parTime: number, enemies: boolean, totalRings = 0): Goal[] {
+  const rng = new SeededRandom(
+    `${path.seed}${path.isGlider ? '-glider' : path.infiniteLaps ? '-hotlap' : ''}-goals-v1`
+  );
   const effectiveLen = path.isCircuit
     ? path.infiniteLaps
       ? Math.min(3200, path.totalLength * 2.15)
       : Math.min(3600, path.totalLength * path.totalLaps * 0.72)
     : path.totalLength;
-  const ctx: GoalContext = { path, enemies, parTime, scale: effectiveLen / 2300 };
-  return [RIDING, STYLE, GUNS].map((pool) => {
+  const ctx: GoalContext = { path, enemies, parTime, scale: effectiveLen / 2300, totalRings };
+  const pools = path.isGlider ? [GLIDER_FLIGHT, GLIDER_STYLE, GLIDER_SKY] : [RIDING, STYLE, GUNS];
+  return pools.map((pool) => {
     const options = pool.map((make) => make(ctx, rng)).filter((g): g is Goal => g !== null);
     return rng.pick(options);
   });

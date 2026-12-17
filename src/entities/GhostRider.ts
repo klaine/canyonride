@@ -1,7 +1,14 @@
 import * as THREE from 'three';
-import type { CanyonPath } from '../world/CanyonPath';
-import type { BikePhysics } from './BikePhysics';
-import type { DirtBike } from './DirtBike';
+import type { CanyonPath, PathBranch } from '../world/CanyonPath';
+
+export interface GhostPoseSource {
+  readonly s: number;
+  readonly d: number;
+  readonly y: number;
+  readonly branch: PathBranch;
+  readonly worldQuat: THREE.Quaternion;
+  readonly renderPos: THREE.Vector3;
+}
 
 /** Samples per second, and 16-bit values per sample: s, d, y, quaternion xyzw, branch. */
 const RATE = 10;
@@ -17,7 +24,7 @@ export class GhostRecorder {
     this.samples = [];
   }
 
-  update(runTime: number, rider: BikePhysics): void {
+  update(runTime: number, rider: GhostPoseSource): void {
     const due = Math.floor(runTime * RATE) + 1;
     while (this.samples.length / STRIDE < due && due <= MAX_SECONDS * RATE) {
       const q = rider.worldQuat;
@@ -69,7 +76,7 @@ export class GhostRider {
   private readonly q1 = new THREE.Quaternion();
   private readonly p1 = new THREE.Vector3();
 
-  constructor(path: CanyonPath, bike: DirtBike) {
+  constructor(path: CanyonPath, vehicle: { root: THREE.Object3D }) {
     this.path = path;
     this.material = new THREE.MeshBasicMaterial({
       color: 0x9fd8ff,
@@ -78,7 +85,7 @@ export class GhostRider {
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
-    this.root = bike.root.clone(true);
+    this.root = vehicle.root.clone(true);
     this.root.traverse((o) => {
       // Ensure GhostRider isn't cloned headless/torsoless if created while in Helmet Cam!
       o.visible = true;
@@ -112,7 +119,7 @@ export class GhostRider {
     return out.copy(this.path.toWorld(s, v[o + 1] / 100, (v[o + 2] + 32768) / 100, v[o + 7] ? 'alt' : 'main'));
   }
 
-  update(runTime: number, rider: BikePhysics): void {
+  update(runTime: number, rider: GhostPoseSource): void {
     const v = this.samples;
     if (!v) {
       this.mapVisible = false;

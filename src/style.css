@@ -292,6 +292,24 @@ body.touch-active.playing-cursor {
   color: #d0f0ff;
 }
 
+.mode-badge.glider {
+  border-color: rgba(126, 224, 255, 0.78);
+  background: rgba(34, 126, 158, 0.34);
+  color: #d4f6ff;
+}
+
+.mode-badge.thermal {
+  border-color: rgba(255, 214, 96, 0.85);
+  background: rgba(212, 138, 24, 0.36);
+  color: #fff0b8;
+}
+
+.mode-badge.skim {
+  border-color: rgba(255, 130, 68, 0.85);
+  background: rgba(208, 66, 28, 0.36);
+  color: #ffe0c4;
+}
+
 .descent-labels {
   display: flex;
   justify-content: space-between;
@@ -952,8 +970,35 @@ body.mobile-lite .graphics-details {
 
 .route-pills {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 4px;
+}
+
+@media (max-width: 560px) {
+  .route-pills {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+.glider-only-controls {
+  display: none !important;
+}
+
+body.mode-glider .bike-only-setting,
+body.mode-glider .bike-only-controls {
+  display: none !important;
+}
+
+body.mode-glider .glider-only-controls.controls-grid-desktop {
+  display: grid !important;
+}
+
+body.mode-glider.touch-active .glider-only-controls.controls-grid-desktop {
+  display: none !important;
+}
+
+body.mode-glider.touch-active .glider-only-controls.controls-grid-touch {
+  display: grid !important;
 }
 
 .circuit-options-row {

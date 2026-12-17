@@ -46,6 +46,9 @@ export class TouchControls {
   private readonly superBtn = document.getElementById('touch-super-btn')!;
 
   private phase: GamePhase = 'title';
+  private isGlider = false;
+  private readonly stickHintUp = this.stickBase.querySelector('.stick-up');
+  private readonly stickHintDown = this.stickBase.querySelector('.stick-down');
 
   // Independent multi-pointer identifier tracking (supports simultaneous thumbs + stylus + ?touch=1 testing)
   private stickPointerId: number | null = null;
@@ -79,6 +82,20 @@ export class TouchControls {
     this.input = input;
     this.canvas = canvas;
     this.bindPointerEvents();
+  }
+
+  setGliderMode(isGlider: boolean): void {
+    if (this.isGlider === isGlider) return;
+    this.isGlider = isGlider;
+    this.prevAirborne = null;
+    if (this.stickHintUp) this.stickHintUp.textContent = isGlider ? '▲ DIVE' : '▲ GAS / FLIP';
+    if (this.stickHintDown) this.stickHintDown.textContent = isGlider ? '▼ CLIMB' : '▼ BRK / FLIP';
+    const whipSpan = this.whipBtn.querySelector('span');
+    const nacSpan = this.nacBtn.querySelector('span');
+    const superSpan = this.superBtn.querySelector('span');
+    if (whipSpan) whipSpan.textContent = isGlider ? 'TUCK' : 'WHIP';
+    if (nacSpan) nacSpan.textContent = isGlider ? 'ROLL L' : 'NAC';
+    if (superSpan) superSpan.textContent = isGlider ? 'ROLL R' : 'SUPER';
   }
 
   setPhase(phase: GamePhase): void {
@@ -437,13 +454,18 @@ export class TouchControls {
     this.syncVisibility();
     if (!this.input.isTouchActive || this.phase !== 'playing') return;
 
-    const airborne = !grounded;
+    const airborne = this.isGlider || !grounded;
     if (airborne !== this.prevAirborne) {
       this.prevAirborne = airborne;
       this.root.classList.toggle('is-airborne', airborne);
-      this.jumpLabel.textContent = airborne ? 'AIR' : 'POP';
-      if (this.jumpSubLabel) {
-        this.jumpSubLabel.textContent = airborne ? 'IN FLIGHT' : 'HOLD';
+      if (this.isGlider) {
+        this.jumpLabel.textContent = 'FLARE';
+        if (this.jumpSubLabel) this.jumpSubLabel.textContent = 'BRAKE';
+      } else {
+        this.jumpLabel.textContent = airborne ? 'AIR' : 'POP';
+        if (this.jumpSubLabel) {
+          this.jumpSubLabel.textContent = airborne ? 'IN FLIGHT' : 'HOLD';
+        }
       }
     }
 

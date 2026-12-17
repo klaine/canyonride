@@ -45,8 +45,11 @@ import { buildCanyonAtmosphere, CanyonAtmosphereRig } from './world/CanyonAtmosp
 import { WorldObstacleIndex } from './world/WorldObstacles';
 import { createPostProcessing, detectSoftwareWebGL, PostPipeline } from './shaders/PostProcessing';
 import { DirtBike } from './entities/DirtBike';
+import { HangGlider } from './entities/HangGlider';
 import { TrickSystem } from './entities/TrickSystem';
 import { BikePhysics } from './entities/BikePhysics';
+import { GliderPhysics } from './entities/GliderPhysics';
+import { buildGliderCourse, GliderCourseRig } from './world/GliderCourse';
 import { AutoAim } from './entities/AutoAim';
 import { BigMoments } from './entities/BigMoments';
 import { GhostRecorder, GhostRider } from './entities/GhostRider';
@@ -89,6 +92,7 @@ const CIRCUIT_MODE_KEY = 'canyonride_circuit_mode_v1';
 const PAR_SPEED = 27;
 const CLIMB_PAR_SPEED = 24.5;
 const CIRCUIT_PAR_SPEED = 24.5;
+const GLIDER_PAR_SPEED = 31.5;
 
 interface WorldBundle {
   path: CanyonPath;
@@ -100,6 +104,7 @@ interface WorldBundle {
   moments: BigMoments;
   ghost: GhostRider;
   obstacles: WorldObstacleIndex;
+  gliderCourse: GliderCourseRig | null;
 }
 
 class CanyonRideApp {
@@ -123,12 +128,18 @@ class CanyonRideApp {
   private readonly post: PostPipeline;
 
   private readonly bike = new DirtBike();
+  private readonly glider = new HangGlider();
   private readonly tricks = new TrickSystem();
   private readonly combat: PistolCombat;
 
   private world!: WorldBundle;
   private physics!: BikePhysics;
+  private gliderPhysics: GliderPhysics | null = null;
   private currentTheme!: CanyonTheme;
+
+  private get isGliderMode(): boolean {
+    return this.route === 'glider';
+  }
 
   private phase: GamePhase = 'title';
   private seed = 'KAIBAB-402';
@@ -285,6 +296,7 @@ class CanyonRideApp {
     const urlRoute = params.get('route')?.toLowerCase();
     if (urlRoute === 'climb') this.route = 'climb';
     else if (urlRoute === 'circuit') this.route = 'circuit';
+    else if (urlRoute === 'glider') this.route = 'glider';
     const urlCircuit = params.get('circuit')?.toLowerCase();
     if (urlCircuit === 'auto') {
       this.circuitArchetype = 'auto';
@@ -324,6 +336,7 @@ class CanyonRideApp {
     this.hud.setGraphicsSettingsUI(this.graphicsSettings);
     this.hud.setRenderScaleUI(1, this.graphicsSettings.dynamicRes);
     this.touchControls = new TouchControls(this.input, this.canvas);
+    this.touchControls.setGliderMode(this.isGliderMode);
     installZoomGuard(() => this.phase === 'playing');
     this.input.setTouchActivatedListener(() => {
       // Lazy touch activation (tablets / 2-in-1s): auto-enable Auto-Aim if not explicitly saved/overridden
@@ -393,7 +406,10 @@ class CanyonRideApp {
     this.skyRig.setShadowQuality(this.graphicsSettings.shadows, this.shaderUniforms);
 
     this.bike.bindMacroLighting(this.shaderUniforms);
-    this.scene.add(this.bike.root);
+    this.glider.bindMacroLighting(this.shaderUniforms);
+    this.glider.root.visible = false;
+    this.glider.trailGroup.visible = false;
+    this.scene.add(this.bike.root, this.glider.root, this.glider.trailGroup);
     this.combat = new PistolCombat(this.scene);
 
     this.tricks.setCalloutListener((item) => {
@@ -507,6 +523,8 @@ class CanyonRideApp {
         `${CIRCUIT_ARCHETYPE_LABELS[arch]} (${fmt})`,
         `${theme.timeLabel} · ${theme.weatherLabel}`
       );
+    } else if (this.route === 'glider') {
+      this.hud.setBiomePreview(baseName, 'GLIDER FLIGHT', `${theme.timeLabel} · ${theme.weatherLabel}`);
     } else {
       this.hud.setBiomePreview(baseName, theme.timeLabel, theme.weatherLabel);
     }
@@ -516,9 +534,11 @@ class CanyonRideApp {
     const way =
       this.route === 'climb'
         ? '|climb'
-        : this.route === 'circuit'
-          ? `|circuit${this.circuitMode === 'hotlap' ? '|hotlap' : ''}|${this.circuitArchetype}|${this.forgivingGaps ? 'forgiving' : 'strict'}`
-          : '';
+        : this.route === 'glider'
+          ? '|glider'
+          : this.route === 'circuit'
+            ? `|circuit${this.circuitMode === 'hotlap' ? '|hotlap' : ''}|${this.circuitArchetype}|${this.forgivingGaps ? 'forgiving' : 'strict'}`
+            : '';
     return `${cleanSeed}${way}|${this.customOptions.biome ?? 'auto'}|${this.customOptions.timeOfDay ?? 'auto'}|${this.customOptions.weather ?? 'auto'}`;
   }
 
@@ -611,6 +631,10 @@ class CanyonRideApp {
       this.scene.remove(this.world.encounters.group);
       this.scene.remove(this.world.moments.group);
       this.scene.remove(this.world.ghost.root);
+      if (this.world.gliderCourse) {
+        this.scene.remove(this.world.gliderCourse.group);
+        this.world.gliderCourse.dispose();
+      }
       this.world.ghost.dispose();
       this.world.moments.dispose();
       this.world.worldGeo.dispose();
@@ -700,8 +724,12 @@ class CanyonRideApp {
       encounters: () => this.world.encounters,
       enemiesEnabled: () => this.enemiesEnabled,
     });
-    const ghost = new GhostRider(path, this.bike);
+    const ghost = new GhostRider(path, this.isGliderMode ? this.glider : this.bike);
+    const gliderCourse = this.isGliderMode ? buildGliderCourse(path, this.shaderUniforms) : null;
     this.scene.add(worldGeo.group, riverMesh, props.group, atmosphere.group, encounters.group, moments.group, ghost.root);
+    if (gliderCourse) {
+      this.scene.add(gliderCourse.group);
+    }
     worldGeo.group.updateMatrixWorld(true);
     props.group.updateMatrixWorld(true);
     const obstacles = new WorldObstacleIndex(
@@ -711,7 +739,7 @@ class CanyonRideApp {
       [...worldGeo.solidStructures, ...props.solidSigns],
       path.isCircuit
     );
-    this.world = { path, worldGeo, riverMesh, props, atmosphere, encounters, moments, ghost, obstacles };
+    this.world = { path, worldGeo, riverMesh, props, atmosphere, encounters, moments, ghost, obstacles, gliderCourse };
     this.hud.setCircuitMap(path);
     worldGeo.setLapMutationState(1);
     this.lapMutationBadge = null;
@@ -723,6 +751,19 @@ class CanyonRideApp {
     this.physics.assist = this.assist;
     this.physics.autoThrottle = this.autoThrottlePref;
     this.physics.resetToStart();
+    if (this.isGliderMode && gliderCourse) {
+      this.gliderPhysics = new GliderPhysics(
+        path,
+        gliderCourse,
+        this.tricks,
+        obstacles,
+        worldGeo.sampleTerrainSurface
+      );
+      this.gliderPhysics.assist = this.assist;
+      this.gliderPhysics.resetToStart();
+    } else {
+      this.gliderPhysics = null;
+    }
     this.paceNotes = buildPaceNotes(path);
     this.refreshChallenge();
     this.applyDevStartOffset();
@@ -733,10 +774,25 @@ class CanyonRideApp {
     this.damageFlash = 0;
     this.hud.clearCallouts();
 
-    this.bike.root.position.copy(this.physics.renderPos);
-    this.bike.root.quaternion.copy(this.physics.renderQuat);
-    this.world.worldGeo.updateVisibility(this.physics.s, this.physics.renderPos);
-    this.world.props.updateVisibility(this.physics.s, this.physics.renderPos);
+    if (this.isGliderMode && this.gliderPhysics) {
+      this.bike.root.visible = false;
+      this.glider.root.visible = true;
+      this.glider.trailGroup.visible = true;
+      this.glider.root.position.copy(this.gliderPhysics.renderPos);
+      this.glider.root.quaternion.copy(this.gliderPhysics.renderQuat);
+      this.glider.resetTrails();
+      this.world.worldGeo.updateVisibility(this.gliderPhysics.s, this.gliderPhysics.renderPos);
+      this.world.props.updateVisibility(this.gliderPhysics.s, this.gliderPhysics.renderPos);
+      this.world.gliderCourse?.update(this.elapsed, this.gliderPhysics.s);
+    } else {
+      this.bike.root.visible = true;
+      this.glider.root.visible = false;
+      this.glider.trailGroup.visible = false;
+      this.bike.root.position.copy(this.physics.renderPos);
+      this.bike.root.quaternion.copy(this.physics.renderQuat);
+      this.world.worldGeo.updateVisibility(this.physics.s, this.physics.renderPos);
+      this.world.props.updateVisibility(this.physics.s, this.physics.renderPos);
+    }
     this.skyRig.setLanternPositions(
       [
         ...worldGeo.campLanternPositions,
@@ -745,17 +801,23 @@ class CanyonRideApp {
       ],
       theme
     );
+    const activeWorldPos = this.gliderPhysics ? this.gliderPhysics.worldPos : this.physics.worldPos;
+    const activeForwardDir = this.gliderPhysics ? this.gliderPhysics.forwardDir : this.physics.forwardDir;
     this.skyRig.renderFarCascade(
       this.renderer,
       this.scene,
       worldGeo.group,
-      this.physics.worldPos,
-      this.physics.forwardDir,
+      activeWorldPos,
+      activeForwardDir,
       this.shaderUniforms,
       true,
       props.group
     );
-    this.cameraRig.reset(this.physics, path);
+    if (this.isGliderMode && this.gliderPhysics) {
+      this.cameraRig.resetGlider(this.gliderPhysics, this.glider);
+    } else {
+      this.cameraRig.reset(this.physics, path);
+    }
     this.worldReady = true;
     this.dynamicResolution?.pause(performance.now(), 2500);
     this.hud.setStartButtonLoading(false);
@@ -876,7 +938,8 @@ class CanyonRideApp {
       pill.addEventListener('click', () => {
         pill.blur();
         const raw = pill.dataset.route;
-        const route: Route = raw === 'climb' ? 'climb' : raw === 'circuit' ? 'circuit' : 'descent';
+        const route: Route =
+          raw === 'climb' ? 'climb' : raw === 'circuit' ? 'circuit' : raw === 'glider' ? 'glider' : 'descent';
         if (route !== this.route) this.changeRoute(route);
       });
     }
@@ -909,7 +972,13 @@ class CanyonRideApp {
     this.hud.otherWayBtn.addEventListener('click', () => {
       this.audio.unlock();
       const nextRoute: Route =
-        this.route === 'descent' ? 'climb' : this.route === 'climb' ? 'circuit' : 'descent';
+        this.route === 'descent'
+          ? 'climb'
+          : this.route === 'climb'
+            ? 'circuit'
+            : this.route === 'circuit'
+              ? 'glider'
+              : 'descent';
       this.changeRoute(nextRoute, () => this.startPlaying());
     });
 
@@ -1021,7 +1090,7 @@ class CanyonRideApp {
     const onTapWeaponReload = () => {
       if (this.phase === 'playing') {
         this.audio.unlock();
-        this.combat.startReload(!this.physics.grounded);
+        this.combat.startReload(this.isGliderMode ? true : !this.physics.grounded);
       }
     };
     this.hud.weaponReloadTap.addEventListener('click', onTapWeaponReload);
@@ -1135,6 +1204,9 @@ class CanyonRideApp {
   }
 
   private parTime(): number {
+    if (this.route === 'glider') {
+      return this.world.path.totalLength / GLIDER_PAR_SPEED;
+    }
     if (this.world.path.isCircuit) {
       if (this.world.path.infiniteLaps) {
         return this.world.path.totalLength / CIRCUIT_PAR_SPEED;
@@ -1146,9 +1218,14 @@ class CanyonRideApp {
 
   /** Sets up goals, record and ghost for the canyon that's loaded, and starts the tally over. */
   private refreshChallenge(): void {
-    this.runAssisted = this.assist || this.cameraRig.mode === 'side';
+    this.runAssisted = this.assist || (!this.isGliderMode && this.cameraRig.mode === 'side');
     const key = this.recordKey();
-    this.goals = chooseGoals(this.world.path, this.parTime(), this.enemiesEnabled);
+    this.goals = chooseGoals(
+      this.world.path,
+      this.parTime(),
+      this.enemiesEnabled,
+      this.gliderPhysics?.totalRings ?? 0
+    );
     this.tally = createTally();
     this.prevGoalDone = this.goals.map(() => false);
     this.recorder.reset();
@@ -1246,6 +1323,7 @@ class CanyonRideApp {
   private changeRoute(route: Route, onReady?: () => void): void {
     this.route = route;
     this.hud.setRouteUI(route);
+    this.touchControls.setGliderMode(route === 'glider');
     this.requestSeedWorldAsync(this.seed, onReady);
   }
 
@@ -1299,6 +1377,7 @@ class CanyonRideApp {
     this.assist = enabled;
     this.hud.setAssistUI(enabled);
     if (this.physics) this.physics.assist = enabled;
+    if (this.gliderPhysics) this.gliderPhysics.assist = enabled;
     this.runAssisted ||= enabled;
     if (this.worldReady && this.phase === 'title') this.refreshChallenge();
     this.saveSwitch(ASSIST_KEY, enabled);
@@ -1342,6 +1421,9 @@ class CanyonRideApp {
     this.bestLapGhostEncoded = null;
     this.reloadEncounters();
     this.physics.resetToStart();
+    if (this.isGliderMode && this.gliderPhysics) {
+      this.gliderPhysics.resetToStart();
+    }
     this.applyDevStartOffset();
     this.tricks.resetRun();
     this.combat.reset();
@@ -1352,11 +1434,27 @@ class CanyonRideApp {
     this.hud.hideSection();
     this.refreshChallenge();
 
-    this.bike.root.position.copy(this.physics.renderPos);
-    this.bike.root.quaternion.copy(this.physics.renderQuat);
-    this.world.worldGeo.updateVisibility(this.physics.s, this.physics.renderPos);
-    this.world.props.updateVisibility(this.physics.s, this.physics.renderPos);
-    this.cameraRig.reset(this.physics, this.world.path);
+    if (this.isGliderMode && this.gliderPhysics) {
+      this.bike.root.visible = false;
+      this.glider.root.visible = true;
+      this.glider.trailGroup.visible = true;
+      this.glider.root.position.copy(this.gliderPhysics.renderPos);
+      this.glider.root.quaternion.copy(this.gliderPhysics.renderQuat);
+      this.glider.resetTrails();
+      this.world.worldGeo.updateVisibility(this.gliderPhysics.s, this.gliderPhysics.renderPos);
+      this.world.props.updateVisibility(this.gliderPhysics.s, this.gliderPhysics.renderPos);
+      this.world.gliderCourse?.update(this.elapsed, this.gliderPhysics.s);
+      this.cameraRig.resetGlider(this.gliderPhysics, this.glider);
+    } else {
+      this.bike.root.visible = true;
+      this.glider.root.visible = false;
+      this.glider.trailGroup.visible = false;
+      this.bike.root.position.copy(this.physics.renderPos);
+      this.bike.root.quaternion.copy(this.physics.renderQuat);
+      this.world.worldGeo.updateVisibility(this.physics.s, this.physics.renderPos);
+      this.world.props.updateVisibility(this.physics.s, this.physics.renderPos);
+      this.cameraRig.reset(this.physics, this.world.path);
+    }
     this.post.resetTemporal();
     this.world.encounters.prewarm(this.renderer, this.cameraRig.camera, this.scene);
   }
@@ -1382,9 +1480,13 @@ class CanyonRideApp {
     if (startS === null) return;
     const sVal = parseFloat(startS);
     if (!Number.isNaN(sVal)) {
-      const br = params.get('branch') === 'alt' ? 'alt' : 'main';
-      const dVal = parseFloat(params.get('d') ?? '0') || 0;
-      this.physics.teleportTo(sVal, br, dVal);
+      if (this.isGliderMode && this.gliderPhysics) {
+        this.gliderPhysics.teleportTo(sVal);
+      } else {
+        const br = params.get('branch') === 'alt' ? 'alt' : 'main';
+        const dVal = parseFloat(params.get('d') ?? '0') || 0;
+        this.physics.teleportTo(sVal, br, dVal);
+      }
     }
   }
 
@@ -1392,6 +1494,8 @@ class CanyonRideApp {
     this.physicsAccum = 0;
     if (this.worldReady) {
       this.physics.snapInterpolationToCurrent();
+      this.gliderPhysics?.snapInterpolationToCurrent();
+      if (this.isGliderMode) this.glider.resetTrails();
     }
     this.input.resetCenterAim();
     this.autoAim.reset();
@@ -1411,6 +1515,7 @@ class CanyonRideApp {
     this.touchControls.setPhase(phase);
     if (phase !== 'playing') {
       this.audio.updateContinuous(false, 0, false, true, 0);
+      this.audio.updateGliderContinuous(false, 0, 0, false, 0, 0);
       this.audio.setRumble(0);
     }
   }
@@ -1425,8 +1530,9 @@ class CanyonRideApp {
   private setCameraMode(mode: CameraMode): void {
     const next = this.cameraRig.setMode(mode);
     this.bike.setFirstPersonView(next === 'first');
+    this.glider.setFirstPersonView(next === 'first');
     this.hud.setCameraModeUI(next);
-    if (next === 'side') {
+    if (next === 'side' && !this.isGliderMode) {
       if (this.phase === 'playing') this.runAssisted = true;
       else if (this.phase === 'title' && this.worldReady) this.refreshChallenge();
     } else if (this.phase === 'title' && this.worldReady) {
@@ -1437,8 +1543,9 @@ class CanyonRideApp {
   private toggleCameraMode(): void {
     const mode = this.cameraRig.toggleMode();
     this.bike.setFirstPersonView(mode === 'first');
+    this.glider.setFirstPersonView(mode === 'first');
     this.hud.setCameraModeUI(mode);
-    if (mode === 'side' && this.phase === 'playing') this.runAssisted = true;
+    if (mode === 'side' && !this.isGliderMode && this.phase === 'playing') this.runAssisted = true;
     else if (this.phase === 'title' && this.worldReady) this.refreshChallenge();
   }
 
@@ -1551,39 +1658,73 @@ class CanyonRideApp {
       }
     } else if (this.phase === 'title') {
       this.bike.setFirstPersonView(false);
+      this.glider.setFirstPersonView(false);
       if (this.worldReady) {
-        this.tmpTitleAim.set(
-          this.physics.worldPos.x,
-          this.physics.worldPos.y + 1.4,
-          this.physics.worldPos.z - 20
-        );
-        this.bike.updateVisuals(rawDt, 0, 0, 0.12, 0.12, 'none', this.tmpTitleAim);
-        this.cameraRig.update(rawDt, this.elapsed, this.physics, this.bike, this.world.path, true);
-        this.skyRig.update(this.physics.renderPos, this.physics.renderForwardDir, this.elapsed);
-        this.skyRig.renderFarCascade(
-          this.renderer,
-          this.scene,
-          this.world.worldGeo.group,
-          this.physics.worldPos,
-          this.physics.forwardDir,
-          this.shaderUniforms,
-          false,
-          this.world.props.group
-        );
-        this.world.atmosphere.update(this.cameraRig.camera.position, this.elapsed, 0);
-        this.world.worldGeo.updateLandmarks(this.elapsed);
-        this.updateCloudLighting();
-        this.post.setEffects(0, 0, this.physics.worldPos, false, rawDt);
+        if (this.isGliderMode && this.gliderPhysics) {
+          this.bike.root.visible = false;
+          this.glider.root.visible = true;
+          this.glider.trailGroup.visible = true;
+          this.glider.updateVisuals(rawDt, 14, 0, 0, 1.0, false, false, 0);
+          this.cameraRig.updateGlider(rawDt, this.elapsed, this.gliderPhysics, this.glider, true);
+          this.skyRig.update(this.gliderPhysics.renderPos, this.gliderPhysics.renderForwardDir, this.elapsed);
+          this.skyRig.renderFarCascade(
+            this.renderer,
+            this.scene,
+            this.world.worldGeo.group,
+            this.gliderPhysics.worldPos,
+            this.gliderPhysics.forwardDir,
+            this.shaderUniforms,
+            false,
+            this.world.props.group
+          );
+          this.world.gliderCourse?.update(this.elapsed, this.gliderPhysics.s);
+          this.world.atmosphere.update(this.cameraRig.camera.position, this.elapsed, 0.2);
+          this.world.worldGeo.updateLandmarks(this.elapsed);
+          this.updateCloudLighting();
+          this.post.setEffects(0, 0, this.gliderPhysics.worldPos, false, rawDt);
+        } else {
+          this.tmpTitleAim.set(
+            this.physics.worldPos.x,
+            this.physics.worldPos.y + 1.4,
+            this.physics.worldPos.z - 20
+          );
+          this.bike.updateVisuals(rawDt, 0, 0, 0.12, 0.12, 'none', this.tmpTitleAim);
+          this.cameraRig.update(rawDt, this.elapsed, this.physics, this.bike, this.world.path, true);
+          this.skyRig.update(this.physics.renderPos, this.physics.renderForwardDir, this.elapsed);
+          this.skyRig.renderFarCascade(
+            this.renderer,
+            this.scene,
+            this.world.worldGeo.group,
+            this.physics.worldPos,
+            this.physics.forwardDir,
+            this.shaderUniforms,
+            false,
+            this.world.props.group
+          );
+          this.world.atmosphere.update(this.cameraRig.camera.position, this.elapsed, 0);
+          this.world.worldGeo.updateLandmarks(this.elapsed);
+          this.updateCloudLighting();
+          this.post.setEffects(0, 0, this.physics.worldPos, false, rawDt);
+        }
       } else {
         // Render sunlit desert sky dome immediately behind Title Menu while CanyonTerrainWorker finishes sculpting!
         this.bike.root.visible = false;
+        this.glider.root.visible = false;
         this.cameraRig.camera.position.set(0, 540, 0);
         this.cameraRig.camera.lookAt(18, 535, -60);
       }
     }
 
-    if (this.worldReady && !this.bike.root.visible) {
-      this.bike.root.visible = true;
+    if (this.worldReady) {
+      if (this.isGliderMode) {
+        this.bike.root.visible = false;
+        this.glider.root.visible = true;
+        this.glider.trailGroup.visible = true;
+      } else if (!this.bike.root.visible) {
+        this.bike.root.visible = true;
+        this.glider.root.visible = false;
+        this.glider.trailGroup.visible = false;
+      }
     }
 
     if (this.world?.riverMesh) {
@@ -1634,6 +1775,10 @@ class CanyonRideApp {
   }
 
   private stepPlaying(dt: number): void {
+    if (this.isGliderMode && this.gliderPhysics) {
+      this.stepGliderPlaying(dt, this.gliderPhysics);
+      return;
+    }
     this.runTime += dt;
     this.damageFlash = Math.max(0, this.damageFlash - dt * 2.6);
 
@@ -2067,6 +2212,272 @@ class CanyonRideApp {
     });
   }
 
+  private stepGliderPlaying(dt: number, gp: GliderPhysics): void {
+    this.runTime += dt;
+    this.damageFlash = Math.max(0, this.damageFlash - dt * 2.6);
+
+    const fixedStep = 1 / 120;
+    this.physicsAccum += dt;
+    while (this.physicsAccum >= fixedStep) {
+      const ev = gp.step(fixedStep, this.input);
+      this.physicsAccum -= fixedStep;
+
+      if (ev.ringPassed) {
+        const isSpecial = ev.ringPassed.kind === 'under_bridge' || ev.ringPassed.kind === 'finish';
+        this.audio.playRingPass(isSpecial, this.tricks.multiplier);
+        this.cameraRig.addShake(isSpecial ? 0.28 : 0.14);
+      }
+      if (ev.thermalEntered) {
+        this.audio.playTrickChime(this.tricks.multiplier);
+        this.cameraRig.addShake(0.22);
+      }
+      if (ev.underBridge) {
+        this.audio.playGoalDone();
+        this.cameraRig.addShake(0.32);
+      }
+      if (ev.barrelRollComplete) {
+        this.audio.playBarrelRollWhoosh();
+        this.audio.playTrickChime(this.tricks.multiplier);
+      }
+      if (ev.proximityBonus) {
+        this.audio.playTrickChime(this.tricks.multiplier);
+      }
+      if (ev.grazedWall) {
+        this.damageFlash = 0.55;
+        this.cameraRig.addShake(0.45);
+        this.audio.playHitDamage();
+      }
+      if (ev.crashed) {
+        this.damageFlash = 0.95;
+        this.cameraRig.addShake(0.85);
+        this.audio.playHitDamage();
+        this.audio.playLandingThud(1.0);
+        this.world.encounters.spawnLandingDust(gp.worldPos, 1.8);
+      }
+      if (ev.finished) {
+        this.finishRun(true);
+        return;
+      }
+      if (gp.hp <= 0) {
+        this.finishRun(false);
+        return;
+      }
+    }
+
+    this.world.worldGeo.updateLandmarks(this.elapsed);
+    this.world.gliderCourse?.update(this.elapsed, gp.s);
+    this.recorder.update(this.runTime, gp);
+    this.tally.bestMultiplier = this.tricks.bestMultiplier;
+    this.goalsDueIn -= dt;
+    if (this.goalsDueIn <= 0) {
+      this.goalsDueIn = 0.2;
+      this.showGoals();
+    }
+
+    gp.updateRenderInterpolation(this.physicsAccum / fixedStep);
+
+    this.glider.root.position.copy(gp.renderPos);
+    this.glider.root.quaternion.copy(gp.renderQuat);
+    this.world.ghost.update(this.runTime, gp);
+    this.glider.setFirstPersonView(this.cameraRig.mode === 'first');
+    this.glider.updateVisuals(
+      dt,
+      gp.speed,
+      gp.rollInput,
+      gp.pitchInput,
+      gp.gLoad,
+      gp.inThermal,
+      gp.isOverdrive || gp.tucking,
+      gp.proximity,
+      this.combat.aimWorldPoint
+    );
+
+    this.cameraRig.updateGlider(dt, this.elapsed, gp, this.glider, false);
+    this.cameraRig.camera.updateMatrixWorld();
+
+    // Aerial Pistol Gunplay (shoot canyon targets, hanging steel plates, explosive barrels & bandits mid-flight!)
+    this.glider.getMuzzleWorldPos(this.tmpMuzzlePos);
+    const assisted = this.autoAim.update(dt, {
+      camera: this.cameraRig.camera,
+      targets: this.world.encounters.activeTargets,
+      obstacles: this.world.obstacles,
+      riderS: gp.s,
+      aim: this.input.mouseNDC,
+      sinceManualAim: this.input.sinceManualAim,
+      muzzlePos: this.tmpMuzzlePos,
+      airborne: true,
+    });
+    if (this.autoAim.locked && !this.prevAutoAimLocked) {
+      this.audio.playLockOnTick();
+    }
+    this.prevAutoAimLocked = this.autoAim.locked;
+    if (assisted) this.input.setAssistedAim(assisted.x, assisted.y);
+
+    this.combat.update(
+      dt,
+      this.input,
+      this.cameraRig.camera,
+      this.glider,
+      true,
+      this.world.encounters.activeTargets,
+      () => {
+        this.audio.playPistolShot();
+        this.cameraRig.addShake(0.11);
+        this.hud.pulseReticleRecoil();
+      },
+      (trickReload) => {
+        this.audio.playReloadClick(trickReload);
+        if (trickReload) {
+          this.tricks.pushCallout('AIRBORNE TRICK RELOAD', 100, 'bonus', true);
+        }
+      },
+      (hit) => {
+        const res = this.world.encounters.handlePlayerShotHit(hit, true, this.world.obstacles);
+        if (res.barrelExploded) {
+          this.audio.playExplosion();
+          const dist = res.explosionPos ? gp.worldPos.distanceTo(res.explosionPos) : 30;
+          const prox = THREE.MathUtils.clamp(1.25 - dist / 80, 0.35, 1.15);
+          this.cameraRig.addShake(res.explosionShake * prox);
+          if (res.explosionPos) {
+            this.post.triggerShockwave(res.explosionPos, prox);
+          }
+        } else {
+          this.audio.playTargetPing(this.tricks.multiplier);
+        }
+      },
+      undefined,
+      this.world.obstacles,
+      gp.s,
+      (impactPoint, impactNormal) => {
+        this.world.encounters.spawnObstacleImpact(impactPoint, impactNormal);
+      }
+    );
+
+    // Update Canyon Encounters (targets, barrels, explosions, bandit fire)
+    const encRes = this.world.encounters.update(
+      dt,
+      this.elapsed,
+      gp.renderS,
+      gp.renderPos,
+      gp.velocity,
+      false,
+      false,
+      this.world.obstacles
+    );
+    if (encRes.enemyFired) this.audio.playEnemyShot();
+    if (encRes.bulletWhiz) this.audio.playBulletWhiz();
+    if (encRes.barrelExploded) {
+      this.audio.playExplosion();
+      const dist = encRes.explosionPos ? gp.worldPos.distanceTo(encRes.explosionPos) : 30;
+      const prox = THREE.MathUtils.clamp(1.20 - dist / 80, 0.35, 1.10);
+      this.cameraRig.addShake(encRes.explosionShake * prox);
+      if (encRes.explosionPos) {
+        this.post.triggerShockwave(encRes.explosionPos, prox);
+      }
+    }
+    if (encRes.playerHitDamage > 0) {
+      gp.applyDamage(encRes.playerHitDamage);
+      this.damageFlash = 0.85;
+      this.cameraRig.addShake(0.45);
+      this.audio.playHitDamage();
+      if (gp.hp <= 0) {
+        this.finishRun(false);
+        return;
+      }
+    }
+
+    // Stream terrain, props, atmosphere, shadows, soaring audio & speed post-FX
+    const speedNorm = THREE.MathUtils.clamp((gp.speed - 14) / 42, 0, 1);
+    this.world.worldGeo.updateVisibility(gp.s, gp.renderPos);
+    this.world.worldGeo.setRoofsVisible(true);
+    this.world.props.updateVisibility(gp.s, gp.renderPos);
+    this.world.atmosphere.update(this.cameraRig.camera.position, this.elapsed, speedNorm, 0);
+    this.skyRig.update(gp.renderPos, gp.renderForwardDir, this.elapsed);
+    this.skyRig.renderFarCascade(
+      this.renderer,
+      this.scene,
+      this.world.worldGeo.group,
+      gp.worldPos,
+      gp.forwardDir,
+      this.shaderUniforms,
+      false,
+      this.world.props.group
+    );
+    this.updateCloudLighting();
+
+    this.audio.updateGliderContinuous(
+      !gp.isRespawning,
+      gp.speed,
+      gp.climbRate,
+      gp.inThermal,
+      gp.roll,
+      gp.proximity
+    );
+
+    const radialStreak = this.cameraRig.mode === 'third' || this.cameraRig.mode === 'first' ? 1.0 : 0.0;
+    this.post.setEffects(
+      speedNorm,
+      this.damageFlash,
+      gp.renderPos,
+      this.cameraRig.mode === 'first',
+      dt,
+      radialStreak
+    );
+
+    const progress = (gp.s - 16) / Math.max(1, this.world.path.totalLength - 58);
+    this.touchControls.update(
+      false,
+      gp.boostCharge,
+      this.combat.ammo,
+      this.combat.maxAmmo,
+      this.combat.isReloading
+    );
+    this.hud.update({
+      elevation: gp.y,
+      progress,
+      runTime: this.runTime,
+      seed: this.seed,
+      biomeLabel: this.currentTheme.displayName,
+      score: this.tricks.score,
+      multiplier: this.tricks.multiplier,
+      comboRatio: this.tricks.comboTimer / this.tricks.comboMaxDuration,
+      hp: gp.hp,
+      speedKmh: gp.speed * 3.6,
+      grounded: false,
+      airTime: gp.flightTime,
+      preload: gp.boostCharge,
+      ammo: this.combat.ammo,
+      maxAmmo: this.combat.maxAmmo,
+      isReloading: this.combat.isReloading,
+      reloadProgress: this.combat.reloadProgress,
+      hitMarkerActive: this.combat.hitMarkerTimer > 0,
+      hitMarkerCritical: this.combat.hitMarkerCritical,
+      cameraMode: this.cameraRig.mode,
+      muted: this.audio.isMuted,
+      trailNote: gp.getFlightCue(),
+      ghostDelta: this.world.ghost.delta(this.runTime, gp.s),
+      isRespawning: gp.isRespawning,
+      damageFlash: this.damageFlash,
+      aimLocked: this.autoAim.locked,
+      reticleX: this.input.mouseScreen.x,
+      reticleY: this.input.mouseScreen.y,
+      overdrive: gp.isOverdrive,
+      autoAimOn: this.autoAim.enabled,
+      assistOn: this.assist,
+      isTouch: this.input.isTouchActive,
+      isGlider: true,
+      ringsPassed: gp.ringsPassed,
+      totalRings: gp.totalRings,
+      climbRate: gp.climbRate,
+      inThermal: gp.inThermal,
+      flaring: gp.flaring,
+      tucking: gp.tucking,
+      barrelRolling: gp.barrelRolling,
+      proximity: gp.proximity,
+      boostCharge: gp.boostCharge,
+    });
+  }
+
   private currentTrailNote(): { text: string; warning: boolean } | null {
     const { s, speed, branch, assist, grip, wetTyreTimer } = this.physics;
     if (branch !== 'main') return null;
@@ -2091,8 +2502,9 @@ class CanyonRideApp {
    */
   private updateCloudLighting(): void {
     const shadowStrength = this.currentTheme?.cloudShadowStrength ?? 0.62;
+    const pos = this.gliderPhysics ? this.gliderPhysics.worldPos : this.physics.worldPos;
     const scale = sunScaleAt(
-      this.physics.worldPos,
+      pos,
       this.shaderUniforms.uSunDir.value,
       this.elapsed,
       shadowStrength
@@ -2133,13 +2545,16 @@ class CanyonRideApp {
         : (totalLength * totalLaps * 0.72) / 2300
       : totalLength / 2300;
 
+    const isGlider = this.isGliderMode && this.gliderPhysics !== null;
     this.setPhase(won ? 'finished' : 'gameover');
     this.hud.showSummary({
       won,
       score: finalScore,
       runTime: this.runTime,
       bestMultiplier: this.tricks.bestMultiplier,
-      tricksLanded: this.tricks.tricksLanded,
+      tricksLanded: isGlider
+        ? (this.gliderPhysics?.barrelRollsDone ?? 0) + (this.gliderPhysics?.skimsScored ?? 0) + (this.gliderPhysics?.bridgesUnder ?? 0)
+        : this.tricks.tricksLanded,
       eliminations: this.world.encounters.banditsEliminated + this.world.encounters.targetsHit,
       accuracyPct: acc,
       parTime,
@@ -2154,6 +2569,9 @@ class CanyonRideApp {
       lapTimes: isCircuit ? [...this.physics.lapTimes] : undefined,
       bestLap: isCircuit ? this.physics.bestLapTime : undefined,
       newBestLap,
+      isGlider,
+      ringsPassed: this.gliderPhysics?.ringsPassed,
+      totalRings: this.gliderPhysics?.totalRings,
     });
   }
 
@@ -2233,10 +2651,24 @@ class CanyonRideApp {
         autoThrottle: this.autoThrottlePref,
         autoSteering: this.assist,
         autoTricks: this.autoTricks,
-        s: this.worldReady ? Math.round(this.physics.s * 10) / 10 : 0,
-        d: this.worldReady ? Math.round(this.physics.d * 100) / 100 : 0,
-        y: this.worldReady ? Math.round(this.physics.y * 10) / 10 : 535,
-        branch: this.worldReady ? this.physics.branch : 'main',
+        s: this.worldReady ? Math.round((this.gliderPhysics ?? this.physics).s * 10) / 10 : 0,
+        d: this.worldReady ? Math.round((this.gliderPhysics ?? this.physics).d * 100) / 100 : 0,
+        y: this.worldReady ? Math.round((this.gliderPhysics ?? this.physics).y * 10) / 10 : 535,
+        branch: this.worldReady ? (this.gliderPhysics ?? this.physics).branch : 'main',
+        glider: this.gliderPhysics
+          ? {
+              ringsPassed: this.gliderPhysics.ringsPassed,
+              totalRings: this.gliderPhysics.totalRings,
+              thermalsCaught: this.gliderPhysics.thermalsCaught,
+              bridgesUnder: this.gliderPhysics.bridgesUnder,
+              barrelRollsDone: this.gliderPhysics.barrelRollsDone,
+              skimsScored: this.gliderPhysics.skimsScored,
+              climbRate: Math.round(this.gliderPhysics.climbRate * 10) / 10,
+              inThermal: this.gliderPhysics.inThermal,
+              proximity: Math.round(this.gliderPhysics.proximity * 100) / 100,
+              boostCharge: Math.round(this.gliderPhysics.boostCharge * 100) / 100,
+            }
+          : null,
         drops: this.worldReady
           ? this.world.path.drops.map((dr) => ({
               sLipStart: dr.sLipStart,
@@ -2253,10 +2685,10 @@ class CanyonRideApp {
               sEnd: b.sEnd,
             }))
           : [],
-        speedKmh: this.worldReady ? Math.round(this.physics.speed * 3.6) : 0,
-        grounded: this.worldReady ? this.physics.grounded : true,
-        airTime: this.worldReady ? Math.round(this.physics.airTime * 100) / 100 : 0,
-        hp: this.worldReady ? this.physics.hp : 100,
+        speedKmh: this.worldReady ? Math.round((this.gliderPhysics ?? this.physics).speed * 3.6) : 0,
+        grounded: this.worldReady ? (this.gliderPhysics ? false : this.physics.grounded) : true,
+        airTime: this.worldReady ? Math.round((this.gliderPhysics ? this.gliderPhysics.flightTime : this.physics.airTime) * 100) / 100 : 0,
+        hp: this.worldReady ? (this.gliderPhysics ?? this.physics).hp : 100,
         score: this.tricks.score,
         multiplier: this.tricks.multiplier,
         tricksLanded: this.tricks.tricksLanded,
@@ -2326,7 +2758,7 @@ class CanyonRideApp {
       scene: this.scene,
       camera: this.cameraRig.camera,
       cameraMode: this.cameraRig.mode,
-      bikeRoot: this.bike.root,
+      bikeRoot: this.isGliderMode ? this.glider.root : this.bike.root,
       path: this.worldReady ? this.world.path : null,
       worldGeo: this.worldReady ? this.world.worldGeo : null,
       props: this.worldReady ? this.world.props : null,

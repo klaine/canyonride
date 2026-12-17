@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { CanyonPath } from '../world/CanyonPath';
 import { BikePhysics } from '../entities/BikePhysics';
 import { DirtBike } from '../entities/DirtBike';
+import type { GliderPhysics } from '../entities/GliderPhysics';
+import type { HangGlider } from '../entities/HangGlider';
 
 export type CameraMode = 'third' | 'side' | 'top' | 'first';
 
@@ -701,6 +703,163 @@ export class CameraRig {
 
     const targetFov = 53 + speedNorm * 3.5;
     const nextFov = this.camera.fov + (targetFov - this.camera.fov) * Math.min(1, dt * 6.0);
+    this.setCameraLens(0.25, nextFov);
+  }
+
+  resetGlider(physics: GliderPhysics, glider: HangGlider | null): void {
+    this.initialized = false;
+    this.trauma = 0;
+    this.topSmoothDist = this.topTargetDist;
+    this.smoothFwd.copy(physics.renderForwardDir).normalize();
+    this.updateGlider(0.016, 0, physics, glider, false);
+  }
+
+  updateGlider(
+    dt: number,
+    elapsed: number,
+    physics: GliderPhysics,
+    glider: HangGlider | null,
+    isTitleOrbit: boolean
+  ): void {
+    this.trauma = Math.max(0, this.trauma - dt * 2.2);
+    this.shakeTime += dt;
+    const shakeAmp = this.trauma * this.trauma;
+    this.lastRearSweepW = 0;
+
+    const pos = physics.renderPos;
+    const fwd = this.tmpChaseDir.copy(physics.renderForwardDir).normalize();
+    const flatFwd = this.tmpTargetFwd.set(fwd.x, 0, fwd.z);
+    if (flatFwd.lengthSq() < 1e-4) flatFwd.set(0, 0, -1);
+    else flatFwd.normalize();
+    const right = this.tmpChaseRight.set(-flatFwd.z, 0, flatFwd.x).normalize();
+
+    if (isTitleOrbit) {
+      const sway = Math.sin(elapsed * 0.28) * 2.4;
+      const camPos = this.tmpCamPos
+        .copy(pos)
+        .addScaledVector(flatFwd, -9.2)
+        .addScaledVector(right, 3.6 + sway);
+      camPos.y += 3.2 + Math.cos(elapsed * 0.22) * 0.6;
+      const lookTarget = this.tmpLookTarget
+        .copy(pos)
+        .addScaledVector(flatFwd, 48);
+      lookTarget.y -= 10.5;
+      this.camera.position.copy(camPos);
+      this.camera.lookAt(lookTarget);
+      this.setCameraLens(0.25, 64);
+      this.smoothPos.copy(camPos);
+      this.smoothLook.copy(lookTarget);
+      this.initialized = true;
+      return;
+    }
+
+    const speedNorm = THREE.MathUtils.clamp((physics.speed - 14) / 42, 0, 1);
+
+    if (this.mode === 'first' && glider) {
+      glider.getCockpitCameraPose(this.tmpEyePos, this.tmpBikeQuat);
+      this.camera.position.copy(this.tmpEyePos);
+      if (physics.barrelRolling) {
+        this.tmpLookTarget.copy(this.tmpEyePos).addScaledVector(fwd, 28);
+        this.tmpHorizonMat.lookAt(this.tmpEyePos, this.tmpLookTarget, this.tmpUp);
+        this.tmpHorizonQuat.setFromRotationMatrix(this.tmpHorizonMat);
+        this.tmpBikeQuat.slerp(this.tmpHorizonQuat, 0.72);
+      }
+      this.camera.quaternion.copy(this.tmpBikeQuat);
+      if (shakeAmp > 0.001) {
+        this.applyShake(shakeAmp * 0.08);
+      }
+      const targetFov = 76 + speedNorm * 16 + (physics.isOverdrive ? 5 : 0);
+      const nextFov = this.camera.fov + (targetFov - this.camera.fov) * Math.min(1, dt * 7);
+      this.setCameraLens(0.08, nextFov);
+      this.initialized = false;
+      return;
+    }
+
+    if (this.mode === 'side') {
+      const desiredPos = this.tmpDesiredPos
+        .copy(pos)
+        .addScaledVector(right, 15.5)
+        .addScaledVector(flatFwd, -3.5);
+      desiredPos.y += 2.6;
+      const desiredLook = this.tmpDesiredLook
+        .copy(pos)
+        .addScaledVector(fwd, 12.0);
+      if (!this.initialized) {
+        this.smoothPos.copy(desiredPos);
+        this.smoothLook.copy(desiredLook);
+        this.initialized = true;
+      } else {
+        this.smoothPos.lerp(desiredPos, 1 - Math.exp(-7.5 * dt));
+        this.smoothLook.lerp(desiredLook, 1 - Math.exp(-10 * dt));
+      }
+      this.camera.position.copy(this.smoothPos);
+      if (shakeAmp > 0.001) this.applyShake(shakeAmp * 0.25);
+      this.camera.lookAt(this.smoothLook);
+      this.setCameraLens(0.25, 56 + speedNorm * 8);
+      return;
+    }
+
+    if (this.mode === 'top') {
+      this.topSmoothDist += (this.topTargetDist - this.topSmoothDist) * (1 - Math.exp(-10 * dt));
+      const dist = Math.max(16, this.topSmoothDist * 1.15);
+      const desiredPos = this.tmpDesiredPos
+        .copy(pos)
+        .addScaledVector(flatFwd, -dist * 0.42);
+      desiredPos.y += dist * 0.92;
+      const desiredLook = this.tmpDesiredLook
+        .copy(pos)
+        .addScaledVector(flatFwd, dist * 0.38 + 6);
+      if (!this.initialized) {
+        this.smoothPos.copy(desiredPos);
+        this.smoothLook.copy(desiredLook);
+        this.initialized = true;
+      } else {
+        this.smoothPos.lerp(desiredPos, 1 - Math.exp(-8.5 * dt));
+        this.smoothLook.lerp(desiredLook, 1 - Math.exp(-11 * dt));
+      }
+      this.camera.position.copy(this.smoothPos);
+      if (shakeAmp > 0.001) this.applyShake(shakeAmp * 0.22);
+      this.camera.lookAt(this.smoothLook);
+      this.setCameraLens(0.25, 56 + speedNorm * 5);
+      return;
+    }
+
+    // 3rd-Person Dynamic Soaring Chase Camera: lags smoothly into banks and showcases delta wing sweep!
+    const backDist = 7.8 + speedNorm * 2.2 + (physics.isOverdrive ? 1.1 : 0);
+    const upDist = 2.65 - physics.pitch * 1.45 + (physics.inThermal ? 0.45 : 0);
+    const bankLag = -Math.sin(physics.roll) * 2.35;
+
+    const desiredPos = this.tmpDesiredPos
+      .copy(pos)
+      .addScaledVector(fwd, -backDist)
+      .addScaledVector(right, bankLag);
+    desiredPos.y += upDist;
+
+    const desiredLook = this.tmpDesiredLook
+      .copy(pos)
+      .addScaledVector(fwd, 24.0)
+      .addScaledVector(right, -bankLag * 0.35);
+    desiredLook.y += 0.6;
+
+    if (!this.initialized) {
+      this.smoothPos.copy(desiredPos);
+      this.smoothLook.copy(desiredLook);
+      this.initialized = true;
+    } else {
+      this.smoothPos.lerp(desiredPos, 1 - Math.exp(-9.5 * dt));
+      this.smoothLook.lerp(desiredLook, 1 - Math.exp(-13.5 * dt));
+    }
+
+    this.camera.position.copy(this.smoothPos);
+    if (shakeAmp > 0.001) {
+      this.applyShake(shakeAmp * 0.28);
+    }
+    this.camera.lookAt(this.smoothLook);
+    // Subtle Dutch bank tilt for kinetic soaring feel
+    this.camera.rotateZ(-physics.roll * 0.16);
+
+    const targetFov = 65 + speedNorm * 16 + (physics.isOverdrive ? 5.5 : 0) + (physics.tucking ? 3.5 : 0);
+    const nextFov = this.camera.fov + (targetFov - this.camera.fov) * Math.min(1, dt * 6.5);
     this.setCameraLens(0.25, nextFov);
   }
 }

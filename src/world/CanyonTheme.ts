@@ -14,8 +14,8 @@ export type TimeOfDayId = 'dawn' | 'morning' | 'noon' | 'golden' | 'sunset';
 
 export type WeatherId = 'clear' | 'partly_cloudy' | 'overcast' | 'dust_storm' | 'monsoon';
 
-/** Rim down to the river, river back up to the rim, or a multi-level closed canyon circuit. */
-export type Route = 'descent' | 'climb' | 'circuit';
+/** Rim down to the river, river back up to the rim, a multi-level closed canyon circuit, or free-flight canyon glider descent. */
+export type Route = 'descent' | 'climb' | 'circuit' | 'glider';
 
 /** 3-lap timed circuit race or endless infinite hot-lap session. */
 export type CircuitMode = 'race' | 'hotlap';

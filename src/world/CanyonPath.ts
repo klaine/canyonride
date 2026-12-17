@@ -288,6 +288,8 @@ export class CanyonPath {
   readonly climbs: boolean;
   /** Closed multi-lap circuit run. */
   readonly isCircuit: boolean;
+  /** Free-flight hang glider canyon descent. */
+  readonly isGlider: boolean;
   /** Endless hot-lap session (loops indefinitely chasing best lap time & live ghost). */
   readonly infiniteLaps: boolean;
   readonly circuitArchetype: CircuitArchetype | null;
@@ -361,6 +363,7 @@ export class CanyonPath {
   ) {
     this.climbs = route === 'climb';
     this.isCircuit = route === 'circuit';
+    this.isGlider = route === 'glider';
     this.infiniteLaps = this.isCircuit && Boolean(circuitOpts?.infiniteLaps ?? false);
     this.forgivingGaps = Boolean(circuitOpts?.forgivingGaps ?? false);
     this.totalLaps = this.isCircuit ? (this.infiniteLaps ? 0 : 3) : 1;

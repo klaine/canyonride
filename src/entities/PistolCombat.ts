@@ -1,8 +1,12 @@
 import * as THREE from 'three';
 import { InputManager } from '../core/InputManager';
 import { IS_MOBILE_LITE } from '../core/DeviceProfile';
-import { DirtBike } from './DirtBike';
 import type { WorldObstacleIndex } from '../world/WorldObstacles';
+
+export interface PistolShooter {
+  triggerRecoil(): void;
+  getMuzzleWorldPos(out: THREE.Vector3): THREE.Vector3;
+}
 
 export interface ShootableTarget {
   id: number;
@@ -158,7 +162,7 @@ export class PistolCombat {
     dt: number,
     input: InputManager,
     camera: THREE.Camera,
-    bike: DirtBike,
+    shooter: PistolShooter,
     isAirborne: boolean,
     targets: ShootableTarget[],
     onFired: () => void,
@@ -243,10 +247,10 @@ export class PistolCombat {
       this.ammo--;
       this.shotsFired++;
       this.fireCooldown = 0.18;
-      bike.triggerRecoil();
+      shooter.triggerRecoil();
       onFired();
 
-      const muzzlePos = bike.getMuzzleWorldPos(this.tmpMuzzlePos);
+      const muzzlePos = shooter.getMuzzleWorldPos(this.tmpMuzzlePos);
 
       // 1. Check solid world obstacles along the camera crosshair ray first
       const camObsHit = obstacles

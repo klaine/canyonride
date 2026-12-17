@@ -22,6 +22,8 @@ export class AudioEngine {
   private gravelFilter: BiquadFilterNode | null = null;
   private gravelGain: GainNode | null = null;
   private rumbleGain: GainNode | null = null;
+  private gliderVarioOsc: OscillatorNode | null = null;
+  private gliderVarioGain: GainNode | null = null;
 
   private noiseBuffer: AudioBuffer | null = null;
   private muted = false;
@@ -220,8 +222,10 @@ export class AudioEngine {
       this.engineGain.gain.setTargetAtTime(0, now, 0.08);
       this.windGain?.gain.setTargetAtTime(0, now, 0.08);
       this.gravelGain?.gain.setTargetAtTime(0, now, 0.08);
+      this.gliderVarioGain?.gain.setTargetAtTime(0, now, 0.08);
       return;
     }
+    this.gliderVarioGain?.gain.setTargetAtTime(0, now, 0.08);
 
     const speedNorm = Math.min(1, speed / 30);
     // Simulate shifting gears smoothly across speed range
@@ -533,6 +537,108 @@ export class AudioEngine {
     g.connect(this.masterGain);
     osc.start(now);
     osc.stop(now + 0.036);
+  }
+
+  /** Pure alpine/canyon soaring wind rush + sail flutter + warm thermal variometer shimmer for Glider Mode. */
+  updateGliderContinuous(
+    active: boolean,
+    speed: number,
+    climbRate: number,
+    inThermal: boolean,
+    bankRad: number,
+    proximity: number
+  ): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    // Keep dirt-bike engine & gravel completely silent in glider flight
+    this.engineGain?.gain.setTargetAtTime(0, now, 0.06);
+    this.gravelGain?.gain.setTargetAtTime(0, now, 0.06);
+
+    if (!active) {
+      this.windGain?.gain.setTargetAtTime(0, now, 0.08);
+      this.gliderVarioGain?.gain.setTargetAtTime(0, now, 0.08);
+      return;
+    }
+
+    const speedNorm = Math.max(0, Math.min(1, (speed - 12) / 46));
+    const bankIntensity = Math.min(1, Math.abs(bankRad) / 1.1);
+
+    if (this.windFilter && this.windGain) {
+      const freq = 260 + speedNorm * 1250 + bankIntensity * 240 + proximity * 380;
+      const gain = 0.045 + speedNorm * 0.16 + bankIntensity * 0.03 + proximity * 0.05;
+      this.windFilter.frequency.setTargetAtTime(freq, now, 0.07);
+      this.windGain.gain.setTargetAtTime(Math.min(0.26, gain), now, 0.07);
+    }
+
+    // Subtle musical thermal updraft shimmer (inspired by sailplane variometer tone)
+    if (inThermal || climbRate > 4.5) {
+      if (!this.gliderVarioOsc && this.masterGain) {
+        const osc = this.ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.value = 440;
+        const g = this.ctx.createGain();
+        g.gain.value = 0;
+        osc.connect(g);
+        g.connect(this.masterGain);
+        osc.start();
+        this.gliderVarioOsc = osc;
+        this.gliderVarioGain = g;
+      }
+      if (this.gliderVarioOsc && this.gliderVarioGain) {
+        const liftNorm = Math.max(0, Math.min(1, (climbRate + 1) / 16));
+        const freq = 420 + liftNorm * 340;
+        const vol = inThermal ? 0.042 + liftNorm * 0.025 : 0.015;
+        this.gliderVarioOsc.frequency.setTargetAtTime(freq, now, 0.08);
+        this.gliderVarioGain.gain.setTargetAtTime(vol, now, 0.10);
+      }
+    } else {
+      this.gliderVarioGain?.gain.setTargetAtTime(0, now, 0.12);
+    }
+  }
+
+  /** Bright soaring harmonic chime when flying through a Sky Ring or Under-Bridge Gate. */
+  playRingPass(isSpecial: boolean, combo: number): void {
+    if (!this.ctx || !this.sfxBus) return;
+    const now = this.ctx.currentTime;
+    const base = 523.25 * Math.pow(1.06, Math.min(8, combo - 1));
+    const ratios = isSpecial ? [1, 1.25, 1.5, 2.0] : [1, 1.5];
+    ratios.forEach((ratio, idx) => {
+      if (!this.ctx || !this.sfxBus) return;
+      const t0 = now + idx * 0.045;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(base * ratio, t0);
+      g.gain.setValueAtTime(isSpecial ? 0.14 : 0.12, t0);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.38);
+      osc.connect(g);
+      g.connect(this.sfxBus);
+      osc.start(t0);
+      osc.stop(t0 + 0.40);
+    });
+  }
+
+  /** Airy wing sweep whoosh when completing a glider barrel roll. */
+  playBarrelRollWhoosh(): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = 1.6;
+    bp.frequency.setValueAtTime(380, now);
+    bp.frequency.exponentialRampToValueAtTime(1450, now + 0.18);
+    bp.frequency.exponentialRampToValueAtTime(420, now + 0.42);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.22, now + 0.12);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.44);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.masterGain);
+    src.start(now);
+    src.stop(now + 0.46);
   }
 
   dispose(): void {

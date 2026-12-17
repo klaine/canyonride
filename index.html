@@ -306,6 +306,7 @@
               <button type="button" class="enemy-pill route-pill active" data-route="descent">RIM TO RIVER</button>
               <button type="button" class="enemy-pill route-pill" data-route="climb">CLIMB TO RIM</button>
               <button type="button" class="enemy-pill route-pill" data-route="circuit">CIRCUIT</button>
+              <button type="button" class="enemy-pill route-pill" data-route="glider">GLIDER FLIGHT</button>
             </div>
           </div>
           <div id="circuit-options-row" class="circuit-options-row hidden">
@@ -351,21 +352,21 @@
                 <button type="button" class="cam-pill" data-cam="first">HELMET CAM</button>
               </div>
             </div>
-            <div class="enemies-toggle-row" title="Automatically holds throttle for you (hold Brake / S to slow or stop)">
+            <div class="enemies-toggle-row bike-only-setting" title="Automatically holds throttle for you (hold Brake / S to slow or stop)">
               <span class="param-label">AUTO THROTTLE</span>
               <div class="enemies-pills" role="group" aria-label="Toggle auto-throttle">
                 <button type="button" class="enemy-pill autogas-pill" data-autogas="on">ON</button>
                 <button type="button" class="enemy-pill autogas-pill active" data-autogas="off">OFF</button>
               </div>
             </div>
-            <div class="enemies-toggle-row" title="Holds canyon corners and steers around hazards automatically">
+            <div class="enemies-toggle-row" title="Holds canyon corners and guides flight lines automatically">
               <span class="param-label">AUTO STEERING</span>
               <div class="enemies-pills" role="group" aria-label="Toggle auto-steering">
                 <button type="button" class="enemy-pill assist-pill" data-assist="on">ON</button>
                 <button type="button" class="enemy-pill assist-pill active" data-assist="off">OFF</button>
               </div>
             </div>
-            <div class="enemies-toggle-row" title="Fits a landable trick automatically to each jump so W/S/A/D stay focused on riding">
+            <div class="enemies-toggle-row bike-only-setting" title="Fits a landable trick automatically to each jump so W/S/A/D stay focused on riding">
               <span class="param-label">AUTO TRICKS</span>
               <div class="enemies-pills" role="group" aria-label="Toggle auto-tricks">
                 <button type="button" class="enemy-pill autotricks-pill active" data-autotricks="on">ON</button>
@@ -510,7 +511,7 @@
           <ul class="goal-list"></ul>
         </div>
 
-        <div class="controls-grid controls-grid-desktop">
+        <div class="controls-grid controls-grid-desktop bike-only-controls">
           <div class="ctrl-item"><strong>W / S</strong><span>Gas / Brake (Manual Flips When Auto Tricks Off)</span></div>
           <div class="ctrl-item"><strong>A / D</strong><span>Steer · Brake Slide (Air Line Trim / 360 If Manual)</span></div>
           <div class="ctrl-item"><strong>SHIFT / Q / E</strong><span>Manual Stunts (Whip · Nac-Nac · Superman)</span></div>
@@ -519,13 +520,31 @@
           <div class="ctrl-item"><strong>SHORTCUTS</strong><span>T Auto-Aim · V Cam · M Mute · F9 / ` Bug Snapshot · Backspace Retry</span></div>
         </div>
 
-        <div class="controls-grid controls-grid-touch">
+        <div class="controls-grid controls-grid-desktop glider-only-controls">
+          <div class="ctrl-item"><strong>W / S</strong><span>Nose Dive (Gain Speed) · Pull Up (Climb)</span></div>
+          <div class="ctrl-item"><strong>A / D</strong><span>Bank &amp; Carve Left / Right Through Gorge</span></div>
+          <div class="ctrl-item"><strong>SPACE / SHIFT</strong><span>Hold Flare (Airbrake &amp; Lift) · Hold Tuck (Speed Boost)</span></div>
+          <div class="ctrl-item"><strong>Q / E</strong><span>360° Barrel Roll Left / Right (Extra Points Near Cliffs)</span></div>
+          <div class="ctrl-item"><strong>THERMALS &amp; RINGS</strong><span>Ride Rising Columns for Altitude · Swoop Under Bridges</span></div>
+          <div class="ctrl-item"><strong>MOUSE / V</strong><span>Aim &amp; Shoot Pistol In Flight · V Cam · Backspace Retry</span></div>
+        </div>
+
+        <div class="controls-grid controls-grid-touch bike-only-controls">
           <div class="ctrl-item"><strong>LEFT STICK</strong><span>Analog Carve · Gas / Brake · Flips &amp; 360s</span></div>
           <div class="ctrl-item"><strong>TAP / DRAG VIEW</strong><span>Pick a Target &amp; Shoot · Auto-Aim Takes Over</span></div>
           <div class="ctrl-item"><strong>HOLD POP</strong><span>Preload Suspension · Release to Launch</span></div>
           <div class="ctrl-item"><strong>WHIP / NAC / SUPER</strong><span>Hold or Slide Stunt Arc Mid-Air</span></div>
           <div class="ctrl-item"><strong>FIRE PAD / RLD</strong><span>Drag-Aim Fire · Airborne Trick Reload</span></div>
           <div class="ctrl-item"><strong>CAM / PAUSE</strong><span>3rd · Side · From Above · Helmet View</span></div>
+        </div>
+
+        <div class="controls-grid controls-grid-touch glider-only-controls">
+          <div class="ctrl-item"><strong>LEFT STICK</strong><span>Up Dive · Down Climb · Left / Right Bank</span></div>
+          <div class="ctrl-item"><strong>FLARE / TUCK</strong><span>Hold Flare to Slow &amp; Lift · Hold Tuck to Boost</span></div>
+          <div class="ctrl-item"><strong>ROLL L / ROLL R</strong><span>Tap for 360° Aerobatic Barrel Rolls</span></div>
+          <div class="ctrl-item"><strong>FIRE PAD / VIEW</strong><span>Shoot Targets &amp; Barrels Mid-Flight</span></div>
+          <div class="ctrl-item"><strong>RINGS &amp; THERMALS</strong><span>Chase Golden Rings &amp; Rising Updraft Columns</span></div>
+          <div class="ctrl-item"><strong>CAM / PAUSE</strong><span>Chase · Wingman · Birds-Eye · Cockpit View</span></div>
         </div>
 
         <button type="button" id="start-run-btn" class="primary-btn">DROP INTO CANYON</button>
@@ -660,7 +679,7 @@
             <button type="button" class="cam-pill" data-cam="first">HELMET</button>
           </div>
         </div>
-        <div class="assist-inline">
+        <div class="assist-inline bike-only-setting">
           <span class="param-label">AUTO THROTTLE · HOLDS GAS FOR YOU</span>
           <div class="enemies-pills" role="group" aria-label="Toggle auto-throttle">
             <button type="button" class="enemy-pill autogas-pill" data-autogas="on">ON</button>
@@ -674,7 +693,7 @@
             <button type="button" class="enemy-pill assist-pill active" data-assist="off">OFF</button>
           </div>
         </div>
-        <div class="assist-inline">
+        <div class="assist-inline bike-only-setting">
           <span class="param-label">AUTO TRICKS · LANDS JUMPS AUTOMATICALLY</span>
           <div class="enemies-pills" role="group" aria-label="Toggle auto-tricks">
             <button type="button" class="enemy-pill autotricks-pill active" data-autotricks="on">ON</button>
@@ -701,7 +720,7 @@
         </div>
         <details class="pause-controls-details">
           <summary>CONTROLS REFERENCE</summary>
-          <div class="controls-grid controls-grid-desktop pause-controls-grid">
+          <div class="controls-grid controls-grid-desktop pause-controls-grid bike-only-controls">
             <div class="ctrl-item"><strong>W / S</strong><span>Gas / Brake · Air Flips</span></div>
             <div class="ctrl-item"><strong>A / D</strong><span>Steer · Air 360 Spin</span></div>
             <div class="ctrl-item"><strong>SPACE</strong><span>Hold Preload · Pop</span></div>
@@ -709,11 +728,25 @@
             <div class="ctrl-item"><strong>LMB / RMB / R</strong><span>Shoot · Reload (Air Fast)</span></div>
             <div class="ctrl-item"><strong>T / V / M / F9</strong><span>Auto-Aim · Cam · Mute · Bug Snapshot (`)</span></div>
           </div>
-          <div class="controls-grid controls-grid-touch pause-controls-grid">
+          <div class="controls-grid controls-grid-desktop pause-controls-grid glider-only-controls">
+            <div class="ctrl-item"><strong>W / S</strong><span>Dive (Speed) · Climb (Lift)</span></div>
+            <div class="ctrl-item"><strong>A / D</strong><span>Bank Left / Right</span></div>
+            <div class="ctrl-item"><strong>SPACE / SHIFT</strong><span>Flare Brake · Tuck Boost</span></div>
+            <div class="ctrl-item"><strong>Q / E</strong><span>Barrel Roll Left / Right</span></div>
+            <div class="ctrl-item"><strong>LMB / RMB / R</strong><span>Shoot · Reload In Flight</span></div>
+            <div class="ctrl-item"><strong>T / V / M / F9</strong><span>Auto-Aim · Cam · Mute · Bug Snapshot (`)</span></div>
+          </div>
+          <div class="controls-grid controls-grid-touch pause-controls-grid bike-only-controls">
             <div class="ctrl-item"><strong>STICK</strong><span>Carve · Brake · Air Tricks</span></div>
             <div class="ctrl-item"><strong>TAP / DRAG</strong><span>Aim &amp; Fire · Auto-Aim</span></div>
             <div class="ctrl-item"><strong>POP / STUNTS</strong><span>Preload Jump · Whip/Nac/Super</span></div>
             <div class="ctrl-item"><strong>RLD</strong><span>Tap Reload · Fast in Air</span></div>
+          </div>
+          <div class="controls-grid controls-grid-touch pause-controls-grid glider-only-controls">
+            <div class="ctrl-item"><strong>STICK</strong><span>Dive · Climb · Bank</span></div>
+            <div class="ctrl-item"><strong>FLARE / TUCK</strong><span>Airbrake Lift · Speed Boost</span></div>
+            <div class="ctrl-item"><strong>ROLL L / R</strong><span>360° Barrel Rolls</span></div>
+            <div class="ctrl-item"><strong>FIRE / RLD</strong><span>Shoot &amp; Reload In Flight</span></div>
           </div>
         </details>
         <div class="modal-buttons">
@@ -762,7 +795,7 @@
 
         <div id="finish-laps-row" class="finish-laps-row hidden"></div>
 
-        <div class="assist-inline">
+        <div class="assist-inline bike-only-setting">
           <span class="param-label">AUTO THROTTLE · HOLDS GAS FOR YOU</span>
           <div class="enemies-pills" role="group" aria-label="Toggle auto-throttle">
             <button type="button" class="enemy-pill autogas-pill" data-autogas="on">ON</button>
@@ -776,7 +809,7 @@
             <button type="button" class="enemy-pill assist-pill active" data-assist="off">OFF</button>
           </div>
         </div>
-        <div class="assist-inline">
+        <div class="assist-inline bike-only-setting">
           <span class="param-label">AUTO TRICKS · LANDS JUMPS AUTOMATICALLY</span>
           <div class="enemies-pills" role="group" aria-label="Toggle auto-tricks">
             <button type="button" class="enemy-pill autotricks-pill active" data-autotricks="on">ON</button>
