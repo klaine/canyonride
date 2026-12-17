@@ -1,0 +1,1319 @@
+import * as THREE from 'three';
+import { SeededRandom } from '../core/SeededRandom';
+import type { CanyonBiomeId, CanyonTheme } from './CanyonTheme';
+import type { CanyonPath } from './CanyonPath';
+import type { CanyonWorldGeometry } from './CanyonGenerator';
+import {
+  applyCanyonFoliageShader,
+  CanyonShaderUniforms,
+} from '../shaders/CanyonRockMaterial';
+
+export interface BiomeTreesRig {
+  group: THREE.Group;
+  updateVisibility: (playerS: number, playerPos?: THREE.Vector3) => void;
+  dispose: () => void;
+}
+
+interface TreeInstanceEntry {
+  matrix: THREE.Matrix4;
+  shadowDeficit: number;
+  skyDeficit: number;
+}
+
+interface TreeChunk {
+  sStart: number;
+  sEnd: number;
+  cx: number;
+  cz: number;
+  radius: number;
+  group: THREE.Group;
+  nearMeshes: THREE.InstancedMesh[];
+  farMeshes: THREE.InstancedMesh[];
+  shadowCasters: THREE.InstancedMesh[];
+  inShadow: boolean;
+  isNearLod: boolean;
+}
+
+type TreeFoliageStyle = 'juniper_pine' | 'ponderosa_pine' | 'cottonwood';
+
+interface TreeFoliageTextures {
+  map: THREE.DataTexture;
+  normalMap: THREE.DataTexture;
+}
+
+const cachedTreeTex = new Map<TreeFoliageStyle, TreeFoliageTextures>();
+
+/**
+ * Generates crisp 256x256 alpha-cutout botanical bough diffuse + normal maps for hero canyon trees.
+ */
+function getCachedTreeFoliageTextures(style: TreeFoliageStyle): TreeFoliageTextures {
+  const existing = cachedTreeTex.get(style);
+  if (existing) return existing;
+
+  const size = 256;
+  const total = size * size;
+  const rgba = new Uint8Array(total * 4);
+  const height = new Float32Array(total);
+  const alphaF = new Float32Array(total);
+  const rng = new SeededRandom(`tree-bough-${style}-v1`);
+
+  const paintPx = (
+    px: number,
+    py: number,
+    r: number,
+    g: number,
+    b: number,
+    a: number,
+    h: number
+  ) => {
+    if (px < 0 || px >= size || py < 0 || py >= size) return;
+    const idx = py * size + px;
+    if (h >= height[idx] - 0.04 || alphaF[idx] < 0.18) {
+      const blend = Math.max(0, Math.min(1, a));
+      const prevA = alphaF[idx];
+      const outA = Math.max(prevA, blend);
+      const w = prevA < 0.05 ? 1.0 : Math.min(1.0, blend * 1.15);
+      const p4 = idx * 4;
+      rgba[p4] = Math.round(rgba[p4] * (1 - w) + Math.min(255, Math.max(0, r)) * w);
+      rgba[p4 + 1] = Math.round(rgba[p4 + 1] * (1 - w) + Math.min(255, Math.max(0, g)) * w);
+      rgba[p4 + 2] = Math.round(rgba[p4 + 2] * (1 - w) + Math.min(255, Math.max(0, b)) * w);
+      rgba[p4 + 3] = Math.round(outA * 255);
+      alphaF[idx] = outA;
+      if (h > height[idx]) height[idx] = h;
+    }
+  };
+
+  const drawTwig = (
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    r0: number,
+    r1: number,
+    col: [number, number, number],
+    hBase: number
+  ) => {
+    const dist = Math.hypot(x1 - x0, y1 - y0);
+    const steps = Math.max(4, Math.ceil(dist * 1.4));
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps;
+      const cx = x0 + (x1 - x0) * t;
+      const cy = y0 + (y1 - y0) * t;
+      const rad = r0 + (r1 - r0) * t;
+      const rc = Math.ceil(rad + 1.2);
+      for (let py = Math.floor(cy) - rc; py <= Math.floor(cy) + rc; py++) {
+        for (let px = Math.floor(cx) - rc; px <= Math.floor(cx) + rc; px++) {
+          const d = Math.hypot(px - cx, py - cy);
+          if (d > rad + 0.8) continue;
+          const cov = Math.max(0, Math.min(1, (rad + 0.6 - d) / 1.1));
+          const shade = 0.72 + 0.32 * (1 - d / Math.max(0.5, rad));
+          paintPx(px, py, col[0] * shade, col[1] * shade, col[2] * shade, cov, hBase + cov * 0.25);
+        }
+      }
+    }
+  };
+
+  const drawFoliageStamp = (
+    cx: number,
+    cy: number,
+    ang: number,
+    len: number,
+    wid: number,
+    c0: [number, number, number],
+    c1: [number, number, number],
+    hBase: number,
+    needleMode: boolean
+  ) => {
+    const cosA = Math.cos(ang);
+    const sinA = Math.sin(ang);
+    const bound = Math.ceil(Math.max(len, wid) * 1.25 + 2);
+    for (let py = Math.floor(cy) - bound; py <= Math.floor(cy) + bound; py++) {
+      for (let px = Math.floor(cx) - bound; px <= Math.floor(cx) + bound; px++) {
+        const dx = px - cx;
+        const dy = py - cy;
+        const along = dx * cosA + dy * sinA;
+        const across = -dx * sinA + dy * cosA;
+        const u = along / len;
+        if (u < -0.08 || u > 1.08) continue;
+        const taper = Math.sin(Math.max(0, Math.min(1, u)) * Math.PI);
+        const edge = needleMode
+          ? 0.80 + 0.24 * Math.sin(u * Math.PI * 6.0)
+          : 0.90 + 0.14 * Math.sin(u * Math.PI * 3.0);
+        const halfW = wid * Math.pow(Math.max(0.001, taper), needleMode ? 0.62 : 0.78) * edge;
+        const dn = Math.abs(across) / Math.max(0.45, halfW);
+        if (dn > 1.15) continue;
+        const cov = Math.max(0, Math.min(1, (1.08 - dn) * 2.8));
+        const rib = 1.0 - Math.min(1, dn * 0.6);
+        const cr = (c0[0] + (c1[0] - c0[0]) * u) * (0.80 + 0.26 * rib);
+        const cg = (c0[1] + (c1[1] - c0[1]) * u) * (0.80 + 0.26 * rib);
+        const cb = (c0[2] + (c1[2] - c0[2]) * u) * (0.80 + 0.26 * rib);
+        paintPx(px, py, cr, cg, cb, cov, hBase + rib * 0.34 + u * 0.14);
+      }
+    }
+  };
+
+  const barkCol: [number, number, number] =
+    style === 'cottonwood' ? [116, 108, 92] : style === 'ponderosa_pine' ? [92, 62, 46] : [88, 76, 64];
+  const nodes: { x: number; y: number; ang: number }[] = [];
+
+  // Main woody bough stem rising from bottom center
+  drawTwig(size * 0.5, size * 0.03, size * 0.5 + rng.range(-8, 8), size * 0.62, 4.5, 1.8, barkCol, 0.24);
+
+  const subCount = style === 'cottonwood' ? 8 : 9;
+  for (let b = 0; b < subCount; b++) {
+    const t = 0.18 + (b / Math.max(1, subCount - 1)) * 0.76;
+    const sx = size * 0.5;
+    const sy = size * (0.04 + t * 0.58);
+    const side = b % 2 === 0 ? -1 : 1;
+    const ang = Math.PI * 0.5 + side * rng.range(0.32, 1.12) * (1.08 - t * 0.32);
+    const len = size * rng.range(0.24, 0.44) * (1.08 - t * 0.26);
+    const ex = Math.max(16, Math.min(size - 16, sx + Math.cos(ang) * len));
+    const ey = Math.max(20, Math.min(size - 14, sy + Math.sin(ang) * len));
+    drawTwig(sx, sy, ex, ey, 2.3 * (1 - t * 0.3), 0.9, barkCol, 0.26);
+    for (let k = 1; k <= 5; k++) {
+      const kt = k / 5;
+      nodes.push({
+        x: sx + (ex - sx) * kt,
+        y: sy + (ey - sy) * kt,
+        ang: ang + rng.range(-0.45, 0.45),
+      });
+    }
+  }
+  for (let k = 0; k < 5; k++) {
+    nodes.push({
+      x: size * 0.5 + rng.range(-12, 12),
+      y: size * (0.58 + k * 0.08),
+      ang: Math.PI * 0.5 + rng.range(-0.6, 0.6),
+    });
+  }
+
+  for (const n of nodes) {
+    if (style === 'ponderosa_pine') {
+      // Radiating fan of long Ponderosa pine needle tufts
+      const needles = 9;
+      for (let i = 0; i < needles; i++) {
+        const a = n.ang + ((i / (needles - 1)) * 2 - 1) * 1.15 + rng.range(-0.15, 0.15);
+        const len = rng.range(22, 36);
+        const wid = rng.range(3.2, 5.2);
+        const shade = rng.range(0.84, 1.14);
+        drawFoliageStamp(
+          n.x + rng.range(-4, 4),
+          n.y + rng.range(-4, 4),
+          a,
+          len,
+          wid,
+          [44 * shade, 64 * shade, 38 * shade],
+          [76 * shade, 96 * shade, 54 * shade],
+          0.42 + rng.range(0, 0.35),
+          true
+        );
+      }
+    } else if (style === 'cottonwood') {
+      // Broad shimmering heart-shaped riparian cottonwood leaves (olive green -> sunlit golden tips!)
+      const leaves = 6;
+      for (let i = 0; i < leaves; i++) {
+        const a = n.ang + rng.range(-1.35, 1.35);
+        const len = rng.range(16, 26);
+        const wid = rng.range(10, 16);
+        const warmGold = rng.chance(0.32) ? 1.0 : 0.0;
+        const shade = rng.range(0.86, 1.14);
+        const c0: [number, number, number] = warmGold
+          ? [136 * shade, 118 * shade, 48 * shade]
+          : [68 * shade, 94 * shade, 46 * shade];
+        const c1: [number, number, number] = warmGold
+          ? [194 * shade, 162 * shade, 64 * shade]
+          : [118 * shade, 144 * shade, 62 * shade];
+        drawFoliageStamp(
+          n.x + rng.range(-8, 8),
+          n.y + rng.range(-8, 8),
+          a,
+          len,
+          wid,
+          c0,
+          c1,
+          0.44 + rng.range(0, 0.36),
+          false
+        );
+      }
+    } else {
+      // Dense gnarled Utah Juniper / Pinyon scale-needle sprays (dusty sage-olive)
+      const tufts = 8;
+      for (let i = 0; i < tufts; i++) {
+        const a = n.ang + rng.range(-1.25, 1.25);
+        const len = rng.range(14, 24);
+        const wid = rng.range(5.5, 9.5);
+        const shade = rng.range(0.82, 1.16);
+        drawFoliageStamp(
+          n.x + rng.range(-6, 6),
+          n.y + rng.range(-6, 6),
+          a,
+          len,
+          wid,
+          [56 * shade, 72 * shade, 48 * shade],
+          [94 * shade, 108 * shade, 68 * shade],
+          0.40 + rng.range(0, 0.38),
+          true
+        );
+      }
+    }
+  }
+
+  // Dilate RGB slightly into alpha=0 border pixels so mipmap filtering never darkens leaf edges
+  const outRgba = new Uint8Array(rgba);
+  for (let pass = 0; pass < 2; pass++) {
+    const src = new Uint8Array(outRgba);
+    for (let y = 1; y < size - 1; y++) {
+      for (let x = 1; x < size - 1; x++) {
+        const p4 = (y * size + x) * 4;
+        if (src[p4 + 3] > 20) continue;
+        let rS = 0, gS = 0, bS = 0, cnt = 0;
+        for (const [ox, oy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+          const n4 = ((y + oy) * size + (x + ox)) * 4;
+          if (src[n4 + 3] > 40) {
+            rS += src[n4];
+            gS += src[n4 + 1];
+            bS += src[n4 + 2];
+            cnt++;
+          }
+        }
+        if (cnt > 0) {
+          outRgba[p4] = Math.round(rS / cnt);
+          outRgba[p4 + 1] = Math.round(gS / cnt);
+          outRgba[p4 + 2] = Math.round(bS / cnt);
+        }
+      }
+    }
+  }
+
+  const normRgba = new Uint8Array(total * 4);
+  const mask = size - 1;
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1) & mask;
+    const yp = (y + 1) & mask;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1) & mask;
+      const xp = (x + 1) & mask;
+      const dx = (height[y * size + xp] - height[y * size + xm]) * 3.0;
+      const dy = (height[yp * size + x] - height[ym * size + x]) * 3.0;
+      const inv = 1 / Math.hypot(-dx, -dy, 1);
+      const p4 = (y * size + x) * 4;
+      normRgba[p4] = Math.round((-dx * inv * 0.5 + 0.5) * 255);
+      normRgba[p4 + 1] = Math.round((-dy * inv * 0.5 + 0.5) * 255);
+      normRgba[p4 + 2] = Math.round((inv * 0.5 + 0.5) * 255);
+      normRgba[p4 + 3] = 255;
+    }
+  }
+
+  const map = new THREE.DataTexture(outRgba, size, size, THREE.RGBAFormat);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.generateMipmaps = true;
+  map.minFilter = THREE.LinearMipmapLinearFilter;
+  map.magFilter = THREE.LinearFilter;
+  map.needsUpdate = true;
+
+  const normalMap = new THREE.DataTexture(normRgba, size, size, THREE.RGBAFormat);
+  normalMap.colorSpace = THREE.NoColorSpace;
+  normalMap.generateMipmaps = true;
+  normalMap.minFilter = THREE.LinearMipmapLinearFilter;
+  normalMap.magFilter = THREE.LinearFilter;
+  normalMap.needsUpdate = true;
+
+  const built = { map, normalMap };
+  cachedTreeTex.set(style, built);
+  return built;
+}
+
+interface TreeGeoBundle {
+  woodGeo: THREE.BufferGeometry;
+  foliageGeo: THREE.BufferGeometry;
+  farFoliageGeo: THREE.BufferGeometry;
+}
+
+/**
+ * Helper to append a curved 3x3 V-folded volumetric foliage bough card onto a tree anchor.
+ */
+function appendVolumetricBoughCard(
+  fPos: number[],
+  fUv: number[],
+  fCol: number[],
+  fIdx: number[],
+  origin: THREE.Vector3,
+  yaw: number,
+  pitch: number,
+  roll: number,
+  cardW: number,
+  cardH: number,
+  aoInner: number,
+  aoOuter: number
+): void {
+  const baseVert = fPos.length / 3;
+  const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, yaw, roll, 'YXZ'));
+  const v = new THREE.Vector3();
+
+  for (let r = 0; r <= 2; r++) {
+    const rv = r / 2;
+    const archZ = -rv * rv * cardH * 0.16;
+    const shade = aoInner + (aoOuter - aoInner) * rv;
+    for (let c = 0; c <= 2; c++) {
+      const cu = c / 2;
+      const lx = (cu - 0.5) * cardW;
+      const cupZ = Math.abs(cu - 0.5) * cardW * 0.26;
+      const ly = rv * cardH - cardH * 0.14;
+      const lz = archZ + cupZ;
+      v.set(lx, ly, lz).applyQuaternion(q).add(origin);
+      fPos.push(v.x, v.y, v.z);
+      fUv.push(cu, rv);
+      fCol.push(shade, shade, shade);
+    }
+  }
+  for (let r = 0; r < 2; r++) {
+    for (let c = 0; c < 2; c++) {
+      const a = baseVert + r * 3 + c;
+      const b = a + 1;
+      const d = a + 3;
+      const e = d + 1;
+      fIdx.push(a, b, d, b, e, d);
+    }
+  }
+}
+
+function addTaperedWoodLimb(
+  wPos: number[],
+  wCol: number[],
+  wIdx: number[],
+  pts: THREE.Vector3[],
+  rStart: number,
+  rEnd: number,
+  radialSegs: number,
+  barkDark: THREE.Color,
+  barkLight: THREE.Color
+): void {
+  const baseVert = wPos.length / 3;
+  const rings = pts.length;
+  const tang = new THREE.Vector3();
+  const refUp = new THREE.Vector3();
+  const right = new THREE.Vector3();
+  const perp = new THREE.Vector3();
+  const tmpCol = new THREE.Color();
+
+  for (let r = 0; r < rings; r++) {
+    const t = r / (rings - 1);
+    // Slight root buttress flare at r === 0
+    const flare = r === 0 ? 1.24 : 1.0;
+    const rad = (rStart + (rEnd - rStart) * Math.pow(t, 0.85)) * flare;
+    if (r === 0) tang.subVectors(pts[1], pts[0]).normalize();
+    else if (r === rings - 1) tang.subVectors(pts[r], pts[r - 1]).normalize();
+    else tang.subVectors(pts[r + 1], pts[r - 1]).normalize();
+
+    refUp.set(Math.abs(tang.y) > 0.9 ? 1 : 0, Math.abs(tang.y) > 0.9 ? 0 : 1, 0);
+    right.crossVectors(tang, refUp).normalize();
+    perp.crossVectors(right, tang).normalize();
+
+    tmpCol.copy(barkDark).lerp(barkLight, Math.min(1, t * 0.78 + 0.12));
+    for (let s = 0; s < radialSegs; s++) {
+      const a = (s / radialSegs) * Math.PI * 2 + t * 0.85;
+      const flute = 1.0 + (r === 0 ? 0.16 : 0.08) * Math.sin(s * 3.0 + t * 4.0);
+      const ca = Math.cos(a) * rad * flute;
+      const sa = Math.sin(a) * rad * flute;
+      wPos.push(
+        pts[r].x + right.x * ca + perp.x * sa,
+        pts[r].y + right.y * ca + perp.y * sa,
+        pts[r].z + right.z * ca + perp.z * sa
+      );
+      wCol.push(tmpCol.r, tmpCol.g, tmpCol.b);
+    }
+  }
+  for (let r = 0; r < rings - 1; r++) {
+    const a0 = baseVert + r * radialSegs;
+    const a1 = baseVert + (r + 1) * radialSegs;
+    for (let s = 0; s < radialSegs; s++) {
+      const sn = (s + 1) % radialSegs;
+      wIdx.push(a0 + s, a0 + sn, a1 + s, a0 + sn, a1 + sn, a1 + s);
+    }
+  }
+}
+
+function finalizeTreeBundle(
+  wPos: number[],
+  wCol: number[],
+  wIdx: number[],
+  fPos: number[],
+  fUv: number[],
+  fCol: number[],
+  fIdx: number[],
+  farSpec: { cardCount: number; centerY: number; spreadR: number; cardW: number; cardH: number; seed: string }
+): TreeGeoBundle {
+  const woodGeo = new THREE.BufferGeometry();
+  woodGeo.setAttribute('position', new THREE.Float32BufferAttribute(wPos, 3));
+  woodGeo.setAttribute('color', new THREE.Float32BufferAttribute(wCol, 3));
+  woodGeo.setIndex(wIdx);
+  woodGeo.computeVertexNormals();
+
+  const foliageGeo = new THREE.BufferGeometry();
+  foliageGeo.setAttribute('position', new THREE.Float32BufferAttribute(fPos, 3));
+  foliageGeo.setAttribute('uv', new THREE.Float32BufferAttribute(fUv, 2));
+  foliageGeo.setAttribute('color', new THREE.Float32BufferAttribute(fCol, 3));
+  foliageGeo.setIndex(fIdx);
+  foliageGeo.computeVertexNormals();
+
+  // Lightweight volumetric Far-LOD silhouette (visible 280..880m across the gorge!)
+  const ffPos: number[] = [];
+  const ffUv: number[] = [];
+  const ffCol: number[] = [];
+  const ffIdx: number[] = [];
+  const rng = new SeededRandom(farSpec.seed);
+  const v = new THREE.Vector3();
+  for (let i = 0; i < farSpec.cardCount; i++) {
+    const yaw = (i / farSpec.cardCount) * Math.PI * 2 + rng.range(-0.2, 0.2);
+    const pitch = rng.range(0.18, 0.56);
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch, yaw, rng.range(-0.2, 0.2), 'YXZ'));
+    const ox = Math.sin(yaw) * farSpec.spreadR * rng.range(0.35, 0.85);
+    const oz = Math.cos(yaw) * farSpec.spreadR * rng.range(0.35, 0.85);
+    const oy = farSpec.centerY * rng.range(0.65, 1.05);
+    const baseV = ffPos.length / 3;
+    const hw = farSpec.cardW * 0.5;
+    const hh = farSpec.cardH;
+    const corners: [number, number, number, number, number][] = [
+      [-hw, -hh * 0.2, 0, 0, 0.58],
+      [hw, -hh * 0.2, 1, 0, 0.58],
+      [-hw, hh * 0.8, 0, 1, 0.96],
+      [hw, hh * 0.8, 1, 1, 0.96],
+    ];
+    for (const [lx, ly, cu, cv, shade] of corners) {
+      v.set(lx, ly, 0).applyQuaternion(q);
+      ffPos.push(v.x + ox, v.y + oy, v.z + oz);
+      ffUv.push(cu, cv);
+      ffCol.push(shade, shade, shade);
+    }
+    ffIdx.push(baseV, baseV + 1, baseV + 2, baseV + 1, baseV + 3, baseV + 2);
+  }
+  const farFoliageGeo = new THREE.BufferGeometry();
+  farFoliageGeo.setAttribute('position', new THREE.Float32BufferAttribute(ffPos, 3));
+  farFoliageGeo.setAttribute('uv', new THREE.Float32BufferAttribute(ffUv, 2));
+  farFoliageGeo.setAttribute('color', new THREE.Float32BufferAttribute(ffCol, 3));
+  farFoliageGeo.setIndex(ffIdx);
+  farFoliageGeo.computeVertexNormals();
+
+  return { woodGeo, foliageGeo, farFoliageGeo };
+}
+
+/**
+ * 1. Wind-sculpted gnarled Utah Juniper / Pinyon Pine (~4.8m base height).
+ */
+function buildJuniperTreeGeo(): TreeGeoBundle {
+  const rng = new SeededRandom('hero-juniper-v1');
+  const wPos: number[] = [], wCol: number[] = [], wIdx: number[] = [];
+  const fPos: number[] = [], fUv: number[] = [], fCol: number[] = [], fIdx: number[] = [];
+  const barkDark = new THREE.Color(0x3a2e25);
+  const barkLight = new THREE.Color(0x746556);
+
+  // Twisted leaning main trunk
+  const trunk = [
+    new THREE.Vector3(0, -0.35, 0),
+    new THREE.Vector3(0.18, 0.85, -0.10),
+    new THREE.Vector3(0.42, 1.95, 0.14),
+    new THREE.Vector3(0.24, 3.10, 0.28),
+    new THREE.Vector3(-0.08, 4.15, 0.12),
+  ];
+  addTaperedWoodLimb(wPos, wCol, wIdx, trunk, 0.26, 0.06, 6, barkDark, barkLight);
+
+  const anchors: { pos: THREE.Vector3; ao: number; scale: number }[] = [
+    { pos: trunk[4].clone(), ao: 0.98, scale: 1.15 },
+  ];
+
+  // 6 sprawling crooked boughs fanning irregularly outward
+  for (let b = 0; b < 6; b++) {
+    const az = (b / 6) * Math.PI * 2 + rng.range(-0.35, 0.35);
+    const startT = 1 + (b % 3);
+    const p0 = trunk[startT].clone();
+    const reach = rng.range(1.3, 2.35);
+    const lift = rng.range(0.55, 1.45);
+    const p1 = p0.clone().add(new THREE.Vector3(Math.cos(az) * reach * 0.48, lift * 0.45, Math.sin(az) * reach * 0.48));
+    const p2 = p0.clone().add(new THREE.Vector3(Math.cos(az + 0.18) * reach, lift, Math.sin(az + 0.18) * reach));
+    addTaperedWoodLimb(wPos, wCol, wIdx, [p0, p1, p2], 0.12, 0.032, 5, barkDark, barkLight);
+    anchors.push({ pos: p1, ao: 0.68, scale: 0.95 }, { pos: p2, ao: 0.96, scale: 1.12 });
+
+    // Forked secondary branch
+    const subAz = az + (b % 2 === 0 ? 0.65 : -0.65);
+    const subEnd = p1.clone().add(new THREE.Vector3(Math.cos(subAz) * 0.95, 0.62, Math.sin(subAz) * 0.95));
+    addTaperedWoodLimb(wPos, wCol, wIdx, [p1, subEnd], 0.065, 0.022, 4, barkDark, barkLight);
+    anchors.push({ pos: subEnd, ao: 0.92, scale: 0.92 });
+  }
+
+  for (const anc of anchors) {
+    const baseYaw = Math.atan2(anc.pos.x, anc.pos.z);
+    for (let k = 0; k < 2; k++) {
+      appendVolumetricBoughCard(
+        fPos, fUv, fCol, fIdx,
+        anc.pos.clone().add(new THREE.Vector3(rng.range(-0.18, 0.18), rng.range(-0.12, 0.16), rng.range(-0.18, 0.18))),
+        baseYaw + k * 1.55 + rng.range(-0.45, 0.45),
+        rng.range(0.18, 0.72),
+        rng.range(-0.35, 0.35),
+        rng.range(1.45, 2.05) * anc.scale,
+        rng.range(1.30, 1.85) * anc.scale,
+        anc.ao * 0.56,
+        anc.ao
+      );
+    }
+  }
+
+  return finalizeTreeBundle(wPos, wCol, wIdx, fPos, fUv, fCol, fIdx, {
+    cardCount: 8,
+    centerY: 2.8,
+    spreadR: 1.6,
+    cardW: 2.9,
+    cardH: 2.7,
+    seed: 'far-juniper',
+  });
+}
+
+/**
+ * 2. Tall Rim Ponderosa / Bristlecone Pine (~10.5m base height) for high rims, Bryce & Black Gorge.
+ */
+function buildPonderosaPineGeo(): TreeGeoBundle {
+  const rng = new SeededRandom('hero-ponderosa-v1');
+  const wPos: number[] = [], wCol: number[] = [], wIdx: number[] = [];
+  const fPos: number[] = [], fUv: number[] = [], fCol: number[] = [], fIdx: number[] = [];
+  const barkDark = new THREE.Color(0x3f291e);
+  const barkLight = new THREE.Color(0x6e4733);
+
+  const trunk = [
+    new THREE.Vector3(0, -0.5, 0),
+    new THREE.Vector3(0.08, 2.2, -0.05),
+    new THREE.Vector3(-0.06, 4.8, 0.08),
+    new THREE.Vector3(0.05, 7.6, 0.02),
+    new THREE.Vector3(0.0, 10.4, 0.0),
+  ];
+  addTaperedWoodLimb(wPos, wCol, wIdx, trunk, 0.34, 0.05, 6, barkDark, barkLight);
+
+  // 5 irregular horizontal branch whorls rising up the upper 70% of the trunk
+  const tiers = [
+    { y: 3.6, count: 4, reach: 2.6, scale: 1.15, ao: 0.72 },
+    { y: 5.2, count: 5, reach: 2.35, scale: 1.10, ao: 0.80 },
+    { y: 6.8, count: 5, reach: 1.95, scale: 1.00, ao: 0.88 },
+    { y: 8.3, count: 4, reach: 1.40, scale: 0.88, ao: 0.94 },
+    { y: 9.6, count: 3, reach: 0.85, scale: 0.75, ao: 1.00 },
+  ];
+
+  for (let ti = 0; ti < tiers.length; ti++) {
+    const tier = tiers[ti];
+    for (let b = 0; b < tier.count; b++) {
+      const az = (b / tier.count) * Math.PI * 2 + ti * 0.7 + rng.range(-0.28, 0.28);
+      const p0 = new THREE.Vector3(0, tier.y, 0);
+      const rLen = tier.reach * rng.range(0.84, 1.16);
+      const p1 = new THREE.Vector3(Math.cos(az) * rLen * 0.55, tier.y - 0.12, Math.sin(az) * rLen * 0.55);
+      const p2 = new THREE.Vector3(Math.cos(az) * rLen, tier.y + rng.range(0.05, 0.38), Math.sin(az) * rLen);
+      addTaperedWoodLimb(wPos, wCol, wIdx, [p0, p1, p2], 0.10 * tier.scale, 0.025, 4, barkDark, barkLight);
+
+      for (const pt of [p1, p2]) {
+        appendVolumetricBoughCard(
+          fPos, fUv, fCol, fIdx,
+          pt.clone().add(new THREE.Vector3(0, 0.15, 0)),
+          az + rng.range(-0.4, 0.4),
+          rng.range(0.45, 0.95),
+          rng.range(-0.25, 0.25),
+          rng.range(1.7, 2.3) * tier.scale,
+          rng.range(1.5, 2.1) * tier.scale,
+          tier.ao * 0.56,
+          tier.ao
+        );
+      }
+    }
+  }
+  // Crown spire tuft
+  for (let k = 0; k < 2; k++) {
+    appendVolumetricBoughCard(
+      fPos, fUv, fCol, fIdx,
+      new THREE.Vector3(0, 10.1, 0),
+      k * 1.57,
+      0.18,
+      0,
+      1.6,
+      1.9,
+      0.72,
+      1.0
+    );
+  }
+
+  return finalizeTreeBundle(wPos, wCol, wIdx, fPos, fUv, fCol, fIdx, {
+    cardCount: 10,
+    centerY: 6.4,
+    spreadR: 1.5,
+    cardW: 3.8,
+    cardH: 5.4,
+    seed: 'far-ponderosa',
+  });
+}
+
+/**
+ * 3. Towering Riparian Canyon Cottonwood (~9.5m base height) for lush river floor oases.
+ */
+function buildCottonwoodTreeGeo(): TreeGeoBundle {
+  const rng = new SeededRandom('hero-cottonwood-v1');
+  const wPos: number[] = [], wCol: number[] = [], wIdx: number[] = [];
+  const fPos: number[] = [], fUv: number[] = [], fCol: number[] = [], fIdx: number[] = [];
+  const barkDark = new THREE.Color(0x4b453a);
+  const barkLight = new THREE.Color(0x887f6e);
+
+  const trunk = [
+    new THREE.Vector3(0, -0.45, 0),
+    new THREE.Vector3(0.12, 1.35, 0.06),
+    new THREE.Vector3(-0.08, 2.90, -0.05),
+    new THREE.Vector3(0.05, 4.35, 0.08),
+  ];
+  addTaperedWoodLimb(wPos, wCol, wIdx, trunk, 0.42, 0.22, 6, barkDark, barkLight);
+
+  const anchors: { pos: THREE.Vector3; ao: number; scale: number }[] = [];
+  // 5 spreading soaring main limbs creating a broad shady oasis canopy
+  for (let b = 0; b < 5; b++) {
+    const az = (b / 5) * Math.PI * 2 + rng.range(-0.28, 0.28);
+    const p0 = trunk[b < 2 ? 2 : 3].clone();
+    const reach = rng.range(2.6, 3.8);
+    const topH = rng.range(7.2, 9.4);
+    const p1 = new THREE.Vector3(Math.cos(az) * reach * 0.45, (p0.y + topH) * 0.52, Math.sin(az) * reach * 0.45);
+    const p2 = new THREE.Vector3(Math.cos(az) * reach, topH, Math.sin(az) * reach);
+    addTaperedWoodLimb(wPos, wCol, wIdx, [p0, p1, p2], 0.18, 0.04, 5, barkDark, barkLight);
+    anchors.push({ pos: p1, ao: 0.68, scale: 1.05 }, { pos: p2, ao: 0.96, scale: 1.25 });
+
+    for (let st = 0; st < 2; st++) {
+      const sAz = az + (st === 0 ? -0.68 : 0.68);
+      const sStart = p1.clone().lerp(p2, st === 0 ? 0.35 : 0.72);
+      const sEnd = sStart.clone().add(new THREE.Vector3(Math.cos(sAz) * 1.65, rng.range(0.6, 1.35), Math.sin(sAz) * 1.65));
+      addTaperedWoodLimb(wPos, wCol, wIdx, [sStart, sEnd], 0.08, 0.025, 4, barkDark, barkLight);
+      anchors.push({ pos: sEnd, ao: 0.94, scale: 1.12 });
+    }
+  }
+  anchors.push({ pos: new THREE.Vector3(0, 8.6, 0), ao: 1.0, scale: 1.35 });
+
+  for (const anc of anchors) {
+    const baseYaw = Math.atan2(anc.pos.x, anc.pos.z);
+    for (let k = 0; k < 2; k++) {
+      appendVolumetricBoughCard(
+        fPos, fUv, fCol, fIdx,
+        anc.pos.clone().add(new THREE.Vector3(rng.range(-0.3, 0.3), rng.range(-0.2, 0.25), rng.range(-0.3, 0.3))),
+        baseYaw + k * 1.48 + rng.range(-0.5, 0.5),
+        rng.range(0.22, 0.82),
+        rng.range(-0.4, 0.4),
+        rng.range(2.2, 3.0) * anc.scale,
+        rng.range(2.0, 2.8) * anc.scale,
+        anc.ao * 0.56,
+        anc.ao
+      );
+    }
+  }
+
+  return finalizeTreeBundle(wPos, wCol, wIdx, fPos, fUv, fCol, fIdx, {
+    cardCount: 10,
+    centerY: 6.2,
+    spreadR: 2.4,
+    cardW: 4.8,
+    cardH: 4.6,
+    seed: 'far-cottonwood',
+  });
+}
+
+/**
+ * 4. Giant Fluted Saguaro Cactus (~5.2m tall) with 2 curving iconic arms & baked rib crease AO.
+ */
+function buildSaguaroCactusGeo(highDetail: boolean): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+  const baseDark = new THREE.Color(0x283823);
+  const ribLit = new THREE.Color(0x526b42);
+  const crownCol = new THREE.Color(0x748854);
+  const tmp = new THREE.Color();
+
+  const radSegs = highDetail ? 24 : 12;
+  const ribCount = highDetail ? 12 : 6;
+
+  const appendFlutedTube = (pts: THREE.Vector3[], radii: number[]) => {
+    const baseVert = positions.length / 3;
+    const tang = new THREE.Vector3();
+    const refUp = new THREE.Vector3();
+    const right = new THREE.Vector3();
+    const perp = new THREE.Vector3();
+
+    for (let r = 0; r < pts.length; r++) {
+      const t = r / (pts.length - 1);
+      const rad = radii[r];
+      if (r === 0) tang.subVectors(pts[1], pts[0]).normalize();
+      else if (r === pts.length - 1) tang.subVectors(pts[r], pts[r - 1]).normalize();
+      else tang.subVectors(pts[r + 1], pts[r - 1]).normalize();
+      refUp.set(Math.abs(tang.y) > 0.9 ? 1 : 0, Math.abs(tang.y) > 0.9 ? 0 : 1, 0);
+      right.crossVectors(tang, refUp).normalize();
+      perp.crossVectors(right, tang).normalize();
+
+      for (let s = 0; s < radSegs; s++) {
+        const a = (s / radSegs) * Math.PI * 2;
+        const rib = 0.5 + 0.5 * Math.cos(a * ribCount);
+        const effR = rad * (0.86 + rib * 0.22);
+        const ca = Math.cos(a) * effR;
+        const sa = Math.sin(a) * effR;
+        positions.push(
+          pts[r].x + right.x * ca + perp.x * sa,
+          pts[r].y + right.y * ca + perp.y * sa,
+          pts[r].z + right.z * ca + perp.z * sa
+        );
+        // Dark accordion flute troughs + sunlit sage-olive rib crests
+        const fluteAO = 0.68 + rib * 0.34;
+        tmp.copy(baseDark).lerp(t > 0.85 ? crownCol : ribLit, Math.min(1, t * 0.8 + 0.2)).multiplyScalar(fluteAO);
+        colors.push(tmp.r, tmp.g, tmp.b);
+      }
+    }
+    for (let r = 0; r < pts.length - 1; r++) {
+      const a0 = baseVert + r * radSegs;
+      const a1 = baseVert + (r + 1) * radSegs;
+      for (let s = 0; s < radSegs; s++) {
+        const sn = (s + 1) % radSegs;
+        indices.push(a0 + s, a0 + sn, a1 + s, a0 + sn, a1 + sn, a1 + s);
+      }
+    }
+  };
+
+  // Main columnar trunk
+  appendFlutedTube(
+    [
+      new THREE.Vector3(0, -0.25, 0),
+      new THREE.Vector3(0, 1.1, 0),
+      new THREE.Vector3(0.03, 2.4, 0.02),
+      new THREE.Vector3(0.04, 3.8, 0.01),
+      new THREE.Vector3(0.02, 4.95, 0),
+      new THREE.Vector3(0.02, 5.25, 0),
+    ],
+    [0.24, 0.28, 0.30, 0.28, 0.24, 0.05]
+  );
+
+  // Right curving elbow arm
+  appendFlutedTube(
+    [
+      new THREE.Vector3(0.16, 2.05, 0),
+      new THREE.Vector3(0.76, 2.12, 0.08),
+      new THREE.Vector3(1.06, 2.52, 0.10),
+      new THREE.Vector3(1.08, 3.45, 0.08),
+      new THREE.Vector3(1.04, 4.22, 0.06),
+      new THREE.Vector3(1.04, 4.44, 0.06),
+    ],
+    [0.14, 0.19, 0.21, 0.21, 0.18, 0.04]
+  );
+
+  // Left higher curving elbow arm
+  appendFlutedTube(
+    [
+      new THREE.Vector3(-0.16, 2.65, -0.04),
+      new THREE.Vector3(-0.68, 2.74, -0.14),
+      new THREE.Vector3(-0.92, 3.12, -0.16),
+      new THREE.Vector3(-0.94, 3.92, -0.14),
+      new THREE.Vector3(-0.92, 4.52, -0.12),
+      new THREE.Vector3(-0.92, 4.70, -0.12),
+    ],
+    [0.13, 0.17, 0.19, 0.18, 0.16, 0.04]
+  );
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * 5. Radiating Desert Ocotillo cane fan with fiery crimson-orange blossom tips (~3.4m tall).
+ */
+function buildOcotilloGeo(): THREE.BufferGeometry {
+  const rng = new SeededRandom('desert-ocotillo-v1');
+  const wPos: number[] = [], wCol: number[] = [], wIdx: number[] = [];
+  const baseCol = new THREE.Color(0x454434);
+  const caneCol = new THREE.Color(0x636b46);
+  const bloomCol = new THREE.Color(0xc83a1b);
+
+  const caneCount = 13;
+  for (let c = 0; c < caneCount; c++) {
+    const az = (c / caneCount) * Math.PI * 2 + rng.range(-0.22, 0.22);
+    const tilt = rng.range(0.24, 0.68);
+    const len = rng.range(2.4, 3.6);
+    const pts: THREE.Vector3[] = [];
+    for (let s = 0; s <= 4; s++) {
+      const t = s / 4;
+      const arch = Math.pow(t, 1.35) * len * Math.sin(tilt);
+      const y = t * len * Math.cos(tilt * 0.72) - 0.06;
+      pts.push(new THREE.Vector3(Math.cos(az) * arch, y, Math.sin(az) * arch));
+    }
+    addTaperedWoodLimb(wPos, wCol, wIdx, pts.slice(0, 4), 0.032, 0.016, 4, baseCol, caneCol);
+    // Crimson floral tip spike
+    addTaperedWoodLimb(wPos, wCol, wIdx, pts.slice(3, 5), 0.028, 0.008, 4, bloomCol, bloomCol);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(wPos, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(wCol, 3));
+  geo.setIndex(wIdx);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+interface CachedTreeGeos {
+  juniper: TreeGeoBundle;
+  ponderosa: TreeGeoBundle;
+  cottonwood: TreeGeoBundle;
+  saguaroNear: THREE.BufferGeometry;
+  saguaroFar: THREE.BufferGeometry;
+  ocotillo: THREE.BufferGeometry;
+}
+let cachedTreeGeos: CachedTreeGeos | null = null;
+
+function getCachedTreeGeos(): CachedTreeGeos {
+  if (cachedTreeGeos) return cachedTreeGeos;
+  cachedTreeGeos = {
+    juniper: buildJuniperTreeGeo(),
+    ponderosa: buildPonderosaPineGeo(),
+    cottonwood: buildCottonwoodTreeGeo(),
+    saguaroNear: buildSaguaroCactusGeo(true),
+    saguaroFar: buildSaguaroCactusGeo(false),
+    ocotillo: buildOcotilloGeo(),
+  };
+  return cachedTreeGeos;
+}
+
+interface BiomeTreeMix {
+  juniperRate: number;
+  ponderosaRate: number;
+  cottonwoodRate: number;
+  saguaroRate: number;
+  ocotilloRate: number;
+  benchDensity: number;
+}
+
+const BIOME_TREE_MIX: Record<CanyonBiomeId, BiomeTreeMix> = {
+  kaibab: { juniperRate: 1.0, ponderosaRate: 0.9, cottonwoodRate: 1.0, saguaroRate: 0.55, ocotilloRate: 0.65, benchDensity: 1.0 },
+  vermilion: { juniperRate: 0.9, ponderosaRate: 0.5, cottonwoodRate: 1.25, saguaroRate: 1.25, ocotilloRate: 1.0, benchDensity: 0.95 },
+  black_gorge: { juniperRate: 0.85, ponderosaRate: 1.35, cottonwoodRate: 0.85, saguaroRate: 0.0, ocotilloRate: 0.0, benchDensity: 0.9 },
+  bryce: { juniperRate: 1.0, ponderosaRate: 1.45, cottonwoodRate: 0.65, saguaroRate: 0.0, ocotilloRate: 0.2, benchDensity: 1.1 },
+  painted: { juniperRate: 0.45, ponderosaRate: 0.0, cottonwoodRate: 0.45, saguaroRate: 1.35, ocotilloRate: 1.35, benchDensity: 0.65 },
+  marble: { juniperRate: 0.85, ponderosaRate: 0.45, cottonwoodRate: 1.2, saguaroRate: 0.45, ocotilloRate: 0.5, benchDensity: 0.9 },
+};
+
+/**
+ * Builds elevation-aware hero canyon trees (Utah Junipers, Rim Ponderosa Pines, Riparian Cottonwoods),
+ * Giant Saguaro Cacti, Ocotillos, and mid-ground bench/wall vegetation across the entire canyon.
+ */
+export function buildBiomeTrees(
+  path: CanyonPath,
+  uniforms: CanyonShaderUniforms,
+  worldGeo: CanyonWorldGeometry | undefined,
+  theme: CanyonTheme,
+  isSoftware = false,
+  isMobileLite = false
+): BiomeTreesRig {
+  const rootGroup = new THREE.Group();
+  const disposables: { dispose: () => void }[] = [];
+
+  if (isSoftware) {
+    return {
+      group: rootGroup,
+      updateVisibility() {},
+      dispose() {},
+    };
+  }
+
+  const mix = BIOME_TREE_MIX[theme.biomeId];
+  const geos = getCachedTreeGeos();
+  const juniperTex = getCachedTreeFoliageTextures('juniper_pine');
+  const ponderosaTex = getCachedTreeFoliageTextures('ponderosa_pine');
+  const cottonwoodTex = getCachedTreeFoliageTextures('cottonwood');
+  const useAlphaToCov = !isMobileLite && !isSoftware;
+
+  const makeWoodMat = (key: string, heightScale: number, swayAmp: number) => {
+    const m = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.94,
+      metalness: 0.0,
+    });
+    applyCanyonFoliageShader(m, uniforms, swayAmp, new THREE.Color(0.18, 0.14, 0.10), key, {
+      normalUpBlend: 0.06,
+      useInstLit: true,
+      tintVariance: 0.12,
+      heightScale,
+    });
+    disposables.push(m);
+    return m;
+  };
+
+  const makeCanopyMat = (
+    tex: TreeFoliageTextures,
+    key: string,
+    transCol: THREE.Color,
+    heightScale: number,
+    swayAmp: number
+  ) => {
+    const m = new THREE.MeshStandardMaterial({
+      map: tex.map,
+      normalMap: tex.normalMap,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      vertexColors: true,
+      alphaTest: useAlphaToCov ? 0.28 : 0.40,
+      alphaToCoverage: useAlphaToCov,
+      roughness: 0.84,
+      metalness: 0.0,
+      side: THREE.DoubleSide,
+    });
+    applyCanyonFoliageShader(m, uniforms, swayAmp, transCol, key, {
+      normalUpBlend: 0.56,
+      useInstLit: true,
+      tintVariance: 0.18,
+      heightScale,
+    });
+    disposables.push(m);
+    return m;
+  };
+
+  const juniperWoodMat = makeWoodMat('tree-juniper-wood', 4.5, 0.016);
+  const juniperLeafMat = makeCanopyMat(juniperTex, 'tree-juniper-leaf', new THREE.Color(0.50, 0.58, 0.30), 4.5, 0.036);
+  const pineWoodMat = makeWoodMat('tree-pine-wood', 10.0, 0.022);
+  const pineLeafMat = makeCanopyMat(ponderosaTex, 'tree-pine-leaf', new THREE.Color(0.42, 0.58, 0.28), 10.0, 0.048);
+  const cottonWoodMat = makeWoodMat('tree-cotton-wood', 9.5, 0.024);
+  const cottonLeafMat = makeCanopyMat(cottonwoodTex, 'tree-cotton-leaf', new THREE.Color(0.82, 0.78, 0.30), 9.5, 0.065);
+
+  const saguaroMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.72,
+    metalness: 0.02,
+  });
+  applyCanyonFoliageShader(saguaroMat, uniforms, 0.006, new THREE.Color(0.36, 0.50, 0.26), 'tree-saguaro', {
+    normalUpBlend: 0.12,
+    useInstLit: true,
+    tintVariance: 0.14,
+    heightScale: 5.0,
+  });
+  disposables.push(saguaroMat);
+
+  const ocotilloMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.86,
+    metalness: 0.0,
+  });
+  applyCanyonFoliageShader(ocotilloMat, uniforms, 0.042, new THREE.Color(0.75, 0.36, 0.18), 'tree-ocotillo', {
+    normalUpBlend: 0.18,
+    useInstLit: true,
+    tintVariance: 0.16,
+    heightScale: 3.4,
+  });
+  disposables.push(ocotilloMat);
+
+  const sampleLit = (wx: number, wy: number, wz: number) =>
+    worldGeo ? worldGeo.sampleMacroLighting(wx, wy, wz) : { shadowDeficit: 0.16, skyDeficit: 0.18 };
+
+  const rng = new SeededRandom(`${path.seed}-biome-trees-v1`);
+  const dummy = new THREE.Object3D();
+  const stepMult = isMobileLite ? 1.8 : 1.0;
+
+  const maxS = path.isCircuit ? path.totalLength : path.totalLength + 340;
+  const chunkCount = Math.max(4, Math.round(maxS / 150));
+  const chunkSpan = maxS / chunkCount;
+  const chunks: TreeChunk[] = [];
+
+  const isTrailBusy = (s: number) => {
+    const ps = path.samplePath(Math.min(path.totalLength, Math.max(0, s)), 'main');
+    if (ps.onBridge || ps.wallSide === 0) return true;
+    const pad = path.isCircuit ? 18 : 12;
+    if (path.bridges.some((br) => Math.abs(path.wrapDelta(s, br.sStart)) < pad || Math.abs(path.wrapDelta(s, br.sEnd)) < pad || (s > br.sStart - pad && s < br.sEnd + pad))) {
+      return true;
+    }
+    if (path.jumpCrossings.some((jc) => s > jc.sTakeoff - jc.kickerLength - 14 && s < jc.sLand + 18)) return true;
+    if (path.layout.tunnels.some((t) => s > t.sStart - 12 && s < t.sEnd + 12)) return true;
+    if (path.layout.camps.some((c) => s > c.sStart - 8 && s < c.sEnd + 8)) return true;
+    if (path.layout.fords.some((f) => Math.abs(s - f.s) < f.halfLength + 6)) return true;
+    if (path.layout.hazards.some((h) => h.kind === 'washout' && Math.abs(s - h.s) < h.length * 0.5 + 4)) return true;
+    if (path.hasFork && Math.abs(s - path.forkZone.sSplitDecision) < 15) return true;
+    return false;
+  };
+
+  for (let ci = 0; ci < chunkCount; ci++) {
+    const sStart = ci * chunkSpan;
+    const sEnd = (ci + 1) * chunkSpan;
+    const chunkGroup = new THREE.Group();
+    rootGroup.add(chunkGroup);
+
+    const psA = path.samplePath(Math.min(path.totalLength, sStart), 'main').trailPos;
+    const psM = path.samplePath(Math.min(path.totalLength, (sStart + sEnd) * 0.5), 'main').trailPos;
+    const psB = path.samplePath(Math.min(path.totalLength, sEnd), 'main').trailPos;
+    const cx = (psA.x + psM.x + psB.x) / 3;
+    const cz = (psA.z + psM.z + psB.z) / 3;
+    const rad =
+      Math.max(
+        Math.hypot(psA.x - cx, psA.z - cz),
+        Math.hypot(psB.x - cx, psB.z - cz),
+        Math.hypot(psM.x - cx, psM.z - cz)
+      ) + 170;
+
+    const nearMeshes: THREE.InstancedMesh[] = [];
+    const farMeshes: THREE.InstancedMesh[] = [];
+    const shadowCasters: THREE.InstancedMesh[] = [];
+
+    const juniperEntries: TreeInstanceEntry[] = [];
+    const pineEntries: TreeInstanceEntry[] = [];
+    const cottonwoodEntries: TreeInstanceEntry[] = [];
+    const saguaroEntries: TreeInstanceEntry[] = [];
+    const ocotilloEntries: TreeInstanceEntry[] = [];
+
+    const pushEntry = (
+      list: TreeInstanceEntry[],
+      wx: number,
+      wy: number,
+      wz: number,
+      scX: number,
+      scY: number,
+      scZ: number,
+      sampleH: number
+    ) => {
+      dummy.position.set(wx, wy, wz);
+      dummy.rotation.set(rng.range(-0.07, 0.07), rng.range(0, Math.PI * 2), rng.range(-0.07, 0.07));
+      dummy.scale.set(scX, scY, scZ);
+      dummy.updateMatrix();
+      const lit = sampleLit(wx, wy + sampleH, wz);
+      list.push({
+        matrix: dummy.matrix.clone(),
+        shadowDeficit: lit.shadowDeficit,
+        skyDeficit: lit.skyDeficit,
+      });
+    };
+
+    // 1. Trail-Edge Hero Trees, Saguaros & Ocotillos (strictly outside the riding lane & grounded on real terrain!)
+    const lo = Math.max(14, sStart);
+    const hi = Math.min(path.isCircuit ? path.totalLength - 8 : path.totalLength - 18, sEnd);
+    for (let s = lo; s < hi; s += rng.range(10, 17) * stepMult) {
+      if (isTrailBusy(s)) continue;
+      const ps = path.samplePath(s, 'main');
+      const wallSign = ps.wallSide === 1 ? -1 : 1; // -wallSign = inner cliff apron
+      const onInnerWall = rng.chance(0.76) || ps.halfWidth < 3.4;
+      const dSide = onInnerWall
+        ? -wallSign * (ps.halfWidth + rng.range(1.3, 3.6))
+        : wallSign * (ps.halfWidth + rng.range(0.35, 1.2));
+      const wx = ps.trailPos.x + ps.right2D.x * dSide;
+      const wz = ps.trailPos.z + ps.right2D.z * dSide;
+
+      const surf = worldGeo ? worldGeo.sampleTerrainSurface(s, wx, ps.ledgeY + 2.0, wz, 14.0) : null;
+      if (!surf || surf.ny < 0.50 || surf.y < ps.ledgeY - 1.2 || surf.y > ps.ledgeY + 5.5) continue;
+
+      const elevAboveRiver = surf.y - ps.riverY;
+      const isHighRim = surf.y > 235;
+      const isLowArid = elevAboveRiver > 16 && surf.y < 290;
+
+      // Elevation-aware species selection
+      const roll = rng.next();
+      if (isHighRim && mix.ponderosaRate > 0.1 && roll < 0.34 * mix.ponderosaRate) {
+        const sc = rng.range(0.75, 1.25);
+        pushEntry(pineEntries, wx, surf.y - 0.18, wz, sc, sc * rng.range(0.9, 1.18), sc, 4.5);
+      } else if (isLowArid && mix.saguaroRate > 0.1 && roll < 0.28 * mix.saguaroRate) {
+        const sc = rng.range(0.82, 1.32);
+        pushEntry(saguaroEntries, wx, surf.y - 0.10, wz, sc, sc * rng.range(0.88, 1.18), sc, 2.2);
+      } else if (mix.ocotilloRate > 0.1 && roll < 0.44 * mix.ocotilloRate && !isHighRim) {
+        const sc = rng.range(0.80, 1.28);
+        pushEntry(ocotilloEntries, wx, surf.y - 0.05, wz, sc, sc, sc, 1.4);
+      } else if (mix.juniperRate > 0.1 && rng.chance(0.75 * mix.juniperRate)) {
+        const sc = rng.range(0.78, 1.32);
+        pushEntry(juniperEntries, wx, surf.y - 0.15, wz, sc * rng.range(0.9, 1.2), sc, sc, 2.4);
+      }
+    }
+
+    // 2. Mid-Ground Canyon Benches, Talus Slopes & Opposite Rim Ecology (gives massive 3D scale!)
+    if (mix.benchDensity > 0.1) {
+      const benchStep = (isMobileLite ? 22 : 10) / mix.benchDensity;
+      const samplesPerRow = isMobileLite ? 3 : 7;
+      for (let s = Math.max(16, sStart); s < Math.min(maxS - 16, sEnd); s += rng.range(benchStep * 0.75, benchStep * 1.25)) {
+        const dw = path.sampleExtendedDualWall(s);
+        const psMain = s <= path.totalLength ? path.samplePath(s, 'main') : null;
+
+        for (let k = 0; k < samplesPerRow; k++) {
+          const side = k % 2 === 0 ? -1 : 1;
+          // Sweep from lower canyon benches (16m) out to high rim terraces (165m)
+          const latDist = dw.riverHalfWidth + rng.range(16, 165);
+          const wx = dw.riverCenter.x + dw.riverRight2D.x * side * latDist;
+          const wz = dw.riverCenter.z + dw.riverRight2D.z * side * latDist;
+
+          // Keep strictly clear of playable trail & circuit lanes
+          if (psMain && Math.hypot(wx - psMain.trailPos.x, wz - psMain.trailPos.z) < psMain.halfWidth + 7.5) continue;
+          if (path.isCircuit) {
+            let hitsTrack = false;
+            for (let ts = 0; ts < path.totalLength; ts += 14) {
+              const pChk = path.samples[ts];
+              if (Math.hypot(wx - pChk.trailPos.x, wz - pChk.trailPos.z) < pChk.halfWidth + 9.0) {
+                hitsTrack = true;
+                break;
+              }
+            }
+            if (hitsTrack) continue;
+          }
+
+          const surf = worldGeo ? worldGeo.sampleTerrainSurface(s, wx, dw.riverY + 6.0, wz, 760.0) : null;
+          // Strictly place trees ONLY on real ledges/benches/plateaus (ny > 0.66 => slope < 48 deg)
+          if (!surf || surf.ny < 0.66 || surf.y < dw.riverY + 4.5) continue;
+
+          const isHigh = surf.y > 225;
+          const roll = rng.next();
+          if (isHigh && mix.ponderosaRate > 0.1 && roll < 0.48 * mix.ponderosaRate) {
+            const sc = rng.range(0.85, 1.55);
+            pushEntry(pineEntries, wx, surf.y - 0.25, wz, sc, sc * rng.range(0.88, 1.22), sc, 5.0);
+          } else if (!isHigh && mix.saguaroRate > 0.1 && roll < 0.24 * mix.saguaroRate) {
+            const sc = rng.range(0.90, 1.45);
+            pushEntry(saguaroEntries, wx, surf.y - 0.12, wz, sc, sc * rng.range(0.9, 1.2), sc, 2.5);
+          } else if (mix.juniperRate > 0.1 && roll < 0.85) {
+            const sc = rng.range(0.95, 1.75);
+            pushEntry(juniperEntries, wx, surf.y - 0.20, wz, sc * rng.range(0.9, 1.25), sc, sc, 2.8);
+          }
+        }
+      }
+    }
+
+    // 3. Riparian River-Floor Cottonwood Oasis Groves (towering 8-13m trees shading the riverbanks!)
+    if (mix.cottonwoodRate > 0.1) {
+      const riverMaxS = path.isCircuit ? path.canyonLength : maxS - 18;
+      const cwStep = (isMobileLite ? 38 : 22) / mix.cottonwoodRate;
+      for (let s = Math.max(20, sStart); s < Math.min(riverMaxS, sEnd); s += rng.range(cwStep * 0.72, cwStep * 1.28)) {
+        const dw = path.sampleExtendedDualWall(s);
+        const side = rng.chance(0.5) ? -1 : 1;
+        const bankDist = dw.riverHalfWidth + rng.range(4.2, 12.5);
+        const wx = dw.riverCenter.x + dw.riverRight2D.x * side * bankDist;
+        const wz = dw.riverCenter.z + dw.riverRight2D.z * side * bankDist;
+
+        if (path.isCircuit) {
+          let hitsTrack = false;
+          for (let ts = 0; ts < path.totalLength; ts += 12) {
+            const pChk = path.samples[ts];
+            if (
+              Math.abs(pChk.ledgeY - dw.riverY) < 28 &&
+              Math.hypot(wx - pChk.trailPos.x, wz - pChk.trailPos.z) < pChk.halfWidth + 8.5
+            ) {
+              hitsTrack = true;
+              break;
+            }
+          }
+          if (hitsTrack) continue;
+        } else if (s <= path.totalLength + 12) {
+          const psChk = path.samplePath(Math.min(path.totalLength, s), 'main');
+          if (
+            Math.abs(psChk.ledgeY - dw.riverY) < 24 &&
+            Math.hypot(wx - psChk.trailPos.x, wz - psChk.trailPos.z) < psChk.halfWidth + 7.0
+          ) {
+            continue;
+          }
+        }
+
+        const surf = worldGeo ? worldGeo.sampleTerrainSurface(s, wx, dw.riverY + 2.0, wz, 14.0) : null;
+        if (!surf || surf.ny < 0.62 || surf.y < dw.riverY - 0.1 || surf.y > dw.riverY + 5.8) continue;
+
+        const sc = rng.range(0.86, 1.42);
+        pushEntry(cottonwoodEntries, wx, surf.y - 0.22, wz, sc * rng.range(0.92, 1.18), sc, sc, 5.2);
+      }
+    }
+
+    const addInst = (
+      baseGeo: THREE.BufferGeometry,
+      mat: THREE.Material,
+      entries: TreeInstanceEntry[],
+      castShadow: boolean,
+      lodTier: 'both' | 'near' | 'far'
+    ) => {
+      if (entries.length === 0) return;
+      const instGeo = new THREE.BufferGeometry();
+      instGeo.setAttribute('position', baseGeo.attributes.position);
+      instGeo.setAttribute('normal', baseGeo.attributes.normal);
+      if (baseGeo.attributes.color) instGeo.setAttribute('color', baseGeo.attributes.color);
+      if (baseGeo.attributes.uv) instGeo.setAttribute('uv', baseGeo.attributes.uv);
+      if (baseGeo.index) instGeo.setIndex(baseGeo.index);
+
+      const litArr = new Float32Array(entries.length * 2);
+      for (let i = 0; i < entries.length; i++) {
+        litArr[i * 2] = entries[i].shadowDeficit;
+        litArr[i * 2 + 1] = entries[i].skyDeficit;
+      }
+      instGeo.setAttribute('aInstLit', new THREE.InstancedBufferAttribute(litArr, 2));
+      disposables.push(instGeo);
+
+      const inst = new THREE.InstancedMesh(instGeo, mat, entries.length);
+      inst.castShadow = castShadow && lodTier !== 'far';
+      if (inst.castShadow) shadowCasters.push(inst);
+      inst.receiveShadow = true;
+      for (let i = 0; i < entries.length; i++) inst.setMatrixAt(i, entries[i].matrix);
+      inst.instanceMatrix.needsUpdate = true;
+      inst.computeBoundingSphere();
+
+      if (lodTier === 'near') nearMeshes.push(inst);
+      else if (lodTier === 'far') {
+        inst.visible = false;
+        farMeshes.push(inst);
+      }
+      chunkGroup.add(inst);
+    };
+
+    // Utah Junipers
+    addInst(geos.juniper.woodGeo, juniperWoodMat, juniperEntries, true, 'near');
+    addInst(geos.juniper.foliageGeo, juniperLeafMat, juniperEntries, true, 'near');
+    addInst(geos.juniper.farFoliageGeo, juniperLeafMat, juniperEntries, false, 'far');
+
+    // Rim Ponderosa Pines
+    addInst(geos.ponderosa.woodGeo, pineWoodMat, pineEntries, true, 'near');
+    addInst(geos.ponderosa.foliageGeo, pineLeafMat, pineEntries, true, 'near');
+    addInst(geos.ponderosa.farFoliageGeo, pineLeafMat, pineEntries, false, 'far');
+
+    // Riparian Cottonwoods
+    addInst(geos.cottonwood.woodGeo, cottonWoodMat, cottonwoodEntries, true, 'near');
+    addInst(geos.cottonwood.foliageGeo, cottonLeafMat, cottonwoodEntries, true, 'near');
+    addInst(geos.cottonwood.farFoliageGeo, cottonLeafMat, cottonwoodEntries, false, 'far');
+
+    // Giant Saguaros & Ocotillos
+    addInst(geos.saguaroNear, saguaroMat, saguaroEntries, true, 'near');
+    addInst(geos.saguaroFar, saguaroMat, saguaroEntries, false, 'far');
+    addInst(geos.ocotillo, ocotilloMat, ocotilloEntries, true, 'near');
+
+    chunks.push({
+      sStart,
+      sEnd,
+      cx,
+      cz,
+      radius: rad,
+      group: chunkGroup,
+      nearMeshes,
+      farMeshes,
+      shadowCasters,
+      inShadow: true,
+      isNearLod: true,
+    });
+  }
+
+  return {
+    group: rootGroup,
+    updateVisibility(playerS: number, playerPos?: THREE.Vector3) {
+      const spatial = path.isCircuit && playerPos !== undefined;
+      for (let i = 0; i < chunks.length; i++) {
+        const ch = chunks[i];
+        let visible: boolean;
+        let wantNear: boolean;
+        let wantShadow: boolean;
+        if (spatial) {
+          const dist = Math.hypot(ch.cx - playerPos.x, ch.cz - playerPos.z) - ch.radius;
+          visible = dist < 920;
+          wantNear = dist < 320;
+          wantShadow = visible && dist < 120;
+        } else {
+          visible = ch.sEnd >= playerS - 180 && ch.sStart <= playerS + 880;
+          wantNear = ch.sEnd >= playerS - 120 && ch.sStart <= playerS + 320;
+          wantShadow = visible && ch.sEnd >= playerS - 75 && ch.sStart <= playerS + 115;
+        }
+        ch.group.visible = visible;
+        if (visible && wantNear !== ch.isNearLod) {
+          ch.isNearLod = wantNear;
+          for (let j = 0; j < ch.nearMeshes.length; j++) ch.nearMeshes[j].visible = wantNear;
+          for (let j = 0; j < ch.farMeshes.length; j++) ch.farMeshes[j].visible = !wantNear;
+        }
+        if (wantShadow !== ch.inShadow) {
+          ch.inShadow = wantShadow;
+          for (let j = 0; j < ch.shadowCasters.length; j++) ch.shadowCasters[j].castShadow = wantShadow;
+        }
+      }
+    },
+    dispose() {
+      for (const d of disposables) d.dispose();
+    },
+  };
+}

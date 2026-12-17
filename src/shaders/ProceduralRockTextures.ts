@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { CanyonBiomeId } from '../world/CanyonTheme';
 import type { TextureWorkerRequest, TextureWorkerResponse } from './TextureCompressionWorker';
 
 export interface PlankTextureSet {
@@ -19,14 +20,17 @@ export interface ProceduralRockTextureSet {
   // Desert scree / colluvium pebbles & gravel (Poly Haven CC0: sandy_gravel_02)
   gravelDiff: { value: THREE.Texture };
   gravelNor: { value: THREE.Texture };
-  // High-res 512x512 angular faceted rocky gravel + embedded cobbles (RGB=normal, A=height for micro-shadow)
+  // High-res 512x512 angular faceted rocky gravel + embedded cobbles (RGB=normal, A=height for micro-shadow & POM)
   trailGravelNor: THREE.DataTexture;
   // Packed 512x512 gravel metadata (R=crevice AO, G=stone mask, B=mineral tint index, A=roughness)
   trailGravelData: THREE.DataTexture;
+  // Per-biome 512x512 geological detail map (RG=normal XY, B=POM displacement height, A=vein/crack/grain feature mask)
+  biomeRockDetail: { value: THREE.Texture };
   // Photoscanned weathered timber planks for suspension bridges & ramps
   planks: PlankTextureSet;
   /** 0 while using instant procedural fallback, 1 once cliff photoscan diffuse is resident */
   photoscanMix: { value: number };
+  setBiome: (biomeId: CanyonBiomeId) => void;
   setFastFilterMode: () => void;
   dispose: () => void;
 }
@@ -83,6 +87,208 @@ function periodicFbm2(u: number, v: number, baseFreq: number, octaves: number, s
     amp *= 0.5;
   }
   return sum / norm;
+}
+
+/**
+ * Tileable periodic Worley / Voronoi cellular distance (returns F1, edge distance F2-F1, and cell hash)
+ * for hexagonal basalt jointing, desiccated bentonite mud-cracks, and fractured cliff blocks.
+ */
+function periodicWorley2(
+  u: number,
+  v: number,
+  freqX: number,
+  freqY: number,
+  seed: number,
+  jitter = 0.82
+): { f1: number; edge: number; cellId: number } {
+  const x = u * freqX;
+  const y = v * freqY;
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  let d1 = 999;
+  let d2 = 999;
+  let bestId = 0;
+
+  for (let oy = -1; oy <= 1; oy++) {
+    const cy = iy + oy;
+    const wy = ((cy % freqY) + freqY) % freqY;
+    for (let ox = -1; ox <= 1; ox++) {
+      const cx = ix + ox;
+      const wx = ((cx % freqX) + freqX) % freqX;
+      const hx = hash2i(wx, wy, seed);
+      const hy = hash2i(wx, wy, seed + 173);
+      // Offset every other row slightly so low-jitter cells pack into natural hexagonal basalt prisms
+      const hexOff = (wy & 1) * 0.5 * (1 - jitter * 0.5);
+      const px = cx + 0.5 + (hx - 0.5) * jitter + hexOff;
+      const py = cy + 0.5 + (hy - 0.5) * jitter;
+      const dx = px - x;
+      const dy = py - y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < d1) {
+        d2 = d1;
+        d1 = dist;
+        bestId = hash2i(wx, wy, seed + 419);
+      } else if (dist < d2) {
+        d2 = dist;
+      }
+    }
+  }
+  return { f1: d1, edge: d2 - d1, cellId: bestId };
+}
+
+/**
+ * Synthesizes a seamless 512x512 (256x256 mobile) biome-specific geological micro-detail map:
+ * - R, G: tangent-space normal XY
+ * - B:    sculpted displacement height [0..1] for Parallax Occlusion Mapping & crevice AO
+ * - A:    geological feature mask (veins, joints, mud-cracks, chalk flutes, cross-bedding)
+ */
+function buildBiomeGeologicalDetailTexture(
+  biomeId: CanyonBiomeId,
+  size: number,
+  configureTex: (tex: THREE.Texture, isSrgb: boolean) => THREE.Texture
+): THREE.DataTexture {
+  const total = size * size;
+  const height = new Float32Array(total);
+  const feature = new Float32Array(total);
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const idx = y * size + x;
+      const nMacro = periodicFbm2(u, v, 4, 3, 211);
+      const nMid = periodicFbm2(u, v, 12, 3, 433);
+      const nFine = periodicFbm2(u, v, 32, 2, 719);
+
+      let h = 0.5;
+      let feat = 0.0;
+
+      switch (biomeId) {
+        case 'black_gorge': {
+          // Crisp sheared hexagonal basalt column joints + angular crystalline schist facets + diagonal quartz veins
+          const col = periodicWorley2(u, v, 8, 2, 911, 0.36);
+          const crack = 1.0 - smoothstep(0.02, 0.14, col.edge);
+          const horzJoint = 1.0 - smoothstep(0.0, 0.07, Math.abs(((v * 5 + col.cellId * 1.7 + (nMacro - 0.5) * 0.18) % 1) - 0.5) * 2);
+          const facet = 0.65 + (col.cellId - 0.5) * 0.34 + (nMid - 0.5) * 0.18;
+          // Diagonal pegmatite / quartz dike fracture seams
+          const veinCoord = (u * 3 + v * 2 + (nMacro - 0.5) * 0.65 + (nMid - 0.5) * 0.18 + 10) % 1;
+          const quartzVein = 1.0 - smoothstep(0.015, 0.065, Math.abs(veinCoord - 0.5) * 2);
+          h = clamp01(facet - crack * 0.52 - horzJoint * 0.24 + (nFine - 0.5) * 0.12 + quartzVein * 0.10);
+          feat = clamp01(quartzVein * 0.92 + (1.0 - crack) * 0.18 * (col.cellId > 0.62 ? 1.0 : 0.0));
+          break;
+        }
+
+        case 'vermilion': {
+          // Sweeping diagonal Navajo aeolian dune cross-bedding truncated at horizontal bounding surfaces
+          const setIdx = Math.floor(((v * 3 + (nMacro - 0.5) * 0.22 + 10) % 3));
+          const slope = setIdx === 0 ? 1.35 : setIdx === 1 ? -1.15 : 0.65;
+          const setBound = 1.0 - smoothstep(0.0, 0.09, Math.abs(((v * 3 + (nMacro - 0.5) * 0.22 + 10) % 1) - 0.5) * 2);
+          const xbedPhase = (u * slope * 4 + v * 14 + (nMacro - 0.5) * 1.2 + (nMid - 0.5) * 0.35) * Math.PI * 2;
+          const laminae = 0.5 + 0.5 * Math.sin(xbedPhase);
+          const fineLam = 0.5 + 0.5 * Math.sin(xbedPhase * 2.5 + 1.3);
+          const pits = smoothstep(0.68, 0.92, nFine);
+          h = clamp01(0.42 + laminae * 0.30 + fineLam * 0.12 - setBound * 0.28 - pits * 0.14 + (nMid - 0.5) * 0.16);
+          feat = clamp01(laminae * 0.65 + setBound * 0.35);
+          break;
+        }
+
+        case 'bryce': {
+          // Vertical rain-fluted Claron limestone erosion ribs + horizontal chalky bedding undercuts + karst pits
+          const fluteA = Math.sin((u * 14 + (nMacro - 0.5) * 0.85) * Math.PI * 2);
+          const fluteB = Math.sin((u * 29 + (nMid - 0.5) * 0.65 + 2.1) * Math.PI * 2);
+          const flutes = 0.5 + 0.34 * fluteA + 0.16 * fluteB;
+          const bedPhase = (v * 9 + (nMacro - 0.5) * 0.42 + 10) % 1;
+          const undercut = 1.0 - smoothstep(0.0, 0.18, bedPhase);
+          const chalkPit = smoothstep(0.64, 0.88, nFine);
+          h = clamp01(0.38 + flutes * 0.36 - undercut * 0.34 - chalkPit * 0.12 + (nMid - 0.5) * 0.14);
+          feat = clamp01(smoothstep(0.42, 0.82, flutes) * 0.72 + (1.0 - undercut) * 0.22);
+          break;
+        }
+
+        case 'painted': {
+          // Desiccated polygonal Voronoi bentonite mud-cracks ("popcorn clay") + soft powdery silt rills
+          const mudA = periodicWorley2(u, v, 9, 9, 1301, 0.86);
+          const mudB = periodicWorley2(u, v, 18, 18, 1777, 0.88);
+          const crackA = 1.0 - smoothstep(0.02, 0.15, mudA.edge);
+          const crackB = 1.0 - smoothstep(0.02, 0.18, mudB.edge);
+          const dome = 1.0 - clamp01(mudA.f1 * 1.15);
+          const siltRill = 0.5 + 0.5 * Math.sin((u * 10 + (nMacro - 0.5) * 1.4) * Math.PI * 2);
+          h = clamp01(0.56 + dome * 0.24 - crackA * 0.46 - crackB * 0.20 + siltRill * 0.08 + (nFine - 0.5) * 0.08);
+          feat = clamp01(crackA * 0.78 + mudA.cellId * 0.24);
+          break;
+        }
+
+        case 'marble': {
+          // Warped sinuous dolomitic marble/calcite mineral veins + water-scoured smooth bands
+          const warpX = (nMacro - 0.5) * 1.35 + (nMid - 0.5) * 0.38;
+          const warpY = (periodicFbm2(u + 0.37, v + 0.61, 4, 3, 557) - 0.5) * 1.25;
+          const bandA = Math.sin((v * 7 + u * 2 + warpX * 2.2 + warpY * 1.4) * Math.PI * 2);
+          const bandB = Math.sin((v * 15 - u * 3 + warpX * 3.1) * Math.PI * 2);
+          const veinThin = Math.pow(1.0 - Math.abs(bandB), 4.0);
+          const scour = 0.5 + 0.5 * bandA;
+          h = clamp01(0.46 + scour * 0.24 + (nMid - 0.5) * 0.14 - veinThin * 0.16 + (nFine - 0.5) * 0.06);
+          feat = clamp01(veinThin * 0.90 + smoothstep(0.55, 0.92, scour) * 0.32);
+          break;
+        }
+
+        case 'kaibab':
+        default: {
+          // Classic stratified Grand Canyon Redwall/Supai sandstone beds + vertical fracture blocks + pitted grit
+          const blocks = periodicWorley2(u, v, 5, 7, 613, 0.55);
+          const bedPhase = (v * 8 + (nMacro - 0.5) * 0.52 + 10) % 1;
+          const bedShelf = smoothstep(0.06, 0.24, bedPhase) * (1.0 - smoothstep(0.84, 0.98, bedPhase) * 0.35);
+          const seam = 1.0 - smoothstep(0.02, 0.12, blocks.edge);
+          const pits = smoothstep(0.70, 0.92, nFine);
+          h = clamp01(0.28 + bedShelf * 0.42 + (blocks.cellId - 0.5) * 0.14 - seam * 0.30 - pits * 0.10 + (nMid - 0.5) * 0.16);
+          feat = clamp01(seam * 0.65 + (1.0 - bedShelf) * 0.35);
+          break;
+        }
+      }
+
+      height[idx] = h;
+      feature[idx] = feat;
+    }
+  }
+
+  // Pack RG = tangent-space normal XY, B = displacement height [0..1], A = biome geological feature mask
+  const rgba = new Uint8Array(total * 4);
+  const mask = size - 1;
+  const normalStrength =
+    biomeId === 'black_gorge' ? 3.8 : biomeId === 'painted' ? 3.4 : biomeId === 'marble' ? 2.4 : 3.2;
+
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1) & mask;
+    const yp = (y + 1) & mask;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1) & mask;
+      const xp = (x + 1) & mask;
+
+      const tl = height[ym * size + xm];
+      const tc = height[ym * size + x];
+      const tr = height[ym * size + xp];
+      const ml = height[y * size + xm];
+      const mr = height[y * size + xp];
+      const bl = height[yp * size + xm];
+      const bc = height[yp * size + x];
+      const br = height[yp * size + xp];
+
+      const dx = (tr + 2 * mr + br - (tl + 2 * ml + bl)) * normalStrength;
+      const dy = (bl + 2 * bc + br - (tl + 2 * tc + tr)) * normalStrength;
+      const invLen = 1.0 / Math.hypot(-dx, -dy, 1.0);
+      const nx = -dx * invLen;
+      const ny = -dy * invLen;
+
+      const p4 = (y * size + x) * 4;
+      rgba[p4] = Math.round(clamp01(nx * 0.5 + 0.5) * 255);
+      rgba[p4 + 1] = Math.round(clamp01(ny * 0.5 + 0.5) * 255);
+      rgba[p4 + 2] = Math.round(clamp01(height[y * size + x]) * 255);
+      rgba[p4 + 3] = Math.round(clamp01(feature[y * size + x]) * 255);
+    }
+  }
+
+  const tex = new THREE.DataTexture(rgba, size, size, THREE.RGBAFormat);
+  configureTex(tex, false);
+  return tex;
 }
 
 function buildNormalDataFromHeight(
@@ -376,6 +582,17 @@ export function createProceduralRockTextures(
   const trailGravelData = new THREE.DataTexture(gravelDataRgba, gSize, gSize, THREE.RGBAFormat);
   configureTex(trailGravelData, false);
 
+  // Per-biome cached 512x512 (256x256 mobile) geological normal + POM height + feature mask textures
+  const biomeTexCache = new Map<CanyonBiomeId, THREE.DataTexture>();
+  const getOrBuildBiomeTex = (biomeId: CanyonBiomeId): THREE.DataTexture => {
+    const cached = biomeTexCache.get(biomeId);
+    if (cached) return cached;
+    const built = buildBiomeGeologicalDetailTexture(biomeId, gSize, configureTex);
+    biomeTexCache.set(biomeId, built);
+    return built;
+  };
+  const biomeRockDetail = { value: getOrBuildBiomeTex('kaibab') as THREE.Texture };
+
   // --- 2. Lightweight Procedural Fallbacks (active for ~30ms until photoscans decode, or if offline) ---
   const pSize = isMobileLite ? 64 : 128;
   const pTotal = pSize * pSize;
@@ -651,8 +868,12 @@ export function createProceduralRockTextures(
     gravelNor,
     trailGravelNor,
     trailGravelData,
+    biomeRockDetail,
     planks,
     photoscanMix,
+    setBiome(biomeId: CanyonBiomeId) {
+      biomeRockDetail.value = getOrBuildBiomeTex(biomeId);
+    },
     setFastFilterMode() {
       fastMode = true;
       for (const tex of allManaged) {

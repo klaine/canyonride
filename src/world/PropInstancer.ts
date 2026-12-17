@@ -9,6 +9,8 @@ import type {
 import { SeededRandom } from '../core/SeededRandom';
 import { createFallenTrunkGeometry, placeHazards } from './HazardProps';
 import { buildTurnSigns, createWarningBoardTexture } from './TurnSigns';
+import { buildBiomeFormations } from './BiomeFormations';
+import { buildBiomeTrees } from './BiomeTrees';
 import {
   applyCanyonAerialHaze,
   applyCanyonFoliageShader,
@@ -1492,12 +1494,14 @@ export function buildCanyonProps(
     tintVariance: 0.1,
   });
 
+  const useAlphaToCov = !isMobileLite && !isSoftware;
   const sageFoliageMat = new THREE.MeshStandardMaterial({
     map: sageSprigTex.map,
     normalMap: sageSprigTex.normalMap,
     normalScale: new THREE.Vector2(0.85, 0.85),
     vertexColors: true,
-    alphaTest: 0.40,
+    alphaTest: useAlphaToCov ? 0.28 : 0.40,
+    alphaToCoverage: useAlphaToCov,
     roughness: 0.86,
     metalness: 0.0,
     side: THREE.DoubleSide,
@@ -1516,7 +1520,8 @@ export function buildCanyonProps(
     normalMap: willowSprigTex.normalMap,
     normalScale: new THREE.Vector2(0.80, 0.80),
     vertexColors: true,
-    alphaTest: 0.38,
+    alphaTest: useAlphaToCov ? 0.28 : 0.38,
+    alphaToCoverage: useAlphaToCov,
     roughness: 0.82,
     metalness: 0.0,
     side: THREE.DoubleSide,
@@ -2476,6 +2481,25 @@ export function buildCanyonProps(
     }
   }
 
+  // 8. Priority 1: Biome-Specific Cliff Kitbash Formations, Hero Arches & Elevation-Aware Canyon Trees
+  const biomeFormations = buildBiomeFormations(
+    path,
+    uniforms,
+    worldGeo,
+    effTheme,
+    isSoftware,
+    isMobileLite
+  );
+  const biomeTrees = buildBiomeTrees(
+    path,
+    uniforms,
+    worldGeo,
+    effTheme,
+    isSoftware,
+    isMobileLite
+  );
+  rootGroup.add(biomeFormations.group, biomeTrees.group);
+
   return {
     group: rootGroup,
     rockVariantGeos: rockVariantsFar,
@@ -2483,6 +2507,8 @@ export function buildCanyonProps(
     solidSigns,
     signLanternPositions,
     updateVisibility(playerS: number, playerPos?: THREE.Vector3) {
+      biomeFormations.updateVisibility(playerS, playerPos);
+      biomeTrees.updateVisibility(playerS, playerPos);
       const spatial = path.isCircuit && playerPos !== undefined;
       for (let i = 0; i < propChunks.length; i++) {
         const pc = propChunks[i];
@@ -2531,6 +2557,8 @@ export function buildCanyonProps(
       }
     },
     dispose() {
+      biomeFormations.dispose();
+      biomeTrees.dispose();
       rockMat.dispose();
       for (const g of disposableInstGeos) g.dispose();
       // Invariant sculpted rock, flora, trunk & sign geometries are module-cached across seed reloads!

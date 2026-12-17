@@ -1,0 +1,1065 @@
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { SeededRandom } from '../core/SeededRandom';
+import type { CanyonBiomeId, CanyonTheme } from './CanyonTheme';
+import type { CanyonPath } from './CanyonPath';
+import type { CanyonWorldGeometry } from './CanyonGenerator';
+import {
+  CanyonShaderUniforms,
+  createCanyonRockMaterial,
+} from '../shaders/CanyonRockMaterial';
+
+export interface BiomeFormationsRig {
+  group: THREE.Group;
+  updateVisibility: (playerS: number, playerPos?: THREE.Vector3) => void;
+  dispose: () => void;
+}
+
+type FormationArchetype =
+  | 'cliff_buttress'
+  | 'basalt_columns'
+  | 'bryce_hoodoo'
+  | 'navajo_fin'
+  | 'badland_mound'
+  | 'marble_rib';
+
+interface FormationEntry {
+  matrix: THREE.Matrix4;
+  shadowDeficit: number;
+  skyDeficit: number;
+  waterY: number;
+  groundY: number;
+}
+
+interface FormationChunk {
+  sStart: number;
+  sEnd: number;
+  cx: number;
+  cz: number;
+  radius: number;
+  group: THREE.Group;
+  nearMeshes: THREE.InstancedMesh[];
+  farMeshes: THREE.InstancedMesh[];
+  shadowCasters: THREE.InstancedMesh[];
+  inShadow: boolean;
+  isNearLod: boolean;
+}
+
+function fHash3(ix: number, iy: number, iz: number, seed: number): number {
+  let h =
+    (Math.imul(ix, 374761393) +
+      Math.imul(iy, 668265263) +
+      Math.imul(iz, 2147483647) +
+      Math.imul(seed, 1442695041)) |
+    0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+function fNoise3(x: number, y: number, z: number, seed: number): number {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const iz = Math.floor(z);
+  const fx = x - ix;
+  const fy = y - iy;
+  const fz = z - iz;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uy = fy * fy * (3 - 2 * fy);
+  const uz = fz * fz * (3 - 2 * fz);
+  const n000 = fHash3(ix, iy, iz, seed);
+  const n100 = fHash3(ix + 1, iy, iz, seed);
+  const n010 = fHash3(ix, iy + 1, iz, seed);
+  const n110 = fHash3(ix + 1, iy + 1, iz, seed);
+  const n001 = fHash3(ix, iy, iz + 1, seed);
+  const n101 = fHash3(ix + 1, iy, iz + 1, seed);
+  const n011 = fHash3(ix, iy + 1, iz + 1, seed);
+  const n111 = fHash3(ix + 1, iy + 1, iz + 1, seed);
+  const nx00 = n000 + (n100 - n000) * ux;
+  const nx10 = n010 + (n110 - n010) * ux;
+  const nx01 = n001 + (n101 - n001) * ux;
+  const nx11 = n011 + (n111 - n011) * ux;
+  return nx00 + (nx10 - nx00) * uy + (nx01 + (nx11 - nx01) * uy - (nx00 + (nx10 - nx00) * uy)) * uz;
+}
+
+function fFbm3(x: number, y: number, z: number, seed: number, octaves = 3): number {
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  let freq = 1;
+  for (let i = 0; i < octaves; i++) {
+    sum += amp * fNoise3(x * freq, y * freq, z * freq, seed + i * 31);
+    norm += amp;
+    freq *= 2.04;
+    amp *= 0.5;
+  }
+  return sum / norm;
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+/**
+ * Strips UV attributes and ensures every part has matching position, normal, aVertexAO attributes
+ * before merging into a single indexed BufferGeometry.
+ */
+function finalizeMergedFormation(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const cleaned = parts.map((g) => {
+    const out = g.index ? g.toNonIndexed() : g.clone();
+    if (out.attributes.uv) out.deleteAttribute('uv');
+    if (!out.attributes.normal) out.computeVertexNormals();
+    if (!out.attributes.aVertexAO) {
+      const cnt = out.attributes.position.count;
+      out.setAttribute('aVertexAO', new THREE.BufferAttribute(new Float32Array(cnt).fill(0.9), 1));
+    }
+    return out;
+  });
+  const merged = mergeGeometries(cleaned, false)!;
+  cleaned.forEach((g) => g.dispose());
+  parts.forEach((g) => g.dispose());
+  merged.computeBoundingBox();
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+/**
+ * Tall stepped stratified sandstone cliff buttress / pilaster rib (breaks smooth heightfield cliff silhouettes).
+ * Includes a deep flared underground root skirt (y = -0.35..0) so steep cliff walls NEVER expose a flat bottom cap!
+ */
+function buildCliffButtressGeo(seed: number, highDetail: boolean): THREE.BufferGeometry {
+  const radSegs = highDetail ? 18 : 10;
+  const hSegs = highDetail ? 18 : 9;
+  const geo = new THREE.CylinderGeometry(0.54, 1.18, 1.35, radSegs, hSegs, false);
+  geo.translate(0, 0.325, 0); // spans y = -0.35 .. +1.0
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const ao = new Float32Array(pos.count);
+  const rng = new SeededRandom(`buttress-${seed}`);
+  const planes = Array.from({ length: 5 }, (_, i) => {
+    const a = (i / 5) * Math.PI * 2 + rng.range(-0.32, 0.32);
+    return { nx: Math.cos(a), nz: Math.sin(a), cut: rng.range(0.68, 0.92) };
+  });
+
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+    const h = clamp(y, 0, 1);
+    const r = Math.hypot(x, z);
+
+    if (r > 0.01) {
+      const ang = Math.atan2(z, x);
+      const warp = (fFbm3(x * 2.2, y * 3.1, z * 2.2, seed, 3) - 0.5) * 0.26;
+      const bedPhase = (h * 4.2 + warp * 0.65 + 4) % 1;
+      const shelf = bedPhase < 0.18 ? 0.86 + bedPhase * 0.78 : 1.0 - (bedPhase - 0.18) * 0.12;
+      const flute = 0.90 + 0.20 * Math.sin(ang * 3.0 + seed * 1.3 + warp * 4.0);
+      // Flare talus pedestal organically below y = 0 so it anchors cleanly into steep rock slopes
+      const rootFlare = y < 0 ? 1.0 + Math.abs(y) * 0.45 : 1.0;
+      const stepRetreat = 1.0 - Math.pow(h, 1.35) * 0.30;
+      const scale = shelf * flute * stepRetreat * rootFlare * (1.0 + warp * 0.42);
+      x *= scale * 1.24;
+      z *= scale * 0.94;
+
+      for (const p of planes) {
+        const d = x * p.nx + z * p.nz;
+        const limit = p.cut * (1.0 - h * 0.26) * shelf * rootFlare;
+        if (d > limit) {
+          const push = (d - limit) * 0.80;
+          x -= p.nx * push;
+          z -= p.nz * push;
+        }
+      }
+
+      const undercutAO = bedPhase < 0.22 ? 0.62 + (bedPhase / 0.22) * 0.38 : 1.0;
+      const baseAO = clamp(0.56 + h * 0.44, 0.52, 1.0);
+      ao[i] = clamp(undercutAO * baseAO * (0.86 + warp * 0.4), 0.36, 1.0);
+    } else {
+      y += (fNoise3(x * 3, y * 3, z * 3, seed + 9) - 0.5) * 0.04;
+      ao[i] = h > 0.5 ? 0.98 : 0.48;
+    }
+    pos.setXYZ(i, x, y, z);
+  }
+  geo.setAttribute('aVertexAO', new THREE.BufferAttribute(ao, 1));
+  geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/**
+ * Multi-prism hexagonal volcanic basalt column cluster for Black Gorge.
+ * Tightly packed 6-sided sheared prisms at staggered heights with deep vertical joint AO.
+ */
+function buildBasaltColumnsGeo(seed: number, highDetail: boolean): THREE.BufferGeometry {
+  const rng = new SeededRandom(`basalt-cols-${seed}`);
+  const parts: THREE.BufferGeometry[] = [];
+  const colSpecs: [number, number, number, number][] = highDetail
+    ? [
+        [0.0, 0.0, 0.34, 1.0],
+        [0.52, 0.06, 0.30, 0.84],
+        [-0.48, 0.14, 0.31, 0.78],
+        [0.24, 0.48, 0.28, 0.68],
+        [-0.26, -0.46, 0.29, 0.90],
+        [0.28, -0.44, 0.27, 0.60],
+        [-0.56, -0.32, 0.26, 0.52],
+        [0.64, -0.32, 0.24, 0.44],
+      ]
+    : [
+        [0.0, 0.0, 0.36, 1.0],
+        [0.52, 0.06, 0.32, 0.84],
+        [-0.48, 0.14, 0.33, 0.76],
+        [-0.24, -0.46, 0.30, 0.88],
+        [0.26, 0.46, 0.28, 0.66],
+      ];
+
+  for (let c = 0; c < colSpecs.length; c++) {
+    const [cx, cz, rad, hScale] = colSpecs[c];
+    const h = hScale * rng.range(0.90, 1.08);
+    // Extend prisms 0.35 units below y=0 so stepped slopes never expose a hovering bottom edge
+    const colGeo = new THREE.CylinderGeometry(rad * 0.96, rad * 1.08, h + 0.35, 6, highDetail ? 6 : 2, false);
+    colGeo.translate(0, (h - 0.35) * 0.5, 0);
+    const pos = colGeo.attributes.position as THREE.BufferAttribute;
+    const ao = new Float32Array(pos.count);
+    const tiltX = rng.range(-0.07, 0.07);
+    const tiltZ = rng.range(-0.07, 0.07);
+    const yaw = (c % 2) * (Math.PI / 6) + rng.range(-0.08, 0.08);
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+
+    for (let i = 0; i < pos.count; i++) {
+      let x = pos.getX(i);
+      let y = pos.getY(i);
+      let z = pos.getZ(i);
+      const hn = clamp(y / Math.max(0.01, h), 0, 1);
+
+      // Subtle fracture chip along prism joints + canted basalt fracture cap
+      const chip = (fNoise3((x + cx) * 5.2, y * 4.8, (z + cz) * 5.2, seed + c * 19) - 0.5) * 0.06;
+      const rx = x * cosY - z * sinY;
+      const rz = x * sinY + z * cosY;
+      x = rx * (1.0 + chip) + cx + hn * tiltX * 0.35;
+      z = rz * (1.0 + chip) + cz + hn * tiltZ * 0.35;
+      if (hn > 0.95) {
+        y += rx * tiltX * 0.55 + rz * tiltZ * 0.55;
+      }
+      pos.setXYZ(i, x, y, z);
+
+      // Darken seams between adjacent basalt prisms + base contact
+      const distFromCluster = Math.hypot(x, z);
+      const innerJointAO = clamp(0.45 + distFromCluster * 0.85, 0.42, 1.0);
+      ao[i] = clamp(innerJointAO * (0.58 + hn * 0.42), 0.34, 1.0);
+    }
+    colGeo.setAttribute('aVertexAO', new THREE.BufferAttribute(ao, 1));
+    colGeo.computeVertexNormals();
+    parts.push(colGeo);
+  }
+  return finalizeMergedFormation(parts);
+}
+
+/**
+ * Iconic multi-tiered Bryce Canyon Claron limestone hoodoo spire cluster:
+ * pinched eroded necks, bulging sandstone collars, overhanging wide caprock hats & vertical rain fluting.
+ */
+function buildBryceHoodooGeo(seed: number, highDetail: boolean): THREE.BufferGeometry {
+  const rng = new SeededRandom(`bryce-hoodoo-${seed}`);
+  const parts: THREE.BufferGeometry[] = [];
+  const spires: [number, number, number, number][] = highDetail
+    ? [
+        [0.0, 0.0, 0.38, 1.0],
+        [0.54, 0.16, 0.28, 0.74],
+        [-0.48, -0.18, 0.26, 0.62],
+        [0.14, -0.48, 0.22, 0.48],
+      ]
+    : [
+        [0.0, 0.0, 0.40, 1.0],
+        [0.52, 0.14, 0.29, 0.72],
+        [-0.46, -0.16, 0.26, 0.58],
+      ];
+
+  const radSegs = highDetail ? 16 : 9;
+  const hSegs = highDetail ? 20 : 10;
+
+  for (let s = 0; s < spires.length; s++) {
+    const [sx, sz, baseR, hScale] = spires[s];
+    const h = hScale * rng.range(0.92, 1.08);
+    const geo = new THREE.CylinderGeometry(baseR, baseR, h + 0.35, radSegs, hSegs, false);
+    geo.translate(0, (h - 0.35) * 0.5, 0);
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    const ao = new Float32Array(pos.count);
+    const phase = rng.range(0, Math.PI * 2);
+
+    for (let i = 0; i < pos.count; i++) {
+      let x = pos.getX(i);
+      let y = pos.getY(i);
+      let z = pos.getZ(i);
+      const hn = clamp(y / Math.max(0.01, h), 0, 1);
+      const r = Math.hypot(x, z);
+
+      // Characteristic hoodoo silhouette: broad pedestal -> pinched soft necks -> bulbous collars -> caprock hat!
+      const pedestal = 1.45 * Math.pow(1.0 - hn, 1.8);
+      const neckPinch =
+        0.58 +
+        0.22 * Math.sin(hn * Math.PI * 5.2 + phase) +
+        0.14 * Math.cos(hn * Math.PI * 9.5 + phase * 0.7);
+      const capHat = hn > 0.80 && hn < 0.96 ? 1.0 + Math.sin(((hn - 0.80) / 0.16) * Math.PI) * 0.42 : 1.0;
+      const crownTaper = hn > 0.95 ? 1.0 - ((hn - 0.95) / 0.05) * 0.45 : 1.0;
+      const profile = Math.max(0.24, (pedestal * 0.55 + neckPinch * 0.75) * capHat * crownTaper);
+
+      if (r > 0.005) {
+        const ang = Math.atan2(z, x);
+        // Vertical rain-fluting ribs etched down limestone flanks
+        const flute = 1.0 + 0.12 * Math.sin(ang * 7.0 + phase) + 0.06 * Math.cos(ang * 13.0 - hn * 2.0);
+        const crag = 1.0 + (fFbm3(x * 4.0 + sx, hn * 6.0, z * 4.0 + sz, seed + s * 37, 2) - 0.5) * 0.18;
+        const sc = profile * flute * crag;
+        x = x * sc + sx + Math.sin(hn * 3.1 + phase) * 0.04;
+        z = z * sc + sz + Math.cos(hn * 2.7 + phase) * 0.04;
+        // Dark crevice AO tucked inside pinched hoodoo necks and underside of caprock hat
+        const neckAO = clamp(0.52 + (profile - 0.35) * 0.65, 0.42, 1.0);
+        ao[i] = clamp(neckAO * (0.60 + hn * 0.40), 0.36, 1.0);
+      } else {
+        x += sx;
+        z += sz;
+        ao[i] = hn > 0.5 ? 0.96 : 0.48;
+      }
+      pos.setXYZ(i, x, y, z);
+    }
+    geo.setAttribute('aVertexAO', new THREE.BufferAttribute(ao, 1));
+    geo.computeVertexNormals();
+    parts.push(geo);
+  }
+  return finalizeMergedFormation(parts);
+}
+
+/**
+ * Broad sweeping monolithic Navajo sandstone temple buttress / fin for Vermilion & Kaibab.
+ * Deep flared root skirt (y = -0.38..0) prevents exposed floating bases on sheer cliff walls.
+ */
+function buildNavajoFinGeo(seed: number, highDetail: boolean): THREE.BufferGeometry {
+  const radSegs = highDetail ? 20 : 10;
+  const hSegs = highDetail ? 18 : 9;
+  const geo = new THREE.CylinderGeometry(0.58, 1.24, 1.38, radSegs, hSegs, false);
+  geo.translate(0, 0.31, 0); // spans y = -0.38 .. +1.0
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const ao = new Float32Array(pos.count);
+
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+    const h = clamp(y, 0, 1);
+    const r = Math.hypot(x, z);
+    if (r > 0.005) {
+      const ang = Math.atan2(z, x);
+      const n = fFbm3(x * 2.2, h * 3.0, z * 2.2, seed, 3) - 0.5;
+      const rootFlare = y < 0 ? 1.0 + Math.abs(y) * 0.45 : 1.0;
+      // Broad monolithic Zion-style temple buttress (wide seated base, sculpted dome crest — never a skinny pencil!)
+      const finX = 1.55 * (1.0 - Math.pow(h, 1.8) * 0.34) * rootFlare;
+      const finZ = 0.88 * (1.0 - Math.pow(h, 1.4) * 0.36) * rootFlare;
+      const verticalScour = 1.0 + 0.14 * Math.sin(ang * 4.0 + h * 1.4 + n * 2.8);
+      x = x * finX * verticalScour * (1.0 + n * 0.24);
+      z = z * finZ * (1.0 + n * 0.22);
+      if (h > 0.80) {
+        const domeT = (h - 0.80) / 0.20;
+        y += Math.cos(Math.min(1, r) * Math.PI * 0.5) * 0.14 * domeT;
+      }
+      ao[i] = clamp(0.55 + h * 0.42 + n * 0.25, 0.38, 1.0);
+    } else {
+      y += h > 0.5 ? 0.12 : 0;
+      ao[i] = h > 0.5 ? 1.0 : 0.48;
+    }
+    pos.setXYZ(i, x, y, z);
+  }
+  geo.setAttribute('aVertexAO', new THREE.BufferAttribute(ao, 1));
+  geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/**
+ * Painted Desert / Badlands steeply rain-rilled bentonite clay mound topped with a fractured caprock slab.
+ */
+function buildBadlandMoundGeo(seed: number, highDetail: boolean): THREE.BufferGeometry {
+  const radSegs = highDetail ? 22 : 11;
+  const hSegs = highDetail ? 14 : 7;
+  const parts: THREE.BufferGeometry[] = [];
+
+  // 1. Fluted rain-rilled badland clay cone-mound (deep flared root skirt below y=0)
+  const mound = new THREE.CylinderGeometry(0.36, 1.32, 1.20, radSegs, hSegs, false);
+  mound.translate(0, 0.26, 0);
+  const pos = mound.attributes.position as THREE.BufferAttribute;
+  const ao = new Float32Array(pos.count);
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+    const h = clamp(y / 0.86, 0, 1);
+    const r = Math.hypot(x, z);
+    if (r > 0.005) {
+      const ang = Math.atan2(z, x);
+      const n = fFbm3(x * 2.5, h * 3.0, z * 2.5, seed, 3) - 0.5;
+      // Sharp downslope badland rain rills (classic Painted Desert / Chinle badland fluting!)
+      const rill = Math.abs(Math.sin(ang * 6.0 + n * 2.4)) * 0.22 + Math.abs(Math.sin(ang * 11.0 - n * 1.8)) * 0.10;
+      const apron = 1.0 + Math.pow(1.0 - h, 2.2) * 0.35;
+      const sc = apron * (0.86 + rill) * (1.0 + n * 0.22);
+      x *= sc * 1.24;
+      z *= sc * 0.96;
+      ao[i] = clamp(0.50 + rill * 1.4 + h * 0.30, 0.36, 1.0);
+    } else {
+      ao[i] = h > 0.5 ? 0.85 : 0.46;
+    }
+    pos.setXYZ(i, x, y, z);
+  }
+  mound.setAttribute('aVertexAO', new THREE.BufferAttribute(ao, 1));
+  mound.computeVertexNormals();
+  parts.push(mound);
+
+  // 2. Resistant overhanging tabular sandstone caprock hat sitting atop the clay pedestal
+  const cap = new THREE.CylinderGeometry(0.46, 0.48, 0.17, highDetail ? 12 : 7, 2, false);
+  cap.translate(0, 0.88, 0);
+  const cPos = cap.attributes.position as THREE.BufferAttribute;
+  const cAo = new Float32Array(cPos.count);
+  for (let i = 0; i < cPos.count; i++) {
+    let x = cPos.getX(i);
+    let y = cPos.getY(i);
+    let z = cPos.getZ(i);
+    const n = fNoise3(x * 4.5, y * 4.5, z * 4.5, seed + 88) - 0.5;
+    x *= 1.22 + n * 0.26;
+    z *= 0.98 + n * 0.24;
+    y += n * 0.035;
+    cPos.setXYZ(i, x, y, z);
+    cAo[i] = y < 0.84 ? 0.56 : 0.96;
+  }
+  cap.setAttribute('aVertexAO', new THREE.BufferAttribute(cAo, 1));
+  cap.computeVertexNormals();
+  parts.push(cap);
+
+  return finalizeMergedFormation(parts);
+}
+
+/**
+ * Water-carved sinuous slot-canyon marble rib & stepped travertine alcove for Marble Chasm.
+ */
+function buildMarbleRibGeo(seed: number, highDetail: boolean): THREE.BufferGeometry {
+  const radSegs = highDetail ? 20 : 10;
+  const hSegs = highDetail ? 18 : 9;
+  const geo = new THREE.CylinderGeometry(0.56, 1.18, 1.36, radSegs, hSegs, false);
+  geo.translate(0, 0.32, 0);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const ao = new Float32Array(pos.count);
+
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+    const h = clamp(y, 0, 1);
+    const r = Math.hypot(x, z);
+    if (r > 0.005) {
+      const ang = Math.atan2(z, x);
+      const n = fFbm3(x * 2.0, h * 2.8, z * 2.0, seed, 3) - 0.5;
+      // Smooth undulating horizontal water-carved slot grooves (Antelope / Marble Canyon flow curves)
+      const wave = 1.0 + 0.22 * Math.sin(h * Math.PI * 5.5 + ang * 0.8 + n * 2.2);
+      const twistX = Math.sin(h * Math.PI * 1.5 + seed) * 0.16;
+      const twistZ = Math.cos(h * Math.PI * 1.3 + seed) * 0.10;
+      x = x * 1.32 * wave + twistX;
+      z = z * 0.78 * wave + twistZ;
+      ao[i] = clamp(0.56 + (wave - 0.78) * 0.85 + h * 0.25, 0.38, 1.0);
+    } else {
+      ao[i] = h > 0.5 ? 0.98 : 0.50;
+    }
+    pos.setXYZ(i, x, y, z);
+  }
+  geo.setAttribute('aVertexAO', new THREE.BufferAttribute(ao, 1));
+  geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/**
+ * Grand sculpted 3D natural sandstone arch spanning an open canyon gorge vista ("weenie" landmark).
+ * Spans along local X from -span/2 to +span/2, rising to peakHeight at X = 0.
+ */
+function buildNaturalArchGeo(span: number, peakHeight: number, seed: number): THREE.BufferGeometry {
+  const segs = 28;
+  const radSegs = 12;
+  const positions: number[] = [];
+  const aos: number[] = [];
+  const indices: number[] = [];
+
+  for (let i = 0; i <= segs; i++) {
+    const t = i / segs; // 0..1 from left foot to right foot
+    const u = t * 2 - 1; // -1..1
+    const cx = u * (span * 0.5);
+    const archH = Math.pow(Math.max(0, 1 - u * u), 0.78);
+    const cy = archH * peakHeight - 4.0; // Embed feet 4m deep into canyon banks/ledges
+    const cz = Math.sin(u * Math.PI) * span * 0.05;
+
+    // Local tangent along arch curve
+    const dt = 0.01;
+    const u2 = Math.min(1, u + dt);
+    const tx = (u2 - u) * (span * 0.5);
+    const ty = (Math.pow(Math.max(0, 1 - u2 * u2), 0.78) - archH) * peakHeight;
+    const tLen = Math.hypot(tx, ty) || 1;
+    const nx = -ty / tLen;
+    const ny = tx / tLen;
+
+    // Massive weathered abutments tapering to a dramatic rugged sandstone bridge span at the keystone
+    const footFlare = 1.0 + Math.pow(Math.abs(u), 2.4) * 1.45;
+    const rx = (2.1 + 1.1 * Math.abs(u)) * footFlare;
+    const rz = (2.8 + 1.4 * Math.abs(u)) * footFlare;
+
+    for (let r = 0; r < radSegs; r++) {
+      const a = (r / radSegs) * Math.PI * 2;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      const crag = 1.0 + (fFbm3(cx * 0.14 + ca, cy * 0.14 + sa, cz * 0.14 + r * 0.3, seed, 3) - 0.5) * 0.34;
+      const flatTop = ca > 0.35 ? 1.0 - (ca - 0.35) * 0.30 : 1.0;
+      const wx = cx + nx * ca * rx * crag * flatTop;
+      const wy = cy + ny * ca * rx * crag * flatTop;
+      const wz = cz + sa * rz * crag;
+      positions.push(wx, wy, wz);
+      // Darken underside of the arch soffit and grounded foot bases for monumental weight
+      const underAO = ca < 0 ? 0.58 + (1 + ca) * 0.36 : 0.94;
+      const footAO = clamp(0.62 + archH * 0.38, 0.55, 1.0);
+      aos.push(clamp(underAO * footAO, 0.38, 1.0));
+    }
+  }
+
+  for (let i = 0; i < segs; i++) {
+    const r0 = i * radSegs;
+    const r1 = (i + 1) * radSegs;
+    for (let r = 0; r < radSegs; r++) {
+      const rn = (r + 1) % radSegs;
+      indices.push(r0 + r, r0 + rn, r1 + r, r0 + rn, r1 + rn, r1 + r);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('aVertexAO', new THREE.Float32BufferAttribute(aos, 1));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+interface CachedFormationGeos {
+  near: Record<FormationArchetype, THREE.BufferGeometry>;
+  far: Record<FormationArchetype, THREE.BufferGeometry>;
+}
+let cachedFormationGeos: CachedFormationGeos | null = null;
+
+function getCachedFormationGeos(): CachedFormationGeos {
+  if (cachedFormationGeos) return cachedFormationGeos;
+  cachedFormationGeos = {
+    near: {
+      cliff_buttress: buildCliffButtressGeo(101, true),
+      basalt_columns: buildBasaltColumnsGeo(202, true),
+      bryce_hoodoo: buildBryceHoodooGeo(303, true),
+      navajo_fin: buildNavajoFinGeo(404, true),
+      badland_mound: buildBadlandMoundGeo(505, true),
+      marble_rib: buildMarbleRibGeo(606, true),
+    },
+    far: {
+      cliff_buttress: buildCliffButtressGeo(101, false),
+      basalt_columns: buildBasaltColumnsGeo(202, false),
+      bryce_hoodoo: buildBryceHoodooGeo(303, false),
+      navajo_fin: buildNavajoFinGeo(404, false),
+      badland_mound: buildBadlandMoundGeo(505, false),
+      marble_rib: buildMarbleRibGeo(606, false),
+    },
+  };
+  return cachedFormationGeos;
+}
+
+interface BiomeFormationRecipe {
+  primaryWall: FormationArchetype;
+  secondaryWall: FormationArchetype;
+  gorgeFlank: FormationArchetype;
+  wallSpacing: [number, number];
+  oppositeSpacing: [number, number];
+  scaleRange: { xz: [number, number]; y: [number, number] };
+  hasChasmArch: boolean;
+}
+
+const BIOME_RECIPES: Record<CanyonBiomeId, BiomeFormationRecipe> = {
+  kaibab: {
+    primaryWall: 'cliff_buttress',
+    secondaryWall: 'navajo_fin',
+    gorgeFlank: 'cliff_buttress',
+    wallSpacing: [18, 30],
+    oppositeSpacing: [28, 46],
+    scaleRange: { xz: [4.2, 7.6], y: [9, 17] },
+    hasChasmArch: true,
+  },
+  vermilion: {
+    primaryWall: 'navajo_fin',
+    secondaryWall: 'cliff_buttress',
+    gorgeFlank: 'navajo_fin',
+    wallSpacing: [16, 28],
+    oppositeSpacing: [26, 44],
+    scaleRange: { xz: [4.8, 8.6], y: [11, 20] },
+    hasChasmArch: true,
+  },
+  black_gorge: {
+    primaryWall: 'basalt_columns',
+    secondaryWall: 'cliff_buttress',
+    gorgeFlank: 'basalt_columns',
+    wallSpacing: [14, 24],
+    oppositeSpacing: [24, 38],
+    scaleRange: { xz: [3.6, 6.4], y: [8, 16] },
+    hasChasmArch: false,
+  },
+  bryce: {
+    primaryWall: 'bryce_hoodoo',
+    secondaryWall: 'cliff_buttress',
+    gorgeFlank: 'bryce_hoodoo',
+    wallSpacing: [13, 22],
+    oppositeSpacing: [22, 36],
+    scaleRange: { xz: [3.4, 6.2], y: [8, 17] },
+    hasChasmArch: true,
+  },
+  painted: {
+    primaryWall: 'badland_mound',
+    secondaryWall: 'cliff_buttress',
+    gorgeFlank: 'badland_mound',
+    wallSpacing: [18, 32],
+    oppositeSpacing: [26, 44],
+    scaleRange: { xz: [5.0, 9.2], y: [7, 13] },
+    hasChasmArch: false,
+  },
+  marble: {
+    primaryWall: 'marble_rib',
+    secondaryWall: 'cliff_buttress',
+    gorgeFlank: 'marble_rib',
+    wallSpacing: [16, 26],
+    oppositeSpacing: [24, 40],
+    scaleRange: { xz: [4.4, 7.6], y: [9, 17] },
+    hasChasmArch: false,
+  },
+};
+
+const ALL_ARCHETYPES: readonly FormationArchetype[] = [
+  'cliff_buttress',
+  'basalt_columns',
+  'bryce_hoodoo',
+  'navajo_fin',
+  'badland_mound',
+  'marble_rib',
+];
+
+/**
+ * Builds instanced biome-specific cliff kitbash buttresses, hoodoo clusters, hexagonal basalt stacks,
+ * Navajo fins, badland mounds, marble slot ribs, and grand chasm arches.
+ */
+export function buildBiomeFormations(
+  path: CanyonPath,
+  uniforms: CanyonShaderUniforms,
+  worldGeo: CanyonWorldGeometry | undefined,
+  theme: CanyonTheme,
+  isSoftware = false,
+  isMobileLite = false
+): BiomeFormationsRig {
+  const rootGroup = new THREE.Group();
+  const disposables: { dispose: () => void }[] = [];
+
+  if (isSoftware) {
+    return {
+      group: rootGroup,
+      updateVisibility() {},
+      dispose() {},
+    };
+  }
+
+  const recipe = BIOME_RECIPES[theme.biomeId];
+  const geos = getCachedFormationGeos();
+  const rng = new SeededRandom(`${path.seed}-biome-formations-v1`);
+  const stepMult = isMobileLite ? 1.85 : 1.0;
+
+  const rockMat = createCanyonRockMaterial(uniforms, {
+    hasTrailInfo: false,
+    isPropRock: true,
+    keySuffix: 'biome-formation-v1',
+  });
+  disposables.push(rockMat);
+
+  const sampleLit = (wx: number, wy: number, wz: number) =>
+    worldGeo ? worldGeo.sampleMacroLighting(wx, wy, wz) : { shadowDeficit: 0.18, skyDeficit: 0.20 };
+
+  const dummy = new THREE.Object3D();
+  const maxS = path.isCircuit ? path.totalLength : path.totalLength + 340;
+  const chunkCount = Math.max(4, Math.round(maxS / 150));
+  const chunkSpan = maxS / chunkCount;
+  const chunks: FormationChunk[] = [];
+
+  const isTrailBusy = (s: number) => {
+    const ps = path.samplePath(Math.min(path.totalLength, Math.max(0, s)), 'main');
+    if (ps.onBridge || ps.wallSide === 0) return true;
+    const pad = path.isCircuit ? 20 : 14;
+    if (path.bridges.some((br) => Math.abs(path.wrapDelta(s, br.sStart)) < pad || Math.abs(path.wrapDelta(s, br.sEnd)) < pad || (s > br.sStart - pad && s < br.sEnd + pad))) {
+      return true;
+    }
+    if (path.jumpCrossings.some((jc) => s > jc.sTakeoff - jc.kickerLength - 14 && s < jc.sLand + 18)) return true;
+    if (path.layout.tunnels.some((t) => s > t.sStart - 14 && s < t.sEnd + 14)) return true;
+    if (path.layout.camps.some((c) => s > c.sStart - 10 && s < c.sEnd + 10)) return true;
+    if (path.layout.fords.some((f) => Math.abs(s - f.s) < f.halfLength + 10)) return true;
+    if (path.layout.banks.some((b) => s > b.sStart - 6 && s < b.sEnd + 6)) return true;
+    if (path.hasFork && Math.abs(s - path.forkZone.sSplitDecision) < 18) return true;
+    return false;
+  };
+
+  for (let ci = 0; ci < chunkCount; ci++) {
+    const sStart = ci * chunkSpan;
+    const sEnd = (ci + 1) * chunkSpan;
+    const chunkGroup = new THREE.Group();
+    rootGroup.add(chunkGroup);
+
+    const psA = path.samplePath(Math.min(path.totalLength, sStart), 'main').trailPos;
+    const psM = path.samplePath(Math.min(path.totalLength, (sStart + sEnd) * 0.5), 'main').trailPos;
+    const psB = path.samplePath(Math.min(path.totalLength, sEnd), 'main').trailPos;
+    const cx = (psA.x + psM.x + psB.x) / 3;
+    const cz = (psA.z + psM.z + psB.z) / 3;
+    const rad =
+      Math.max(
+        Math.hypot(psA.x - cx, psA.z - cz),
+        Math.hypot(psB.x - cx, psB.z - cz),
+        Math.hypot(psM.x - cx, psM.z - cz)
+      ) + 160;
+
+    const nearMeshes: THREE.InstancedMesh[] = [];
+    const farMeshes: THREE.InstancedMesh[] = [];
+    const shadowCasters: THREE.InstancedMesh[] = [];
+
+    const buckets: Record<FormationArchetype, FormationEntry[]> = {
+      cliff_buttress: [],
+      basalt_columns: [],
+      bryce_hoodoo: [],
+      navajo_fin: [],
+      badland_mound: [],
+      marble_rib: [],
+    };
+
+    const pushFormation = (
+      arch: FormationArchetype,
+      wx: number,
+      wy: number,
+      wz: number,
+      sx: number,
+      sy: number,
+      sz: number,
+      yaw: number,
+      tiltX: number,
+      tiltZ: number,
+      waterY: number,
+      groundY: number
+    ) => {
+      dummy.position.set(wx, wy, wz);
+      dummy.rotation.set(tiltX, yaw, tiltZ, 'YXZ');
+      dummy.scale.set(sx, sy, sz);
+      dummy.updateMatrix();
+      const lit = sampleLit(wx, wy + sy * 0.45, wz);
+      buckets[arch].push({
+        matrix: dummy.matrix.clone(),
+        shadowDeficit: lit.shadowDeficit,
+        skyDeficit: lit.skyDeficit,
+        waterY,
+        groundY,
+      });
+    };
+
+    // 1. Inner Cliff Wall Kitbashing (anchored deeply behind cliff toe — zero trail intrusion!)
+    const lo = Math.max(18, sStart);
+    const hi = Math.min(path.isCircuit ? path.totalLength - 10 : path.totalLength - 18, sEnd);
+    for (let s = lo; s < hi; s += rng.range(recipe.wallSpacing[0], recipe.wallSpacing[1]) * stepMult) {
+      if (isTrailBusy(s)) continue;
+      const ps = path.samplePath(s, 'main');
+      const wallSign = ps.wallSide === 1 ? -1 : 1; // -wallSign = toward inner cliff wall
+      const arch = rng.chance(0.74) ? recipe.primaryWall : recipe.secondaryWall;
+      const sx = rng.range(recipe.scaleRange.xz[0], recipe.scaleRange.xz[1]);
+      const sz = sx * rng.range(0.78, 1.24);
+      const sy = rng.range(recipe.scaleRange.y[0], recipe.scaleRange.y[1]);
+      const radMax = Math.max(sx, sz);
+
+      // Push center safely back into the cliff wall beyond the riding shoulder
+      const dWall = -wallSign * (ps.halfWidth + 2.8 + radMax * 1.05 + rng.range(0.6, 3.6));
+      const wx = ps.trailPos.x + ps.right2D.x * dWall;
+      const wz = ps.trailPos.z + ps.right2D.z * dWall;
+      // Also probe the trail-side edge of the formation so steep cliff faces NEVER leave an exposed underside!
+      const dFront = -wallSign * (ps.halfWidth + 2.2 + Math.max(0.4, radMax * 0.25));
+      const fx = ps.trailPos.x + ps.right2D.x * dFront;
+      const fz = ps.trailPos.z + ps.right2D.z * dFront;
+
+      let baseY = ps.ledgeY - 1.4;
+      if (worldGeo) {
+        const surf = worldGeo.sampleTerrainSurface(s, wx, ps.ledgeY + 2.0, wz, 52.0);
+        if (!surf) {
+          if (path.isCircuit) continue;
+        } else {
+          // Reject spots far below the ledge (side chasm) or extreme high vertical shelves where the base would hover
+          if (surf.y < ps.ledgeY - 3.5 || surf.y > ps.ledgeY + 14.0) continue;
+          const frontSurf = worldGeo.sampleTerrainSurface(s, fx, ps.ledgeY + 2.0, fz, 52.0);
+          const minAnchorY = frontSurf ? Math.min(surf.y, frontSurf.y) : Math.min(surf.y, ps.ledgeY + 0.5);
+          // Seat strictly at the lower of center & front cliff toe so the root skirt is 100% embedded in solid rock!
+          baseY = minAnchorY - 0.6;
+        }
+      }
+      const wallYaw = Math.atan2(-ps.tangent2D.x, -ps.tangent2D.z) + rng.range(-0.45, 0.45);
+      pushFormation(
+        arch,
+        wx,
+        baseY,
+        wz,
+        sx,
+        sy,
+        sz,
+        wallYaw,
+        rng.range(-0.07, 0.07),
+        rng.range(-0.07, 0.07),
+        -999,
+        baseY + sy * 0.12
+      );
+    }
+
+    // 2. Opposite Canyon Wall & Mid-Bench Monumental Kitbashing (transforms the vista across the chasm!)
+    const oppHi = Math.min(maxS - 20, sEnd);
+    for (
+      let s = Math.max(20, sStart);
+      s < oppHi;
+      s += rng.range(recipe.oppositeSpacing[0], recipe.oppositeSpacing[1]) * stepMult
+    ) {
+      const dw = path.sampleExtendedDualWall(s);
+      const psMain = s <= path.totalLength ? path.samplePath(s, 'main') : null;
+      const oppSide = psMain ? (psMain.wallSide === 1 ? -1 : 1) : rng.chance(0.5) ? -1 : 1;
+      // Place 1-2 monumental geological formations stepped up the opposite canyon flanks
+      const tiers = isMobileLite ? 1 : 2;
+      for (let t = 0; t < tiers; t++) {
+        const latOffset =
+          dw.riverHalfWidth + (t === 0 ? rng.range(18, 48) : rng.range(54, 118));
+        const wx = dw.riverCenter.x + dw.riverRight2D.x * oppSide * latOffset;
+        const wz = dw.riverCenter.z + dw.riverRight2D.z * oppSide * latOffset;
+
+        // Keep strictly clear of any playable track segment (critical on circuits & forks!)
+        if (psMain && Math.hypot(wx - psMain.trailPos.x, wz - psMain.trailPos.z) < psMain.halfWidth + 16) continue;
+        if (path.isCircuit) {
+          let tooClose = false;
+          for (let ts = 0; ts < path.totalLength; ts += 16) {
+            const pChk = path.samples[ts];
+            if (Math.hypot(wx - pChk.trailPos.x, wz - pChk.trailPos.z) < pChk.halfWidth + 18) {
+              tooClose = true;
+              break;
+            }
+          }
+          if (tooClose) continue;
+        }
+
+        const surf = worldGeo ? worldGeo.sampleTerrainSurface(s, wx, dw.riverY + 6.0, wz, 760.0) : null;
+        // Prefer benches & sloped canyon shoulders (ny > 0.42) so monumental formations sit grounded, not glued sideways onto sheer walls
+        if (!surf || surf.y < dw.riverY + 2.0 || surf.ny < 0.42) continue;
+        const groundY = surf.y;
+
+        const arch = t === 0 ? recipe.gorgeFlank : rng.chance(0.65) ? recipe.primaryWall : recipe.secondaryWall;
+        const multXZ = t === 0 ? rng.range(1.25, 1.85) : rng.range(1.65, 2.50);
+        const multY = t === 0 ? rng.range(1.05, 1.50) : rng.range(1.30, 1.85);
+        const sx = rng.range(recipe.scaleRange.xz[0], recipe.scaleRange.xz[1]) * multXZ;
+        const sz = sx * rng.range(0.78, 1.22);
+        const sy = rng.range(recipe.scaleRange.y[0], recipe.scaleRange.y[1]) * multY;
+        // Probe downhill edge toward the river and seat baseY cleanly below it so zero underside ever hovers!
+        const downX = wx - dw.riverRight2D.x * oppSide * (Math.max(sx, sz) * 0.72);
+        const downZ = wz - dw.riverRight2D.z * oppSide * (Math.max(sx, sz) * 0.72);
+        const downSurf = worldGeo ? worldGeo.sampleTerrainSurface(s, downX, dw.riverY + 6.0, downZ, 760.0) : null;
+        const anchorY = downSurf ? Math.min(groundY, downSurf.y) : groundY - sy * 0.18;
+        const baseY = anchorY - 1.2;
+
+        pushFormation(
+          arch,
+          wx,
+          baseY,
+          wz,
+          sx,
+          sy,
+          sz,
+          rng.range(0, Math.PI * 2),
+          rng.range(-0.08, 0.08),
+          rng.range(-0.08, 0.08),
+          groundY < dw.riverY + 9 ? dw.riverY : -999,
+          groundY
+        );
+      }
+    }
+
+    // 3. Riverbank Signature Formations (basalt column palisades in Black Gorge, water-carved ribs in Marble, hoodoo bases in Bryce)
+    if (
+      !isMobileLite &&
+      (theme.biomeId === 'black_gorge' || theme.biomeId === 'marble' || theme.biomeId === 'bryce')
+    ) {
+      for (let s = Math.max(24, sStart); s < Math.min(maxS - 24, sEnd); s += rng.range(26, 44)) {
+        const dw = path.sampleExtendedDualWall(s);
+        const side = rng.chance(0.5) ? -1 : 1;
+        const bankDist = dw.riverHalfWidth + rng.range(5.5, 14.0);
+        const wx = dw.riverCenter.x + dw.riverRight2D.x * side * bankDist;
+        const wz = dw.riverCenter.z + dw.riverRight2D.z * side * bankDist;
+        if (s <= path.totalLength) {
+          const psR = path.samplePath(s, 'main');
+          if (Math.hypot(wx - psR.trailPos.x, wz - psR.trailPos.z) < psR.halfWidth + 11.0 && Math.abs(psR.ledgeY - dw.riverY) < 26) {
+            continue;
+          }
+        }
+        const surf = worldGeo ? worldGeo.sampleTerrainSurface(s, wx, dw.riverY + 4.0, wz, 28.0) : null;
+        const groundY = surf ? surf.y : dw.riverY + 0.5;
+        if (worldGeo && !surf) continue;
+        if (groundY > dw.riverY + 12.0) continue;
+        const sx = rng.range(2.6, 4.8);
+        const sz = sx * rng.range(0.8, 1.2);
+        const sy = rng.range(6.5, 14.5);
+        pushFormation(
+          recipe.gorgeFlank,
+          wx,
+          groundY - sy * 0.16,
+          wz,
+          sx,
+          sy,
+          sz,
+          rng.range(0, Math.PI * 2),
+          rng.range(-0.06, 0.06),
+          rng.range(-0.06, 0.06),
+          dw.riverY,
+          groundY
+        );
+      }
+    }
+
+    // Assemble InstancedMeshes (Near + Far LOD) for each populated archetype in this chunk
+    for (const arch of ALL_ARCHETYPES) {
+      const entries = buckets[arch];
+      if (entries.length === 0) continue;
+
+      const metaArr = new Float32Array(entries.length * 4);
+      for (let i = 0; i < entries.length; i++) {
+        const e = entries[i];
+        metaArr[i * 4] = e.shadowDeficit;
+        metaArr[i * 4 + 1] = e.skyDeficit;
+        metaArr[i * 4 + 2] = e.waterY;
+        metaArr[i * 4 + 3] = e.groundY;
+      }
+      const metaAttr = new THREE.InstancedBufferAttribute(metaArr, 4);
+
+      const makeInst = (baseGeo: THREE.BufferGeometry, isNear: boolean): THREE.InstancedMesh => {
+        const instGeo = new THREE.BufferGeometry();
+        instGeo.setAttribute('position', baseGeo.attributes.position);
+        instGeo.setAttribute('normal', baseGeo.attributes.normal);
+        instGeo.setAttribute('aVertexAO', baseGeo.attributes.aVertexAO);
+        if (baseGeo.index) instGeo.setIndex(baseGeo.index);
+        instGeo.setAttribute('aInstGeoMeta', metaAttr);
+        disposables.push(instGeo);
+
+        const inst = new THREE.InstancedMesh(instGeo, rockMat, entries.length);
+        inst.castShadow = isNear;
+        inst.receiveShadow = true;
+        for (let i = 0; i < entries.length; i++) inst.setMatrixAt(i, entries[i].matrix);
+        inst.instanceMatrix.needsUpdate = true;
+        inst.computeBoundingSphere();
+        if (!isNear) inst.visible = false;
+        return inst;
+      };
+
+      const nearInst = makeInst(geos.near[arch], true);
+      const farInst = makeInst(geos.far[arch], false);
+      farInst.instanceMatrix = nearInst.instanceMatrix;
+      farInst.boundingSphere = nearInst.boundingSphere;
+      chunkGroup.add(nearInst, farInst);
+      nearMeshes.push(nearInst);
+      farMeshes.push(farInst);
+      shadowCasters.push(nearInst);
+    }
+
+    chunks.push({
+      sStart,
+      sEnd,
+      cx,
+      cz,
+      radius: rad,
+      group: chunkGroup,
+      nearMeshes,
+      farMeshes,
+      shadowCasters,
+      inShadow: true,
+      isNearLod: true,
+    });
+  }
+
+  // 4. Grand Monumental Natural Sandstone Arches spanning open river bends (Vermilion, Bryce, Kaibab — non-circuit)
+  if (recipe.hasChasmArch && !path.isCircuit && !isMobileLite) {
+    const archFracs = theme.biomeId === 'vermilion' ? [0.34, 0.72] : [0.56];
+    for (let ai = 0; ai < archFracs.length; ai++) {
+      const sArch = path.totalLength * archFracs[ai];
+      if (path.bridges.some((b) => Math.abs((b.sStart + b.sEnd) * 0.5 - sArch) < 90)) continue;
+      const dw = path.sampleExtendedDualWall(sArch);
+      const ps = path.samplePath(sArch, 'main');
+      // Only place when the trail rides high enough above the river (or span strictly across the river chasm below/ahead)
+      const span = Math.max(36, dw.riverHalfWidth * 2.55 + 14);
+      const archH = Math.min(34, Math.max(20, span * 0.56));
+      // Ensure arch apex never intrudes into the riding trail (either clear below or high overhead >= 15m)
+      const footY = dw.riverY - 1.5;
+      const apexY = footY + archH;
+      if (Math.abs(apexY - ps.ledgeY) < 12.0 && ps.ledgeY < apexY + 8.0) continue;
+
+      const archGeo = buildNaturalArchGeo(span, archH, 800 + ai * 97);
+      const vCnt = archGeo.attributes.position.count;
+      const lit = sampleLit(dw.riverCenter.x, footY + archH * 0.7, dw.riverCenter.z);
+      // Supply aInstGeoMeta as a regular per-vertex attribute for non-instanced prop rock material compatibility
+      const metaArr = new Float32Array(vCnt * 4);
+      for (let v = 0; v < vCnt; v++) {
+        metaArr[v * 4] = lit.shadowDeficit;
+        metaArr[v * 4 + 1] = lit.skyDeficit;
+        metaArr[v * 4 + 2] = dw.riverY;
+        metaArr[v * 4 + 3] = footY + 1.5;
+      }
+      archGeo.setAttribute('aInstGeoMeta', new THREE.BufferAttribute(metaArr, 4));
+      disposables.push(archGeo);
+
+      const archMesh = new THREE.Mesh(archGeo, rockMat);
+      archMesh.position.set(dw.riverCenter.x, footY, dw.riverCenter.z);
+      // Orient span across the river along riverRight2D
+      archMesh.rotation.y = Math.atan2(-dw.riverRight2D.y, dw.riverRight2D.x);
+      archMesh.castShadow = true;
+      archMesh.receiveShadow = true;
+      rootGroup.add(archMesh);
+    }
+  }
+
+  return {
+    group: rootGroup,
+    updateVisibility(playerS: number, playerPos?: THREE.Vector3) {
+      const spatial = path.isCircuit && playerPos !== undefined;
+      for (let i = 0; i < chunks.length; i++) {
+        const ch = chunks[i];
+        let visible: boolean;
+        let wantNear: boolean;
+        let wantShadow: boolean;
+        if (spatial) {
+          const dist = Math.hypot(ch.cx - playerPos.x, ch.cz - playerPos.z) - ch.radius;
+          visible = dist < 960;
+          wantNear = dist < 340;
+          wantShadow = visible && dist < 130;
+        } else {
+          visible = ch.sEnd >= playerS - 180 && ch.sStart <= playerS + 920;
+          wantNear = ch.sEnd >= playerS - 120 && ch.sStart <= playerS + 340;
+          wantShadow = visible && ch.sEnd >= playerS - 80 && ch.sStart <= playerS + 120;
+        }
+        ch.group.visible = visible;
+        if (visible && wantNear !== ch.isNearLod) {
+          ch.isNearLod = wantNear;
+          for (let j = 0; j < ch.nearMeshes.length; j++) ch.nearMeshes[j].visible = wantNear;
+          for (let j = 0; j < ch.farMeshes.length; j++) ch.farMeshes[j].visible = !wantNear;
+        }
+        if (wantShadow !== ch.inShadow) {
+          ch.inShadow = wantShadow;
+          for (let j = 0; j < ch.shadowCasters.length; j++) ch.shadowCasters[j].castShadow = wantShadow;
+        }
+      }
+    },
+    dispose() {
+      for (const d of disposables) d.dispose();
+    },
+  };
+}

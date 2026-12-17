@@ -21,7 +21,11 @@ import {
 import { CanyonPath } from './world/CanyonPath';
 import { buildPaceNotes, currentPaceNote, PaceNote } from './world/PaceNotes';
 import { createProceduralRockTextures, ProceduralRockTextureSet } from './shaders/ProceduralRockTextures';
-import { createCanyonShaderUniforms, CanyonShaderUniforms } from './shaders/CanyonRockMaterial';
+import {
+  createCanyonShaderUniforms,
+  CanyonShaderUniforms,
+  setCanyonBiomeMaterial,
+} from './shaders/CanyonRockMaterial';
 import { createSkyEnvironment, SkyEnvironmentRig } from './world/SkyEnvironment';
 import { createRiverMesh, syncRiverSceneDepth } from './world/RiverMesh';
 import { sunScaleAt } from './world/CloudShadows';
@@ -592,6 +596,7 @@ class CanyonRideApp {
     if (this.strataLUT) this.strataLUT.dispose();
     this.strataLUT = strataColumn.texture;
     this.shaderUniforms.uStrataLUT.value = strataColumn.texture;
+    setCanyonBiomeMaterial(this.shaderUniforms, this.rockTextures, theme.biomeId);
     this.shaderUniforms.uSunDir.value.copy(theme.sunDir);
     this.shaderUniforms.uHazeCoolColor.value.copy(theme.hazeCoolColor);
     this.shaderUniforms.uHazeWarmColor.value.copy(theme.hazeWarmColor);
