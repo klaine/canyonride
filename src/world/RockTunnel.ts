@@ -114,18 +114,18 @@ const SHAPES: Record<RoofStyle, RoofShape> = {
     holes: { every: 56, length: 7.5, from: 8, to: 10, arched: false },
     roughness: 0.42,
   },
-  // Sinuous Antelope-style slot canyon: tall sculpted opposing sandstone wall with continuous open sky slit along the top
+  // Sinuous Antelope-style slot canyon: tall sculpted opposing sandstone walls pinching to a narrow continuous sky slit
   slot: {
     inner: [
       gorge(0.25, -2.5), gorge(0.2, -0.1), gorge(0.25, 1.8), gorge(0.45, 4.2), gorge(0.15, 7.2), gorge(-0.45, 10.6),
-      gorge(-1.25, 14.2), gorge(-1.95, 17.8), roof(-0.18, 18.4), roof(0.18, 18.4), cliff(-1.2, 17.2), cliff(0.4, 14.4), cliff(6.8, 13.8),
+      gorge(-1.25, 14.2), gorge(-1.95, 17.8), roof(-0.16, 18.4), roof(0.16, 18.4), cliff(-1.2, 17.2), cliff(0.4, 14.4), cliff(8.5, 13.2),
     ],
     outer: [
       gorge(0.9, -13), gorge(2.5, -5.5), gorge(3.8, -0.8), gorge(4.2, 2.8), gorge(4.4, 6.8), gorge(4.0, 11.0),
-      gorge(3.2, 15.2), gorge(1.8, 19.2), roof(-0.22, 20.8), roof(0.22, 20.8), cliff(-0.4, 20.2), cliff(2.2, 19.4), cliff(11.0, 21.5),
+      gorge(3.2, 15.2), gorge(1.8, 19.2), roof(-0.22, 20.8), roof(0.22, 20.8), cliff(-0.4, 20.2), cliff(2.2, 19.4), cliff(12.5, 22.0),
     ],
     rowStep: 1.5,
-    holes: { every: 99999, length: 99999, from: 7, to: 10, arched: false },
+    holes: { every: 99999, length: 99999, from: 8, to: 9, arched: false },
     roughness: 1.45,
   },
 };
@@ -228,7 +228,14 @@ export function buildRoofGeometry(path: CanyonPath, zone: RoofZone): THREE.Buffe
     const push = outer
       ? (rough * 2.8 * Math.min(1, roughness + 0.2) + chunk * 1.5) * pushScale
       : Math.max(0, rough * 0.7 + chunk * 0.5) * roughness;
-    const sideways = side === 'gorge' ? -push : side === 'cliff' ? push * 0.4 : 0;
+    const sideways =
+      side === 'gorge'
+        ? -push
+        : side === 'cliff'
+          ? push * 0.4
+          : zone.style === 'slot'
+            ? Math.sign(effW) * Math.max(0, push) * (outer ? 0.35 : 0.45)
+            : 0;
     const upward = effY > 4 ? push * 0.9 + endRoofBoost : 0;
     const d = (across + sideways) * wall;
     return new THREE.Vector3(ps.trailPos.x + ps.right2D.x * d, ps.ledgeY + effY + upward, ps.trailPos.z + ps.right2D.z * d);
@@ -260,8 +267,8 @@ export function buildRoofGeometry(path: CanyonPath, zone: RoofZone): THREE.Buffe
         // Edges of the opening: join the inner & outer skins wherever the neighbour is solid
         const i = inner;
         const o = outer;
-        if (!isHole(r - 1, c)) face(o[r][c], i[r][c], o[r][c + 1], i[r][c + 1], 0.3);
-        if (!isHole(r + 1, c)) face(i[r + 1][c], o[r + 1][c], i[r + 1][c + 1], o[r + 1][c + 1], 0.3);
+        if (r > 0 && !isHole(r - 1, c)) face(o[r][c], i[r][c], o[r][c + 1], i[r][c + 1], 0.3);
+        if (r < rows - 2 && !isHole(r + 1, c)) face(i[r + 1][c], o[r + 1][c], i[r + 1][c + 1], o[r + 1][c + 1], 0.3);
         if (!isHole(r, c - 1)) face(i[r][c], o[r][c], i[r + 1][c], o[r + 1][c], 0.3);
         if (!isHole(r, c + 1)) face(o[r][c + 1], i[r][c + 1], o[r + 1][c + 1], i[r + 1][c + 1], 0.3);
         continue;
@@ -272,8 +279,8 @@ export function buildRoofGeometry(path: CanyonPath, zone: RoofZone): THREE.Buffe
   }
   for (let c = 0; c < cols - 1; c++) {
     const end = rows - 1;
-    face(outer[0][c], outer[0][c + 1], inner[0][c], inner[0][c + 1], 0.15);
-    face(inner[end][c], inner[end][c + 1], outer[end][c], outer[end][c + 1], 0.15);
+    if (!isHole(0, c)) face(outer[0][c], outer[0][c + 1], inner[0][c], inner[0][c + 1], 0.15);
+    if (!isHole(end - 1, c)) face(inner[end][c], inner[end][c + 1], outer[end][c], outer[end][c + 1], 0.15);
   }
 
   if (zone.style === 'cave') {

@@ -570,22 +570,7 @@ export function createRoofDresser(
     const strength = 0.28 * clearFactor * Math.min(1, theme.sunLightIntensity / 4.1);
     const shaftMat = track(createShaftMaterial(uniforms));
 
-    // Luminous Antelope-style warm sunbeams pouring down through the narrow sky slit
-    for (let s = zone.sStart + 18; s < zone.sEnd - 16; s += rng.range(24, 34)) {
-      const ps = path.samplePath(s, 'main');
-      const top = path.toWorld(s, rng.range(-0.5, 0.5), ps.ledgeY + 18.2);
-      const lean = new THREE.Vector3(-theme.sunDir.x, 0, -theme.sunDir.z).multiplyScalar(
-        18.0 / Math.max(0.24, theme.sunDir.y)
-      );
-      if (lean.length() > ps.halfWidth * 0.72) lean.setLength(ps.halfWidth * 0.72);
-      const shaft = new THREE.Mesh(track(createShaftGeometry(top, lean, theme.sunShaftColor, strength, 18.6)), shaftMat);
-      shaft.userData.nonBlocking = true;
-      shaft.userData.skipFarCascade = true;
-      shaft.renderOrder = 5;
-      roofGroup.add(shaft);
-    }
-
-    // Dramatic chockstone boulders wedged high between the overhanging sandstone slot walls
+    // Dramatic chockstone boulders wedged tightly inside the narrow overhead sky slit between both overhanging walls
     const chockColor = theme.groundBounceColor.clone().multiplyScalar(1.65);
     const chockMat = hazed({
       map: uniforms.uCliffDiff.value,
@@ -595,16 +580,59 @@ export function createRoofDresser(
       roughness: 0.94,
     });
     const chockParts: THREE.BufferGeometry[] = [];
+    const chockSs: number[] = [];
+    const up = new THREE.Vector3(0, 1, 0);
     for (let s = zone.sStart + 26; s < zone.sEnd - 22; s += rng.range(36, 52)) {
+      chockSs.push(s);
       const ps = path.samplePath(s, 'main');
-      const yChock = ps.ledgeY + rng.range(12.0, 15.8);
-      const pos = path.toWorld(s, rng.range(-0.4, 0.4), yChock);
-      const q = new THREE.Quaternion().setFromEuler(
-        new THREE.Euler(rng.range(-0.4, 0.4), rng.range(0, Math.PI * 2), rng.range(-0.3, 0.3))
+      const yaw = Math.atan2(-ps.tangent2D.x, -ps.tangent2D.z);
+      const yChock = ps.ledgeY + rng.range(18.0, 19.4);
+      const pos = path.toWorld(s, rng.range(-0.25, 0.25), yChock);
+      const q = new THREE.Quaternion()
+        .setFromAxisAngle(up, yaw)
+        .multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(rng.range(-0.22, 0.22), rng.range(-0.25, 0.25), rng.range(-0.22, 0.22))));
+      // Span well beyond both slit rims (±1.5..2.0m) so each end embeds deeply into the opposing overhanging walls
+      const scale = new THREE.Vector3(
+        ps.halfWidth * 0.44 + rng.range(0.95, 1.45),
+        rng.range(1.35, 1.95),
+        rng.range(1.75, 2.55)
       );
-      const scale = new THREE.Vector3(rng.range(2.2, 3.2), rng.range(1.6, 2.4), rng.range(2.0, 2.9));
       const m = new THREE.Matrix4().compose(pos, q, scale);
-      chockParts.push(new THREE.DodecahedronGeometry(1, 0).applyMatrix4(m));
+      const rock = new THREE.IcosahedronGeometry(1, 1);
+      const pAttr = rock.getAttribute('position');
+      const phase = rng.range(0, 100);
+      for (let i = 0; i < pAttr.count; i++) {
+        const vx = pAttr.getX(i);
+        const vy = pAttr.getY(i);
+        const vz = pAttr.getZ(i);
+        const wobble =
+          1 +
+          0.16 * Math.sin(vx * 3.1 + phase) * Math.cos(vy * 2.7 - phase) +
+          0.1 * Math.sin(vz * 4.3 + phase * 0.7);
+        pAttr.setXYZ(i, vx * wobble, vy * wobble, vz * wobble);
+      }
+      rock.applyMatrix4(m);
+      rock.computeVertexNormals();
+      chockParts.push(rock);
+    }
+
+    // Luminous Antelope-style warm sunbeams pouring down through unobstructed stretches of the narrow sky slit
+    for (let s = zone.sStart + 18; s < zone.sEnd - 16; s += rng.range(24, 34)) {
+      if (chockSs.some((cs) => Math.abs(s - cs) < 8)) continue;
+      const ps = path.samplePath(s, 'main');
+      const top = path.toWorld(s, rng.range(-0.35, 0.35), ps.ledgeY + 20.6);
+      const lean = new THREE.Vector3(-theme.sunDir.x, 0, -theme.sunDir.z).multiplyScalar(
+        20.4 / Math.max(0.24, theme.sunDir.y)
+      );
+      if (lean.length() > ps.halfWidth * 0.72) lean.setLength(ps.halfWidth * 0.72);
+      const shaft = new THREE.Mesh(
+        track(createShaftGeometry(top, lean, theme.sunShaftColor, strength, 21.0, 1.45)),
+        shaftMat
+      );
+      shaft.userData.nonBlocking = true;
+      shaft.userData.skipFarCascade = true;
+      shaft.renderOrder = 5;
+      roofGroup.add(shaft);
     }
     if (chockParts.length > 0) {
       const mesh = new THREE.Mesh(track(mergeGeometries(chockParts)!), chockMat);
@@ -638,17 +666,19 @@ function createShaftGeometry(
   lean: THREE.Vector3,
   color: THREE.Color,
   strength: number,
-  length = 15.2
+  length = 15.2,
+  topRadius = 2.3
 ): THREE.BufferGeometry {
   const sides = 14;
-  const rings = 5;
+  const rings = 8;
   const positions: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];
   for (let r = 0; r <= rings; r++) {
     const t = r / rings;
-    const radius = 2.3 + 1.7 * t;
-    const light = strength * (1 - t) ** 1.4;
+    const radius = topRadius + 1.7 * t;
+    const topFade = THREE.MathUtils.smoothstep(t, 0.0, 0.14);
+    const light = strength * topFade * (1 - t) ** 1.4;
     for (let k = 0; k <= sides; k++) {
       const angle = (k / sides) * Math.PI * 2;
       positions.push(
