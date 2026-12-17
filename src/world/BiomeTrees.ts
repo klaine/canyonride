@@ -7,6 +7,11 @@ import {
   applyCanyonFoliageShader,
   CanyonShaderUniforms,
 } from '../shaders/CanyonRockMaterial';
+import {
+  computeGeoLocalBounds,
+  GeoLocalBounds,
+  TrackClearanceIndex,
+} from './TrackClearance';
 
 export interface BiomeTreesRig {
   group: THREE.Group;
@@ -852,6 +857,16 @@ function buildOcotilloGeo(): THREE.BufferGeometry {
   return geo;
 }
 
+type TreeSpeciesKey = 'juniper' | 'ponderosa' | 'cottonwood' | 'saguaro' | 'ocotillo';
+
+function mergeLocalBounds(a: GeoLocalBounds, b: GeoLocalBounds): GeoLocalBounds {
+  return {
+    radiusXZ: Math.max(a.radiusXZ, b.radiusXZ),
+    minY: Math.min(a.minY, b.minY),
+    maxY: Math.max(a.maxY, b.maxY),
+  };
+}
+
 interface CachedTreeGeos {
   juniper: TreeGeoBundle;
   ponderosa: TreeGeoBundle;
@@ -859,18 +874,32 @@ interface CachedTreeGeos {
   saguaroNear: THREE.BufferGeometry;
   saguaroFar: THREE.BufferGeometry;
   ocotillo: THREE.BufferGeometry;
+  bounds: Record<TreeSpeciesKey, GeoLocalBounds>;
 }
 let cachedTreeGeos: CachedTreeGeos | null = null;
 
 function getCachedTreeGeos(): CachedTreeGeos {
   if (cachedTreeGeos) return cachedTreeGeos;
+  const juniper = buildJuniperTreeGeo();
+  const ponderosa = buildPonderosaPineGeo();
+  const cottonwood = buildCottonwoodTreeGeo();
+  const saguaroNear = buildSaguaroCactusGeo(true);
+  const saguaroFar = buildSaguaroCactusGeo(false);
+  const ocotillo = buildOcotilloGeo();
   cachedTreeGeos = {
-    juniper: buildJuniperTreeGeo(),
-    ponderosa: buildPonderosaPineGeo(),
-    cottonwood: buildCottonwoodTreeGeo(),
-    saguaroNear: buildSaguaroCactusGeo(true),
-    saguaroFar: buildSaguaroCactusGeo(false),
-    ocotillo: buildOcotilloGeo(),
+    juniper,
+    ponderosa,
+    cottonwood,
+    saguaroNear,
+    saguaroFar,
+    ocotillo,
+    bounds: {
+      juniper: mergeLocalBounds(computeGeoLocalBounds(juniper.woodGeo), computeGeoLocalBounds(juniper.foliageGeo)),
+      ponderosa: mergeLocalBounds(computeGeoLocalBounds(ponderosa.woodGeo), computeGeoLocalBounds(ponderosa.foliageGeo)),
+      cottonwood: mergeLocalBounds(computeGeoLocalBounds(cottonwood.woodGeo), computeGeoLocalBounds(cottonwood.foliageGeo)),
+      saguaro: computeGeoLocalBounds(saguaroNear),
+      ocotillo: computeGeoLocalBounds(ocotillo),
+    },
   };
   return cachedTreeGeos;
 }
@@ -903,7 +932,8 @@ export function buildBiomeTrees(
   worldGeo: CanyonWorldGeometry | undefined,
   theme: CanyonTheme,
   isSoftware = false,
-  isMobileLite = false
+  isMobileLite = false,
+  trackClearance?: TrackClearanceIndex
 ): BiomeTreesRig {
   const rootGroup = new THREE.Group();
   const disposables: { dispose: () => void }[] = [];
@@ -918,6 +948,7 @@ export function buildBiomeTrees(
 
   const mix = BIOME_TREE_MIX[theme.biomeId];
   const geos = getCachedTreeGeos();
+  const clearance = trackClearance ?? new TrackClearanceIndex(path);
   const juniperTex = getCachedTreeFoliageTextures('juniper_pine');
   const ponderosaTex = getCachedTreeFoliageTextures('ponderosa_pine');
   const cottonwoodTex = getCachedTreeFoliageTextures('cottonwood');
@@ -1058,16 +1089,27 @@ export function buildBiomeTrees(
 
     const pushEntry = (
       list: TreeInstanceEntry[],
+      species: TreeSpeciesKey,
       wx: number,
       wy: number,
       wz: number,
       scX: number,
       scY: number,
       scZ: number,
-      sampleH: number
+      sampleH: number,
+      marginXZ = 0.5
     ) => {
+      const rx = rng.range(-0.07, 0.07);
+      const ry = rng.range(0, Math.PI * 2);
+      const rz = rng.range(-0.07, 0.07);
+      const b = geos.bounds[species];
+      const tiltShift = Math.max(Math.abs(rx), Math.abs(rz)) * Math.max(Math.abs(b.maxY), Math.abs(b.minY)) * scY * 1.15;
+      const worldRadXZ = b.radiusXZ * Math.max(scX, scZ) + tiltShift;
+      if (clearance.overlapsTrack(wx, wz, worldRadXZ, wy + b.minY * scY, wy + b.maxY * scY, marginXZ)) {
+        return;
+      }
       dummy.position.set(wx, wy, wz);
-      dummy.rotation.set(rng.range(-0.07, 0.07), rng.range(0, Math.PI * 2), rng.range(-0.07, 0.07));
+      dummy.rotation.set(rx, ry, rz);
       dummy.scale.set(scX, scY, scZ);
       dummy.updateMatrix();
       const lit = sampleLit(wx, wy + sampleH, wz);
@@ -1085,10 +1127,10 @@ export function buildBiomeTrees(
       if (isTrailBusy(s)) continue;
       const ps = path.samplePath(s, 'main');
       const wallSign = ps.wallSide === 1 ? -1 : 1; // -wallSign = inner cliff apron
-      const onInnerWall = rng.chance(0.76) || ps.halfWidth < 3.4;
+      const onInnerWall = rng.chance(0.84) || ps.halfWidth < 3.4;
       const dSide = onInnerWall
-        ? -wallSign * (ps.halfWidth + rng.range(1.3, 3.6))
-        : wallSign * (ps.halfWidth + rng.range(0.35, 1.2));
+        ? -wallSign * (ps.halfWidth + rng.range(2.2, 4.8))
+        : wallSign * (ps.halfWidth + rng.range(1.6, 3.0));
       const wx = ps.trailPos.x + ps.right2D.x * dSide;
       const wz = ps.trailPos.z + ps.right2D.z * dSide;
 
@@ -1103,16 +1145,16 @@ export function buildBiomeTrees(
       const roll = rng.next();
       if (isHighRim && mix.ponderosaRate > 0.1 && roll < 0.34 * mix.ponderosaRate) {
         const sc = rng.range(0.75, 1.25);
-        pushEntry(pineEntries, wx, surf.y - 0.18, wz, sc, sc * rng.range(0.9, 1.18), sc, 4.5);
+        pushEntry(pineEntries, 'ponderosa', wx, surf.y - 0.18, wz, sc, sc * rng.range(0.9, 1.18), sc, 4.5, 0.45);
       } else if (isLowArid && mix.saguaroRate > 0.1 && roll < 0.28 * mix.saguaroRate) {
         const sc = rng.range(0.82, 1.32);
-        pushEntry(saguaroEntries, wx, surf.y - 0.10, wz, sc, sc * rng.range(0.88, 1.18), sc, 2.2);
+        pushEntry(saguaroEntries, 'saguaro', wx, surf.y - 0.10, wz, sc, sc * rng.range(0.88, 1.18), sc, 2.2, 0.45);
       } else if (mix.ocotilloRate > 0.1 && roll < 0.44 * mix.ocotilloRate && !isHighRim) {
         const sc = rng.range(0.80, 1.28);
-        pushEntry(ocotilloEntries, wx, surf.y - 0.05, wz, sc, sc, sc, 1.4);
+        pushEntry(ocotilloEntries, 'ocotillo', wx, surf.y - 0.05, wz, sc, sc, sc, 1.4, 0.45);
       } else if (mix.juniperRate > 0.1 && rng.chance(0.75 * mix.juniperRate)) {
         const sc = rng.range(0.78, 1.32);
-        pushEntry(juniperEntries, wx, surf.y - 0.15, wz, sc * rng.range(0.9, 1.2), sc, sc, 2.4);
+        pushEntry(juniperEntries, 'juniper', wx, surf.y - 0.15, wz, sc * rng.range(0.9, 1.2), sc, sc, 2.4, 0.45);
       }
     }
 
@@ -1122,7 +1164,6 @@ export function buildBiomeTrees(
       const samplesPerRow = isMobileLite ? 3 : 7;
       for (let s = Math.max(16, sStart); s < Math.min(maxS - 16, sEnd); s += rng.range(benchStep * 0.75, benchStep * 1.25)) {
         const dw = path.sampleExtendedDualWall(s);
-        const psMain = s <= path.totalLength ? path.samplePath(s, 'main') : null;
 
         for (let k = 0; k < samplesPerRow; k++) {
           const side = k % 2 === 0 ? -1 : 1;
@@ -1130,20 +1171,6 @@ export function buildBiomeTrees(
           const latDist = dw.riverHalfWidth + rng.range(16, 165);
           const wx = dw.riverCenter.x + dw.riverRight2D.x * side * latDist;
           const wz = dw.riverCenter.z + dw.riverRight2D.z * side * latDist;
-
-          // Keep strictly clear of playable trail & circuit lanes
-          if (psMain && Math.hypot(wx - psMain.trailPos.x, wz - psMain.trailPos.z) < psMain.halfWidth + 7.5) continue;
-          if (path.isCircuit) {
-            let hitsTrack = false;
-            for (let ts = 0; ts < path.totalLength; ts += 14) {
-              const pChk = path.samples[ts];
-              if (Math.hypot(wx - pChk.trailPos.x, wz - pChk.trailPos.z) < pChk.halfWidth + 9.0) {
-                hitsTrack = true;
-                break;
-              }
-            }
-            if (hitsTrack) continue;
-          }
 
           const surf = worldGeo ? worldGeo.sampleTerrainSurface(s, wx, dw.riverY + 6.0, wz, 760.0) : null;
           // Strictly place trees ONLY on real ledges/benches/plateaus (ny > 0.66 => slope < 48 deg)
@@ -1153,13 +1180,13 @@ export function buildBiomeTrees(
           const roll = rng.next();
           if (isHigh && mix.ponderosaRate > 0.1 && roll < 0.48 * mix.ponderosaRate) {
             const sc = rng.range(0.85, 1.55);
-            pushEntry(pineEntries, wx, surf.y - 0.25, wz, sc, sc * rng.range(0.88, 1.22), sc, 5.0);
+            pushEntry(pineEntries, 'ponderosa', wx, surf.y - 0.25, wz, sc, sc * rng.range(0.88, 1.22), sc, 5.0, 1.2);
           } else if (!isHigh && mix.saguaroRate > 0.1 && roll < 0.24 * mix.saguaroRate) {
             const sc = rng.range(0.90, 1.45);
-            pushEntry(saguaroEntries, wx, surf.y - 0.12, wz, sc, sc * rng.range(0.9, 1.2), sc, 2.5);
+            pushEntry(saguaroEntries, 'saguaro', wx, surf.y - 0.12, wz, sc, sc * rng.range(0.9, 1.2), sc, 2.5, 1.2);
           } else if (mix.juniperRate > 0.1 && roll < 0.85) {
             const sc = rng.range(0.95, 1.75);
-            pushEntry(juniperEntries, wx, surf.y - 0.20, wz, sc * rng.range(0.9, 1.25), sc, sc, 2.8);
+            pushEntry(juniperEntries, 'juniper', wx, surf.y - 0.20, wz, sc * rng.range(0.9, 1.25), sc, sc, 2.8, 1.2);
           }
         }
       }
@@ -1176,34 +1203,11 @@ export function buildBiomeTrees(
         const wx = dw.riverCenter.x + dw.riverRight2D.x * side * bankDist;
         const wz = dw.riverCenter.z + dw.riverRight2D.z * side * bankDist;
 
-        if (path.isCircuit) {
-          let hitsTrack = false;
-          for (let ts = 0; ts < path.totalLength; ts += 12) {
-            const pChk = path.samples[ts];
-            if (
-              Math.abs(pChk.ledgeY - dw.riverY) < 28 &&
-              Math.hypot(wx - pChk.trailPos.x, wz - pChk.trailPos.z) < pChk.halfWidth + 8.5
-            ) {
-              hitsTrack = true;
-              break;
-            }
-          }
-          if (hitsTrack) continue;
-        } else if (s <= path.totalLength + 12) {
-          const psChk = path.samplePath(Math.min(path.totalLength, s), 'main');
-          if (
-            Math.abs(psChk.ledgeY - dw.riverY) < 24 &&
-            Math.hypot(wx - psChk.trailPos.x, wz - psChk.trailPos.z) < psChk.halfWidth + 7.0
-          ) {
-            continue;
-          }
-        }
-
         const surf = worldGeo ? worldGeo.sampleTerrainSurface(s, wx, dw.riverY + 2.0, wz, 14.0) : null;
         if (!surf || surf.ny < 0.62 || surf.y < dw.riverY - 0.1 || surf.y > dw.riverY + 5.8) continue;
 
         const sc = rng.range(0.86, 1.42);
-        pushEntry(cottonwoodEntries, wx, surf.y - 0.22, wz, sc * rng.range(0.92, 1.18), sc, sc, 5.2);
+        pushEntry(cottonwoodEntries, 'cottonwood', wx, surf.y - 0.22, wz, sc * rng.range(0.92, 1.18), sc, sc, 5.2, 1.5);
       }
     }
 

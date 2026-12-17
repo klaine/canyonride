@@ -11,6 +11,7 @@ import { createFallenTrunkGeometry, placeHazards } from './HazardProps';
 import { buildTurnSigns, createWarningBoardTexture } from './TurnSigns';
 import { buildBiomeFormations } from './BiomeFormations';
 import { buildBiomeTrees } from './BiomeTrees';
+import { TrackClearanceIndex } from './TrackClearance';
 import {
   applyCanyonAerialHaze,
   applyCanyonFoliageShader,
@@ -2485,13 +2486,15 @@ export function buildCanyonProps(
   }
 
   // 8. Priority 1: Biome-Specific Cliff Kitbash Formations, Hero Arches & Elevation-Aware Canyon Trees
+  const trackClearance = new TrackClearanceIndex(path);
   const biomeFormations = buildBiomeFormations(
     path,
     uniforms,
     worldGeo,
     effTheme,
     isSoftware,
-    isMobileLite
+    isMobileLite,
+    trackClearance
   );
   const biomeTrees = buildBiomeTrees(
     path,
@@ -2499,7 +2502,8 @@ export function buildCanyonProps(
     worldGeo,
     effTheme,
     isSoftware,
-    isMobileLite
+    isMobileLite,
+    trackClearance
   );
   rootGroup.add(biomeFormations.group, biomeTrees.group);
 

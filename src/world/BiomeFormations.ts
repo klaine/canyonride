@@ -8,6 +8,11 @@ import {
   CanyonShaderUniforms,
   createCanyonRockMaterial,
 } from '../shaders/CanyonRockMaterial';
+import {
+  computeGeoLocalBounds,
+  GeoLocalBounds,
+  TrackClearanceIndex,
+} from './TrackClearance';
 
 export interface BiomeFormationsRig {
   group: THREE.Group;
@@ -546,29 +551,37 @@ function buildNaturalArchGeo(span: number, peakHeight: number, seed: number): TH
 interface CachedFormationGeos {
   near: Record<FormationArchetype, THREE.BufferGeometry>;
   far: Record<FormationArchetype, THREE.BufferGeometry>;
+  bounds: Record<FormationArchetype, GeoLocalBounds>;
 }
 let cachedFormationGeos: CachedFormationGeos | null = null;
 
 function getCachedFormationGeos(): CachedFormationGeos {
   if (cachedFormationGeos) return cachedFormationGeos;
-  cachedFormationGeos = {
-    near: {
-      cliff_buttress: buildCliffButtressGeo(101, true),
-      basalt_columns: buildBasaltColumnsGeo(202, true),
-      bryce_hoodoo: buildBryceHoodooGeo(303, true),
-      navajo_fin: buildNavajoFinGeo(404, true),
-      badland_mound: buildBadlandMoundGeo(505, true),
-      marble_rib: buildMarbleRibGeo(606, true),
-    },
-    far: {
-      cliff_buttress: buildCliffButtressGeo(101, false),
-      basalt_columns: buildBasaltColumnsGeo(202, false),
-      bryce_hoodoo: buildBryceHoodooGeo(303, false),
-      navajo_fin: buildNavajoFinGeo(404, false),
-      badland_mound: buildBadlandMoundGeo(505, false),
-      marble_rib: buildMarbleRibGeo(606, false),
-    },
+  const near: Record<FormationArchetype, THREE.BufferGeometry> = {
+    cliff_buttress: buildCliffButtressGeo(101, true),
+    basalt_columns: buildBasaltColumnsGeo(202, true),
+    bryce_hoodoo: buildBryceHoodooGeo(303, true),
+    navajo_fin: buildNavajoFinGeo(404, true),
+    badland_mound: buildBadlandMoundGeo(505, true),
+    marble_rib: buildMarbleRibGeo(606, true),
   };
+  const far: Record<FormationArchetype, THREE.BufferGeometry> = {
+    cliff_buttress: buildCliffButtressGeo(101, false),
+    basalt_columns: buildBasaltColumnsGeo(202, false),
+    bryce_hoodoo: buildBryceHoodooGeo(303, false),
+    navajo_fin: buildNavajoFinGeo(404, false),
+    badland_mound: buildBadlandMoundGeo(505, false),
+    marble_rib: buildMarbleRibGeo(606, false),
+  };
+  const bounds: Record<FormationArchetype, GeoLocalBounds> = {
+    cliff_buttress: computeGeoLocalBounds(near.cliff_buttress),
+    basalt_columns: computeGeoLocalBounds(near.basalt_columns),
+    bryce_hoodoo: computeGeoLocalBounds(near.bryce_hoodoo),
+    navajo_fin: computeGeoLocalBounds(near.navajo_fin),
+    badland_mound: computeGeoLocalBounds(near.badland_mound),
+    marble_rib: computeGeoLocalBounds(near.marble_rib),
+  };
+  cachedFormationGeos = { near, far, bounds };
   return cachedFormationGeos;
 }
 
@@ -658,7 +671,8 @@ export function buildBiomeFormations(
   worldGeo: CanyonWorldGeometry | undefined,
   theme: CanyonTheme,
   isSoftware = false,
-  isMobileLite = false
+  isMobileLite = false,
+  trackClearance?: TrackClearanceIndex
 ): BiomeFormationsRig {
   const rootGroup = new THREE.Group();
   const disposables: { dispose: () => void }[] = [];
@@ -673,8 +687,27 @@ export function buildBiomeFormations(
 
   const recipe = BIOME_RECIPES[theme.biomeId];
   const geos = getCachedFormationGeos();
+  const clearance = trackClearance ?? new TrackClearanceIndex(path);
   const rng = new SeededRandom(`${path.seed}-biome-formations-v1`);
   const stepMult = isMobileLite ? 1.85 : 1.0;
+
+  const worldFormationFootprint = (
+    arch: FormationArchetype,
+    sx: number,
+    sy: number,
+    sz: number,
+    tiltX: number,
+    tiltZ: number,
+    baseY: number
+  ) => {
+    const b = geos.bounds[arch];
+    const tiltShift = Math.max(Math.abs(tiltX), Math.abs(tiltZ)) * Math.max(Math.abs(b.maxY), Math.abs(b.minY)) * sy * 1.15;
+    return {
+      radiusXZ: b.radiusXZ * Math.max(sx, sz) + tiltShift,
+      minY: baseY + b.minY * sy,
+      maxY: baseY + b.maxY * sy,
+    };
+  };
 
   const rockMat = createCanyonRockMaterial(uniforms, {
     hasTrailInfo: false,
@@ -778,14 +811,18 @@ export function buildBiomeFormations(
       const sx = rng.range(recipe.scaleRange.xz[0], recipe.scaleRange.xz[1]);
       const sz = sx * rng.range(0.78, 1.24);
       const sy = rng.range(recipe.scaleRange.y[0], recipe.scaleRange.y[1]);
-      const radMax = Math.max(sx, sz);
+      const tiltX = rng.range(-0.07, 0.07);
+      const tiltZ = rng.range(-0.07, 0.07);
+      const trueRadXZ =
+        geos.bounds[arch].radiusXZ * Math.max(sx, sz) +
+        Math.max(Math.abs(tiltX), Math.abs(tiltZ)) * sy * 1.15;
 
-      // Push center safely back into the cliff wall beyond the riding shoulder
-      const dWall = -wallSign * (ps.halfWidth + 2.8 + radMax * 1.05 + rng.range(0.6, 3.6));
+      // Push center safely back into the cliff wall beyond the riding shoulder using true geometry radius
+      const dWall = -wallSign * (ps.halfWidth + 2.4 + trueRadXZ + rng.range(0.5, 3.2));
       const wx = ps.trailPos.x + ps.right2D.x * dWall;
       const wz = ps.trailPos.z + ps.right2D.z * dWall;
       // Also probe the trail-side edge of the formation so steep cliff faces NEVER leave an exposed underside!
-      const dFront = -wallSign * (ps.halfWidth + 2.2 + Math.max(0.4, radMax * 0.25));
+      const dFront = -wallSign * (ps.halfWidth + 2.2 + Math.max(0.4, trueRadXZ * 0.25));
       const fx = ps.trailPos.x + ps.right2D.x * dFront;
       const fz = ps.trailPos.z + ps.right2D.z * dFront;
 
@@ -796,13 +833,17 @@ export function buildBiomeFormations(
           if (path.isCircuit) continue;
         } else {
           // Reject spots far below the ledge (side chasm) or extreme high vertical shelves where the base would hover
-          if (surf.y < ps.ledgeY - 3.5 || surf.y > ps.ledgeY + 14.0) continue;
+          if (surf.y < ps.ledgeY - 3.5 || surf.y > ps.ledgeY + 16.0) continue;
           const frontSurf = worldGeo.sampleTerrainSurface(s, fx, ps.ledgeY + 2.0, fz, 52.0);
           const minAnchorY = frontSurf ? Math.min(surf.y, frontSurf.y) : Math.min(surf.y, ps.ledgeY + 0.5);
           // Seat strictly at the lower of center & front cliff toe so the root skirt is 100% embedded in solid rock!
           baseY = minAnchorY - 0.6;
         }
       }
+
+      const fp = worldFormationFootprint(arch, sx, sy, sz, tiltX, tiltZ, baseY);
+      if (clearance.overlapsTrack(wx, wz, fp.radiusXZ, fp.minY, fp.maxY, 1.5)) continue;
+
       const wallYaw = Math.atan2(-ps.tangent2D.x, -ps.tangent2D.z) + rng.range(-0.45, 0.45);
       pushFormation(
         arch,
@@ -813,8 +854,8 @@ export function buildBiomeFormations(
         sy,
         sz,
         wallYaw,
-        rng.range(-0.07, 0.07),
-        rng.range(-0.07, 0.07),
+        tiltX,
+        tiltZ,
         -999,
         baseY + sy * 0.12
       );
@@ -838,20 +879,6 @@ export function buildBiomeFormations(
         const wx = dw.riverCenter.x + dw.riverRight2D.x * oppSide * latOffset;
         const wz = dw.riverCenter.z + dw.riverRight2D.z * oppSide * latOffset;
 
-        // Keep strictly clear of any playable track segment (critical on circuits & forks!)
-        if (psMain && Math.hypot(wx - psMain.trailPos.x, wz - psMain.trailPos.z) < psMain.halfWidth + 16) continue;
-        if (path.isCircuit) {
-          let tooClose = false;
-          for (let ts = 0; ts < path.totalLength; ts += 16) {
-            const pChk = path.samples[ts];
-            if (Math.hypot(wx - pChk.trailPos.x, wz - pChk.trailPos.z) < pChk.halfWidth + 18) {
-              tooClose = true;
-              break;
-            }
-          }
-          if (tooClose) continue;
-        }
-
         const surf = worldGeo ? worldGeo.sampleTerrainSurface(s, wx, dw.riverY + 6.0, wz, 760.0) : null;
         // Prefer benches & sloped canyon shoulders (ny > 0.42) so monumental formations sit grounded, not glued sideways onto sheer walls
         if (!surf || surf.y < dw.riverY + 2.0 || surf.ny < 0.42) continue;
@@ -863,12 +890,20 @@ export function buildBiomeFormations(
         const sx = rng.range(recipe.scaleRange.xz[0], recipe.scaleRange.xz[1]) * multXZ;
         const sz = sx * rng.range(0.78, 1.22);
         const sy = rng.range(recipe.scaleRange.y[0], recipe.scaleRange.y[1]) * multY;
+        const yaw = rng.range(0, Math.PI * 2);
+        const tiltX = rng.range(-0.08, 0.08);
+        const tiltZ = rng.range(-0.08, 0.08);
+
         // Probe downhill edge toward the river and seat baseY cleanly below it so zero underside ever hovers!
         const downX = wx - dw.riverRight2D.x * oppSide * (Math.max(sx, sz) * 0.72);
         const downZ = wz - dw.riverRight2D.z * oppSide * (Math.max(sx, sz) * 0.72);
         const downSurf = worldGeo ? worldGeo.sampleTerrainSurface(s, downX, dw.riverY + 6.0, downZ, 760.0) : null;
         const anchorY = downSurf ? Math.min(groundY, downSurf.y) : groundY - sy * 0.18;
         const baseY = anchorY - 1.2;
+
+        // Keep strictly clear of EVERY playable track segment (main, alt Y-fork, bends, bridges & circuits!)
+        const fp = worldFormationFootprint(arch, sx, sy, sz, tiltX, tiltZ, baseY);
+        if (clearance.overlapsTrack(wx, wz, fp.radiusXZ, fp.minY, fp.maxY, 2.5)) continue;
 
         pushFormation(
           arch,
@@ -878,9 +913,9 @@ export function buildBiomeFormations(
           sx,
           sy,
           sz,
-          rng.range(0, Math.PI * 2),
-          rng.range(-0.08, 0.08),
-          rng.range(-0.08, 0.08),
+          yaw,
+          tiltX,
+          tiltZ,
           groundY < dw.riverY + 9 ? dw.riverY : -999,
           groundY
         );
@@ -898,12 +933,6 @@ export function buildBiomeFormations(
         const bankDist = dw.riverHalfWidth + rng.range(5.5, 14.0);
         const wx = dw.riverCenter.x + dw.riverRight2D.x * side * bankDist;
         const wz = dw.riverCenter.z + dw.riverRight2D.z * side * bankDist;
-        if (s <= path.totalLength) {
-          const psR = path.samplePath(s, 'main');
-          if (Math.hypot(wx - psR.trailPos.x, wz - psR.trailPos.z) < psR.halfWidth + 11.0 && Math.abs(psR.ledgeY - dw.riverY) < 26) {
-            continue;
-          }
-        }
         const surf = worldGeo ? worldGeo.sampleTerrainSurface(s, wx, dw.riverY + 4.0, wz, 28.0) : null;
         const groundY = surf ? surf.y : dw.riverY + 0.5;
         if (worldGeo && !surf) continue;
@@ -911,17 +940,25 @@ export function buildBiomeFormations(
         const sx = rng.range(2.6, 4.8);
         const sz = sx * rng.range(0.8, 1.2);
         const sy = rng.range(6.5, 14.5);
+        const yaw = rng.range(0, Math.PI * 2);
+        const tiltX = rng.range(-0.06, 0.06);
+        const tiltZ = rng.range(-0.06, 0.06);
+        const baseY = groundY - sy * 0.16;
+
+        const fp = worldFormationFootprint(recipe.gorgeFlank, sx, sy, sz, tiltX, tiltZ, baseY);
+        if (clearance.overlapsTrack(wx, wz, fp.radiusXZ, fp.minY, fp.maxY, 2.2)) continue;
+
         pushFormation(
           recipe.gorgeFlank,
           wx,
-          groundY - sy * 0.16,
+          baseY,
           wz,
           sx,
           sy,
           sz,
-          rng.range(0, Math.PI * 2),
-          rng.range(-0.06, 0.06),
-          rng.range(-0.06, 0.06),
+          yaw,
+          tiltX,
+          tiltZ,
           dw.riverY,
           groundY
         );
@@ -1002,6 +1039,28 @@ export function buildBiomeFormations(
       const footY = dw.riverY - 1.5;
       const apexY = footY + archH;
       if (Math.abs(apexY - ps.ledgeY) < 12.0 && ps.ledgeY < apexY + 8.0) continue;
+
+      // Verify neither piers nor span of the arch overlap main OR alt tracks!
+      const archYaw = Math.atan2(-dw.riverRight2D.y, dw.riverRight2D.x);
+      const cosA = Math.cos(archYaw);
+      const sinA = Math.sin(archYaw);
+      let archHitsTrack = false;
+      for (let k = 0; k <= 10; k++) {
+        const u = (k / 10) * 2 - 1;
+        const lx = u * (span * 0.5);
+        const ly = Math.pow(Math.max(0, 1 - u * u), 0.78) * archH - 4.0;
+        const lz = Math.sin(u * Math.PI) * span * 0.05;
+        const footFlare = 1.0 + Math.pow(Math.abs(u), 2.4) * 1.45;
+        const rCross = (2.8 + 1.4 * Math.abs(u)) * footFlare * 1.25;
+        const wx = dw.riverCenter.x + lx * cosA + lz * sinA;
+        const wz = dw.riverCenter.z - lx * sinA + lz * cosA;
+        const wy = footY + ly;
+        if (clearance.overlapsTrack(wx, wz, rCross, wy - rCross, wy + rCross, 2.5)) {
+          archHitsTrack = true;
+          break;
+        }
+      }
+      if (archHitsTrack) continue;
 
       const archGeo = buildNaturalArchGeo(span, archH, 800 + ai * 97);
       const vCnt = archGeo.attributes.position.count;
