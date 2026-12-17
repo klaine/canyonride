@@ -204,6 +204,7 @@ const TAA_RESOLVE_FRAG = /* glsl */ `
 uniform sampler2D tCurrent;
 uniform sampler2D tHistory;
 uniform highp sampler2D tDepth;
+uniform sampler2D tBikeMask;
 uniform vec2 uTexelSize;
 uniform mat4 uInvViewProj;
 uniform mat4 uPrevViewProj;
@@ -280,6 +281,18 @@ void main() {
   vec4 prevClip = uPrevViewProj * vec4(worldPos, 1.0);
   vec2 prevUv = prevClip.w > 0.05 ? (prevClip.xy / prevClip.w) * 0.5 + 0.5 : vec2(-1.0);
 
+  float bikeMask = 0.0;
+  if (uIsFirstPerson > 0.5) {
+    bikeMask = smoothstep(0.02, 0.25, texture2D(tBikeMask, vUv).r);
+    if (bikeMask > 0.001) {
+      // In Helmet Cam the bike & rider travel with the camera rather than staying fixed in world space
+      prevUv = prevClip.w > 0.05 ? mix(prevUv, vUv, bikeMask) : vUv;
+    }
+  } else if (!isSky) {
+    vec3 rel = (worldPos - uBikeCenter) / vec3(1.35, 1.15, 1.65);
+    bikeMask = 1.0 - smoothstep(0.85, 1.45, length(rel));
+  }
+
   if (prevUv.x < 0.002 || prevUv.x > 0.998 || prevUv.y < 0.002 || prevUv.y > 0.998) {
     gl_FragColor = vec4(currRaw, 1.0);
     return;
@@ -293,11 +306,6 @@ void main() {
   // 4. Velocity & dynamic bike protection: keep moving bike/rider crisp while denoising rock, grass & fog
   float velPx = length((vUv - prevUv) / max(uTexelSize, vec2(1e-5)));
   float velWeight = clamp(velPx * 0.022, 0.0, 0.42);
-  float bikeMask = 0.0;
-  if (uIsFirstPerson < 0.5 && !isSky) {
-    vec3 rel = (worldPos - uBikeCenter) / vec3(1.35, 1.15, 1.65);
-    bikeMask = 1.0 - smoothstep(0.85, 1.45, length(rel));
-  }
 
   float alpha = clamp(0.18 + velWeight + bikeMask * 0.72, 0.18, 0.94);
   vec3 resolved = expandHdr(max(yCoCgToRgb(mix(histY, currY, alpha)), vec3(0.0)));
@@ -326,7 +334,7 @@ export class TaaResolvePass extends Pass {
   private readonly resolveQuad: FullScreenQuad;
   private readonly copyQuad: FullScreenQuad;
 
-  constructor(depthTexture: THREE.DepthTexture, width: number, height: number) {
+  constructor(depthTexture: THREE.DepthTexture, width: number, height: number, bikeMaskTexture?: THREE.Texture) {
     super();
     this.needsSwap = true;
 
@@ -351,6 +359,7 @@ export class TaaResolvePass extends Pass {
         tCurrent: { value: null },
         tHistory: { value: this.historyTargets[0].texture },
         tDepth: { value: depthTexture },
+        tBikeMask: { value: bikeMaskTexture ?? null },
         uTexelSize: { value: new THREE.Vector2(1 / w, 1 / h) },
         uInvViewProj: { value: new THREE.Matrix4() },
         uPrevViewProj: { value: new THREE.Matrix4() },

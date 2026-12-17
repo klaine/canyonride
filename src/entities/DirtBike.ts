@@ -298,6 +298,7 @@ export class DirtBike {
   private macroLightingBound = false;
 
   constructor() {
+    this.root.userData.playerMaskUuid = this.root.uuid;
     this.buildBike();
     this.buildRider();
     this.bakeModel();

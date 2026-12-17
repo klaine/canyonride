@@ -57,6 +57,166 @@ class MsaaSceneRenderPass extends Pass {
 }
 
 /**
+ * Renders the active player vehicle & rider into a 4x MSAA coverage mask (Helmet Cam only),
+ * depth-tested against the resolved scene depth so occluded parts are rejected while MSAA
+ * silhouette edges match the primary 4x MSAA color buffer subsample-for-subsample.
+ */
+class BikeMaskPass extends Pass {
+  readonly target: THREE.WebGLRenderTarget;
+  jitterX = 0;
+  jitterY = 0;
+  private readonly scene: THREE.Scene;
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly material: THREE.ShaderMaterial;
+  private readonly emptyGroup = new THREE.Group();
+  private readonly savedClearColor = new THREE.Color();
+  private readonly savedMeshes: THREE.Mesh[] = [];
+  private readonly savedMaterials: (THREE.Material | THREE.Material[])[] = [];
+  private readonly hiddenObjects: THREE.Object3D[] = [];
+
+  constructor(
+    scene: THREE.Scene,
+    camera: THREE.PerspectiveCamera,
+    depthTexture: THREE.DepthTexture,
+    width: number,
+    height: number
+  ) {
+    super();
+    this.scene = scene;
+    this.camera = camera;
+    this.needsSwap = false;
+    this.enabled = false;
+    this.target = new THREE.WebGLRenderTarget(Math.max(1, width), Math.max(1, height), {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: false,
+      stencilBuffer: false,
+      samples: 4,
+    });
+    this.material = new THREE.ShaderMaterial({
+      uniforms: {
+        tSceneDepth: { value: depthTexture },
+        uCamNear: { value: camera.near },
+        uCamFar: { value: camera.far },
+      },
+      vertexShader: /* glsl */ `
+        void main() {
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform highp sampler2D tSceneDepth;
+        uniform float uCamNear;
+        uniform float uCamFar;
+
+        float linearizeDepth(float d) {
+          return (uCamNear * uCamFar) / max(1e-4, uCamFar - d * (uCamFar - uCamNear));
+        }
+
+        void main() {
+          ivec2 size = textureSize(tSceneDepth, 0);
+          ivec2 coord = clamp(ivec2(gl_FragCoord.xy), ivec2(0), size - 1);
+          float sceneD = texelFetch(tSceneDepth, coord, 0).r;
+          float sceneZ = linearizeDepth(sceneD);
+          float fragZ = linearizeDepth(gl_FragCoord.z);
+          // Discard only when genuinely occluded by closer world geometry; keep bike/rider
+          // pixels and MSAA boundary pixels where resolved scene depth picked the farther background.
+          if (fragZ > sceneZ + max(0.06, sceneZ * 0.08)) discard;
+          gl_FragColor = vec4(1.0, 1.0, 1.0, 1.0);
+        }
+      `,
+      side: THREE.DoubleSide,
+      blending: THREE.NoBlending,
+      depthTest: false,
+      depthWrite: false,
+    });
+  }
+
+  override setSize(width: number, height: number): void {
+    this.target.setSize(Math.max(1, Math.floor(width)), Math.max(1, Math.floor(height)));
+  }
+
+  private isMaskExcludedMaterial(mat: THREE.Material | THREE.Material[]): boolean {
+    if (Array.isArray(mat)) {
+      return mat.every((m) => m.transparent || m.depthWrite === false);
+    }
+    return mat.transparent || mat.depthWrite === false;
+  }
+
+  override render(renderer: THREE.WebGLRenderer): void {
+    const oldAutoClear = renderer.autoClear;
+    renderer.getClearColor(this.savedClearColor);
+    const oldClearAlpha = renderer.getClearAlpha();
+    const pEl = this.camera.projectionMatrix.elements;
+    const orig8 = pEl[8];
+    const orig9 = pEl[9];
+
+    this.material.uniforms.uCamNear.value = this.camera.near;
+    this.material.uniforms.uCamFar.value = this.camera.far;
+    pEl[8] = orig8 + this.jitterX;
+    pEl[9] = orig9 + this.jitterY;
+
+    this.savedMeshes.length = 0;
+    this.savedMaterials.length = 0;
+    this.hiddenObjects.length = 0;
+
+    try {
+      renderer.autoClear = false;
+      renderer.setRenderTarget(this.target);
+      renderer.setClearColor(0x000000, 0);
+      renderer.clear(true, false, false);
+
+      let drawn = false;
+      const children = this.scene.children;
+      for (let i = 0; i < children.length; i++) {
+        const root = children[i];
+        if (!root.visible || root.userData?.playerMaskUuid !== root.uuid) continue;
+
+        root.traverseVisible((obj) => {
+          if (obj instanceof THREE.Mesh) {
+            if (this.isMaskExcludedMaterial(obj.material)) {
+              this.hiddenObjects.push(obj);
+              obj.visible = false;
+            } else {
+              this.savedMeshes.push(obj);
+              this.savedMaterials.push(obj.material);
+              obj.material = this.material;
+            }
+          }
+        });
+
+        renderer.render(root, this.camera);
+        drawn = true;
+      }
+
+      if (!drawn) {
+        // Ensure the cleared MSAA renderbuffer resolves into this.target.texture when nothing drew
+        renderer.render(this.emptyGroup, this.camera);
+      }
+    } finally {
+      for (let i = 0; i < this.savedMeshes.length; i++) {
+        this.savedMeshes[i].material = this.savedMaterials[i];
+      }
+      for (let i = 0; i < this.hiddenObjects.length; i++) {
+        this.hiddenObjects[i].visible = true;
+      }
+      this.savedMeshes.length = 0;
+      this.savedMaterials.length = 0;
+      this.hiddenObjects.length = 0;
+      pEl[8] = orig8;
+      pEl[9] = orig9;
+      renderer.setClearColor(this.savedClearColor, oldClearAlpha);
+      renderer.autoClear = oldAutoClear;
+    }
+  }
+
+  override dispose(): void {
+    this.target.dispose();
+    this.material.dispose();
+  }
+}
+
+/**
  * Rebuilds view-space normals from the resolved scene depth so GTAO never has to redraw the scene
  * into a separate normal G-buffer (that second scene traversal used to cost ~half the CPU frame).
  * Running once at AO resolution is also far cheaper than letting GTAO + its denoiser reconstruct
@@ -178,6 +338,7 @@ const CanyonDepthCinematicShader = {
     tNormal: { value: null as THREE.Texture | null },
     tVolumetric: { value: null as THREE.Texture | null },
     tExposure: { value: null as THREE.Texture | null },
+    tBikeMask: { value: null as THREE.Texture | null },
     uAoIntensity: { value: 0.68 },
     uSsgiIntensity: { value: 0.42 },
     uVolumetricEnabled: { value: 1.0 },
@@ -227,6 +388,7 @@ const CanyonDepthCinematicShader = {
     uniform sampler2D tNormal;
     uniform sampler2D tVolumetric;
     uniform sampler2D tExposure;
+    uniform sampler2D tBikeMask;
     uniform float uAoIntensity;
     uniform float uSsgiIntensity;
     uniform float uVolumetricEnabled;
@@ -358,10 +520,14 @@ const CanyonDepthCinematicShader = {
       float linearDepth = isSky ? 10500.0 : length(toFrag);
       vec3 viewRay = normalize(toFrag);
 
-      // Protect the bike & rider body in 3rd-person using a tight 3D ellipsoid centered on the rider/chassis
-      // (starts above tire contact so bridge planks underneath still get crisp motion blur & puddles!)
+      // Protect the bike & rider body: in Helmet Cam use the pixel-perfect 4x MSAA mask
+      // (covers handlebars, arms, revolver, fender & MSAA silhouette edges even against open sky);
+      // in 3rd-person use a tight 3D ellipsoid centered on the rider/chassis above tire contact.
       float bikeProtect = 1.0;
-      if (uIsFirstPerson < 0.5 && !isSky) {
+      if (uIsFirstPerson > 0.5) {
+        float fpBikeMask = smoothstep(0.02, 0.25, texture2D(tBikeMask, vUv).r);
+        bikeProtect = 1.0 - fpBikeMask;
+      } else if (!isSky) {
         vec3 rel = (worldPos - uBikeCenter) / vec3(1.15, 0.88, 1.35);
         bikeProtect = smoothstep(0.82, 1.38, length(rel));
       }
@@ -480,7 +646,10 @@ const CanyonDepthCinematicShader = {
             float depthOk = nearCoc > farCoc
               ? 1.0
               : smoothstep(-0.18, 0.04, relZ + 0.06);
-            float w = mix(0.25, 1.0, depthOk);
+            float tapBike = uIsFirstPerson > 0.5
+              ? smoothstep(0.02, 0.25, texture2D(tBikeMask, tapUv).r)
+              : 0.0;
+            float w = mix(0.25, 1.0, depthOk) * (1.0 - tapBike);
             float tapAo = tapSky ? 1.0 : mix(1.0, texture2D(tAo, tapUv).r, uAoIntensity);
             dofSum += texture2D(tDiffuse, tapUv).rgb * tapAo * w;
             dofW += w;
@@ -530,9 +699,12 @@ const CanyonDepthCinematicShader = {
             float sDepth = texture2D(tDepth, sUv).r;
             float sLinZ = linearizeDepth(sDepth);
             bool sSky = sDepth >= 0.99999 || sLinZ >= uCamFar * 0.85;
-            // Soft metric depth-discontinuity guard so bike silhouette never halos onto planks (works in Helmet Cam too!)
+            // Soft metric depth-discontinuity guard + exact Helmet Cam bike/rider mask so silhouette never halos
             float relDiff = abs(sLinZ - viewZ) / max(viewZ, 1.0);
-            float w = 1.0 - smoothstep(0.12, 0.55, relDiff) * 0.65;
+            float sBike = uIsFirstPerson > 0.5
+              ? smoothstep(0.02, 0.25, texture2D(tBikeMask, sUv).r)
+              : 0.0;
+            float w = (1.0 - smoothstep(0.12, 0.55, relDiff) * 0.65) * (1.0 - sBike);
             float tapAo = sSky ? 1.0 : mix(1.0, texture2D(tAo, sUv).r, uAoIntensity);
             mbSum += texture2D(tDiffuse, sUv).rgb * tapAo * w;
             mbW += w;
@@ -812,6 +984,9 @@ export function createPostProcessing(
   const msaaScenePass = new MsaaSceneRenderPass(scene, camera, msaaSceneTarget);
   composer.addPass(msaaScenePass);
 
+  const bikeMaskPass = new BikeMaskPass(scene, camera, sceneDepthTexture, effW, effH);
+  composer.addPass(bikeMaskPass);
+
   const depthNormalPass = new DepthNormalPass(camera, sceneDepthTexture);
   depthNormalPass.setSize(effW, effH);
   composer.addPass(depthNormalPass);
@@ -884,6 +1059,7 @@ export function createPostProcessing(
   ssgiPass.bindOutputUniform(depthCinematicPass.uniforms.tSsgi);
   depthCinematicPass.uniforms.tVolumetric.value = volumetricFogPass.texture;
   eyeAdaptPass.bindOutputUniform(depthCinematicPass.uniforms.tExposure);
+  depthCinematicPass.uniforms.tBikeMask.value = bikeMaskPass.target.texture;
   depthCinematicPass.uniforms.uAoIntensity.value = 0.68;
   depthCinematicPass.uniforms.uResolution.value.set(effW, effH);
   if (sunDirection) {
@@ -892,7 +1068,7 @@ export function createPostProcessing(
   composer.addPass(depthCinematicPass);
 
   // Linear-HDR Temporal Anti-Aliasing (TAA) with YCoCg variance clipping & Karis weighting
-  const taaPass = new TaaResolvePass(sceneDepthTexture, effW, effH);
+  const taaPass = new TaaResolvePass(sceneDepthTexture, effW, effH, bikeMaskPass.target.texture);
   composer.addPass(taaPass);
 
   // Restrained emissive-only bloom (sun disc, brake light, lanterns, muzzle flashes & explosions — never glints on sunlit metal or rock)
@@ -1178,6 +1354,9 @@ export function createPostProcessing(
           msaaScenePass.jitterX = 0;
           msaaScenePass.jitterY = 0;
         }
+        bikeMaskPass.enabled = curIsFirstPerson;
+        bikeMaskPass.jitterX = msaaScenePass.jitterX;
+        bikeMaskPass.jitterY = msaaScenePass.jitterY;
 
         if (ssgiPass.enabled) {
           ssgiPass.updateFrame(invViewProj, prevViewProj, frameCounter);
@@ -1193,6 +1372,7 @@ export function createPostProcessing(
         depthCinematicPass.uniforms.tNormal.value = depthNormalPass.target.texture;
         depthCinematicPass.uniforms.tVolumetric.value = volumetricFogPass.texture;
         depthCinematicPass.uniforms.tExposure.value = eyeAdaptPass.exposureTexture;
+        depthCinematicPass.uniforms.tBikeMask.value = bikeMaskPass.target.texture;
         depthCinematicPass.uniforms.uWetness.value = canyonUniforms?.uWetness?.value ?? 0.0;
         depthCinematicPass.uniforms.uViewProj.value.copy(currViewProj);
         depthCinematicPass.uniforms.uInvViewProj.value.copy(invViewProj);
@@ -1244,6 +1424,7 @@ export function createPostProcessing(
       sceneDepthTexture.dispose();
       msaaSceneTarget.dispose();
       composerTarget.dispose();
+      bikeMaskPass.dispose();
       depthNormalPass.dispose();
       gtaoPass.dispose();
       ssgiPass.dispose();
