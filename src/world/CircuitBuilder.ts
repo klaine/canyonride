@@ -2075,6 +2075,11 @@ function buildStackedGorge(
       if (u >= 560) return lerp(56, 28, clamp((u - 560) / 110, 0, 1));
       return lerp(130, 56, clamp((u - 120) / 440, 0, 1));
     },
+    // Give the widened East Low tier-drop catch apron extra cliff room away from the river
+    distBoost: (u, side, tier) =>
+      side === 1 && tier === 0
+        ? 3.8 * smoothstep(565, 588, u) * (1 - smoothstep(638, 662, u))
+        : 0,
   });
 
   const pts: RawPoint[] = [];
@@ -2122,7 +2127,7 @@ function buildStackedGorge(
       kickerHeight: 2.3,
       kickerLength: 9.0,
       minClearSpeed: 20,
-      landingHalfWidth: 6.4,
+      landingHalfWidth: 9.6,
       label: 'TIER DROP JUMP · SEND IT!',
       forgivingGaps,
       fromSide: 1,
@@ -2132,7 +2137,11 @@ function buildStackedGorge(
   );
 
   // 4. East Low Catch Apron (u: 590 -> 645) -> 180-deg River Monolith Horseshoe Bridge -> West Low (u: 645)!
-  appendShelfSegment(pts, spine, 1, 0, 590, 645, 6.2, 'east_low_catch');
+  appendShelfSegment(pts, spine, 1, 0, 590, 645, 6.2, 'east_low_catch', undefined, {
+    halfWidth: 9.6,
+    holdSpan: 34,
+    taperSpan: 20,
+  });
   const riverHairpin = appendHairpinConnector(
     pts,
     spine.wallPoint(645, 1, 0),
@@ -2245,6 +2254,11 @@ function buildFigureEight(
     yLeftLow: (u) => lerp(115, 28, clamp((u - 120) / (canyonLength - 180), 0, 1)),
     // East Low (u 355..175 -> 74..136): climbs steeply up to Step-Up / High Arch back to Start!
     yRightLow: (u) => lerp(146, 36, clamp((u - 150) / (canyonLength - 210), 0, 1)),
+    // Give the widened East Low tier-drop catch apron extra cliff room away from the river
+    distBoost: (u, side, tier) =>
+      side === 1 && tier === 0
+        ? 2.8 * smoothstep(605, 628, u) * (1 - smoothstep(668, 692, u))
+        : 0,
   });
 
   const pts: RawPoint[] = [];
@@ -2288,7 +2302,7 @@ function buildFigureEight(
       kickerHeight: 2.3,
       kickerLength: 9.0,
       minClearSpeed: 20,
-      landingHalfWidth: 6.4,
+      landingHalfWidth: 9.6,
       label: 'CLIFF TIER DROP · FULL GAS!',
       forgivingGaps,
       fromSide: 1,
@@ -2298,7 +2312,11 @@ function buildFigureEight(
   );
 
   // 4. South Crystal Cavern 180-deg Hairpin (East Low u=675 -> West Low u=675)
-  appendShelfSegment(pts, spine, 1, 0, 630, 675, 6.2, 'f8_east_low_catch');
+  appendShelfSegment(pts, spine, 1, 0, 630, 675, 6.2, 'f8_east_low_catch', undefined, {
+    halfWidth: 9.6,
+    holdSpan: 28,
+    taperSpan: 17,
+  });
   appendHairpinConnector(
     pts,
     spine.wallPoint(675, 1, 0),
@@ -2463,8 +2481,11 @@ function buildMesaRing(
     const waveOut = noise.noise2D(Math.cos(rp.theta) * 2.2, Math.sin(rp.theta) * 2.2) * 8.0;
     const waveIn = noise.noise2D(Math.cos(rp.theta) * 2.2 + 17, Math.sin(rp.theta) * 2.2 + 17) * 6.5;
 
+    const jumpLandBump = smoothstep(0.246, 0.258, f) * (1 - smoothstep(0.278, 0.294, f));
     const dOut = Math.max(rp.hw + 12, (rp.hw + 16 + (yOut - riverY) * 0.17 + waveOut) * (1 - pinch * 0.24));
-    const dIn = Math.max(rp.hw + 11, (rp.hw + 14 + (yIn - riverY) * 0.14 + waveIn) * (1 - pinch * 0.24));
+    const dIn =
+      Math.max(rp.hw + 11, (rp.hw + 14 + (yIn - riverY) * 0.14 + waveIn) * (1 - pinch * 0.24)) +
+      jumpLandBump * 2.6;
 
     const lPos = new THREE.Vector3(rp.x - rRight.x * dIn, yIn, rp.z - rRight.z * dIn);
     const rPos = new THREE.Vector3(rp.x + rRight.x * dOut, yOut, rp.z + rRight.z * dOut);
@@ -2522,7 +2543,15 @@ function buildMesaRing(
   }
 
   const pts: RawPoint[] = [];
-  const pushRingShelf = (side: -1 | 1, uStart: number, uEnd: number, halfWidth: number, segTag: string, roof?: { tag: string; style: RoofStyle }) => {
+  const pushRingShelf = (
+    side: -1 | 1,
+    uStart: number,
+    uEnd: number,
+    halfWidth: number,
+    segTag: string,
+    roof?: { tag: string; style: RoofStyle },
+    flareStart?: ShelfFlareStart
+  ) => {
     const closed = roof && roof.style !== 'gallery' && roof.style !== 'bore_gallery';
     const leftBound: BoundaryType = closed ? 'wall' : side < 0 ? 'wall' : 'drop';
     const rightBound: BoundaryType = closed ? 'wall' : side > 0 ? 'wall' : 'drop';
@@ -2530,9 +2559,15 @@ function buildMesaRing(
     for (let u = uStart + first; u <= uEnd; u++) {
       const idx = u % canyonLength;
       const pos = side < 0 ? innerWallPos[idx] : outerWallPos[idx];
+      let hw = halfWidth;
+      if (flareStart) {
+        const dist = u - uStart;
+        const t = smoothstep(flareStart.holdSpan, flareStart.holdSpan + Math.max(1, flareStart.taperSpan), dist);
+        hw = lerp(flareStart.halfWidth, halfWidth, t);
+      }
       pts.push({
         pos: pos.clone(),
-        halfWidth,
+        halfWidth: hw,
         wallSide: side,
         leftBound,
         rightBound,
@@ -2564,7 +2599,8 @@ function buildMesaRing(
       kickerHeight: 2.8,
       kickerLength: 9.5,
       minClearSpeed: 23,
-      landingHalfWidth: 6.2,
+      landingHalfWidth: 9.6,
+      catchExitHalfWidth: 7.8,
       label: 'LAKE CHASM JUMP · FULL GAS!',
       forgivingGaps,
       fromSide: 1,
@@ -2589,7 +2625,11 @@ function buildMesaRing(
     dw.leftHalfWidth += flare * 5.2;
     dw.leftPos.addScaledVector(dw.riverRight2D, -flare * 5.2);
   }
-  pushRingShelf(-1, uJump1, uArch0, 5.3, 'mr_inner_mesa');
+  pushRingShelf(-1, uJump1, uArch0, 5.3, 'mr_inner_mesa', undefined, {
+    halfWidth: 7.8,
+    holdSpan: 12,
+    taperSpan: 26,
+  });
 
   // 4. Inner Mesa -> Outer Wall Climbing Natural Sandstone Arch
   appendBridgeSegment(
@@ -2839,7 +2879,8 @@ function buildCorkscrewMine(
       kickerHeight: 2.9,
       kickerLength: 9.5,
       minClearSpeed: 22,
-      landingHalfWidth: 6.4,
+      landingHalfWidth: 9.6,
+      catchExitHalfWidth: 7.8,
       label: 'ABYSS CHASM JUMP · SEND IT!',
       forgivingGaps,
       fromSide: -1,
@@ -2848,7 +2889,11 @@ function buildCorkscrewMine(
   );
 
   // 3. East Wall Steep Plunge down to the River Floor (u: 355 -> 585, y: 126 -> 32)
-  appendShelfSegment(pts, spine, 1, 0, 355, 585, 5.3, 'cm_east_plunge');
+  appendShelfSegment(pts, spine, 1, 0, 355, 585, 5.3, 'cm_east_plunge', undefined, {
+    halfWidth: 7.8,
+    holdSpan: 14,
+    taperSpan: 28,
+  });
 
   // 4. River-Level Rope Suspension Horseshoe Bridge (East Low u=585 -> West Low Mine Portal u=585, Lap 2/3 Collapse!)
   const riverApex = appendHairpinConnector(
@@ -2956,8 +3001,8 @@ function buildStuntBowl(
     yRightLow: (u) => {
       const base = lerp(122, 40, clamp((u - 180) / (canyonLength - 250), 0, 1));
       // Add crisp step-up benches at u = 415 and u = 305 (going upstream: lower u is higher!)
-      const step1 = 3.8 * (1 - smoothstep(408, 424, u));
-      const step2 = 3.8 * (1 - smoothstep(298, 314, u));
+      const step1 = 3.8 * (1 - smoothstep(411, 424, u));
+      const step2 = 3.8 * (1 - smoothstep(301, 314, u));
       return base + step1 + step2;
     },
   });
@@ -2983,7 +3028,7 @@ function buildStuntBowl(
       kickerHeight: 2.2,
       kickerLength: 8.5,
       minClearSpeed: 19,
-      landingHalfWidth: 6.4,
+      landingHalfWidth: 9.6,
       label: 'BOWL DROP-IN!',
       forgivingGaps,
       fromSide: -1,
@@ -2993,7 +3038,11 @@ function buildStuntBowl(
   );
 
   // 3. West Low Fast Slickrock Groove (u: 352 -> 535)
-  appendShelfSegment(pts, spine, -1, 0, 352, 535, 6.2, 'sb_west_groove');
+  appendShelfSegment(pts, spine, -1, 0, 352, 535, 6.2, 'sb_west_groove', undefined, {
+    halfWidth: 9.6,
+    holdSpan: 42,
+    taperSpan: 28,
+  });
 
   // 4. Wide Banked Amphitheatre Horseshoe Arch around a central hoodoo spire (West Low u=535 -> East Low u=535)
   const bowlApex = appendHairpinConnector(
@@ -3016,52 +3065,60 @@ function buildStuntBowl(
     }
   );
 
-  // 5. East Low Rhythm Climb with TWO Multi-Level Step-Up Jumps (u: 535 -> 425 -> 408 -> 315 -> 298 -> 220)!
+  // 5. East Low Rhythm Climb with TWO Multi-Level Step-Up Jumps (u: 535 -> 425 -> 409 -> 315 -> 299 -> 210)!
   appendShelfSegment(pts, spine, 1, 0, 535, 425, 5.8, 'sb_east_run1');
   appendJumpCrossingSegment(
     pts,
     spine.wallPoint(425, 1, 0),
     spine.wallTangent(425, 1, 0, -1),
-    spine.wallPoint(406, 1, 0),
-    spine.wallTangent(406, 1, 0, -1),
+    spine.wallPoint(409, 1, 0),
+    spine.wallTangent(409, 1, 0, -1),
     425,
-    406,
+    409,
     {
       tag: 'sb_stepup_1',
       kind: 'step_up',
       kickerHeight: 3.1,
       kickerLength: 8.8,
       minClearSpeed: 23,
-      landingHalfWidth: 5.8,
+      landingHalfWidth: 8.8,
       label: 'STEP-UP JUMP · POP!',
       forgivingGaps,
       fromSide: -1,
       toSide: -1,
     }
   );
-  appendShelfSegment(pts, spine, 1, 0, 406, 315, 5.6, 'sb_east_run2');
+  appendShelfSegment(pts, spine, 1, 0, 409, 315, 5.6, 'sb_east_run2', undefined, {
+    halfWidth: 8.8,
+    holdSpan: 24,
+    taperSpan: 20,
+  });
   appendJumpCrossingSegment(
     pts,
     spine.wallPoint(315, 1, 0),
     spine.wallTangent(315, 1, 0, -1),
-    spine.wallPoint(296, 1, 0),
-    spine.wallTangent(296, 1, 0, -1),
+    spine.wallPoint(299, 1, 0),
+    spine.wallTangent(299, 1, 0, -1),
     315,
-    296,
+    299,
     {
       tag: 'sb_stepup_2',
       kind: 'step_up',
       kickerHeight: 3.1,
       kickerLength: 8.8,
       minClearSpeed: 23,
-      landingHalfWidth: 5.8,
+      landingHalfWidth: 8.8,
       label: 'UPPER STEP-UP · POP!',
       forgivingGaps,
       fromSide: -1,
       toSide: -1,
     }
   );
-  appendShelfSegment(pts, spine, 1, 0, 296, 210, 5.6, 'sb_east_run3');
+  appendShelfSegment(pts, spine, 1, 0, 299, 210, 5.6, 'sb_east_run3', undefined, {
+    halfWidth: 8.8,
+    holdSpan: 24,
+    taperSpan: 20,
+  });
 
   // 6. Climbing Rope Suspension Bridge Turnaround (East Low u=210, y=126 -> West High Start u=95, y=148, Lap 2/3 Collapse!)
   appendHairpinConnector(
