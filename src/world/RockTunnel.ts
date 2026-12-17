@@ -316,8 +316,8 @@ export function buildRoofGeometry(path: CanyonPath, zone: RoofZone): THREE.Buffe
  */
 export function buildBoreFloorGeometry(path: CanyonPath, zone: RoofZone): THREE.BufferGeometry {
   const branch = zone.branch ?? 'main';
-  const s0 = zone.sStart - 4.0;
-  const s1 = zone.sEnd + 4.0;
+  const s0 = zone.sStart - 6.0;
+  const s1 = zone.sEnd + 6.0;
   const rows = Math.max(12, Math.ceil((s1 - s0) / 1.8) + 1);
   const cols = 9;
   const positions = new Float32Array(rows * cols * 3);
@@ -332,7 +332,11 @@ export function buildBoreFloorGeometry(path: CanyonPath, zone: RoofZone): THREE.
     const ps = path.samplePath(s, branch);
     const hw = ps.halfWidth + 1.6;
     const dark = TUNNEL_DARKNESS * path.tunnelCover(s, branch);
-    const endTuck = r === 0 || r === rows - 1 ? -0.10 : 0;
+    // Smoothly tuck the exterior portal apron extensions just below the terrain shelf to prevent z-fighting
+    // while keeping the interior [zone.sStart..zone.sEnd] roadbed exact 1:1 with physics elevation.
+    const outStart = Math.max(0, Math.min(1, (zone.sStart - s) / 6.0));
+    const outEnd = Math.max(0, Math.min(1, (s - zone.sEnd) / 6.0));
+    const endTuck = -0.18 * Math.max(outStart, outEnd);
 
     for (let c = 0; c < cols; c++) {
       const f = c / (cols - 1);

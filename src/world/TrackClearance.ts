@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { CanyonPath, PathBranch } from './CanyonPath';
 
 interface TrackCorridorNode {
+  branch: PathBranch;
   x: number;
   y: number;
   z: number;
@@ -105,6 +106,7 @@ export class TrackClearanceIndex {
     if (maxAbsD > this.maxCorridorHalfSpan) this.maxCorridorHalfSpan = maxAbsD;
 
     const node: TrackCorridorNode = {
+      branch,
       x: ps.trailPos.x,
       y: ps.ledgeY,
       z: ps.trailPos.z,
@@ -139,7 +141,8 @@ export class TrackClearanceIndex {
     radiusXZ: number,
     minY: number,
     maxY: number,
-    marginXZ = 1.0
+    marginXZ = 1.0,
+    excludeBranch?: PathBranch
   ): boolean {
     const reach = radiusXZ + marginXZ;
     const searchSpan = reach + this.maxCorridorHalfSpan + SAMPLE_STEP;
@@ -155,6 +158,7 @@ export class TrackClearanceIndex {
         if (!bucket) continue;
         for (let i = 0; i < bucket.length; i++) {
           const n = bucket[i];
+          if (excludeBranch && n.branch === excludeBranch) continue;
           if (maxY < n.y - 1.5 || minY > n.y + n.headroom) continue;
 
           const dx = wx - n.x;

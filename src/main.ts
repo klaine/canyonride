@@ -5116,7 +5116,7 @@ class CanyonRideApp {
     const nearS = this.nearestTrackSForWorldPoint(cam.position);
     const fwd = this.tmpFreeCamFwd.set(0, 0, -1).applyQuaternion(cam.quaternion).normalize();
     this.world.worldGeo.updateVisibility(nearS, cam.position);
-    this.world.worldGeo.setRoofsVisible(this.freeCam.showRoofs);
+    this.world.worldGeo.setRoofsVisible(this.freeCam.showRoofs, true);
     this.world.props.updateVisibility(nearS, cam.position);
     this.world.atmosphere.update(cam.position, this.elapsed, 0, 0);
     this.world.worldGeo.updateLandmarks(this.elapsed);

@@ -153,7 +153,7 @@ export interface CanyonWorldGeometry {
   /** Restores all destructible Powder Quarry barricades on restart. */
   resetBarricades: () => void;
   /** Tunnel roofs get in the way of cameras that look from above or from across the gorge. */
-  setRoofsVisible: (visible: boolean) => void;
+  setRoofsVisible: (visible: boolean, includeBores?: boolean) => void;
   dispose: () => void;
 }
 
@@ -752,8 +752,9 @@ function createCanyonWorldAssembler(
     resetBarricades() {
       landmarks.resetBarricades();
     },
-    setRoofsVisible(visible: boolean) {
+    setRoofsVisible(visible: boolean, includeBores = false) {
       for (const roof of landmarks.roofs) roof.visible = visible;
+      for (const bore of landmarks.boreRoofs) bore.visible = includeBores ? visible : true;
     },
     dispose() {
       disposePartial();

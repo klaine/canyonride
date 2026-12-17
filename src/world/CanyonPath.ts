@@ -2253,7 +2253,7 @@ export class CanyonPath {
       const chordDist = Math.hypot(pExit.x - pEntry.x, pExit.z - pEntry.z);
       const mainSpan = Math.max(1, fz.tunnelZone.sEnd - fz.tunnelZone.sStart);
       fz.arcScale = Math.max(0.56, Math.min(1.0, chordDist / mainSpan));
-      const handle = chordDist * 0.36;
+      const handle = chordDist * 0.92;
       tunnelSplineMap.set(fz, {
         pEntry,
         m0: t0.multiplyScalar(handle),

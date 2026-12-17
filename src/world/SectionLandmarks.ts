@@ -19,6 +19,8 @@ export interface SectionLandmarksRig {
   structures: SolidStructureColliderData[];
   /** Roofed sections + roof-anchored props, hidden while a camera looks down or in from outside. */
   roofs: THREE.Object3D[];
+  /** Carved cliff-bore tunnel shells that seal terrain apertures (kept visible in Top/Side gameplay cameras; toggleable in FreeCam). */
+  boreRoofs: THREE.Object3D[];
   /** Tunnel lamps, hall braziers, trestle lanterns, glowing cave crystals, and bandit campfires for pooled point lights. */
   lanternPositions: THREE.Vector3[];
   /** Advances animated landmarks (e.g. Boiling Basin thermal steam plumes). */
@@ -41,6 +43,7 @@ export function buildSectionLandmarks(
   const disposables: { dispose: () => void }[] = [];
   const structures: SolidStructureColliderData[] = [];
   const roofs: THREE.Object3D[] = [];
+  const boreRoofs: THREE.Object3D[] = [];
   const lanternPositions: THREE.Vector3[] = [];
   const track = <T extends { dispose: () => void }>(item: T): T => {
     disposables.push(item);
@@ -57,14 +60,20 @@ export function buildSectionLandmarks(
       roof.castShadow = true;
       roof.receiveShadow = true;
       roofGroup.add(roof);
-      if (path.isCircuit && (zone.style === 'bore' || zone.style === 'bore_gallery')) {
+      const isCarvedBore =
+        zone.style === 'bore' || (path.isCircuit && zone.style === 'bore_gallery');
+      if (isCarvedBore) {
         const floor = new THREE.Mesh(track(buildBoreFloorGeometry(path, zone)), rockMaterial);
         floor.receiveShadow = true;
         floor.castShadow = false;
         group.add(floor);
       }
       group.add(roofGroup);
-      roofs.push(roofGroup);
+      if (isCarvedBore) {
+        boreRoofs.push(roofGroup);
+      } else {
+        roofs.push(roofGroup);
+      }
       dresser.dress(zone, group, roofGroup);
       structures.push({ sStart: zone.sStart - 4, sEnd: zone.sEnd + 4, object: group });
     }
@@ -154,6 +163,7 @@ export function buildSectionLandmarks(
   return {
     structures,
     roofs,
+    boreRoofs,
     lanternPositions,
     update: (time: number) => ventsRig.update(time),
     setBarricadeBreached: (id: number, breached: boolean) => quarryRig.setBarricadeBreached(id, breached),

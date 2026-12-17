@@ -654,33 +654,51 @@ export function computeCanyonTerrainPayload(
     const minY = Math.min(ay, by, dy, ey);
     const maxY = Math.max(ay, by, dy, ey);
     const avgTMask = (tInfo[a * 4 + 1] + tInfo[b * 4 + 1] + tInfo[d * 4 + 1] + tInfo[e * 4 + 1]) * 0.25;
-    const isFlatShelf = avgTMask >= 0.35 && maxY - minY < 2.2;
+    const isFlatShelf = avgTMask >= 0.35 && maxY - minY < 3.4;
 
     const cx = (ax + bx + dx + ex) * 0.25;
+    const cy = (ay + by + dy + ey) * 0.25;
     const cz = (az + bz + dz + ez) * 0.25;
 
-    const testPt = (px: number, pz: number): boolean => {
+    const testPt = (px: number, py: number, pz: number, useQuadYRange: boolean): boolean => {
       const list = boreGrid.get(`${Math.floor(px / CORR_CELL)},${Math.floor(pz / CORR_CELL)}`);
       if (!list) return false;
       for (let i = 0; i < list.length; i++) {
         const sl = list[i];
-        // Protect genuine flat road floor quads at tunnel floor elevation; cut anything rising across the bore opening!
-        if (isFlatShelf && maxY <= sl.floorY + 1.15) continue;
-        if (maxY < sl.floorY + 0.45 || minY > sl.floorY + sl.ceilH) continue;
+        // Protect genuine flat road floor quads at tunnel floor elevation (even on steep mountain descents!);
+        // cut only cliff wall quads rising across the bore opening.
+        if (isFlatShelf && cy <= sl.floorY + 2.8) continue;
+        if (useQuadYRange) {
+          if (maxY < sl.floorY + 0.45 || minY > sl.floorY + sl.ceilH) continue;
+        } else {
+          if (py < sl.floorY + 0.35 || py > sl.floorY + sl.ceilH + 0.35) continue;
+        }
         const rx = px - sl.posX;
         const rz = pz - sl.posZ;
         const along = Math.abs(rx * sl.tangX + rz * sl.tangZ);
-        if (along > 4.4) continue;
+        if (along > 2.6) continue;
         const lat = Math.abs(rx * sl.rightX + rz * sl.rightZ);
         if (lat < sl.halfW) return true;
       }
       return false;
     };
 
-    if (testPt(cx, cz)) return true;
-    // Also test quad corners so large cliff quads whose centroid sits outside the mouth can't poke an edge across the tunnel!
+    if (testPt(cx, cy, cz, true)) return true;
+    // Also test quad corners & edge midpoints at their true elevation so large cliff quads can't poke an edge
+    // across the tunnel, without falsely deleting high mountainside quads far above the tunnel ceiling!
     if (!isFlatShelf) {
-      if (testPt(ax, az) || testPt(bx, bz) || testPt(dx, dz) || testPt(ex, ez)) return true;
+      if (
+        testPt(ax, ay, az, false) ||
+        testPt(bx, by, bz, false) ||
+        testPt(dx, dy, dz, false) ||
+        testPt(ex, ey, ez, false) ||
+        testPt((ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5, false) ||
+        testPt((dx + ex) * 0.5, (dy + ey) * 0.5, (dz + ez) * 0.5, false) ||
+        testPt((ax + dx) * 0.5, (ay + dy) * 0.5, (az + dz) * 0.5, false) ||
+        testPt((bx + ex) * 0.5, (by + ey) * 0.5, (bz + ez) * 0.5, false)
+      ) {
+        return true;
+      }
     }
     return false;
   };
@@ -1141,12 +1159,32 @@ export function computeCanyonTerrainPayload(
       const bandHalfYR = 4.0 * inactiveR;
       const bandHalfXR = bandHalfYR * localDropSlopeR;
 
+      // On sloped mountain biomes (Alpine / Himalaya), locally steepen the cliff escarpment behind
+      // linear cliff-bore shortcuts so the tunnel stays deeply embedded inside solid mountain rock.
+      let tunnelSteepL = 0;
+      let tunnelSteepR = 0;
+      if (isMountain && !path.isCircuit) {
+        for (const fz of path.forkZones) {
+          if (fz.kind !== 'tunnel_shortcut' || !fz.tunnelZone) continue;
+          const tz = fz.tunnelZone;
+          const tw =
+            smoothstep(tz.sStart - 22, tz.sStart - 4, s) *
+            (1.0 - smoothstep(tz.sEnd + 4, tz.sEnd + 22, s));
+          if (tw > 0) {
+            if ((fz.fromSide ?? -1) === -1) tunnelSteepL = Math.max(tunnelSteepL, tw);
+            else tunnelSteepR = Math.max(tunnelSteepR, tw);
+          }
+        }
+      }
+      const heroBaseRetreatL = heroBaseRetreat + (11.5 - heroBaseRetreat) * tunnelSteepL;
+      const heroBaseRetreatR = heroBaseRetreat + (11.5 - heroBaseRetreat) * tunnelSteepR;
+
       const heroRetreatScaleL = hasUpper ? Math.min(1.0, leftHeroTopH / 34.0) : 1.0;
       const heroRetreatScaleR = hasUpper ? Math.min(1.0, rightHeroTopH / 34.0) : 1.0;
       const effHeroRetreatL =
-        heroBaseRetreat * heroRetreatScaleL * (0.42 + 0.58 * wL) + localDropSlopeL * leftHeroTopH * 0.58 * inactiveL;
+        heroBaseRetreatL * heroRetreatScaleL * (0.42 + 0.58 * wL) + localDropSlopeL * leftHeroTopH * 0.58 * inactiveL;
       const effHeroRetreatR =
-        heroBaseRetreat * heroRetreatScaleR * (0.42 + 0.58 * wR) + localDropSlopeR * rightHeroTopH * 0.58 * inactiveR;
+        heroBaseRetreatR * heroRetreatScaleR * (0.42 + 0.58 * wR) + localDropSlopeR * rightHeroTopH * 0.58 * inactiveR;
       const inactiveLH = 1.0 - wLH;
       const inactiveRH = 1.0 - wRH;
       const effHighHeroRetreatL = heroBaseRetreat * (0.42 + 0.58 * wLH) + 0.14 * leftHighHeroTopH * 0.58 * inactiveLH;

@@ -308,9 +308,18 @@ export function probeSceneAtNdc(
   const seenKeys = new Set<string>();
   const activeBranch: PathBranch = ctx.physics?.branch ?? 'main';
 
+  const isHierarchyVisible = (obj: THREE.Object3D): boolean => {
+    let cur: THREE.Object3D | null = obj;
+    while (cur) {
+      if (!cur.visible) return false;
+      cur = cur.parent;
+    }
+    return true;
+  };
+
   for (let i = 0; i < rawHits.length && hits.length < 3; i++) {
     const h = rawHits[i];
-    if (!h.object.visible) continue;
+    if (!isHierarchyVisible(h.object)) continue;
     if (h.object instanceof THREE.Sprite || h.object instanceof THREE.Points || h.object instanceof THREE.Line) {
       continue;
     }

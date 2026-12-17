@@ -39,6 +39,8 @@ export class CameraRig {
   // Smooth stunt showcase transition state (anticipates approach, frames loop/corkscrew, eases smoothly out)
   private stuntBlend = 0;
   private stuntFocus: StuntDef | null = null;
+  // Smooth inside-bore ducking weight for Top & Side cameras so carved cliff tunnels stay watertight yet playable
+  private boreBlend = 0;
 
   // Pre-allocated scratch vectors/quaternions (zero per-frame GC churn)
   private readonly tmpCamPos = new THREE.Vector3();
@@ -56,6 +58,8 @@ export class CameraRig {
   private readonly tmpNormalLook = new THREE.Vector3();
   private readonly tmpStuntPos = new THREE.Vector3();
   private readonly tmpStuntLook = new THREE.Vector3();
+  private readonly tmpBorePos = new THREE.Vector3();
+  private readonly tmpBoreLook = new THREE.Vector3();
   private readonly tmpOffsetDir = new THREE.Vector3();
   private readonly tmpTargetFwd = new THREE.Vector3();
   private readonly tmpVec = new THREE.Vector3();
@@ -155,6 +159,7 @@ export class CameraRig {
     this.trauma = 0;
     this.stuntBlend = 0;
     this.stuntFocus = null;
+    this.boreBlend = 0;
     const ps = path.samplePath(physics.renderS, physics.branch);
     this.smoothShoulder = ps.wallSide === 1 ? -0.62 : 0.62;
     this.sideTheta = ps.wallSide === 1 ? Math.PI - 0.24 : 0.24;
@@ -259,6 +264,80 @@ export class CameraRig {
     }
 
     return { blend: this.stuntBlend, stunt: this.stuntFocus };
+  }
+
+  /**
+   * Computes a smooth 0..1 weight when the rider is approaching or inside a terrain-carved bore tunnel
+   * (`style === 'bore'` or circuit `bore_gallery`) so Top and Side cameras smoothly duck inside the tunnel
+   * instead of being occluded by the solid mountainside / watertight tunnel rock shell.
+   */
+  private updateCarvedBoreBlend(
+    dt: number,
+    sNow: number,
+    branch: BikePhysics['branch'],
+    path: CanyonPath
+  ): number {
+    let target = 0;
+    for (const t of path.layout.tunnels) {
+      if ((t.branch ?? 'main') !== branch) continue;
+      if (t.style !== 'bore' && !(path.isCircuit && t.style === 'bore_gallery')) continue;
+      const dStart = path.isCircuit ? path.wrapDelta(sNow, t.sStart) : sNow - t.sStart;
+      const dEnd = path.isCircuit ? path.wrapDelta(t.sEnd, sNow) : t.sEnd - sNow;
+      if (dStart >= -10 && dEnd >= -10) {
+        const wIn = smootherstep(-10, -1.5, dStart);
+        const wOut = smootherstep(-10, -1.5, dEnd);
+        target = Math.max(target, Math.min(wIn, wOut));
+      }
+    }
+    if (!this.initialized) {
+      this.boreBlend = target;
+    } else {
+      const rate = target > this.boreBlend ? 6.5 : 4.2;
+      this.boreBlend += (target - this.boreBlend) * (1 - Math.exp(-rate * dt));
+      if (target <= 0.001 && this.boreBlend < 0.002) this.boreBlend = 0;
+    }
+    return this.boreBlend;
+  }
+
+  /** Populates `tmpBorePos` & `tmpBoreLook` with a clean wall-clamped inside-bore follow view. */
+  private computeInsideBoreFrame(
+    sNow: number,
+    physics: BikePhysics,
+    path: CanyonPath
+  ): void {
+    const bikePos = physics.renderPos;
+    const ps = path.samplePath(sNow, physics.branch);
+    const arcScale = Math.max(0.5, ps.arcScale ?? 1);
+    const sBehind = path.advanceS(sNow, -4.15 / arcScale);
+    const psBehind = path.samplePath(sBehind, physics.branch);
+    const psAhead = path.samplePath(path.advanceS(sNow, 14.5 / arcScale), physics.branch);
+    const dropAhead = Math.max(0, ps.ledgeY - psAhead.ledgeY);
+    const riseAhead = Math.max(0, psAhead.ledgeY - ps.ledgeY);
+
+    this.tmpBorePos
+      .copy(bikePos)
+      .addScaledVector(ps.tangent2D, -4.15);
+    const rawY = bikePos.y + 1.92 + Math.min(0.8, dropAhead * 0.08) + Math.min(0.6, riseAhead * 0.08);
+    // Never clip below the downhill bore floor behind the bike or above the tunnel ceiling
+    this.tmpBorePos.y = THREE.MathUtils.clamp(
+      rawY,
+      psBehind.ledgeY + 1.25,
+      Math.max(psBehind.ledgeY + 1.6, Math.min(ps.ledgeY, psBehind.ledgeY) + 4.8)
+    );
+
+    // Clamp laterally inside the bore rock walls so curved tunnels never clip the lens
+    const lat = this.tmpVec.subVectors(this.tmpBorePos, psBehind.trailPos).dot(psBehind.right2D);
+    const maxLat = Math.max(0.5, psBehind.halfWidth - 0.55);
+    if (lat < -maxLat) {
+      this.tmpBorePos.addScaledVector(psBehind.right2D, -maxLat - lat);
+    } else if (lat > maxLat) {
+      this.tmpBorePos.addScaledVector(psBehind.right2D, maxLat - lat);
+    }
+
+    this.tmpBoreLook
+      .copy(bikePos)
+      .addScaledVector(ps.tangent2D, 14.0);
+    this.tmpBoreLook.y = bikePos.y + 1.35 - Math.min(4.0, dropAhead * 0.28) + Math.min(4.2, riseAhead * 0.52);
   }
 
   update(
@@ -510,11 +589,13 @@ export class CameraRig {
     }
 
     // Check inner cliff clearance at both the bike's sNow AND the camera's actual sBehind (prevents inner-bend clipping!)
-    const sBehind3rd = path.advanceS(sNow, -backDist3rd);
+    const sBehind3rd = path.advanceS(sNow, -backDist3rd / Math.max(0.5, ps.arcScale ?? 1));
     const psBehind3rd = path.samplePath(sBehind3rd, physics.branch);
     const roofBehind = path.roofAt(sBehind3rd, physics.branch);
     if (inBore || (roofBehind !== null && (roofBehind.style === 'bore' || roofBehind.style === 'bore_gallery'))) {
-      desiredPos.y = Math.min(desiredPos.y, Math.min(ps.ledgeY, psBehind3rd.ledgeY) + 4.45);
+      const boreFloorY = psBehind3rd.ledgeY + 1.25;
+      const boreCeilY = Math.max(boreFloorY + 0.35, Math.min(ps.ledgeY, psBehind3rd.ledgeY) + 4.45);
+      desiredPos.y = THREE.MathUtils.clamp(desiredPos.y, boreFloorY, boreCeilY);
     }
     for (const refPs of [ps, psBehind3rd]) {
       const lat = this.tmpVec.subVectors(desiredPos, refPs.trailPos).dot(refPs.right2D);
@@ -662,13 +743,31 @@ export class CameraRig {
       fwd.z * lookAhead + (bikePos.z - anchorZ) * 0.35
     );
 
+    const bb = this.updateCarvedBoreBlend(dt, sNow, physics.branch, path);
+    if (bb > 0.001) {
+      this.lastRearSweepW = Math.max(this.lastRearSweepW, bb);
+      this.computeInsideBoreFrame(sNow, physics, path);
+      this.tmpVec.set(
+        this.tmpBorePos.x - anchorX,
+        this.tmpBorePos.y - this.smoothBikeY,
+        this.tmpBorePos.z - anchorZ
+      );
+      desiredRelPos.lerp(this.tmpVec, bb);
+      this.tmpVec.set(
+        this.tmpBoreLook.x - anchorX,
+        this.tmpBoreLook.y - this.smoothBikeY,
+        this.tmpBoreLook.z - anchorZ
+      );
+      desiredRelLook.lerp(this.tmpVec, bb);
+    }
+
     if (!this.initialized) {
       this.smoothRelPos.copy(desiredRelPos);
       this.smoothRelLook.copy(desiredRelLook);
       this.initialized = true;
     } else {
-      const posLerp = 1 - Math.exp(-7.5 * dt);
-      const lookLerp = 1 - Math.exp(-9.5 * dt);
+      const posLerp = 1 - Math.exp(-(7.5 + bb * 4.0) * dt);
+      const lookLerp = 1 - Math.exp(-(9.5 + bb * 4.0) * dt);
       this.smoothRelPos.lerp(desiredRelPos, posLerp);
       this.smoothRelLook.lerp(desiredRelLook, lookLerp);
     }
@@ -690,7 +789,7 @@ export class CameraRig {
     }
     this.camera.lookAt(this.smoothLook);
 
-    const targetFov = 50 + speedNorm * 4.5 + airBoost * 2.8 + rearSweepW * 8.5;
+    const targetFov = 50 + speedNorm * 4.5 + airBoost * 2.8 + Math.max(rearSweepW * 8.5, bb * 14.0);
     const nextFov = this.camera.fov + (targetFov - this.camera.fov) * Math.min(1, dt * 5.5);
     this.setCameraLens(0.25, nextFov);
   }
@@ -797,6 +896,13 @@ export class CameraRig {
       anchorZ + fwd.z * lookAhead + right.z * (gorgeOffset * 0.22)
     );
 
+    const bb = this.updateCarvedBoreBlend(dt, sNow, physics.branch, path);
+    if (bb > 0.001) {
+      this.computeInsideBoreFrame(sNow, physics, path);
+      desiredPos.lerp(this.tmpBorePos, bb);
+      desiredLook.lerp(this.tmpBoreLook, bb);
+    }
+
     if (!this.initialized) {
       this.smoothRelPos.set(
         desiredPos.x - anchorX,
@@ -810,8 +916,8 @@ export class CameraRig {
       );
       this.initialized = true;
     } else {
-      const posLerp = 1 - Math.exp(-10.0 * dt);
-      const lookLerp = 1 - Math.exp(-12.5 * dt);
+      const posLerp = 1 - Math.exp(-(10.0 + bb * 3.0) * dt);
+      const lookLerp = 1 - Math.exp(-(12.5 + bb * 2.5) * dt);
       this.tmpVec.set(
         desiredPos.x - anchorX,
         desiredPos.y - this.smoothBikeY,
@@ -844,7 +950,7 @@ export class CameraRig {
     }
     this.camera.lookAt(this.smoothLook);
 
-    const targetFov = 53 + speedNorm * 3.5;
+    const targetFov = 53 + speedNorm * 3.5 + bb * (11.0 + speedNorm * 2.5);
     const nextFov = this.camera.fov + (targetFov - this.camera.fov) * Math.min(1, dt * 6.0);
     this.setCameraLens(0.25, nextFov);
   }
@@ -854,6 +960,7 @@ export class CameraRig {
     this.trauma = 0;
     this.stuntBlend = 0;
     this.stuntFocus = null;
+    this.boreBlend = 0;
     this.topSmoothDist = this.topTargetDist;
     this.smoothFwd.copy(physics.renderForwardDir).normalize();
     this.updateGlider(0.016, 0, physics, glider, false);

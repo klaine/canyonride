@@ -1617,6 +1617,7 @@ function createCanyonPropsBuilder(
   const boulderChunks: BoulderChunkColliderData[] = [];
   const solidSigns: SolidStructureColliderData[] = [];
   const signLanternPositions: THREE.Vector3[] = [];
+  const trackClearance = new TrackClearanceIndex(path);
 
   const populateChunk = (ci: number) => {
     const sStart = ci * chunkSpan;
@@ -1764,6 +1765,13 @@ function createCanyonPropsBuilder(
           } else {
             inY = Math.min(groundCheck - inSY * 0.45, ps.ledgeY + inSY * 0.05);
           }
+        }
+        // Keep cliff-toe boulders strictly clear of any parallel opposite-branch lane or cliff-bore tunnel!
+        if (
+          placeInner &&
+          trackClearance.overlapsTrack(inX, inZ, inRad, inY - inSY, inY + inSY, 0.85, branch)
+        ) {
+          placeInner = false;
         }
         if (placeInner) {
           dummy.position.set(inX, inY, inZ);
@@ -2448,7 +2456,6 @@ function createCanyonPropsBuilder(
   let turnSigns!: ReturnType<typeof buildTurnSigns>;
   let lanternIronMat!: THREE.MeshStandardMaterial;
   let lanternGlowMat!: THREE.MeshStandardMaterial;
-  let trackClearance!: TrackClearanceIndex;
   let biomeFormations!: ReturnType<typeof buildBiomeFormations>;
   let biomeTrees!: ReturnType<typeof buildBiomeTrees>;
 
@@ -2582,7 +2589,6 @@ function createCanyonPropsBuilder(
   };
 
   const buildFormationsStep = () => {
-    trackClearance = new TrackClearanceIndex(path);
     biomeFormations = buildBiomeFormations(
       path,
       uniforms,
