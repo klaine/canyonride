@@ -8,7 +8,7 @@ import type { CanyonBiomeId, CanyonTheme } from './CanyonTheme';
  */
 
 /** Bump whenever the same seed would lay out a different run: old best times & ghosts no longer fit then. */
-export const LAYOUT_VERSION = 6;
+export const LAYOUT_VERSION = 7;
 
 export type SurfaceId = 'dirt' | 'sand' | 'slickrock' | 'water';
 
@@ -31,6 +31,11 @@ export type SectionType =
   | 'wallride'
   | 'camp'
   | 'split'
+  | 'halls'
+  | 'slot'
+  | 'trestle'
+  | 'geysers'
+  | 'quarry'
   | MomentSection;
 
 /** Stretches of trail kept clear for something big to happen on (see BigMoments.ts). */
@@ -72,16 +77,18 @@ export interface SurfaceZone {
 /** All hazards sit on the main line. `d` is metres from the trail centre, + to the rider's right. */
 export interface HazardDef {
   id: number;
-  kind: 'boulder' | 'log' | 'washout' | 'spine';
+  kind: 'boulder' | 'log' | 'washout' | 'spine' | 'pillar' | 'barricade';
   s: number;
   d: number;
-  /** Boulder radius, half the log's length, or half the width across the trail of a washout or rock spine (m). */
+  /** Boulder radius, half the log's length, or half the width across the trail of a washout, spine, pillar or barricade (m). */
   halfSpan: number;
-  /** Extent along the trail (m); only washouts & spines are longer than they are thick. */
+  /** Extent along the trail (m); washouts, spines, pillars & barricades use this footprint. */
   length: number;
   height: number;
   /** Optional lap gate for circuit mutations (default 1 = active from Lap 1). */
   minLap?: number;
+  /** Links a destructible `'barricade'` hazard to its `BarricadeDef.id` in `RunLayout.barricades`. */
+  breachId?: number;
 }
 
 export interface Stretch {
@@ -89,8 +96,8 @@ export interface Stretch {
   sEnd: number;
 }
 
-/** How a stretch is roofed: bored tunnel, cavern, pillar gallery, or self-contained 360-deg cliff bore. */
-export type RoofStyle = 'tunnel' | 'cave' | 'gallery' | 'bore' | 'bore_gallery';
+/** How a stretch is roofed: bored tunnel, cavern, pillar gallery, Moria mountain hall, slot canyon, or 360-deg cliff bore. */
+export type RoofStyle = 'tunnel' | 'cave' | 'gallery' | 'bore' | 'bore_gallery' | 'hall' | 'slot';
 
 export interface RoofZone extends Stretch {
   style: RoofStyle;
@@ -102,16 +109,45 @@ export const GALLERY_FIRST = 3;
 export const GALLERY_PITCH = 10.5;
 export const GALLERY_OPENING = 8.3;
 
-/** Dirt & rock banked up against the cliff, high enough to ride along. */
+/** Dirt & rock banked up against the cliff (or both walls in a slot canyon), high enough to ride along. */
 export interface BankZone extends Stretch {
   width: number;
   height: number;
+  /** `'wall'` banks only the cliff side (default); `'both'` carves a dual-wall sandstone halfpipe. */
+  side?: 'wall' | 'both';
 }
 
 /** A stream crossing the trail, fed by a waterfall down the cliff. The bed is level within halfLength of s. */
 export interface FordDef {
   s: number;
   halfLength: number;
+}
+
+/** Cantilevered frontier timber mining trestle spanning an exposed cliff face, with narrow-gauge rails on `railSide`. */
+export interface TrestleDef extends Stretch {
+  railSide: -1 | 1;
+}
+
+/** Timed geothermal steam vent in a Boiling Basin: cycles quiet -> telegraph -> erupting vertical updraft. */
+export interface ThermalVentDef {
+  id: number;
+  s: number;
+  d: number;
+  radius: number;
+  /** Full eruption cycle period (s). */
+  period: number;
+  /** Normalized phase offset [0..1). */
+  phase: number;
+}
+
+/** Destructible timber-and-rock quarry barricade rigged with TNT barrels on the fast line. */
+export interface BarricadeDef {
+  id: number;
+  s: number;
+  d: number;
+  halfSpan: number;
+  height: number;
+  bypassSide: -1 | 1;
 }
 
 export interface RunLayout {
@@ -124,6 +160,9 @@ export interface RunLayout {
   tunnels: RoofZone[];
   fords: FordDef[];
   camps: Stretch[];
+  trestles: TrestleDef[];
+  vents: ThermalVentDef[];
+  barricades: BarricadeDef[];
   /** The rope bridge that comes apart behind the rider, if this run has one. */
   collapsingBridge: BridgeDef | null;
   kickers: KickerDef[];
@@ -141,6 +180,8 @@ export interface RunLayoutInput {
   wallSideAt: (s: number) => -1 | 1;
   /** Heading up from the river rather than down to it. */
   climbs: boolean;
+  /** Extra vertical drop budget earned by undulating mid-run climbs on long non-circuit runs (m). */
+  extraDropBudget?: number;
 }
 
 export const SECTION_NAMES: Record<SectionType, string> = {
@@ -162,6 +203,11 @@ export const SECTION_NAMES: Record<SectionType, string> = {
   wallride: 'WALL RIDE',
   camp: 'BANDIT CAMP',
   split: 'SPLIT TRAIL',
+  halls: 'THE DEEP HALLS',
+  slot: 'SERPENT SLOT',
+  trestle: 'ORE TRESTLE',
+  geysers: 'BOILING BASIN',
+  quarry: 'POWDER QUARRY',
   rockslide: 'ROCKSLIDE!',
   flood: 'FLASH FLOOD!',
   storm: 'DUST WALL!',
@@ -194,6 +240,9 @@ class LayoutBuilder {
     tunnels: [],
     fords: [],
     camps: [],
+    trestles: [],
+    vents: [],
+    barricades: [],
     collapsingBridge: null,
     kickers: [],
     drops: [],
@@ -208,8 +257,8 @@ class LayoutBuilder {
     this.input = input;
     this.rng = input.rng;
     this.theme = input.theme;
-    // Scale drop height budget with biome dropCount (5..9 -> 175..215m)
-    this.dropBudget = Math.round(125 + input.theme.dropCount * 10);
+    // Scale drop height budget with biome dropCount (5..9 -> 175..215m) plus undulating mid-run climb gain
+    this.dropBudget = Math.round(125 + input.theme.dropCount * 10 + (input.extraDropBudget ?? 0));
   }
 
   /** 0 at the rim, 1 at the river: later sections hit harder. */
@@ -651,6 +700,222 @@ const SECTION_SPECS: Record<Exclude<SectionType, MomentSection>, SectionSpec> = 
       b.encounter(s1 - 30, { type: 'bandit_outpost', banditCount: 2, barrelCount: 1, targetCount: 1 });
     },
   },
+
+  // Colossal Moria-like underground halls: twin colonnades, fire braziers & broken stone causeways
+  halls: {
+    weight: 1.15,
+    air: true,
+    length: [195, 255],
+    build(b, s0, s1) {
+      const { rng } = b;
+      const halfWidth = 8.4;
+      const hallStart = s0 + 10;
+      const hallEnd = s1 - 10;
+      b.out.tunnels.push({ style: 'hall', sStart: hallStart, sEnd: hallEnd });
+      b.out.widths.push({ sStart: s0 + 2, sEnd: s1 - 2, halfWidth });
+      b.bends(s0, s1, rng.range(120, 165), rng.range(155, 195));
+      b.surface(s0 + 8, s1 - 8, 'slickrock');
+
+      // Twin rows of colossal carved stone pillars dividing the chamber into a central nave + two side aisles
+      const pillarD = 3.85;
+      for (let s = hallStart + 18; s < hallEnd - 16; s += 22) {
+        b.hazard({ kind: 'pillar', s, d: -pillarD, halfSpan: 0.98, length: 1.96, height: 22 });
+        b.hazard({ kind: 'pillar', s, d: pillarD, halfSpan: 0.98, length: 1.96, height: 22 });
+      }
+
+      // 1 or 2 collapsed stone causeway chasms strictly inside the central nave: jump them or dive into a side aisle!
+      const span = hallEnd - hallStart;
+      const pitCenters = span > 205 ? [hallStart + span * 0.34, hallStart + span * 0.69] : [hallStart + span * 0.5];
+      for (const sMid of pitCenters) {
+        const gapLen = rng.range(9.5, 12.0);
+        const start = sMid - gapLen * 0.5;
+        b.hazard({
+          kind: 'washout',
+          s: sMid,
+          d: 0,
+          halfSpan: 2.1,
+          length: gapLen,
+          height: 6.5,
+        });
+        b.kicker(start - 8.2, { length: 7.8, height: rng.range(1.75, 2.05), halfWidth: 2.15, dCenter: 0 });
+        b.encounter(sMid + 1.5, {
+          type: 'bandit_outpost',
+          hasAerialTarget: true,
+          banditCount: rng.int(1, 2),
+          barrelCount: 1,
+          targetCount: 0,
+        });
+      }
+    },
+  },
+
+  // Sinuous Antelope-style slot canyon: tall sandstone walls on both sides & dual-banked halfpipe S-bends
+  slot: {
+    weight: 1.05,
+    length: [160, 220],
+    build(b, s0, s1) {
+      const { rng } = b;
+      const halfWidth = 4.65;
+      b.out.tunnels.push({ style: 'slot', sStart: s0 + 10, sEnd: s1 - 10 });
+      b.out.widths.push({ sStart: s0 + 4, sEnd: s1 - 4, halfWidth });
+      b.bends(s0, s1, rng.range(38, 48) - b.progress(s0) * 5, rng.range(92, 112));
+      b.surface(s0 + 6, s1 - 6, 'slickrock');
+      b.out.banks.push({ sStart: s0 + 6, sEnd: s1 - 6, width: 2.85, height: 2.3, side: 'both' });
+      b.encounter(s0 + (s1 - s0) * 0.36, { hasAerialTarget: true, targetCount: 1 });
+      b.encounter(s0 + (s1 - s0) * 0.72, { hasAerialTarget: true, targetCount: 1, barrelCount: 1 });
+    },
+  },
+
+  // Cantilevered frontier wooden mining trestle with iron ore rails & missing outer plank bays
+  trestle: {
+    weight: 1.0,
+    air: true,
+    length: [135, 180],
+    build(b, s0, s1) {
+      const { rng } = b;
+      const halfWidth = 4.5;
+      const wall = b.wallSide((s0 + s1) / 2);
+      const tStart = s0 + 8;
+      const tEnd = s1 - 8;
+      b.out.trestles.push({ sStart: tStart, sEnd: tEnd, railSide: wall });
+      b.out.widths.push({ sStart: s0, sEnd: s1, halfWidth });
+      b.bends(s0, s1, rng.range(120, 165), rng.range(135, 175));
+
+      const span = tEnd - tStart;
+      const gapStarts = span > 142 ? [tStart + 36, tStart + span - 46] : [tStart + span * 0.45];
+      for (const gs of gapStarts) {
+        const length = rng.range(10.0, 12.5);
+        // Inner iron-rail catwalk strip (~2.5m wide) hugs the cliff wall; outer plank bay is missing!
+        const strip = 2.55;
+        const inner = wall * (halfWidth - strip);
+        const outer = -wall * (halfWidth + 0.8);
+        b.hazard({
+          kind: 'washout',
+          s: gs + length * 0.5,
+          d: (inner + outer) * 0.5,
+          halfSpan: Math.abs(inner - outer) * 0.5,
+          length,
+          height: 6.5,
+        });
+        const rampHalf = 1.6;
+        b.kicker(gs - 7.6, {
+          length: 7.2,
+          height: 1.55,
+          halfWidth: rampHalf,
+          dCenter: -wall * (halfWidth - rampHalf - 0.15),
+        });
+        b.encounter(gs + length * 0.5 + 3, {
+          hasAerialTarget: true,
+          barrelCount: 1,
+          banditCount: rng.chance(0.5) ? 1 : 0,
+        });
+      }
+    },
+  },
+
+  // Steaming geothermal mineral flats: timed geyser vents launch you skyward or blast you sideways
+  geysers: {
+    weight: 1.0,
+    air: true,
+    length: [135, 185],
+    build(b, s0, s1) {
+      const { rng } = b;
+      const halfWidth = 6.2;
+      b.out.widths.push({ sStart: s0 + 4, sEnd: s1 - 4, halfWidth });
+      b.surface(s0 + 6, s1 - 6, 'slickrock');
+      b.bends(s0, s1, rng.range(95, 135), rng.range(120, 150));
+
+      let side = rng.chance(0.5) ? 1 : -1;
+      let ventIdx = 0;
+      for (let s = s0 + 24; s < s1 - 24; s += rng.range(23, 28)) {
+        const centered = ventIdx % 2 === 0;
+        const d = centered ? rng.range(-0.9, 0.9) : side * rng.range(2.1, 3.1);
+        b.out.vents.push({
+          id: b.out.vents.length,
+          s,
+          d,
+          radius: 1.9,
+          period: rng.range(4.2, 5.2),
+          phase: (ventIdx * 0.37 + rng.range(0, 0.25)) % 1,
+        });
+        if (centered) {
+          // Low mineral outcrop 11m past the vent: catching the steam updraft sails right over it!
+          const r = rng.range(0.7, 0.95);
+          b.hazard({ kind: 'boulder', s: s + 11.5, d, halfSpan: r, length: r, height: r * 1.35 });
+          b.encounter(s + 9.5, { hasAerialTarget: true, targetCount: 1 });
+        }
+        side = -side;
+        ventIdx++;
+      }
+    },
+  },
+
+  // Abandoned cut-stone quarry: shoot the TNT kegs to blast timber barricades open on the fast straight line
+  quarry: {
+    weight: 1.0,
+    length: [145, 195],
+    build(b, s0, s1) {
+      const { rng } = b;
+      const halfWidth = 6.3;
+      const wall = b.wallSide((s0 + s1) / 2);
+      b.out.widths.push({ sStart: s0 + 4, sEnd: s1 - 4, halfWidth });
+      b.surface(s0 + 6, s1 - 6, 'slickrock');
+
+      const span = s1 - s0;
+      const chokeOffsets = span > 162 ? [50, span - 54] : [span * 0.48];
+      const firstSide: -1 | 1 = rng.chance(0.5) ? wall : (-wall as -1 | 1);
+      for (let ci = 0; ci < chokeOffsets.length; ci++) {
+        const sBar = s0 + chokeOffsets[ci];
+        const bypassSide: -1 | 1 = (ci % 2 === 0 ? firstSide : -firstSide) as -1 | 1;
+        const barHalf = 2.85;
+        // Barricade seals the fast line on the opposite side of `bypassSide`, leaving a ~3.2m outer chicane
+        const barD = -bypassSide * 1.45;
+        const breachId = b.out.barricades.length;
+        b.out.barricades.push({
+          id: breachId,
+          s: sBar,
+          d: barD,
+          halfSpan: barHalf,
+          height: 2.35,
+          bypassSide,
+        });
+        b.hazard({
+          kind: 'barricade',
+          breachId,
+          s: sBar,
+          d: barD,
+          halfSpan: barHalf,
+          length: 1.5,
+          height: 2.35,
+        });
+        // A small crate/boulder in the bypass chicane forces a tight slow weave if you didn't shoot the kegs
+        b.hazard({
+          kind: 'boulder',
+          s: sBar + 5.5,
+          d: bypassSide * (halfWidth - 1.35),
+          halfSpan: 0.72,
+          length: 0.72,
+          height: 1.05,
+        });
+        // Bonus straight-line kicker tucked right behind the first breached barricade!
+        if (ci === 0) {
+          b.kicker(sBar + 9.5, { length: 8.2, height: 2.05, halfWidth: 2.35, dCenter: barD });
+        }
+        // Two bright red TNT barrels placed right in front of the barricade for a clean high-speed shot
+        b.encounter(sBar - 2.4, {
+          type: 'bandit_outpost',
+          hasAerialTarget: ci === 0,
+          banditCount: 1,
+          barrelCount: 2,
+          targetCount: 1,
+          barrelSpots: [
+            { s: sBar - 2.6, d: barD - 0.85 },
+            { s: sBar - 2.3, d: barD + 0.85 },
+          ],
+        });
+      }
+    },
+  },
 };
 
 /** Open, gently winding trail with nothing else on it. */
@@ -680,16 +945,16 @@ function momentOdds(input: RunLayoutInput): [MomentSection | 'collapse', number]
 
 /** What each canyon is known for. Anything not listed keeps its normal odds. */
 const BIOME_TASTE: Record<CanyonBiomeId, Partial<Record<SectionType, number>>> = {
-  kaibab: { classic: 1.5, ledges: 1.5, narrows: 1.3, gallery: 1.4, sand: 0.5 },
-  vermilion: { tunnel: 1.7, gallery: 1.8, ford: 1.8, chute: 1.4, rhythm: 0.5 },
-  black_gorge: { boulders: 1.8, tunnel: 1.5, cave: 1.7, narrows: 1.6, sand: 0.2, bowl: 0.5 },
-  bryce: { gallery: 1.6, wallride: 2, rhythm: 1.8, logs: 1.5, camp: 1.3 },
-  painted: { sand: 2.2, rhythm: 1.7, bowl: 1.8, ford: 0.4, tunnel: 0.5, cave: 0.6 },
-  marble: { cave: 2.2, ford: 2, ledges: 1.6, washout: 1.5, sand: 0.4 },
+  kaibab: { classic: 1.5, ledges: 1.5, narrows: 1.3, gallery: 1.4, sand: 0.5, halls: 1.3, slot: 1.4, trestle: 1.5, quarry: 1.4 },
+  vermilion: { tunnel: 1.7, gallery: 1.8, ford: 1.8, chute: 1.4, rhythm: 0.5, slot: 2.1, trestle: 1.4, quarry: 1.3, halls: 0.9 },
+  black_gorge: { boulders: 1.8, tunnel: 1.5, cave: 1.7, narrows: 1.6, sand: 0.2, bowl: 0.5, halls: 2.3, trestle: 1.6, geysers: 1.3, quarry: 1.1 },
+  bryce: { gallery: 1.6, wallride: 2, rhythm: 1.8, logs: 1.5, camp: 1.3, slot: 1.9, trestle: 1.5, quarry: 1.5, geysers: 1.1 },
+  painted: { sand: 2.2, rhythm: 1.7, bowl: 1.8, ford: 0.4, tunnel: 0.5, cave: 0.6, geysers: 2.2, slot: 1.6, quarry: 1.4, halls: 0.7 },
+  marble: { cave: 2.2, ford: 2, ledges: 1.6, washout: 1.5, sand: 0.4, halls: 2.0, geysers: 1.8, slot: 1.2, trestle: 1.0 },
 };
 
 /** Sections gentle enough to start a run with. */
-const OPENERS: readonly SectionType[] = ['classic', 'ledges', 'rhythm', 'ford', 'camp', 'sand'];
+const OPENERS: readonly SectionType[] = ['classic', 'ledges', 'rhythm', 'ford', 'camp', 'sand', 'geysers', 'quarry'];
 
 /** Runs at least this long (m) get a second big moment. */
 const TWO_MOMENTS_FROM = 2700;
@@ -697,6 +962,7 @@ const TWO_MOMENTS_FROM = 2700;
 const FINALES: readonly [SectionType, number][] = [
   ['megadrop', 2],
   ['bowl', 1],
+  ['halls', 0.9],
   ['wallride', 0.7],
 ];
 

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { SeededRandom } from '../core/SeededRandom';
 import { applyCanyonAerialHaze, CanyonShaderUniforms } from '../shaders/CanyonRockMaterial';
-import { createGlowTexture } from './BanditCamp';
+import { createFlameMaterial, createGlowTexture } from './BanditCamp';
 import type { CanyonPath } from './CanyonPath';
 import type { CliffProbe } from './CliffProbe';
 import { roofHoles } from './RockTunnel';
@@ -330,12 +330,234 @@ export function createRoofDresser(
     }
   };
 
+  const dressHall = (zone: RoofZone, group: THREE.Group, roofGroup: THREE.Group) => {
+    const rng = new SeededRandom(`${path.seed}-hall-${Math.round(zone.sStart)}`);
+    const baseStone = path.theme.groundBounceColor.clone().lerp(new THREE.Color(0.28, 0.28, 0.31), 0.72);
+    const stoneMat = hazed({
+      map: uniforms.uCliffDiff.value,
+      normalMap: uniforms.uCliffNor.value,
+      normalScale: new THREE.Vector2(1.0, 1.0),
+      roughnessMap: uniforms.uCliffArm.value,
+      color: baseStone.clone().multiplyScalar(1.35),
+      roughness: 0.88,
+    });
+    const darkStoneMat = hazed({
+      map: uniforms.uCliffDiff.value,
+      normalMap: uniforms.uCliffNor.value,
+      normalScale: new THREE.Vector2(0.8, 0.8),
+      color: baseStone.clone().multiplyScalar(0.88),
+      roughness: 0.92,
+    });
+    const ironMat = hazed({ color: 0x221d1a, roughness: 0.5, metalness: 0.82 });
+    const emberMat = hazed({ color: 0xff9a38, emissive: 0xff6814, emissiveIntensity: 3.8, roughness: 0.4 });
+    const flameMat = track(createFlameMaterial(uniforms));
+    const glowMat = glow(track(createGlowTexture([255, 175, 85])), 0xffb866, 0.52);
+
+    const floorStoneParts: THREE.BufferGeometry[] = [];
+    const roofStoneParts: THREE.BufferGeometry[] = [];
+    const trimStoneParts: THREE.BufferGeometry[] = [];
+    const ironParts: THREE.BufferGeometry[] = [];
+    const emberParts: THREE.BufferGeometry[] = [];
+    const flameGeo = track(new THREE.PlaneGeometry(1.15, 1.85).translate(0, 0.85, 0));
+    const up = new THREE.Vector3(0, 1, 0);
+
+    const addBox = (
+      bucket: THREE.BufferGeometry[],
+      frame: THREE.Matrix4,
+      w: number,
+      h: number,
+      d: number,
+      x: number,
+      y: number,
+      z: number
+    ) => {
+      bucket.push(new THREE.BoxGeometry(w, h, d).translate(x, y, z).applyMatrix4(frame));
+    };
+
+    // 1. Monumental carved Moria-style entry & exit stone portal gates framing the chamber mouths
+    for (const sGate of [zone.sStart + 1.0, zone.sEnd - 1.0]) {
+      const ps = path.samplePath(sGate, 'main');
+      const yaw = Math.atan2(-ps.tangent2D.x, -ps.tangent2D.z);
+      const gateFrame = new THREE.Matrix4().compose(
+        path.toWorld(sGate, 0, ps.ledgeY),
+        new THREE.Quaternion().setFromAxisAngle(up, yaw),
+        new THREE.Vector3(1, 1, 1)
+      );
+      const span = ps.halfWidth + 0.5;
+      // Towering stepped gate piers
+      for (const side of [-1, 1]) {
+        addBox(floorStoneParts, gateFrame, 2.4, 18.0, 2.8, side * (span + 0.8), 8.5, 0);
+        addBox(trimStoneParts, gateFrame, 2.9, 1.5, 3.3, side * (span + 0.8), 0.75, 0);
+        addBox(trimStoneParts, gateFrame, 2.8, 1.4, 3.2, side * (span + 0.8), 16.5, 0);
+      }
+      // Massive stepped overhead lintel & central keystone
+      addBox(roofStoneParts, gateFrame, span * 2 + 4.4, 2.8, 3.0, 0, 18.2, 0);
+      addBox(trimStoneParts, gateFrame, span * 2 + 2.8, 1.1, 3.4, 0, 16.6, 0);
+      addBox(trimStoneParts, gateFrame, 2.2, 2.6, 3.6, 0, 17.5, 0);
+    }
+
+    // 2. Colossal stone colonnade pillars matching every 'pillar' hazard 1:1 + vaulted ceiling arch-ribs + fire braziers
+    const pillars = path.layout.hazards.filter(
+      (h) => h.kind === 'pillar' && h.s >= zone.sStart - 2 && h.s <= zone.sEnd + 2
+    );
+    const seenRibs = new Set<number>();
+    let brazierIdx = 0;
+    for (const p of pillars) {
+      const ps = path.samplePath(p.s, 'main');
+      const yaw = Math.atan2(-ps.tangent2D.x, -ps.tangent2D.z);
+      const q = new THREE.Quaternion().setFromAxisAngle(up, yaw);
+      const pPos = path.toWorld(p.s, p.d, ps.ledgeY);
+      const pFrame = new THREE.Matrix4().compose(pPos, q, new THREE.Vector3(1, 1, 1));
+
+      // Lower column + stepped dwarf-stone plinth (stays visible in Top/Side cameras as solid landmark!)
+      addBox(trimStoneParts, pFrame, 2.05, 0.9, 2.05, 0, 0.35, 0);
+      addBox(trimStoneParts, pFrame, 1.78, 0.55, 1.78, 0, 1.05, 0);
+      addBox(floorStoneParts, pFrame, 1.42, 6.2, 1.42, 0, 4.1, 0);
+      // Chamfered buttress ribs along the pillar faces
+      addBox(trimStoneParts, pFrame, 1.62, 5.6, 0.44, 0, 4.1, 0);
+      addBox(trimStoneParts, pFrame, 0.44, 5.6, 1.62, 0, 4.1, 0);
+
+      // Upper soaring shaft + flared stepped capital (in roofGroup so Top/Side camera hides ceiling cleanly)
+      addBox(roofStoneParts, pFrame, 1.42, 14.5, 1.42, 0, 14.3, 0);
+      addBox(trimStoneParts, pFrame, 1.88, 0.85, 1.88, 0, 19.8, 0);
+      addBox(trimStoneParts, pFrame, 2.45, 1.15, 2.45, 0, 20.8, 0);
+
+      // Transverse stone arch-rib spanning the vaulted ceiling once per pillar pair
+      const ribKey = Math.round(p.s);
+      if (!seenRibs.has(ribKey)) {
+        seenRibs.add(ribKey);
+        const ribFrame = new THREE.Matrix4().compose(path.toWorld(p.s, 0, ps.ledgeY), q, new THREE.Vector3(1, 1, 1));
+        const fullW = ps.halfWidth * 2 + 2.4;
+        addBox(roofStoneParts, ribFrame, fullW, 1.35, 1.35, 0, 21.6, 0);
+        // Side-aisle lintels & stepped corbels
+        for (const side of [-1, 1]) {
+          addBox(trimStoneParts, ribFrame, 3.2, 1.2, 1.1, side * (ps.halfWidth - 1.2), 18.6, 0);
+        }
+      }
+
+      // Wrought-iron fire brazier mounted on the nave-facing plinth of alternating columns
+      const innerDir = p.d > 0 ? -1 : 1;
+      if (brazierIdx % 2 === (p.d > 0 ? 0 : 1)) {
+        const bx = innerDir * 1.12;
+        const by = 2.15;
+        addBox(ironParts, pFrame, 0.65, 0.12, 0.14, innerDir * 0.72, by - 0.32, 0);
+        ironParts.push(new THREE.CylinderGeometry(0.46, 0.24, 0.36, 7).translate(bx, by, 0).applyMatrix4(pFrame));
+        emberParts.push(new THREE.CylinderGeometry(0.36, 0.30, 0.12, 7).translate(bx, by + 0.16, 0).applyMatrix4(pFrame));
+
+        const worldFire = path.toWorld(p.s, p.d + bx, ps.ledgeY + by + 0.14);
+        const flame = new THREE.Mesh(flameGeo, flameMat);
+        flame.position.copy(worldFire);
+        flame.userData.nonBlocking = true;
+        flame.userData.skipFarCascade = true;
+        flame.renderOrder = 4;
+        group.add(flame);
+
+        const halo = new THREE.Sprite(glowMat);
+        halo.position.copy(worldFire).y += 0.65;
+        halo.scale.setScalar(8.5);
+        halo.userData.nonBlocking = true;
+        halo.userData.skipFarCascade = true;
+        group.add(halo);
+        lanternPositions.push(halo.position.clone());
+      }
+      brazierIdx++;
+    }
+
+    // 3. Tall dusty sun-shafts falling 22m through narrow cathedral ceiling fissures into the stone nave
+    const { theme } = path;
+    const clearFactor = theme.weatherId === 'overcast' || theme.weatherId === 'monsoon' ? 0.28 : 1.0;
+    const strength = 0.34 * clearFactor * Math.min(1, theme.sunLightIntensity / 4.1);
+    const shaftMat = track(createShaftMaterial(uniforms));
+    for (const s of roofHoles(path, zone)) {
+      const ps = path.samplePath(s, 'main');
+      const top = path.toWorld(s, rng.range(-0.6, 0.6), ps.ledgeY + 22.8);
+      const lean = new THREE.Vector3(-theme.sunDir.x, 0, -theme.sunDir.z).multiplyScalar(
+        22.5 / Math.max(0.24, theme.sunDir.y)
+      );
+      if (lean.length() > ps.halfWidth * 0.65) lean.setLength(ps.halfWidth * 0.65);
+      const shaft = new THREE.Mesh(track(createShaftGeometry(top, lean, theme.sunShaftColor, strength, 23.2)), shaftMat);
+      shaft.userData.nonBlocking = true;
+      shaft.userData.skipFarCascade = true;
+      shaft.renderOrder = 5;
+      roofGroup.add(shaft);
+    }
+
+    const emit = (parts: THREE.BufferGeometry[], mat: THREE.Material, target: THREE.Group, cast = true) => {
+      if (parts.length === 0) return;
+      const mesh = new THREE.Mesh(track(mergeGeometries(parts)!), mat);
+      parts.forEach((g) => g.dispose());
+      mesh.castShadow = cast;
+      mesh.receiveShadow = true;
+      target.add(mesh);
+    };
+    emit(floorStoneParts, stoneMat, group, true);
+    emit(roofStoneParts, stoneMat, roofGroup, true);
+    emit(trimStoneParts, darkStoneMat, group, true);
+    emit(ironParts, ironMat, group, false);
+    emit(emberParts, emberMat, group, false);
+  };
+
+  const dressSlot = (zone: RoofZone, _group: THREE.Group, roofGroup: THREE.Group) => {
+    const rng = new SeededRandom(`${path.seed}-slot-${Math.round(zone.sStart)}`);
+    const { theme } = path;
+    const clearFactor = theme.weatherId === 'overcast' || theme.weatherId === 'monsoon' ? 0.25 : 1.0;
+    const strength = 0.28 * clearFactor * Math.min(1, theme.sunLightIntensity / 4.1);
+    const shaftMat = track(createShaftMaterial(uniforms));
+
+    // Luminous Antelope-style warm sunbeams pouring down through the narrow sky slit
+    for (let s = zone.sStart + 18; s < zone.sEnd - 16; s += rng.range(24, 34)) {
+      const ps = path.samplePath(s, 'main');
+      const top = path.toWorld(s, rng.range(-0.5, 0.5), ps.ledgeY + 18.2);
+      const lean = new THREE.Vector3(-theme.sunDir.x, 0, -theme.sunDir.z).multiplyScalar(
+        18.0 / Math.max(0.24, theme.sunDir.y)
+      );
+      if (lean.length() > ps.halfWidth * 0.72) lean.setLength(ps.halfWidth * 0.72);
+      const shaft = new THREE.Mesh(track(createShaftGeometry(top, lean, theme.sunShaftColor, strength, 18.6)), shaftMat);
+      shaft.userData.nonBlocking = true;
+      shaft.userData.skipFarCascade = true;
+      shaft.renderOrder = 5;
+      roofGroup.add(shaft);
+    }
+
+    // Dramatic chockstone boulders wedged high between the overhanging sandstone slot walls
+    const chockColor = theme.groundBounceColor.clone().multiplyScalar(1.65);
+    const chockMat = hazed({
+      map: uniforms.uCliffDiff.value,
+      normalMap: uniforms.uCliffNor.value,
+      roughnessMap: uniforms.uCliffArm.value,
+      color: chockColor,
+      roughness: 0.94,
+    });
+    const chockParts: THREE.BufferGeometry[] = [];
+    for (let s = zone.sStart + 26; s < zone.sEnd - 22; s += rng.range(36, 52)) {
+      const ps = path.samplePath(s, 'main');
+      const yChock = ps.ledgeY + rng.range(12.0, 15.8);
+      const pos = path.toWorld(s, rng.range(-0.4, 0.4), yChock);
+      const q = new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(rng.range(-0.4, 0.4), rng.range(0, Math.PI * 2), rng.range(-0.3, 0.3))
+      );
+      const scale = new THREE.Vector3(rng.range(2.2, 3.2), rng.range(1.6, 2.4), rng.range(2.0, 2.9));
+      const m = new THREE.Matrix4().compose(pos, q, scale);
+      chockParts.push(new THREE.DodecahedronGeometry(1, 0).applyMatrix4(m));
+    }
+    if (chockParts.length > 0) {
+      const mesh = new THREE.Mesh(track(mergeGeometries(chockParts)!), chockMat);
+      chockParts.forEach((g) => g.dispose());
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.userData.nonBlocking = true;
+      roofGroup.add(mesh);
+    }
+  };
+
   const dressers: Record<RoofStyle, (zone: RoofZone, group: THREE.Group, roofGroup: THREE.Group) => void> = {
     tunnel: dressTunnel,
     cave: dressCave,
     gallery: dressGallery,
     bore: dressBore,
     bore_gallery: dressBore,
+    hall: dressHall,
+    slot: dressSlot,
   };
   return {
     dress: (zone, group, roofGroup) => dressers[zone.style](zone, group, roofGroup),
@@ -344,11 +566,16 @@ export function createRoofDresser(
   };
 }
 
-/** An open cone of light, bright at the hole and fading cleanly into the cave floor. */
-function createShaftGeometry(top: THREE.Vector3, lean: THREE.Vector3, color: THREE.Color, strength: number): THREE.BufferGeometry {
+/** An open cone of light, bright at the hole and fading cleanly into the cave or hall floor. */
+function createShaftGeometry(
+  top: THREE.Vector3,
+  lean: THREE.Vector3,
+  color: THREE.Color,
+  strength: number,
+  length = 15.2
+): THREE.BufferGeometry {
   const sides = 14;
   const rings = 5;
-  const length = 15.2;
   const positions: number[] = [];
   const colors: number[] = [];
   const indices: number[] = [];

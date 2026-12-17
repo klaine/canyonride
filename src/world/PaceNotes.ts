@@ -26,6 +26,11 @@ const SECTION_CALLS: Partial<Record<SectionType, string>> = {
   gallery: 'CLIFF GALLERY · MIND THE OPEN EDGE',
   ford: 'WATERFALL · SLIPPERY',
   camp: 'BANDIT CAMP',
+  halls: 'THE DEEP HALLS · MIND THE PILLARS',
+  slot: 'SERPENT SLOT · RIDE THE WALLS',
+  trestle: 'ORE TRESTLE · STAY ON THE RAILS',
+  geysers: 'BOILING BASIN · TIME THE STEAM',
+  quarry: 'POWDER QUARRY · SHOOT THE KEGS',
 };
 
 /** Bends gentler than this aren't worth a call (m). */
@@ -89,6 +94,15 @@ export function buildPaceNotes(path: CanyonPath): PaceNote[] {
     const ride = h.d > 0 ? 'WALL RIDE · STAY HIGH LEFT' : 'WALL RIDE · STAY HIGH RIGHT';
     const text = h.length > WALL_RIDE_LENGTH ? ride : jump;
     notes.push({ sStart: h.s - h.length / 2 - 8, sEnd: h.s - h.length / 2, text, priority: 3 });
+  }
+  for (const bar of path.layout.barricades) {
+    const dir = bar.bypassSide > 0 ? 'BYPASS RIGHT ▶' : '◀ BYPASS LEFT';
+    notes.push({
+      sStart: Math.max(0, bar.s - 20),
+      sEnd: bar.s - 2,
+      text: `BARRICADE · SHOOT KEGS OR ${dir}`,
+      priority: 3,
+    });
   }
   for (const sec of path.layout.sections) {
     const text = SECTION_CALLS[sec.type];

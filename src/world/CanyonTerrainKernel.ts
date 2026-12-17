@@ -1237,7 +1237,10 @@ export function computeCanyonTerrainPayload(
         wL
       );
       const leftSurface = leftBranch ? path.surfaceBlend(leftTrackS, leftBranch) * wL : 0;
-      const leftPit = (lat: number) => (leftBranch === 'main' ? path.pitDepth(leftTrackS, lat * leftDir) * wL : 0);
+      const leftPit = (lat: number) =>
+        leftBranch === 'main'
+          ? Math.max(path.pitDepth(leftTrackS, lat * leftDir), path.trestleUndercut(leftTrackS, lat * leftDir)) * wL
+          : 0;
       for (let i = 0; i < leftTrailCols; i++) {
         const frac = leftLats.fracs[i];
         const lat = leftLats.lats[i];
@@ -1330,7 +1333,10 @@ export function computeCanyonTerrainPayload(
         : wR > 0.5
           ? path.branchOnWall(s, 1)
           : null;
-      const rightPit = (lat: number) => (rightBranch === 'main' ? path.pitDepth(rightTrackS, lat * rightDir) * wR : 0);
+      const rightPit = (lat: number) =>
+        rightBranch === 'main'
+          ? Math.max(path.pitDepth(rightTrackS, lat * rightDir), path.trestleUndercut(rightTrackS, lat * rightDir)) * wR
+          : 0;
       const rightOuterLat = -(effRightHW + effRightFlare + rightPadIn);
       const rightOuterShape = rightBranch === 'main' ? path.trailShape(rightTrackS, rightOuterLat * rightDir) * wR : 0;
       const rightDropTopY = dw.rightY - bandHalfYR + rightOuterShape - rightPit(rightOuterLat);
@@ -1794,9 +1800,10 @@ export function computeCanyonTerrainPayload(
   const fromHalf = THREE.DataUtils.fromHalfFloat;
   for (const zone of path.layout.tunnels) {
     const branch = zone.branch ?? 'main';
-    const holes = zone.style === 'cave' ? roofHoles(path, zone) : [];
+    const holes = zone.style === 'cave' || zone.style === 'hall' ? roofHoles(path, zone) : [];
     const holeHalf = 4.2;
-    const roofStrength = zone.style === 'gallery' || zone.style === 'bore_gallery' ? 0.6 : 1.0;
+    const roofStrength =
+      zone.style === 'gallery' || zone.style === 'bore_gallery' ? 0.6 : zone.style === 'slot' ? 0.45 : 1.0;
     for (let s = zone.sStart; s <= zone.sEnd; s += 2.5) {
       const cover = path.tunnelCover(s, branch);
       if (cover <= 0.02) continue;

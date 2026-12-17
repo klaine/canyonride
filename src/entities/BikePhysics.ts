@@ -3,6 +3,7 @@ import { CanyonPath, JumpCrossingDef, PathBranch, SurfaceQuery } from '../world/
 import type { TerrainSurfaceSample } from '../world/CanyonGenerator';
 import { WALL_RIDE_LENGTH } from '../world/RunLayout';
 import type { HazardDef, SurfaceId, TrailSection } from '../world/RunLayout';
+import { evalVentState } from '../world/ThermalVents';
 import { TyreGrip } from './TyreGrip';
 import { InputManager } from '../core/InputManager';
 import { TrickSystem, LandingReport } from './TrickSystem';
@@ -31,6 +32,8 @@ export interface PhysicsEvents {
   cleanSection?: boolean;
   /** Made it down the hard side of a split trail. */
   riskLine?: boolean;
+  /** Launched skyward by an erupting Boiling Basin thermal steam vent. */
+  thermalBoost?: boolean;
   enteredSection?: TrailSection;
 }
 
@@ -109,6 +112,7 @@ export class BikePhysics {
   /** Sections the rider has been hurt in this run. */
   private readonly spoiledSections = new Set<number>();
   private readonly seenSections = new Set<number>();
+  private readonly ventCooldowns = new Map<number, number>();
   /** Decaying speed cap boost awarded by stomped tricks, risk lines, wall rides & gap clears (s). */
   private overdriveTimer = 0;
   get isOverdrive(): boolean {
@@ -237,6 +241,7 @@ export class BikePhysics {
     this.section = null;
     this.spoiledSections.clear();
     this.seenSections.clear();
+    this.ventCooldowns.clear();
     this.onRiskLine = false;
     this.overdriveTimer = 0;
     this.wetTyreTimer = 0;
@@ -345,7 +350,7 @@ export class BikePhysics {
   }
 
   /** Grants a short speed overdrive cap boost above MAX_SPEED. */
-  private grantOverdrive(duration: number, impulse = 0): void {
+  grantOverdrive(duration: number, impulse = 0): void {
     this.overdriveTimer = Math.max(this.overdriveTimer, duration);
     if (impulse > 0) {
       this.speed = Math.min(MAX_OVERDRIVE_SPEED, this.speed + impulse);
@@ -356,9 +361,16 @@ export class BikePhysics {
     return THREE.MathUtils.clamp(this.wetTyreTimer / 1.5, 0, 1);
   }
 
-  step(dt: number, input: InputManager, sideScrollerMode = false): PhysicsEvents {
+  step(dt: number, input: InputManager, sideScrollerMode = false, elapsedTime = 0): PhysicsEvents {
     const events: PhysicsEvents = {};
     if (this.finished) return events;
+
+    if (this.ventCooldowns.size > 0) {
+      for (const [id, cd] of this.ventCooldowns) {
+        if (cd <= dt) this.ventCooldowns.delete(id);
+        else this.ventCooldowns.set(id, cd - dt);
+      }
+    }
 
     input.tickPhysicsBuffers(dt);
     this.capturePrevState();
@@ -398,10 +410,15 @@ export class BikePhysics {
     const rut = this.path.relief.rutAmount(this.s, this.d, ps.halfWidth, this.branch);
 
     // 1. Speed, Throttle, Slope Gravity & Braking (brake takes priority over throttle on W+S overlap!)
+    const activeTrestle = this.branch === 'main' ? this.path.trestleAt(this.s) : null;
+    const onTrestleRails =
+      activeTrestle !== null &&
+      Math.abs(this.d - activeTrestle.railSide * (ps.halfWidth - 1.35)) <= 0.85;
+    const railBonus = onTrestleRails ? 2.2 : 0;
     const speedCap =
-      this.overdriveTimer > 0
+      (this.overdriveTimer > 0
         ? MAX_SPEED + (MAX_OVERDRIVE_SPEED - MAX_SPEED) * Math.min(1, this.overdriveTimer / 1.2)
-        : MAX_SPEED;
+        : MAX_SPEED) + railBonus;
     const minGroundSpeed = this.autoThrottle || input.forceThrottle ? MIN_SPEED : 0;
     if (this.grounded) {
       const slopeAccel = -ps.slopeTan * 22.0;
@@ -923,9 +940,13 @@ export class BikePhysics {
             const targetPitch = Math.atan(surf.slopeTan) + wheelie;
             this.pitch += (targetPitch - this.pitch) * Math.min(1, dt * 13.0);
 
-            // Subtle plank vibration feedback when riding across rope suspension bridges
+            // Subtle plank vibration feedback when riding across rope suspension bridges or timber trestle decking
             const plankJitter =
-              surf.onBridgeStyle === 'rope_suspension' ? Math.sin(this.s * 19.5) * 0.045 : 0;
+              surf.onBridgeStyle === 'rope_suspension'
+                ? Math.sin(this.s * 19.5) * 0.045
+                : activeTrestle && !onTrestleRails
+                  ? Math.sin(this.s * 17.5) * 0.042
+                  : 0;
             // Each wheel follows the ruts, rollers & stones under it while the body lags behind: the gap is fork travel
             const onDirt = !surf.onBridgeStyle && !surf.isKicker && !surf.isDropLip;
             const bumpF = onDirt ? this.wheelBump(WHEEL_OFFSET, surf.halfWidth) : 0;
@@ -970,11 +991,18 @@ export class BikePhysics {
         undefined,
         this.branch
       );
-      // Tunnel/cave/gallery/bore ceiling clearance so huge pops never clip straight through solid rock roofs
+      // Tunnel/cave/gallery/hall/bore ceiling clearance so huge pops never clip straight through solid rock roofs
+      // (Serpent Slot has an open sky slit down the center, so no ceiling clamp is applied there)
       const roof = this.path.roofAt(this.s, this.branch);
-      if (roof) {
+      if (roof && roof.style !== 'slot') {
         const ceilingH =
-          roof.style === 'cave' ? 11.4 : roof.style === 'bore' || roof.style === 'bore_gallery' ? 6.4 : 5.8;
+          roof.style === 'hall'
+            ? 19.5
+            : roof.style === 'cave'
+              ? 11.4
+              : roof.style === 'bore' || roof.style === 'bore_gallery'
+                ? 6.4
+                : 5.8;
         const ceilingY = ps.ledgeY + ceilingH;
         if (this.y > ceilingY) {
           this.y = ceilingY;
@@ -1165,6 +1193,35 @@ export class BikePhysics {
         this.applyDamage(28);
         this.triggerWipeoutRespawn(1.05);
         events.fellOffCliff = true;
+      }
+    }
+
+    // Boiling Basin timed thermal vents: direct hit during eruption rockets the bike skyward; edge blasts shove sideways
+    if (this.branch === 'main' && this.path.layout.vents.length > 0 && !this.offCliff) {
+      for (const vent of this.path.layout.vents) {
+        const dsVent = this.s - vent.s;
+        if (Math.abs(dsVent) > vent.radius + 1.4) continue;
+        const st = evalVentState(vent, elapsedTime);
+        if (st.erupt <= 0.32 || this.y > ps.ledgeY + 7.5) continue;
+        const ddVent = this.d - vent.d;
+        const dist = Math.hypot(dsVent, ddVent);
+        if (dist <= vent.radius * 0.88 && (this.ventCooldowns.get(vent.id) ?? 0) <= 0) {
+          this.ventCooldowns.set(vent.id, 1.3);
+          this.grounded = false;
+          this.offCliff = false;
+          this.cliffSlideTime = 0;
+          this.airTime = Math.max(this.airTime, 0.02);
+          this.vy = Math.max(this.vy, 13.8 + st.erupt * 4.4);
+          this.preload = 0;
+          this.grantOverdrive(2.4, 2.5);
+          this.tricks.pushCallout('THERMAL BOOST', 250, 'bonus', true);
+          events.thermalBoost = true;
+        } else if (dist <= vent.radius + 1.15 && this.grounded) {
+          this.wetTyreTimer = Math.max(this.wetTyreTimer, 1.6);
+          if (!guided) {
+            this.slideVel += Math.sign(ddVent || 1) * st.erupt * 9.5 * dt;
+          }
+        }
       }
     }
 
@@ -1366,6 +1423,43 @@ export class BikePhysics {
         if (this.meetSpine(h, along, side, overlap, height, prevS, events)) return true;
         continue;
       }
+      if (h.kind === 'barricade') {
+        if (h.breachId !== undefined && this.path.breachedBarricades.has(h.breachId)) continue;
+        if (this.hazardGrace > 0) continue;
+        if (height < h.height * 0.9 && Math.abs(along) <= h.length * 0.5 + 0.5 && overlap > 0) {
+          if (overlap > 0.55) {
+            this.crashInto('barricade', 'BARRICADE!', 16, events);
+            return true;
+          }
+          this.hazardGrace = HAZARD_GRACE;
+          this.applyDamage(5);
+          this.speed = Math.max(this.autoThrottle ? MIN_SPEED : 0, this.speed * 0.72);
+          this.d += Math.sign(side || 1) * overlap;
+          this.headingOffset = Math.sign(side || 1) * 0.1;
+          this.slideVel = 0;
+          events.hitHazard = { kind: 'barricade', crashed: false };
+        }
+        continue;
+      }
+      if (h.kind === 'pillar') {
+        if (this.hazardGrace > 0) continue;
+        if (Math.abs(along) <= h.length * 0.5 + 0.45 && overlap > 0) {
+          if (overlap > 0.48) {
+            this.crashInto('pillar', 'STONE PILLAR!', 18, events);
+            return true;
+          }
+          this.hazardGrace = HAZARD_GRACE;
+          this.applyDamage(6);
+          this.speed = Math.max(this.autoThrottle ? MIN_SPEED : 0, this.speed * 0.72);
+          this.d += Math.sign(side || 1) * overlap;
+          this.headingOffset = Math.sign(side || 1) * 0.1;
+          this.slideVel = 0;
+          events.hitHazard = { kind: 'pillar', crashed: false };
+        } else if (passed(h.s) && overlap > -0.75 && this.speed > 18) {
+          this.tricks.pushCallout('CLOSE CALL', 75, 'bonus', true);
+        }
+        continue;
+      }
       if (this.hazardGrace > 0) continue;
 
       if (h.kind === 'log') {
@@ -1515,8 +1609,9 @@ export class BikePhysics {
       // Back far enough to see what's coming: a run-up for gaps, a bike length or two for the rest
       for (const h of [...this.path.layout.hazards].sort((a, b) => b.s - a.s)) {
         if ((h.minLap ?? 1) > this.lap) continue;
-        // The safe line already runs beside a spine
+        // The safe line already runs beside a spine; breached barricades are cleared
         if (h.kind === 'spine') continue;
+        if (h.kind === 'barricade' && h.breachId !== undefined && this.path.breachedBarricades.has(h.breachId)) continue;
         const runUp = h.kind === 'washout' ? h.length / 2 + 30 : 11;
         if (this.s > h.s - runUp && this.s < h.s + h.length / 2 + 3) {
           this.s = this.path.isCircuit ? this.path.advanceS(h.s, -runUp) : Math.max(16, h.s - runUp);

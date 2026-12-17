@@ -357,6 +357,8 @@ export class EncounterManager {
 
   private readonly bullseyes: BullseyeEntity[] = [];
   private readonly barrels: BarrelEntity[] = [];
+  /** Optional callback fired when a barrel detonation breaches a Powder Quarry barricade. */
+  onBarricadeBreach?: (breachId: number) => void;
   private readonly pendingChainBlasts: PendingChainBlast[] = [];
   private readonly explosionFX = new BarrelExplosionFX();
   private readonly bandits: BanditEntity[] = [];
@@ -1097,13 +1099,22 @@ export class EncounterManager {
       }
 
       // 3. Explosive Corrugated Steel Fuel Drums
-      for (let b = 0; b < enc.barrelCount; b++) {
-        const sb = this.path.clearOfHazards(enc.sCenter + this.rng.range(-5, 9), enc.branch);
-        const ps = this.path.samplePath(sb, enc.branch);
-        if (ps.onBridge || isInsideJumpGap(sb)) continue;
-        const d = this.rng.range(-ps.halfWidth * 0.65, ps.halfWidth * 0.65);
-        const gY = this.path.getSurfaceInfo(sb, d, undefined, enc.branch).groundY;
-        this.spawnBarrel(sb, d, gY + 0.68, ps);
+      if (enc.barrelSpots && enc.barrelSpots.length > 0) {
+        for (const spot of enc.barrelSpots) {
+          const ps = this.path.samplePath(spot.s, enc.branch);
+          if (ps.onBridge || isInsideJumpGap(spot.s)) continue;
+          const gY = this.path.getSurfaceInfo(spot.s, spot.d, undefined, enc.branch).groundY;
+          this.spawnBarrel(spot.s, spot.d, gY + 0.68, ps);
+        }
+      } else {
+        for (let b = 0; b < enc.barrelCount; b++) {
+          const sb = this.path.clearOfHazards(enc.sCenter + this.rng.range(-5, 9), enc.branch);
+          const ps = this.path.samplePath(sb, enc.branch);
+          if (ps.onBridge || isInsideJumpGap(sb)) continue;
+          const d = this.rng.range(-ps.halfWidth * 0.65, ps.halfWidth * 0.65);
+          const gY = this.path.getSurfaceInfo(sb, d, undefined, enc.branch).groundY;
+          this.spawnBarrel(sb, d, gY + 0.68, ps);
+        }
       }
 
       // 4. Armed Canyon Bandits (respects user's Enemies ON/OFF customization toggle!)
@@ -1625,6 +1636,20 @@ export class EncounterManager {
     this.explosionFX.spawnExplosion(origin, br.groundY, (x, y, z, vx, vy, vz, s0, s1, ml, a) => {
       this.emitSoftDustPuff(x, y, z, vx, vy, vz, s0, s1, ml, a);
     });
+
+    // Breach any destructible Powder Quarry barricades within blast radius (11.5m)!
+    for (const bar of this.path.layout.barricades) {
+      if (this.path.breachedBarricades.has(bar.id)) continue;
+      const barPs = this.path.samplePath(bar.s, 'main');
+      const barPos = this.path.toWorld(bar.s, bar.d, barPs.ledgeY + 1.0);
+      if (barPos.distanceTo(origin) < 11.5) {
+        this.path.breachedBarricades.add(bar.id);
+        this.onBarricadeBreach?.(bar.id);
+        this.tricks.pushCallout('BARRICADE BREACHED', 350, 'bonus', true);
+        this.spawnBurst(barPos, 16, 0x8b6238, 12.5);
+        this.spawnBurst(barPos, 10, 0x9b8c7a, 9.5);
+      }
+    }
 
     // Queue staggered chain-reaction blasts for neighboring barrels within 14.5m!
     for (const other of this.barrels) {

@@ -1054,6 +1054,9 @@ export function buildBiomeTrees(
     if (path.layout.tunnels.some((t) => s > t.sStart - 12 && s < t.sEnd + 12)) return true;
     if (path.layout.camps.some((c) => s > c.sStart - 8 && s < c.sEnd + 8)) return true;
     if (path.layout.fords.some((f) => Math.abs(s - f.s) < f.halfLength + 6)) return true;
+    if (path.layout.trestles.some((tr) => s > tr.sStart - 8 && s < tr.sEnd + 8)) return true;
+    if (path.layout.vents.some((v) => Math.abs(s - v.s) < v.radius + 5)) return true;
+    if (path.layout.barricades.some((b) => Math.abs(s - b.s) < 8)) return true;
     if (path.layout.hazards.some((h) => h.kind === 'washout' && Math.abs(s - h.s) < h.length * 0.5 + 4)) return true;
     if (path.hasFork && Math.abs(s - path.forkZone.sSplitDecision) < 15) return true;
     return false;

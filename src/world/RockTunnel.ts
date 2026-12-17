@@ -100,13 +100,42 @@ const SHAPES: Record<RoofStyle, RoofShape> = {
     holes: { every: 14.5, length: 8.6, from: 1, to: 6, arched: true },
     roughness: 0.7,
   },
+  // Colossal ancient Moria-like vaulted mountain halls: towering dressed walls, high corbelled vault & narrow ceiling fissures
+  hall: {
+    inner: [
+      gorge(0.35, -3.0), gorge(0.35, -0.2), gorge(0.35, 3.5), gorge(0.35, 8.2), gorge(0.35, 13.4), gorge(0.1, 16.2),
+      gorge(-0.9, 18.8), gorge(-2.5, 20.8), roof(-0.35, 22.2), roof(0, 22.8), roof(0.35, 22.2), cliff(0.4, 19.8), cliff(8.5, 19.2),
+    ],
+    outer: [
+      gorge(1.2, -16), gorge(3.4, -7.5), gorge(5.2, -1.0), gorge(5.8, 4.5), gorge(5.8, 10.5), gorge(5.2, 16.0),
+      gorge(4.2, 20.5), gorge(2.2, 24.5), roof(-0.5, 26.8), roof(0, 28.0), roof(0.5, 29.2), cliff(0.8, 30.8), cliff(13.5, 32.5),
+    ],
+    rowStep: 2.0,
+    holes: { every: 44, length: 6.5, from: 8, to: 10, arched: false },
+    roughness: 0.42,
+  },
+  // Sinuous Antelope-style slot canyon: tall sculpted opposing sandstone wall with continuous open sky slit along the top
+  slot: {
+    inner: [
+      gorge(0.25, -2.5), gorge(0.2, -0.1), gorge(0.25, 1.8), gorge(0.45, 4.2), gorge(0.15, 7.2), gorge(-0.45, 10.6),
+      gorge(-1.25, 14.2), gorge(-1.95, 17.8), roof(-0.18, 18.4), roof(0.18, 18.4), cliff(-1.2, 17.2), cliff(0.4, 14.4), cliff(6.8, 13.8),
+    ],
+    outer: [
+      gorge(0.9, -13), gorge(2.5, -5.5), gorge(3.8, -0.8), gorge(4.2, 2.8), gorge(4.4, 6.8), gorge(4.0, 11.0),
+      gorge(3.2, 15.2), gorge(1.8, 19.2), roof(-0.22, 20.8), roof(0.22, 20.8), cliff(-0.4, 20.2), cliff(2.2, 19.4), cliff(11.0, 21.5),
+    ],
+    rowStep: 1.5,
+    holes: { every: 99999, length: 99999, from: 7, to: 10, arched: false },
+    roughness: 1.45,
+  },
 };
 
 /** Where the holes in a roof start, relative to the roof's own start (m). */
 function holeOffsets(path: CanyonPath, zone: RoofZone): number[] {
+  if (zone.style === 'slot') return [0];
   const { holes } = SHAPES[zone.style];
   const rng = new SeededRandom(`${path.seed}-tunnel-${Math.round(zone.sStart)}`);
-  const first = zone.style === 'gallery' ? GALLERY_FIRST : rng.range(16, 22);
+  const first = zone.style === 'gallery' ? GALLERY_FIRST : zone.style === 'hall' ? 24 : rng.range(16, 22);
   const tail = zone.style === 'gallery' ? GALLERY_FIRST : 12;
   const offsets: number[] = [];
   for (let at = first; at + holes.length < zone.sEnd - zone.sStart - tail; at += holes.every) offsets.push(at);

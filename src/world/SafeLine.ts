@@ -1,9 +1,9 @@
 import type { HazardDef } from './RunLayout';
 import { WALL_CLEARANCE } from './RunLayout';
 
-/** Lateral grid (m) the line is searched on. */
+/** Lateral grid (m) the line is searched on (wide enough for Deep Halls side aisles & Trick Bowls). */
 const STEP = 0.25;
-const REACH = 5;
+const REACH = 7.5;
 const COLS = Math.round((REACH * 2) / STEP) + 1;
 /** Extra room kept around every hazard (m), on top of the bike's own width. */
 const MARGIN = 0.75;
@@ -39,8 +39,14 @@ export function bakeSafeLine(length: number, ledgeAt: (s: number) => LedgeSlice,
       if (d < min) here += 4 * (min - d);
       if (d > max) here += 4 * (d - max);
       for (const hz of near) {
-        // Washouts leave only a narrow strip, so ask for less room beside them
-        const across = Math.abs(d - hz.d) - hz.halfSpan - (hz.kind === 'washout' ? 0.3 : hz.kind === 'spine' ? 0.5 : MARGIN);
+        // Washouts leave only a narrow strip, so ask for less room beside them; pillars & barricades use crisp margins
+        const pad =
+          hz.kind === 'washout'
+            ? 0.3
+            : hz.kind === 'spine' || hz.kind === 'pillar' || hz.kind === 'barricade'
+              ? 0.55
+              : MARGIN;
+        const across = Math.abs(d - hz.d) - hz.halfSpan - pad;
         if (across < 0) here += BLOCKED * -across;
       }
       let best = Infinity;

@@ -97,7 +97,7 @@ export function placeHazards(path: CanyonPath, sStart: number, sEnd: number, pla
         new THREE.Vector3(h.halfSpan, radius, radius)
       );
       scatter(5, 1.2, 0.04, 0.12);
-    } else {
+    } else if (h.kind === 'washout') {
       // Broken blocks hanging on the rim and lying where the ledge used to be
       const inner = h.d - Math.sign(h.d) * h.halfSpan;
       const outward = Math.sign(h.d);

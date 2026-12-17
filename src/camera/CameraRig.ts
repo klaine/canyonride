@@ -353,15 +353,17 @@ export class CameraRig {
 
     const roofNow = path.roofAt(sNow, physics.branch);
     const inBore = roofNow !== null && (roofNow.style === 'bore' || roofNow.style === 'bore_gallery');
+    const inSlot = roofNow !== null && roofNow.style === 'slot';
+    const inHall = roofNow !== null && roofNow.style === 'hall';
     const dropAhead = Math.max(0, ps.ledgeY - psAhead.ledgeY);
     const dropExtraHeight = inBore ? Math.min(0.8, dropAhead * 0.08) : Math.min(2.6, dropAhead * 0.18);
     const bridgeExtraHeight = ps.onBridge ? 0.38 : 0.0;
-    const backDist3rd = inBore ? 4.05 : ps.onBridge ? 5.55 : 5.15;
+    const backDist3rd = inBore ? 4.05 : inHall ? 5.65 : ps.onBridge ? 5.55 : 5.15;
 
     const desiredPos = this.tmpDesiredPos
       .copy(bikePos)
       .addScaledVector(chaseDir, -backDist3rd)
-      .addScaledVector(chaseRight, inBore ? this.smoothShoulder * 0.35 : this.smoothShoulder);
+      .addScaledVector(chaseRight, inBore || inSlot || inHall ? this.smoothShoulder * 0.25 : this.smoothShoulder);
     desiredPos.y +=
       (inBore ? 1.88 : 2.22) +
       dropExtraHeight +

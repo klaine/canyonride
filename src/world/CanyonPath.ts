@@ -8,7 +8,7 @@ import {
   Route,
 } from './CanyonTheme';
 import { TrailRelief } from './TrailRelief';
-import { BankZone, planRun, RoofStyle, RoofZone, RunLayout, SurfaceId, TrailSection } from './RunLayout';
+import { BankZone, planRun, RoofStyle, RoofZone, RunLayout, SurfaceId, TrailSection, TrestleDef } from './RunLayout';
 import { bakeSafeLine } from './SafeLine';
 import {
   buildCircuitPath,
@@ -86,6 +86,8 @@ export interface EncounterDef {
   targetCount: number;
   /** Exact spots for the roadside targets, when the section has somewhere particular for them. */
   targetSpots?: readonly { s: number; d: number }[];
+  /** Exact spots for explosive TNT barrels (e.g. rigged in front of a destructible quarry barricade). */
+  barrelSpots?: readonly { s: number; d: number }[];
 }
 
 export interface PathSample {
@@ -187,11 +189,18 @@ export interface TurnDef {
   radius: number;
 }
 
-/** Run length varies by seed, for rides of roughly one to two and a half minutes (m). */
+/** Run length varies by seed; undulating climbs make longer rides (up to ~5.4 km) viable and varied. */
 const MIN_RUN_LENGTH = 1800;
-const MAX_RUN_LENGTH = 4200;
+const MAX_RUN_LENGTH = 5400;
 export const START_ELEVATION = 535;
 export const FINISH_ELEVATION = 10;
+
+interface ElevationWave {
+  center: number;
+  halfWidth: number;
+  /** Positive winds back up over a canyon headland; negative dips into a side basin before climbing again. */
+  height: number;
+}
 
 function smoothstep(e0: number, e1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
@@ -220,6 +229,8 @@ const ROOF_SHADE: Record<RoofStyle, number> = {
   gallery: 0.5,
   bore: 0.96,
   bore_gallery: 0.62,
+  hall: 0.96,
+  slot: 0.44,
 };
 
 /** Samples either side used to measure how sharply the trail bends (~metres). */
@@ -298,6 +309,10 @@ export class CanyonPath {
   readonly lap2RockfallS: number | null;
   /** Bridges whose decks have collapsed on an earlier circuit lap (turns into broken-bridge jump on next lap!). */
   readonly collapsedBridgeIds = new Set<number>();
+  /** Destructible quarry barricades whose TNT barrels have been detonated during this run. */
+  readonly breachedBarricades = new Set<number>();
+  /** Macro up-and-down ridge/basin swells on linear runs so longer runs can climb back up and plunge again. */
+  private readonly elevationWaves: ElevationWave[] = [];
 
   readonly rng: SeededRandom;
   readonly noise: SimplexNoise;
@@ -531,14 +546,19 @@ export class CanyonPath {
     this.addLateCrossings(layoutRng, sMandCross + br2Len);
     this.forkBridge = this.bridges[0] ?? null;
 
+    // Seed-varied undulating climbs & plunges on linear runs so longer tracks wind up and down again naturally!
+    this.planElevationWaves(layoutRng);
+    const waveGain = this.elevationWaves.reduce((sum, w) => sum + Math.max(0, w.height), 0);
+
     this.layout = planRun({
-      rng: new SeededRandom(`${seed}-run-v3`),
+      rng: new SeededRandom(`${seed}-run-v4`),
       theme: this.theme,
       totalLength: this.totalLength,
       bridges: this.bridges,
       forkZone: this.forkZone,
       wallSideAt: (at) => this.mainWallSide(at) || -1,
       climbs: this.climbs,
+      extraDropBudget: Math.round(waveGain * 0.65),
     });
     this.kickers.push(...this.layout.kickers);
     this.drops.push(...this.layout.drops);
@@ -564,29 +584,91 @@ export class CanyonPath {
     return side;
   }
 
-  /** Long runs cross the gorge and back once more. */
+  /** Long runs cross the gorge and back once or twice more to keep both canyon walls active. */
   private addLateCrossings(rng: SeededRandom, after: number): void {
-    const room = this.totalLength - 300 - after;
-    if (room < 760) return;
-    const span = () => Math.round(rng.range(78, 98));
-    const [lenA, lenB] = [span(), span()];
-    const sA = Math.round(after + rng.range(240, room - 480 - lenA - lenB));
-    const sB = Math.round(sA + lenA + rng.range(240, Math.max(250, after + room - lenB - (sA + lenA))));
-    for (const [sStart, len, fromSide] of [[sA, lenA, -1], [sB, lenB, 1]] as const) {
-      const style: BridgeStyle = rng.chance(0.5) ? 'rope_suspension' : 'rock_arch';
-      const rope = style === 'rope_suspension';
-      this.bridges.push({
-        id: this.bridges.length,
-        branch: 'main',
-        style,
-        role: 'mandatory_crossing',
-        sStart,
-        sEnd: sStart + len,
-        fromSide,
-        toSide: fromSide === -1 ? 1 : -1,
-        deckHalfWidth: rope ? 2.95 : 3.15,
-        midVerticalOffset: rope ? -2.5 : 2.7,
-      });
+    let cursor = after;
+    const maxPairs = this.totalLength >= 4100 ? 2 : 1;
+    for (let pair = 0; pair < maxPairs; pair++) {
+      const remainingPairs = maxPairs - pair;
+      const room = this.totalLength - 300 - cursor;
+      if (room < 760) return;
+      const pairRoom = pair < maxPairs - 1 ? room / remainingPairs : room;
+      const span = () => Math.round(rng.range(78, 98));
+      const [lenA, lenB] = [span(), span()];
+      const maxA = Math.max(250, pairRoom - 460 - lenA - lenB);
+      const sA = Math.round(cursor + rng.range(230, Math.max(240, maxA)));
+      const sB = Math.round(
+        sA + lenA + rng.range(240, Math.max(250, cursor + pairRoom - lenB - (sA + lenA)))
+      );
+      if (sB + lenB > this.totalLength - 300) return;
+      for (const [sStart, len, fromSide] of [[sA, lenA, -1], [sB, lenB, 1]] as const) {
+        const style: BridgeStyle = rng.chance(0.5) ? 'rope_suspension' : 'rock_arch';
+        const rope = style === 'rope_suspension';
+        this.bridges.push({
+          id: this.bridges.length,
+          branch: 'main',
+          style,
+          role: 'mandatory_crossing',
+          sStart,
+          sEnd: sStart + len,
+          fromSide,
+          toSide: fromSide === -1 ? 1 : -1,
+          deckHalfWidth: rope ? 2.95 : 3.15,
+          midVerticalOffset: rope ? -2.5 : 2.7,
+        });
+      }
+      cursor = sB + lenB;
+    }
+  }
+
+  /**
+   * Plans 0–3 sweeping elevation swells on linear descent/climb runs so the trail can wind uphill over
+   * canyon headlands and plunge back down again—keeping long (3–5.4 km) runs steep and vertically dramatic
+   * while keeping peak climb gradients smooth and fast for the dirt bike.
+   */
+  private planElevationWaves(rng: SeededRandom): void {
+    const L = this.totalLength;
+    // Short climb runs already ascend steeply (~0.28 grade); reserve climb dip-waves for medium/long runs
+    if (this.climbs && L < 2600) return;
+
+    // Longer runs always get undulating climbs; shorter descent runs sometimes wind up & down for variety
+    const waveCount =
+      L >= 4200
+        ? rng.int(2, 3)
+        : L >= 3000
+          ? 2
+          : L >= 2200
+            ? this.isCanonicalSeed || rng.chance(0.72)
+              ? 1
+              : 0
+            : rng.chance(0.45)
+              ? 1
+              : 0;
+    if (waveCount <= 0) return;
+
+    const usableStart = 340;
+    const usableEnd = L - 360;
+    const span = usableEnd - usableStart;
+    if (span < 520) return;
+
+    const slotW = span / waveCount;
+    const avgDescentSlope = (START_ELEVATION - FINISH_ELEVATION) / Math.max(1800, L);
+    for (let i = 0; i < waveCount; i++) {
+      const slotCenter = usableStart + (i + 0.5) * slotW;
+      const jitter = Math.min(95, slotW * 0.14);
+      const center = this.isCanonicalSeed ? slotCenter : slotCenter + rng.range(-jitter, jitter);
+      const halfWidth = this.isCanonicalSeed
+        ? 320
+        : Math.min(slotW * 0.46, rng.range(300, 420));
+      // Raised-cosine peak derivative is |h| * (pi / 2) / halfWidth; cap so net uphill grade stays fast & rideable!
+      const maxWaveSlope = this.climbs ? 0.115 : Math.min(0.24, 0.175 + avgDescentSlope * 0.45);
+      const maxH = (halfWidth * maxWaveSlope) / (Math.PI * 0.5);
+      const minH = Math.min(maxH * 0.72, this.climbs ? 24 : 34);
+      const rawH = this.isCanonicalSeed ? Math.min(44, maxH) : rng.range(minH, maxH);
+      // On climb runs, waves dip down into a side gorge and then ramp back up toward the rim;
+      // on descent runs, waves climb back up over a headland and plunge down again!
+      const height = this.climbs ? -rawH : rawH;
+      this.elevationWaves.push({ center, halfWidth, height });
     }
   }
 
@@ -661,6 +743,34 @@ export class CanyonPath {
     return cover;
   }
 
+  /** Active trestle viaduct at s on the main line, or null. */
+  trestleAt(s: number): TrestleDef | null {
+    const ws = this.wrapS(s);
+    for (const tr of this.layout.trestles) {
+      if (ws >= tr.sStart && ws <= tr.sEnd) return tr;
+    }
+    return null;
+  }
+
+  /**
+   * Extra terrain shelf drop (m) carved beneath a cantilevered timber mining trestle so the cliff rock falls
+   * cleanly away beneath the outer plank deck while the bike rides level on the timber structure above.
+   */
+  trestleUndercut(s: number, d: number): number {
+    const ws = this.wrapS(s);
+    for (const tr of this.layout.trestles) {
+      if (ws <= tr.sStart - 2 || ws >= tr.sEnd + 2) continue;
+      const along = smoothstep(tr.sStart - 2, tr.sStart + 5, ws) * (1 - smoothstep(tr.sEnd - 5, tr.sEnd + 2, ws));
+      if (along <= 0.001) continue;
+      // Leave a solid inner rock shelf right along the cliff toe, and drop the outer 75% away beneath the stilts
+      const ps = this.samplePath(ws, 'main');
+      const fromWall = (ps.halfWidth - d * tr.railSide) / Math.max(1, ps.halfWidth * 2);
+      const outer = smoothstep(0.18, 0.45, fromWall);
+      return 4.2 * along * outer;
+    }
+    return 0;
+  }
+
   /** Height (m) of a bank at `t`: 0 at its inner foot, 1 against the cliff. */
   private bankProfile(bank: BankZone, s: number, t: number): number {
     const ends = smoothstep(bank.sStart, bank.sStart + 14, s) * (1 - smoothstep(bank.sEnd - 12, bank.sEnd, s));
@@ -669,7 +779,7 @@ export class CanyonPath {
 
   /**
    * Built-up or worn-down trail at (s, d) on the main line (m, added to the bare ledge): banked walls rising
-   * toward the cliff (or outer wall inside a curved bore tunnel), and level stream beds.
+   * toward the cliff (or both walls inside a Serpent Slot canyon), and level stream beds.
    */
   trailShape(s: number, d: number): number {
     const ws = this.wrapS(s);
@@ -677,8 +787,14 @@ export class CanyonPath {
     for (const bank of this.layout.banks) {
       if (ws <= bank.sStart || ws >= bank.sEnd) continue;
       const ps = this.samplePath(ws, 'main');
-      const bankSide = ps.wallSide !== 0 ? ps.wallSide : ps.curvature >= 0 ? -1 : 1;
-      shape += this.bankProfile(bank, ws, 1 - (ps.halfWidth - d * bankSide) / bank.width);
+      if (bank.side === 'both') {
+        const tLeft = 1 - (ps.halfWidth + d) / bank.width;
+        const tRight = 1 - (ps.halfWidth - d) / bank.width;
+        shape += this.bankProfile(bank, ws, tLeft) + this.bankProfile(bank, ws, tRight);
+      } else {
+        const bankSide = ps.wallSide !== 0 ? ps.wallSide : ps.curvature >= 0 ? -1 : 1;
+        shape += this.bankProfile(bank, ws, 1 - (ps.halfWidth - d * bankSide) / bank.width);
+      }
     }
     for (const ford of this.layout.fords) {
       // Uneven banks, so the water's edge wanders
@@ -852,7 +968,25 @@ export class CanyonPath {
       y += this.noise.noise2D(s * 0.011, 33.7) * 2.1 * undMask;
     }
 
-    return Math.max(FINISH_ELEVATION, y);
+    // Macro up-and-down canyon ridge/basin swells so non-circuit tracks can climb back up and plunge again
+    if (this.elevationWaves.length > 0 && s > 60 && s < this.totalLength - 90) {
+      const endFade = smoothstep(60, 145, s) * (1 - smoothstep(this.totalLength - 185, this.totalLength - 90, s));
+      let waveY = 0;
+      for (const w of this.elevationWaves) {
+        const dx = Math.abs(s - w.center);
+        if (dx >= w.halfWidth) continue;
+        const c = 0.5 * (1 + Math.cos((Math.PI * dx) / w.halfWidth));
+        waveY += w.height * c;
+      }
+      y += waveY * endFade;
+    }
+
+    // Keep the trail safely above the river everywhere except the final finish descent ramp, and below the rim
+    const riverY = this.computeRiverPoint(s).y;
+    const finishRamp = this.climbs ? 1 : 1 - smoothstep(this.totalLength - 165, this.totalLength - 35, s);
+    const minY = Math.max(FINISH_ELEVATION, riverY + 9.5 * finishRamp);
+    const maxY = START_ELEVATION + 32;
+    return Math.max(minY, Math.min(maxY, y));
   }
 
   private bridgeVerticalCurve(br: BridgeDef, u: number): number {
@@ -1245,6 +1379,15 @@ export class CanyonPath {
       ...this.layout.fords
         .filter(() => branch === 'main')
         .map((f): [number, number] => [f.s - f.halfLength - FORD_RAMP, f.s + f.halfLength + FORD_RAMP]),
+      ...this.layout.trestles
+        .filter(() => branch === 'main')
+        .map((tr): [number, number] => [tr.sStart - 3, tr.sEnd + 3]),
+      ...this.layout.vents
+        .filter(() => branch === 'main')
+        .map((v): [number, number] => [v.s - v.radius - 2, v.s + v.radius + 2]),
+      ...this.layout.barricades
+        .filter(() => branch === 'main')
+        .map((b): [number, number] => [b.s - 3, b.s + 3]),
     ];
     return new TrailRelief(this.noise, end, {
       main: [
@@ -1815,9 +1958,11 @@ export class CanyonPath {
         return { pad, margin };
       }
       if (roof && ps.wallSide !== side) {
-        // Gorge-side rock wall of a closed tunnel or cave (opposite the main canyon cliff face)
+        // Gorge-side rock wall of a closed tunnel, cave, Moria hall, or Serpent Slot canyon
         if (roof.style === 'tunnel') return { pad: -0.05, margin: 0.42 };
         if (roof.style === 'cave') return { pad: 0.45, margin: 0.42 };
+        if (roof.style === 'hall') return { pad: 0.35, margin: 0.42 };
+        if (roof.style === 'slot') return { pad: 0.18, margin: 0.42 };
       }
       return { pad: openPad, margin: openMargin };
     };
@@ -1858,19 +2003,28 @@ export class CanyonPath {
         groundY -= crownLat * crownLat * 0.14;
       }
     } else if (d >= minLedgeD - 0.15 && d <= maxLedgeD + 0.15) {
-      const edgeFrac = Math.min(1.1, Math.abs(d) / Math.max(1, effHW));
-      groundY += this.noise.noise2D(ws * 0.35, d * 0.4) * 0.06 * edgeFrac;
-      groundY += this.relief.height(ws, d, effHW, branch);
-      slopeTan += (this.relief.height(ws + 0.6, d, effHW, branch) - this.relief.height(ws - 0.6, d, effHW, branch)) / 1.2;
-      if (branch === 'main' && (this.layout.banks.length > 0 || this.layout.fords.length > 0)) {
-        groundY += this.trailShape(ws, d);
-        slopeTan += (this.trailShape(ws + 0.5, d) - this.trailShape(ws - 0.5, d)) / 1;
-      }
-      // Match visual inner cliff-toe dirt berm 1:1 with CanyonTerrainKernel via evalInnerBerm
-      if (boreBlend < 0.5 && ps.wallSide === -1) {
-        groundY += evalInnerBerm(d, effHW, -1);
-      } else if (boreBlend < 0.5 && ps.wallSide === 1) {
-        groundY += evalInnerBerm(d, effHW, 1);
+      const trestle = branch === 'main' ? this.trestleAt(ws) : null;
+      if (trestle) {
+        // Timber mining trestle: twin iron rails are dead-smooth; plank decking adds subtle timber rumble
+        const railD = trestle.railSide * (effHW - 1.35);
+        if (Math.abs(d - railD) > 0.85) {
+          groundY += Math.sin(ws * 17.5) * 0.008;
+        }
+      } else {
+        const edgeFrac = Math.min(1.1, Math.abs(d) / Math.max(1, effHW));
+        groundY += this.noise.noise2D(ws * 0.35, d * 0.4) * 0.06 * edgeFrac;
+        groundY += this.relief.height(ws, d, effHW, branch);
+        slopeTan += (this.relief.height(ws + 0.6, d, effHW, branch) - this.relief.height(ws - 0.6, d, effHW, branch)) / 1.2;
+        if (branch === 'main' && (this.layout.banks.length > 0 || this.layout.fords.length > 0)) {
+          groundY += this.trailShape(ws, d);
+          slopeTan += (this.trailShape(ws + 0.5, d) - this.trailShape(ws - 0.5, d)) / 1;
+        }
+        // Match visual inner cliff-toe dirt berm 1:1 with CanyonTerrainKernel via evalInnerBerm
+        if (boreBlend < 0.5 && ps.wallSide === -1) {
+          groundY += evalInnerBerm(d, effHW, -1);
+        } else if (boreBlend < 0.5 && ps.wallSide === 1) {
+          groundY += evalInnerBerm(d, effHW, 1);
+        }
       }
     }
 

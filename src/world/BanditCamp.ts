@@ -39,6 +39,18 @@ void main() {
 }
 `;
 
+/** Flickering upright billboard fire shader, shared by campfires and Deep Halls braziers. */
+export function createFlameMaterial(uniforms: CanyonShaderUniforms): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    vertexShader: FLAME_VERT,
+    fragmentShader: FLAME_FRAG,
+    uniforms: { uTime: uniforms.uTime },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+}
+
 /** Soft round glow, warm like a lamp or fire unless told otherwise. */
 export function createGlowTexture([red, green, blue]: readonly [number, number, number] = [255, 190, 110]): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');

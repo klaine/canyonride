@@ -653,6 +653,10 @@ class CanyonRideApp {
     );
     const atmosphere = buildCanyonAtmosphere(path, this.shaderUniforms, theme);
     const encounters = new EncounterManager(path, this.shaderUniforms, this.tricks, this.enemiesEnabled);
+    encounters.onBarricadeBreach = (id) => {
+      this.world?.worldGeo.setBarricadeBreached(id, true);
+      this.physics?.grantOverdrive(2.6, 2.8);
+    };
 
     const moments = new BigMoments({
       path,
@@ -1209,6 +1213,10 @@ class CanyonRideApp {
       this.tricks,
       this.enemiesEnabled
     );
+    encounters.onBarricadeBreach = (id) => {
+      this.world?.worldGeo.setBarricadeBreached(id, true);
+      this.physics?.grantOverdrive(2.6, 2.8);
+    };
     this.world.encounters = encounters;
     this.scene.add(encounters.group);
   }
@@ -1221,6 +1229,8 @@ class CanyonRideApp {
     }
     // Fast (<3ms) run reset: static terrain, DEM shadows, bridges, river, props & obstacle BVH are immutable!
     this.world.path.collapsedBridgeIds.clear();
+    this.world.path.breachedBarricades.clear();
+    this.world.worldGeo.resetBarricades();
     this.world.worldGeo.setLapMutationState(1);
     this.shaderUniforms.uHazeDensity.value = this.currentTheme.hazeDensity;
     this.lapMutationBadge = null;
@@ -1452,6 +1462,7 @@ class CanyonRideApp {
           this.world.props.group
         );
         this.world.atmosphere.update(this.cameraRig.camera.position, this.elapsed, 0);
+        this.world.worldGeo.updateLandmarks(this.elapsed);
         this.updateCloudLighting();
         this.post.setEffects(0, 0, this.physics.worldPos, false, rawDt);
       } else {
@@ -1520,7 +1531,7 @@ class CanyonRideApp {
     const fixedStep = 1 / 120;
     this.physicsAccum += dt;
     while (this.physicsAccum >= fixedStep) {
-      const pEvents = this.physics.step(fixedStep, this.input, this.cameraRig.mode === 'side');
+      const pEvents = this.physics.step(fixedStep, this.input, this.cameraRig.mode === 'side', this.elapsed);
       this.physicsAccum -= fixedStep;
 
       if (pEvents.landed) {
@@ -1562,6 +1573,12 @@ class CanyonRideApp {
       }
 
       if (pEvents.cleanSection) this.audio.playTrickChime(this.tricks.multiplier);
+
+      if (pEvents.thermalBoost) {
+        this.audio.playTrickChime(this.tricks.multiplier + 1);
+        this.cameraRig.addShake(0.32);
+        this.world.encounters.spawnLandingDust(this.physics.worldPos, 1.5);
+      }
 
       if (pEvents.fellOffCliff) {
         this.damageFlash = 0.95;
@@ -1657,6 +1674,7 @@ class CanyonRideApp {
     }
 
     const ghostClock = this.world.path.isCircuit ? this.physics.lapElapsed : this.runTime;
+    this.world.worldGeo.updateLandmarks(this.elapsed);
     this.world.moments.update(dt, this.elapsed, this.physics);
     this.recorder.update(ghostClock, this.physics);
     this.tally.bestMultiplier = this.tricks.bestMultiplier;
@@ -1676,7 +1694,9 @@ class CanyonRideApp {
 
     // Sync Bike Visual Transform
     const curSample = this.world.path.samplePath(this.physics.renderS, this.physics.branch);
-    const onWoodBridge = curSample.onBridge?.style === 'rope_suspension';
+    const onWoodBridge =
+      curSample.onBridge?.style === 'rope_suspension' ||
+      (this.physics.branch === 'main' && this.world.path.trestleAt(this.physics.renderS) !== null);
     this.bike.root.position.copy(this.physics.renderPos);
     this.bike.root.quaternion.copy(this.physics.renderQuat);
     this.world.ghost.update(ghostClock, this.physics);

@@ -120,6 +120,12 @@ export interface CanyonWorldGeometry {
   updateVisibility: (playerS: number, playerPos?: THREE.Vector3) => void;
   /** Toggles Lap 2/3 dynamic circuit mutation visuals (fresh rockfall boulders, broken-bridge ramp & sign). */
   setLapMutationState: (lap: number) => void;
+  /** Advances animated section landmarks (Boiling Basin thermal steam plumes). */
+  updateLandmarks: (time: number) => void;
+  /** Hides or restores a Powder Quarry destructible barricade mesh. */
+  setBarricadeBreached: (id: number, breached: boolean) => void;
+  /** Restores all destructible Powder Quarry barricades on restart. */
+  resetBarricades: () => void;
   /** Tunnel roofs get in the way of cameras that look from above or from across the gorge. */
   setRoofsVisible: (visible: boolean) => void;
   dispose: () => void;
@@ -677,6 +683,15 @@ export function assembleCanyonWorldFromPayload(
     },
     setLapMutationState(lap: number) {
       lapMutationRig.setLap(lap);
+    },
+    updateLandmarks(time: number) {
+      landmarks.update(time);
+    },
+    setBarricadeBreached(id: number, breached: boolean) {
+      landmarks.setBarricadeBreached(id, breached);
+    },
+    resetBarricades() {
+      landmarks.resetBarricades();
     },
     setRoofsVisible(visible: boolean) {
       for (const roof of landmarks.roofs) roof.visible = visible;

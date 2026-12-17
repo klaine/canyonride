@@ -6,6 +6,9 @@ import type { CanyonPath } from './CanyonPath';
 import type { CliffProbe } from './CliffProbe';
 import { buildBoreFloorGeometry, buildRoofGeometry } from './RockTunnel';
 import { createRoofDresser } from './RoofDressing';
+import { buildQuarryLandmarks } from './QuarryProps';
+import { buildThermalVents } from './ThermalVents';
+import { buildTrestle } from './TrestleBuilder';
 import { buildWaterfall, createWaterMaterials } from './Waterfall';
 import type { SolidStructureColliderData } from './WorldObstacles';
 
@@ -14,8 +17,14 @@ export interface SectionLandmarksRig {
   structures: SolidStructureColliderData[];
   /** Roofed sections + roof-anchored props, hidden while a camera looks down or in from outside. */
   roofs: THREE.Object3D[];
-  /** Tunnel lamps, glowing cave crystals, and bandit campfires for pooled point lights. */
+  /** Tunnel lamps, hall braziers, trestle lanterns, glowing cave crystals, and bandit campfires for pooled point lights. */
   lanternPositions: THREE.Vector3[];
+  /** Advances animated landmarks (e.g. Boiling Basin thermal steam plumes). */
+  update: (time: number) => void;
+  /** Toggles visibility of a destructible Powder Quarry barricade when breached by TNT barrels. */
+  setBarricadeBreached: (id: number, breached: boolean) => void;
+  /** Restores all destructible barricades on run restart. */
+  resetBarricades: () => void;
   dispose: () => void;
 }
 
@@ -110,5 +119,29 @@ export function buildSectionLandmarks(
     lanternPositions.push(...builder.lanternPositions);
   }
 
-  return { structures, roofs, lanternPositions, dispose: () => disposables.forEach((d) => d.dispose()) };
+  for (const trestle of path.layout.trestles) {
+    const built = buildTrestle(path, trestle, uniforms, cliffAt);
+    disposables.push(built);
+    lanternPositions.push(...built.lanternPositions);
+    structures.push({ sStart: trestle.sStart - 6, sEnd: trestle.sEnd + 6, object: built.group });
+  }
+
+  const ventsRig = buildThermalVents(path, uniforms);
+  disposables.push(ventsRig);
+  structures.push(...ventsRig.structures);
+  lanternPositions.push(...ventsRig.lanternPositions);
+
+  const quarryRig = buildQuarryLandmarks(path, uniforms);
+  disposables.push(quarryRig);
+  structures.push(...quarryRig.structures);
+
+  return {
+    structures,
+    roofs,
+    lanternPositions,
+    update: (time: number) => ventsRig.update(time),
+    setBarricadeBreached: (id: number, breached: boolean) => quarryRig.setBarricadeBreached(id, breached),
+    resetBarricades: () => quarryRig.resetBarricades(),
+    dispose: () => disposables.forEach((d) => d.dispose()),
+  };
 }
