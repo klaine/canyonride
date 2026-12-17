@@ -364,6 +364,7 @@ export class CanyonPath {
   private readonly meanderFreq2: number = 0.004;
   private readonly meanderPhase2: number = 0;
   private readonly riverNoiseAmp: number = 0;
+  private readonly riverNoiseFreq: number = 0.0008;
   private readonly riverNoiseOffset: number = 0;
   private readonly alcovePhaseL: number = 0;
   private readonly alcovePhaseR: number = 0;
@@ -509,6 +510,7 @@ export class CanyonPath {
       this.meanderFreq2 = 0.0049;
       this.meanderPhase2 = 2.1;
       this.riverNoiseAmp = 72.0;
+      this.riverNoiseFreq = 0.0008;
       this.riverNoiseOffset = 12.3;
       this.alcovePhaseL = 0.8;
       this.alcovePhaseR = 2.4;
@@ -523,18 +525,32 @@ export class CanyonPath {
             : this.linearArchetype === 'stunt_canyon'
               ? 0.88
               : 1.0;
-      this.meanderFreq1 = layoutRng.range(0.0016, 0.0028) * (this.linearArchetype === 'switchback_pass' ? 1.12 : 1.0);
-      this.meanderFreq2 = layoutRng.range(0.0038, 0.0058);
+      // Wide valleys (Alpine Gorge, Himalaya) sit up to ~450m from the river axis.
+      // An offset curve at distance D folds into a self-intersecting cusp whenever |riverCurv| * D >= 1,
+      // so scale meander frequency & curvature ceiling inversely with peak wall retreat D so inner bends never fold!
+      const alcoveMax = 28.0 * (0.78 + 0.24 * this.theme.sideCanyonScale);
+      const maxWallDist = 25.0 + 126.0 * this.theme.canyonWidthScale + alcoveMax + 36.0;
+      const widthRatio = Math.max(1.0, maxWallDist / 205.0);
+      const freqScale = 1.0 / Math.sqrt(widthRatio);
+      this.meanderFreq1 =
+        layoutRng.range(0.0016, 0.0028) * (this.linearArchetype === 'switchback_pass' ? 1.12 : 1.0) * freqScale;
+      this.meanderFreq2 = layoutRng.range(0.0038, 0.0058) * freqScale;
       this.meanderPhase1 = layoutRng.range(0, Math.PI * 2);
       this.meanderPhase2 = layoutRng.range(0, Math.PI * 2);
       const rawA1 = layoutRng.range(108, 178) * this.theme.meanderScale * archMeanderBoost;
       const rawA2 = layoutRng.range(36, 76) * this.theme.meanderScale * archMeanderBoost;
-      const maxCurv = rawA1 * this.meanderFreq1 * this.meanderFreq1 + rawA2 * this.meanderFreq2 * this.meanderFreq2;
-      const maxSlope = rawA1 * this.meanderFreq1 + rawA2 * this.meanderFreq2;
-      const safeScale = Math.min(1.0, 0.00235 / Math.max(1e-6, maxCurv), 0.70 / Math.max(1e-6, maxSlope));
+      this.riverNoiseFreq = 0.0008 * freqScale;
+      const rawNoise = layoutRng.range(54, 96) * Math.min(1.18, this.theme.meanderScale);
+      const maxCurv =
+        rawA1 * this.meanderFreq1 * this.meanderFreq1 +
+        rawA2 * this.meanderFreq2 * this.meanderFreq2 +
+        rawNoise * this.riverNoiseFreq * this.riverNoiseFreq * 8.0;
+      const maxSlope = rawA1 * this.meanderFreq1 + rawA2 * this.meanderFreq2 + rawNoise * this.riverNoiseFreq * 2.2;
+      const maxCurvBudget = Math.min(0.00215, 0.34 / maxWallDist);
+      const safeScale = Math.min(1.0, maxCurvBudget / Math.max(1e-6, maxCurv), 0.70 / Math.max(1e-6, maxSlope));
       this.meanderAmp1 = rawA1 * safeScale * sign1;
       this.meanderAmp2 = rawA2 * safeScale * sign2;
-      this.riverNoiseAmp = layoutRng.range(54, 96) * Math.min(1.18, this.theme.meanderScale);
+      this.riverNoiseAmp = rawNoise * safeScale;
       this.riverNoiseOffset = layoutRng.range(4, 140);
       this.alcovePhaseL = layoutRng.range(0, Math.PI * 2);
       this.alcovePhaseR = layoutRng.range(0, Math.PI * 2);
@@ -1108,7 +1124,7 @@ export class CanyonPath {
     const x =
       Math.sin(s * this.meanderFreq1 + this.meanderPhase1) * this.meanderAmp1 +
       Math.sin(s * this.meanderFreq2 + this.meanderPhase2) * this.meanderAmp2 +
-      this.noise.noise2D(s * 0.0008, this.riverNoiseOffset) * this.riverNoiseAmp;
+      this.noise.noise2D(s * this.riverNoiseFreq, this.riverNoiseOffset) * this.riverNoiseAmp;
     const z = -s * 0.90;
     // The river always runs downhill, so on the way up the rider follows it upstream
     const along = s / this.totalLength;
@@ -2414,6 +2430,11 @@ export class CanyonPath {
       const chasmFloor = activeJump
         ? Math.min(activeJump.yTakeoff, activeJump.yLand) - 28
         : ps.riverY - 2;
+      // Linear shelf gaps (side_chasm, step_up) carve the trail deck while the hero cliff wall remains solid beside it;
+      // preserve the cliff-side wall boundary so airborne riders deflect off the cliff instead of flying through it!
+      const keepWall = !collapsedBridgeOpenGap && ps.wallSide !== 0;
+      const gapLeftBound: BoundaryType = keepWall && ps.leftBound === 'wall' ? 'wall' : 'drop';
+      const gapRightBound: BoundaryType = keepWall && ps.rightBound === 'wall' ? 'wall' : 'drop';
       return {
         groundY: chasmFloor,
         ledgeY: ps.ledgeY,
@@ -2422,13 +2443,13 @@ export class CanyonPath {
         isKicker: false,
         isDropLip: false,
         halfWidth: hw,
-        minLedgeD: -(hw + 0.2),
-        maxLedgeD: hw + 0.2,
-        leftWallMargin: 0.42,
-        rightWallMargin: 0.42,
-        wallSide: 0,
-        leftBound: 'drop',
-        rightBound: 'drop',
+        minLedgeD: -(hw + (gapLeftBound === 'wall' ? 1.15 : 0.2)),
+        maxLedgeD: hw + (gapRightBound === 'wall' ? 1.15 : 0.2),
+        leftWallMargin: gapLeftBound === 'wall' ? 0.30 : 0.42,
+        rightWallMargin: gapRightBound === 'wall' ? 0.30 : 0.42,
+        wallSide: keepWall ? ps.wallSide : 0,
+        leftBound: gapLeftBound,
+        rightBound: gapRightBound,
         onBridgeStyle: null,
         isPit: false,
         isGapAir: true,
