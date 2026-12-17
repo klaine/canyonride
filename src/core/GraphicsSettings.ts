@@ -1,9 +1,11 @@
 export type AoQuality = 'high' | 'med' | 'off';
 export type ShadowQuality = 'high' | 'med' | 'low';
+export type TextureQuality = 'ultra' | 'high' | 'med';
 export type GraphicsPreset = 'ultra' | 'balanced' | 'fast';
 
 export interface GraphicsSettings {
   dynamicRes: boolean;
+  textures: TextureQuality;
   gtao: AoQuality;
   ssgi: boolean;
   liveClouds: boolean;
@@ -19,6 +21,7 @@ export const GRAPHICS_STORAGE_KEY = 'canyonride_graphics_v2';
 
 export const DEFAULT_GRAPHICS_SETTINGS: GraphicsSettings = {
   dynamicRes: true,
+  textures: 'ultra',
   gtao: 'high',
   ssgi: true,
   liveClouds: true,
@@ -30,6 +33,7 @@ export const DEFAULT_GRAPHICS_SETTINGS: GraphicsSettings = {
 
 export const GRAPHICS_PRESETS: Record<GraphicsPreset, GraphicsVisualSettings> = {
   ultra: {
+    textures: 'ultra',
     gtao: 'high',
     ssgi: true,
     liveClouds: true,
@@ -39,6 +43,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsPreset, GraphicsVisualSettings> = 
     taa: true,
   },
   balanced: {
+    textures: 'high',
     gtao: 'med',
     ssgi: false,
     liveClouds: false,
@@ -48,6 +53,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsPreset, GraphicsVisualSettings> = 
     taa: true,
   },
   fast: {
+    textures: 'med',
     gtao: 'off',
     ssgi: false,
     liveClouds: false,
@@ -62,6 +68,7 @@ export function matchGraphicsPreset(settings: GraphicsSettings): GraphicsPreset 
   for (const name of ['ultra', 'balanced', 'fast'] as const) {
     const p = GRAPHICS_PRESETS[name];
     if (
+      settings.textures === p.textures &&
       settings.gtao === p.gtao &&
       settings.ssgi === p.ssgi &&
       settings.liveClouds === p.liveClouds &&
@@ -84,10 +91,15 @@ export function parseShadowQuality(val: unknown, fallback: ShadowQuality): Shado
   return val === 'high' || val === 'med' || val === 'low' ? val : fallback;
 }
 
+export function parseTextureQuality(val: unknown, fallback: TextureQuality): TextureQuality {
+  return val === 'ultra' || val === 'high' || val === 'med' ? val : fallback;
+}
+
 export function parseGraphicsSettings(raw: unknown): GraphicsSettings {
   const rec = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   return {
     dynamicRes: typeof rec.dynamicRes === 'boolean' ? rec.dynamicRes : DEFAULT_GRAPHICS_SETTINGS.dynamicRes,
+    textures: parseTextureQuality(rec.textures, DEFAULT_GRAPHICS_SETTINGS.textures),
     gtao: parseAoQuality(rec.gtao, DEFAULT_GRAPHICS_SETTINGS.gtao),
     ssgi: typeof rec.ssgi === 'boolean' ? rec.ssgi : DEFAULT_GRAPHICS_SETTINGS.ssgi,
     liveClouds: typeof rec.liveClouds === 'boolean' ? rec.liveClouds : DEFAULT_GRAPHICS_SETTINGS.liveClouds,

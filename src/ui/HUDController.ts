@@ -1165,6 +1165,7 @@ export class HUDController {
     }
     const serialized: Record<keyof GraphicsSettings, string> = {
       dynamicRes: settings.dynamicRes ? 'on' : 'off',
+      textures: settings.textures,
       gtao: settings.gtao,
       ssgi: settings.ssgi ? 'on' : 'off',
       liveClouds: settings.liveClouds ? 'on' : 'off',

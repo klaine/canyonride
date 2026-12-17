@@ -1248,6 +1248,14 @@ body.mode-glider.touch-active .glider-only-controls.controls-grid-touch {
   border-radius: 5px;
 }
 
+.gfx-row-wide {
+  grid-column: 1 / -1;
+}
+
+.gfx-row-wide .gfx-pills-3 {
+  width: min(214px, 68%);
+}
+
 .gfx-row .param-label {
   font-size: 0.58rem;
   letter-spacing: 0.07em;

@@ -34,6 +34,7 @@ import {
   createCanyonShaderUniforms,
   CanyonShaderUniforms,
   setCanyonBiomeMaterial,
+  setCanyonTextureSharpness,
 } from './shaders/CanyonRockMaterial';
 import { createSkyEnvironment, SkyEnvironmentRig } from './world/SkyEnvironment';
 import { createRiverMesh, syncRiverSceneDepth } from './world/RiverMesh';
@@ -93,6 +94,7 @@ import {
   parseAoQuality,
   parseGraphicsSettings,
   parseShadowQuality,
+  parseTextureQuality,
   type GraphicsPreset,
   type GraphicsSettings,
 } from './core/GraphicsSettings';
@@ -436,6 +438,10 @@ class CanyonRideApp {
         ...GRAPHICS_PRESETS[urlPreset],
       };
     }
+    const urlTextures = params.get('textures')?.toLowerCase();
+    if (urlTextures === 'ultra' || urlTextures === 'high' || urlTextures === 'med') {
+      this.graphicsSettings.textures = urlTextures;
+    }
     const urlDynRes = params.get('dynamicRes')?.toLowerCase();
     if (urlDynRes === 'on' || urlDynRes === 'true' || urlDynRes === '1') {
       this.graphicsSettings.dynamicRes = true;
@@ -775,15 +781,20 @@ class CanyonRideApp {
   private initEngineSync(): void {
     if (this.engineReady) return;
     this.strataLUT = createStrataLUTTexture();
-    const maxAniso = this.isSoftware ? 1 : Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    const maxAniso = this.isSoftware ? 1 : Math.min(16, this.renderer.capabilities.getMaxAnisotropy());
     this.rockTextures = createProceduralRockTextures(
       maxAniso,
       this.renderer,
       this.isMobileLite,
-      this.currentTheme.biomeId
+      this.currentTheme.biomeId,
+      this.graphicsSettings.textures
     );
     if (this.isSoftware) this.rockTextures.setFastFilterMode();
     this.shaderUniforms = createCanyonShaderUniforms(this.strataLUT, this.rockTextures);
+    setCanyonTextureSharpness(
+      this.shaderUniforms,
+      this.isSoftware || this.isMobileLite ? 'med' : this.graphicsSettings.textures
+    );
     this.skyRig = createSkyEnvironment(
       this.scene,
       this.renderer,
@@ -834,7 +845,7 @@ class CanyonRideApp {
     if (this.engineReady) return;
 
     this.strataLUT = createStrataLUTTexture();
-    const maxAniso = this.isSoftware ? 1 : Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    const maxAniso = this.isSoftware ? 1 : Math.min(16, this.renderer.capabilities.getMaxAnisotropy());
     this.rockTextures = await createProceduralRockTexturesAsync(
       maxAniso,
       this.renderer,
@@ -842,7 +853,8 @@ class CanyonRideApp {
       this.currentTheme.biomeId,
       (frac, stage, detail) => {
         this.reportLoadingProgress(4 + frac * 11, stage, detail);
-      }
+      },
+      this.graphicsSettings.textures
     );
     if (this.isSoftware) this.rockTextures.setFastFilterMode();
     if (this.engineReady) return;
@@ -850,6 +862,10 @@ class CanyonRideApp {
     this.reportLoadingProgress(16, 'INITIALIZING SKY & LIGHTING');
     await yieldToPaint();
     this.shaderUniforms = createCanyonShaderUniforms(this.strataLUT, this.rockTextures);
+    setCanyonTextureSharpness(
+      this.shaderUniforms,
+      this.isSoftware || this.isMobileLite ? 'med' : this.graphicsSettings.textures
+    );
     this.skyRig = createSkyEnvironment(
       this.scene,
       this.renderer,
@@ -1485,6 +1501,7 @@ class CanyonRideApp {
       this.cameraRig.reset(this.physics, path);
     }
 
+    this.syncSceneTextureAnisotropy();
     this.worldReady = true;
     this.dynamicResolution?.pause(performance.now(), 2500);
     // Pre-compile explosion shaders asynchronously on desktop
@@ -1709,6 +1726,7 @@ class CanyonRideApp {
     } else {
       this.cameraRig.reset(this.physics, path);
     }
+    this.syncSceneTextureAnisotropy();
     this.worldReady = true;
     this.dynamicResolution?.pause(performance.now(), 2500);
     this.finishLoadingSession();
@@ -1969,6 +1987,8 @@ class CanyonRideApp {
           next.gtao = parseAoQuality(val, next.gtao);
         } else if (key === 'shadows') {
           next.shadows = parseShadowQuality(val, next.shadows);
+        } else if (key === 'textures') {
+          next.textures = parseTextureQuality(val, next.textures);
         } else {
           next[key] = val === 'on';
         }
@@ -2119,9 +2139,44 @@ class CanyonRideApp {
     if (persist) this.persistGraphicsStorage();
   }
 
+  private syncSceneTextureAnisotropy(): void {
+    if (this.isSoftware || this.isMobileLite || !this.renderer) return;
+    const hwMax = Math.max(1, this.renderer.capabilities.getMaxAnisotropy());
+    const q = this.graphicsSettings.textures;
+    const target = q === 'ultra' ? Math.min(16, hwMax) : q === 'high' ? Math.min(8, hwMax) : Math.min(4, hwMax);
+    const seen = new Set<THREE.Texture>();
+    const bump = (tex: THREE.Texture | null | undefined) => {
+      if (!tex || seen.has(tex)) return;
+      seen.add(tex);
+      if (
+        tex.generateMipmaps &&
+        (tex.minFilter === THREE.LinearMipmapLinearFilter || tex.minFilter === THREE.LinearMipmapNearestFilter) &&
+        tex.anisotropy !== target
+      ) {
+        tex.anisotropy = target;
+        tex.needsUpdate = true;
+      }
+    };
+    this.scene.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        if (!m) continue;
+        const std = m as THREE.MeshStandardMaterial;
+        bump(std.map);
+        bump(std.normalMap);
+        bump(std.roughnessMap);
+        bump(std.bumpMap);
+        bump(std.metalnessMap);
+        bump(std.aoMap);
+      }
+    });
+  }
+
   private applyGraphicsSettings(next: GraphicsSettings, persist = true): void {
     const prev = this.graphicsSettings;
     const visualChanged =
+      prev.textures !== next.textures ||
       prev.gtao !== next.gtao ||
       prev.ssgi !== next.ssgi ||
       prev.liveClouds !== next.liveClouds ||
@@ -2137,6 +2192,11 @@ class CanyonRideApp {
       this.post.setGraphicsSettings(this.graphicsSettings);
       this.skyRig.setLiveVolumetricClouds(this.graphicsSettings.liveClouds);
       this.skyRig.setShadowQuality(this.graphicsSettings.shadows, this.shaderUniforms);
+      this.rockTextures.setTextureQuality(this.graphicsSettings.textures);
+      setCanyonTextureSharpness(this.shaderUniforms, this.graphicsSettings.textures);
+      if (prev.textures !== next.textures) {
+        this.syncSceneTextureAnisotropy();
+      }
 
       let scaleChanged = false;
       if (this.dynamicResolution) {
@@ -3157,6 +3217,7 @@ class CanyonRideApp {
           this.dynamicResolution = null;
           this.post.forceDirectRender();
           this.rockTextures.setFastFilterMode();
+          setCanyonTextureSharpness(this.shaderUniforms, 'med');
           this.renderer.setPixelRatio(1.0);
           this.renderer.setSize(window.innerWidth, Math.max(1, window.innerHeight));
           this.renderer.shadowMap.type = THREE.BasicShadowMap;

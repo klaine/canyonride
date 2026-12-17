@@ -243,6 +243,42 @@ vec3 reconstructWorldPos(vec2 uv, float depthVal) {
   return worldH.xyz / max(abs(worldH.w), 1e-5) * sign(worldH.w);
 }
 
+// 5-tap sharp Catmull-Rom bicubic filter eliminates repeated bilinear blur on moving history reprojection
+vec3 sampleHistoryCatmullRom(sampler2D tex, vec2 uv, vec2 texelSize) {
+  vec2 texSize = 1.0 / max(texelSize, vec2(1e-5));
+  vec2 samplePos = uv * texSize;
+  vec2 tc1 = floor(samplePos - 0.5) + 0.5;
+  vec2 f = samplePos - tc1;
+  vec2 f2 = f * f;
+  vec2 f3 = f2 * f;
+
+  vec2 w0 = f2 - 0.5 * (f3 + f);
+  vec2 w1 = 1.5 * f3 - 2.5 * f2 + 1.0;
+  vec2 w3 = 0.5 * (f3 - f2);
+  vec2 w2 = 1.0 - w0 - w1 - w3;
+
+  vec2 w12 = w1 + w2;
+  vec2 tc0 = (tc1 - 1.0) * texelSize;
+  vec2 tc3 = (tc1 + 2.0) * texelSize;
+  vec2 tc12 = (tc1 + w2 / max(w12, vec2(1e-5))) * texelSize;
+
+  vec2 lo = texelSize * 0.5;
+  vec2 hi = 1.0 - lo;
+  vec3 c0 = texture2D(tex, clamp(vec2(tc12.x, tc0.y), lo, hi)).rgb;
+  vec3 c1 = texture2D(tex, clamp(vec2(tc0.x, tc12.y), lo, hi)).rgb;
+  vec3 c2 = texture2D(tex, clamp(vec2(tc12.x, tc12.y), lo, hi)).rgb;
+  vec3 c3 = texture2D(tex, clamp(vec2(tc3.x, tc12.y), lo, hi)).rgb;
+  vec3 c4 = texture2D(tex, clamp(vec2(tc12.x, tc3.y), lo, hi)).rgb;
+
+  float s0 = w12.x * w0.y;
+  float s1 = w0.x * w12.y;
+  float s2 = w12.x * w12.y;
+  float s3 = w3.x * w12.y;
+  float s4 = w12.x * w3.y;
+  float wSum = s0 + s1 + s2 + s3 + s4;
+  return max((c0 * s0 + c1 * s1 + c2 * s2 + c3 * s3 + c4 * s4) / max(wSum, 1e-5), vec3(0.0));
+}
+
 void main() {
   vec3 currRaw = max(texture2D(tCurrent, vUv).rgb, vec3(0.0));
   if (uReset > 0.5) {
@@ -298,8 +334,8 @@ void main() {
     return;
   }
 
-  // 3. Clamp history sample inside current 3x3 YCoCg variance AABB (eliminates ghosting!)
-  vec3 histRaw = max(texture2D(tHistory, prevUv).rgb, vec3(0.0));
+  // 3. Clamp Catmull-Rom history sample inside current 3x3 YCoCg variance AABB (crisp textures + zero ghosting!)
+  vec3 histRaw = sampleHistoryCatmullRom(tHistory, prevUv, uTexelSize);
   vec3 histY = clamp(rgbToYCoCg(compressHdr(histRaw)), minBox, maxBox);
   vec3 currY = rgbToYCoCg(compressHdr(currRaw));
 

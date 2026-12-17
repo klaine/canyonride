@@ -767,6 +767,8 @@ const CanyonDepthCinematicShader = {
 const CanyonGradeVignetteShader = {
   uniforms: {
     tDiffuse: { value: null as THREE.Texture | null },
+    uTexelSize: { value: new THREE.Vector2(1 / 1280, 1 / 720) },
+    uSharpenStrength: { value: 1.0 },
     uSpeedNorm: { value: 0 },
     uDamageFlash: { value: 0 },
     uGrainSeed: { value: 0 },
@@ -784,6 +786,8 @@ const CanyonGradeVignetteShader = {
   `,
   fragmentShader: /* glsl */ `
     uniform sampler2D tDiffuse;
+    uniform vec2 uTexelSize;
+    uniform float uSharpenStrength;
     uniform float uSpeedNorm;
     uniform float uDamageFlash;
     uniform float uGrainSeed;
@@ -833,6 +837,20 @@ const CanyonGradeVignetteShader = {
       col.r = texture2D(tDiffuse, clamp(sampleUv + caOff, 0.001, 0.999)).r;
       col.g = texture2D(tDiffuse, sampleUv).g;
       col.b = texture2D(tDiffuse, clamp(sampleUv - caOff, 0.001, 0.999)).b;
+
+      // Contrast-Adaptive Sharpening (FidelityFX CAS 5-tap): restores fine rock, gravel, plank & decal detail with zero edge ringing
+      if (uSharpenStrength > 0.005) {
+        vec3 sN = texture2D(tDiffuse, clamp(sampleUv + vec2(0.0, -uTexelSize.y), 0.001, 0.999)).rgb;
+        vec3 sS = texture2D(tDiffuse, clamp(sampleUv + vec2(0.0,  uTexelSize.y), 0.001, 0.999)).rgb;
+        vec3 sW = texture2D(tDiffuse, clamp(sampleUv + vec2(-uTexelSize.x, 0.0), 0.001, 0.999)).rgb;
+        vec3 sE = texture2D(tDiffuse, clamp(sampleUv + vec2( uTexelSize.x, 0.0), 0.001, 0.999)).rgb;
+        vec3 mn = min(col, min(min(sN, sS), min(sW, sE)));
+        vec3 mx = max(col, max(max(sN, sS), max(sW, sE)));
+        vec3 amp = sqrt(clamp(min(mn, 2.0 - mx) / max(mx, vec3(1e-4)), 0.0, 1.0));
+        float peak = mix(-0.125, -0.19, clamp(uSharpenStrength, 0.0, 1.0)) * clamp(uSharpenStrength, 0.0, 1.0);
+        vec3 weight = amp * peak;
+        col = clamp((col + (sN + sS + sW + sE) * weight) / (1.0 + 4.0 * weight), 0.0, 1.0);
+      }
 
       if (shockFlash > 0.001) {
         col += vec3(1.0, 0.62, 0.24) * shockFlash;
@@ -1104,6 +1122,7 @@ export function createPostProcessing(
   let motionBlurScaleRef = BLUR_CALIBRATION_SCALE;
   let depthBlurScaleRef = BLUR_CALIBRATION_SCALE;
   gradePass.uniforms.uAspect.value = width / Math.max(1, height);
+  gradePass.uniforms.uTexelSize.value.set(1 / Math.max(1, effW), 1 / Math.max(1, effH));
 
   let hasPrevMatrix = false;
   let frameCounter = 0;
@@ -1147,6 +1166,16 @@ export function createPostProcessing(
     depthCinematicPass.uniforms.uVolumetricEnabled.value = next.volumetricFog ? 1.0 : 0.0;
     depthCinematicPass.uniforms.uSsrEnabled.value = next.reflections ? 1.0 : 0.0;
     depthCinematicPass.uniforms.uContactShadowStrength.value = next.shadows === 'high' ? 0.56 : 0.0;
+    gradePass.uniforms.uSharpenStrength.value =
+      next.textures === 'ultra'
+        ? next.taa
+          ? 1.0
+          : 0.85
+        : next.textures === 'high'
+          ? next.taa
+            ? 0.45
+            : 0.25
+          : 0.0;
 
     if (next.ssgi && !prevSsgi) ssgiPass.resetHistory();
     if (next.taa && !prevTaa) taaPass.resetHistory();
@@ -1299,6 +1328,7 @@ export function createPostProcessing(
         taaPass.setSize(pw, ph);
         bloomPass.resolution.set(pw, ph);
         gradePass.uniforms.uAspect.value = w / Math.max(1, h);
+        gradePass.uniforms.uTexelSize.value.set(1 / Math.max(1, pw), 1 / Math.max(1, ph));
         depthCinematicPass.uniforms.uResolution.value.set(pw, ph);
         hasPrevMatrix = false;
         eyeAdaptPass.reset();

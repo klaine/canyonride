@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { CanyonBiomeId } from '../world/CanyonTheme';
+import type { TextureQuality } from '../core/GraphicsSettings';
 import { PlankTextureSet, ProceduralRockTextureSet } from './ProceduralRockTextures';
 import { CLOUD_SHADOW_GLSL } from '../world/CloudShadows';
 import { CANYON_STRATA_COORD_GLSL, STRATA_MAX_ELEVATION } from '../world/StrataProfile';
@@ -54,6 +55,8 @@ export interface CanyonShaderUniforms {
   uHasFarShadow?: { value: number };
   /** Biome ground-bounce color for shadow inter-reflection & prop dust (replaces hardcoded orange). */
   uBiomeBounceColor?: { value: THREE.Color };
+  /** Texture sharpness level driven by GraphicsSettings.textures: 1.0 = ultra, 0.5 = high, 0.0 = med. */
+  uTexSharpness: { value: number };
 }
 
 /**
@@ -104,8 +107,8 @@ export function createCanyonShaderUniforms(
     uCaprockArm: textures.caprockArm,
     uGravelDiff: textures.gravelDiff,
     uGravelNor: textures.gravelNor,
-    uTrailGravelNor: { value: textures.trailGravelNor },
-    uTrailGravelData: { value: textures.trailGravelData },
+    uTrailGravelNor: textures.trailGravelNor,
+    uTrailGravelData: textures.trailGravelData,
     uBiomeRockDetail: textures.biomeRockDetail,
     uBiomeParams: { value: new THREE.Vector4(0, 0.0, 0.24, 0.58) },
     uBiomeVeinColor: { value: new THREE.Color(0.28, 0.14, 0.08) },
@@ -128,7 +131,15 @@ export function createCanyonShaderUniforms(
     uFar2ShadowMatrix: { value: new THREE.Matrix4() },
     uHasFarShadow: { value: 0 },
     uBiomeBounceColor: { value: new THREE.Color(0.58, 0.34, 0.20) },
+    uTexSharpness: { value: 1.0 },
   };
+}
+
+export function setCanyonTextureSharpness(
+  uniforms: CanyonShaderUniforms,
+  quality: TextureQuality
+): void {
+  uniforms.uTexSharpness.value = quality === 'ultra' ? 1.0 : quality === 'high' ? 0.5 : 0.0;
 }
 
 /**
@@ -620,7 +631,7 @@ void hexTileCoords(vec2 uv, out vec2 v1, out vec2 v2, out vec2 v3, out vec3 w) {
     v3 = baseId + vec2(1.0, 1.0);
     w = vec3(1.0 - f.y, f.y - f.x, f.x);
   }
-  w = pow(max(w, vec3(0.0)), vec3(3.2));
+  w = pow(max(w, vec3(0.0)), vec3(mix(3.2, 4.8, uTexSharpness)));
   w /= max(w.x + w.y + w.z, 1e-5);
 }
 
@@ -836,9 +847,10 @@ void sampleTriplanarHexPBR(
   vec2 uvX = wPos.zy * scale;
   vec2 uvY = (CANYON_TOP_ROT * wPos.xz) * (scale * 0.88) + vec2(0.31, 0.17);
   vec2 uvZ = wPos.xy * scale;
-  vec2 dxX = dFdx(uvX), dyX = dFdy(uvX);
-  vec2 dxY = dFdx(uvY), dyY = dFdy(uvY);
-  vec2 dxZ = dFdx(uvZ), dyZ = dFdy(uvZ);
+  float gradScale = mix(1.0, 0.58, uTexSharpness);
+  vec2 dxX = dFdx(uvX) * gradScale, dyX = dFdy(uvX) * gradScale;
+  vec2 dxY = dFdx(uvY) * gradScale, dyY = dFdy(uvY) * gradScale;
+  vec2 dxZ = dFdx(uvZ) * gradScale, dyZ = dFdy(uvZ) * gradScale;
 
   vec3 actW = topTwoTriWeights(triW);
 
@@ -884,9 +896,10 @@ void sampleTriplanarHexAlbedoNormal(
   vec2 uvX = wPos.zy * scale;
   vec2 uvY = (CANYON_TOP_ROT * wPos.xz) * (scale * 0.88) + vec2(0.31, 0.17);
   vec2 uvZ = wPos.xy * scale;
-  vec2 dxX = dFdx(uvX), dyX = dFdy(uvX);
-  vec2 dxY = dFdx(uvY), dyY = dFdy(uvY);
-  vec2 dxZ = dFdx(uvZ), dyZ = dFdy(uvZ);
+  float gradScale = mix(1.0, 0.58, uTexSharpness);
+  vec2 dxX = dFdx(uvX) * gradScale, dyX = dFdy(uvX) * gradScale;
+  vec2 dxY = dFdx(uvY) * gradScale, dyY = dFdy(uvY) * gradScale;
+  vec2 dxZ = dFdx(uvZ) * gradScale, dyZ = dFdy(uvZ) * gradScale;
 
   vec3 actW = topTwoTriWeights(triW);
 
@@ -918,9 +931,10 @@ vec3 sampleTriplanarHexWorldNormalOffset(sampler2D norSide, sampler2D norTop, ve
   vec2 uvX = wPos.zy * scale;
   vec2 uvY = (CANYON_TOP_ROT * wPos.xz) * (scale * 0.88) + vec2(0.31, 0.17);
   vec2 uvZ = wPos.xy * scale;
-  vec2 dxX = dFdx(uvX), dyX = dFdy(uvX);
-  vec2 dxY = dFdx(uvY), dyY = dFdy(uvY);
-  vec2 dxZ = dFdx(uvZ), dyZ = dFdy(uvZ);
+  float gradScale = mix(1.0, 0.58, uTexSharpness);
+  vec2 dxX = dFdx(uvX) * gradScale, dyX = dFdy(uvX) * gradScale;
+  vec2 dxY = dFdx(uvY) * gradScale, dyY = dFdy(uvY) * gradScale;
+  vec2 dxZ = dFdx(uvZ) * gradScale, dyZ = dFdy(uvZ) * gradScale;
 
   vec3 actW = topTwoTriWeights(triW);
 
@@ -942,23 +956,26 @@ vec3 sampleTriplanarHexWorldNormalOffset(sampler2D norSide, sampler2D norTop, ve
 #endif
 
 vec3 sampleTriplanarAlbedo(sampler2D texSide, sampler2D texTop, vec3 wPos, vec3 triW, float scale) {
-  vec3 sx = texture2D(texSide, wPos.zy * scale).rgb;
-  vec3 sy = texture2D(texTop, (CANYON_TOP_ROT * wPos.xz) * (scale * 0.88) + vec2(0.31, 0.17)).rgb;
-  vec3 sz = texture2D(texSide, wPos.xy * scale).rgb;
+  float lodBias = mix(0.0, -0.70, uTexSharpness);
+  vec3 sx = texture2D(texSide, wPos.zy * scale, lodBias).rgb;
+  vec3 sy = texture2D(texTop, (CANYON_TOP_ROT * wPos.xz) * (scale * 0.88) + vec2(0.31, 0.17), lodBias).rgb;
+  vec3 sz = texture2D(texSide, wPos.xy * scale, lodBias).rgb;
   return sx * triW.x + sy * triW.y + sz * triW.z;
 }
 
 vec2 sampleTriplanarAoRough(sampler2D armSide, sampler2D armTop, vec3 wPos, vec3 triW, float scale) {
-  vec2 sx = texture2D(armSide, wPos.zy * scale).rg;
-  vec2 sy = texture2D(armTop, (CANYON_TOP_ROT * wPos.xz) * (scale * 0.88) + vec2(0.31, 0.17)).rg;
-  vec2 sz = texture2D(armSide, wPos.xy * scale).rg;
+  float lodBias = mix(0.0, -0.70, uTexSharpness);
+  vec2 sx = texture2D(armSide, wPos.zy * scale, lodBias).rg;
+  vec2 sy = texture2D(armTop, (CANYON_TOP_ROT * wPos.xz) * (scale * 0.88) + vec2(0.31, 0.17), lodBias).rg;
+  vec2 sz = texture2D(armSide, wPos.xy * scale, lodBias).rg;
   return sx * triW.x + sy * triW.y + sz * triW.z;
 }
 
 vec3 sampleTriplanarWorldNormalOffset(sampler2D norSide, sampler2D norTop, vec3 wPos, vec3 triW, float scale) {
-  vec2 nx = texture2D(norSide, wPos.zy * scale).xy * 2.0 - 1.0;
-  vec2 ny = (texture2D(norTop, (CANYON_TOP_ROT * wPos.xz) * (scale * 0.88) + vec2(0.31, 0.17)).xy * 2.0 - 1.0) * CANYON_TOP_ROT;
-  vec2 nz = texture2D(norSide, wPos.xy * scale).xy * 2.0 - 1.0;
+  float lodBias = mix(0.0, -0.70, uTexSharpness);
+  vec2 nx = texture2D(norSide, wPos.zy * scale, lodBias).xy * 2.0 - 1.0;
+  vec2 ny = (texture2D(norTop, (CANYON_TOP_ROT * wPos.xz) * (scale * 0.88) + vec2(0.31, 0.17), lodBias).xy * 2.0 - 1.0) * CANYON_TOP_ROT;
+  vec2 nz = texture2D(norSide, wPos.xy * scale, lodBias).xy * 2.0 - 1.0;
 
   vec3 offX = vec3(0.0, nx.y, nx.x);
   vec3 offY = vec3(ny.x, 0.0, ny.y);
@@ -1002,7 +1019,7 @@ export function createCanyonRockMaterial(
   });
 
   mat.customProgramCacheKey = () =>
-    `canyon-geology-v12-${suffix}-${isFarHorizon ? 'far' : 'near'}-${mobileLite ? 'mob' : 'dsk'}`;
+    `canyon-geology-v13-${suffix}-${isFarHorizon ? 'far' : 'near'}-${mobileLite ? 'mob' : 'dsk'}`;
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uStrataLUT = uniforms.uStrataLUT;
@@ -1039,6 +1056,7 @@ export function createCanyonRockMaterial(
     shader.uniforms.uHasFarShadow = uniforms.uHasFarShadow ?? { value: 0 };
     shader.uniforms.uBiomeBounceColor =
       uniforms.uBiomeBounceColor ?? { value: new THREE.Color(0.58, 0.34, 0.20) };
+    shader.uniforms.uTexSharpness = uniforms.uTexSharpness;
 
     const trailAttrVert = isPropRock
       ? `attribute float aVertexAO;
@@ -1153,6 +1171,7 @@ export function createCanyonRockMaterial(
         #endif
         uniform float uWetness;
         uniform vec3 uBiomeBounceColor;
+        uniform float uTexSharpness;
         varying vec3 vCanyonWorldNormal;
         varying vec2 vTrailInfo;
         varying vec3 vGeoMeta;
@@ -1418,6 +1437,23 @@ export function createCanyonRockMaterial(
               rockPhotoCol = mix(rockPhotoCol, rockPhotoCol * 0.54 + mCol * 0.46, microFade * 0.72);
               microOffW = mOff * microFade;
             }
+            #ifndef CANYON_PROP_ROCK
+              // Ultra close-up sub-meter rock grain & crystalline pore detail on nearby cliffs and slickrock (<36m)
+              if (uTexSharpness > 0.75 && camDist < 36.0) {
+                float ultraNearFade = (1.0 - smoothstep(14.0, 36.0, camDist)) * smoothstep(0.75, 1.0, uTexSharpness);
+                vec3 uPos = rockSamplePos + vec3(-7.3, 11.1, 4.9);
+                vec3 uCol = sampleTriplanarAlbedo(uCaprockDiff, uCaprockDiff, uPos, triW, 0.96);
+                vec3 uOff;
+                if (isMountainBiome > 0.5) {
+                  uOff = sampleTriplanarWorldNormalOffset(uCaprockNor, uCaprockNor, uPos, triW, 0.96);
+                } else {
+                  uOff = sampleTriplanarWorldNormalOffset(uCliffNor, uCaprockNor, uPos, triW, 0.96);
+                }
+                float uLum = clamp(dot(uCol, vec3(0.299, 0.587, 0.114)) / 0.262, 0.58, 1.44);
+                rockPhotoCol *= mix(1.0, uLum, ultraNearFade * 0.44);
+                microOffW += uOff * (0.58 * ultraNearFade);
+              }
+            #endif
           #endif
 
           #ifdef CANYON_PROP_ROCK
@@ -1512,9 +1548,10 @@ export function createCanyonRockMaterial(
             vec2 bUvX = wPos.zy * bioScale;
             vec2 bUvY = (CANYON_TOP_ROT * wPos.xz) * (bioScale * 0.92);
             vec2 bUvZ = wPos.xy * bioScale;
-            vec2 bDxX = dFdx(bUvX), bDyX = dFdy(bUvX);
-            vec2 bDxY = dFdx(bUvY), bDyY = dFdy(bUvY);
-            vec2 bDxZ = dFdx(bUvZ), bDyZ = dFdy(bUvZ);
+            float bioGradScale = mix(1.0, 0.58, uTexSharpness);
+            vec2 bDxX = dFdx(bUvX) * bioGradScale, bDyX = dFdy(bUvX) * bioGradScale;
+            vec2 bDxY = dFdx(bUvY) * bioGradScale, bDyY = dFdy(bUvY) * bioGradScale;
+            vec2 bDxZ = dFdx(bUvZ) * bioGradScale, bDyZ = dFdy(bUvZ) * bioGradScale;
 
             float bioFade = 1.0 - smoothstep(95.0, 210.0, camDist);
             if (bioFade > 0.01) {
@@ -1611,6 +1648,7 @@ export function createCanyonRockMaterial(
         vec3 chromaDetail = clamp(rockPhotoCol / meanCliff, vec3(0.38), vec3(1.55));
         float lumDetail = clamp(dot(rockPhotoCol, vec3(0.299, 0.587, 0.114)) / dot(meanCliff, vec3(0.299, 0.587, 0.114)), 0.38, 1.55);
         vec3 rockDetailMult = mix(vec3(lumDetail), chromaDetail, 0.16);
+        rockDetailMult = clamp(mix(vec3(1.0), rockDetailMult, 1.0 + uTexSharpness * 0.14), vec3(0.32), vec3(1.68));
 
         // Broad 40..110m natural geological weathering patches (mineral iron-rich pockets vs sun-bleached dusty zones)
         float macroWeather = canyonFbm2(wPos.xz * 0.010 + vec2(wPos.y * 0.008, 3.4));
@@ -1883,8 +1921,10 @@ export function createCanyonRockMaterial(
         #ifdef CANYON_HAS_TRAIL
         // Rotated because the photo has faint parallel ripples that would otherwise lie square across the trail
         vec2 gravelUv = (CANYON_TOP_ROT * wPos.xz) * 0.567;
-        vec2 gravelDx = dFdx(gravelUv);
-        vec2 gravelDy = dFdy(gravelUv);
+        float gravelGradScale = mix(1.0, 0.58, uTexSharpness);
+        vec2 gravelDx = dFdx(gravelUv) * gravelGradScale;
+        vec2 gravelDy = dFdy(gravelUv) * gravelGradScale;
+        float trailLodBias = mix(0.0, -0.72, uTexSharpness);
         if (sandCoverage > 0.02) {
           // 1. Trail zone mapping: organic meandering singletrack line, rocky wash bands & chunky scree shoulders (zero straight seams!)
           // The packed line follows the real wheel rut sculpted into the mesh (see TrailRelief.ts)
@@ -1909,8 +1949,8 @@ export function createCanyonRockMaterial(
 
           // 2. Pure world-locked angular faceted cobble/gravel sampling (eliminates approach-distance POM sliding & mip swimming!)
           vec2 gUvCoarse = wPos.xz * 0.50;
-          vec4 coarseNorH = texture2D(uTrailGravelNor, gUvCoarse);
-          vec4 coarseData = texture2D(uTrailGravelData, gUvCoarse);
+          vec4 coarseNorH = texture2D(uTrailGravelNor, gUvCoarse, trailLodBias);
+          vec4 coarseData = texture2D(uTrailGravelData, gUvCoarse, trailLodBias);
           vec2 coarseNor = coarseNorH.xy * 2.0 - 1.0;
           float hCoarse = coarseNorH.a;
 
@@ -1923,8 +1963,8 @@ export function createCanyonRockMaterial(
           float sunShadowFade = 1.0 - smoothstep(32.0, 62.0, camDist);
           if (sunShadowFade > 0.01) {
             vec2 sun2D = normalize(uSunDir.xz + vec2(1e-4));
-            float sH1 = texture2D(uTrailGravelNor, gUvCoarse + sun2D * 0.011).a;
-            float sH2 = texture2D(uTrailGravelNor, gUvCoarse + sun2D * 0.024).a;
+            float sH1 = texture2D(uTrailGravelNor, gUvCoarse + sun2D * 0.011, trailLodBias).a;
+            float sH2 = texture2D(uTrailGravelNor, gUvCoarse + sun2D * 0.024, trailLodBias).a;
             float occ = max(sH1 - hCoarse - 0.045, (sH2 - hCoarse - 0.095) * 0.86);
             trailMicroShadow = 1.0 - clamp(occ * 2.75, 0.0, 0.58) * (0.40 + 0.60 * gravelDensity) * sunShadowFade;
           }
@@ -1933,8 +1973,8 @@ export function createCanyonRockMaterial(
           float closeGritFade = 1.0 - smoothstep(20.0, 46.0, camDist);
           vec2 fineUv = (CANYON_ANTI_ROT * wPos.xz) * 1.46 + vec2(0.31, 0.77);
           if (closeGritFade > 0.01) {
-            vec4 fNorH = texture2D(uTrailGravelNor, fineUv);
-            vec4 fDat = texture2D(uTrailGravelData, fineUv);
+            vec4 fNorH = texture2D(uTrailGravelNor, fineUv, trailLodBias);
+            vec4 fDat = texture2D(uTrailGravelData, fineUv, trailLodBias);
             fineNor = ((fNorH.xy * 2.0 - 1.0) * CANYON_ANTI_ROT) * closeGritFade;
             fineCav = mix(1.0, fDat.r, closeGritFade * 0.58);
             fineStone = fDat.g * closeGritFade;
@@ -1954,7 +1994,7 @@ export function createCanyonRockMaterial(
             sampleHexAlbedoNormal(uGravelDiff, uGravelNor, gravelUv, gravelDx, gravelDy, gPhotoCol, gPhotoNor);
           #endif
           gPhotoNor = gPhotoNor * CANYON_TOP_ROT;
-          vec3 sPhotoCol = mix(gPhotoCol, texture2D(uGravelDiff, sUv2).rgb, 0.56);
+          vec3 sPhotoCol = mix(gPhotoCol, texture2D(uGravelDiff, sUv2, trailLodBias).rgb, 0.56);
           float sLum = clamp(dot(sPhotoCol, vec3(0.3, 0.59, 0.11)) / 0.26, 0.64, 1.36);
           float gLum = clamp(dot(gPhotoCol, vec3(0.3, 0.59, 0.11)) / 0.22, 0.52, 1.48);
 
@@ -2343,7 +2383,7 @@ export function createDynamicRockMaterial(
     envMapIntensity: 0.30,
   });
 
-  mat.customProgramCacheKey = () => 'canyon-dynamic-rock-v1';
+  mat.customProgramCacheKey = () => 'canyon-dynamic-rock-v2';
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uCaprockDiff = uniforms.uCaprockDiff;
@@ -2374,6 +2414,7 @@ export function createDynamicRockMaterial(
       uniforms.uMacroLightBounds ?? { value: new THREE.Vector4(0, 0, 0.001, 0.001) };
     shader.uniforms.uBiomeBounceColor =
       uniforms.uBiomeBounceColor ?? { value: new THREE.Color(0.58, 0.34, 0.20) };
+    shader.uniforms.uTexSharpness = uniforms.uTexSharpness;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -2427,6 +2468,7 @@ export function createDynamicRockMaterial(
         uniform vec4 uBiomeSurfaceParams;
         uniform float uWetness;
         uniform vec3 uBiomeBounceColor;
+        uniform float uTexSharpness;
         varying vec3 vObjPos;
         varying vec3 vObjNorm;
         varying vec3 vObjToWorldX;
@@ -2450,18 +2492,19 @@ export function createDynamicRockMaterial(
         vec2 dUvX = dynSamplePos.zy * 0.52;
         vec2 dUvY = (DYN_TOP_ROT * dynSamplePos.xz) * 0.46 + vec2(0.31, 0.17);
         vec2 dUvZ = dynSamplePos.xy * 0.52;
+        float dynLodBias = mix(0.0, -0.65, uTexSharpness);
 
         vec3 dynPhotoCol =
-          texture2D(uCaprockDiff, dUvX).rgb * dynTriW.x +
-          texture2D(uCaprockDiff, dUvY).rgb * dynTriW.y +
-          texture2D(uCaprockDiff, dUvZ).rgb * dynTriW.z;
+          texture2D(uCaprockDiff, dUvX, dynLodBias).rgb * dynTriW.x +
+          texture2D(uCaprockDiff, dUvY, dynLodBias).rgb * dynTriW.y +
+          texture2D(uCaprockDiff, dUvZ, dynLodBias).rgb * dynTriW.z;
         vec2 dynArm =
-          texture2D(uCaprockArm, dUvX).rg * dynTriW.x +
-          texture2D(uCaprockArm, dUvY).rg * dynTriW.y +
-          texture2D(uCaprockArm, dUvZ).rg * dynTriW.z;
-        vec2 dNx = texture2D(uCaprockNor, dUvX).xy * 2.0 - 1.0;
-        vec2 dNy = (texture2D(uCaprockNor, dUvY).xy * 2.0 - 1.0) * DYN_TOP_ROT;
-        vec2 dNz = texture2D(uCaprockNor, dUvZ).xy * 2.0 - 1.0;
+          texture2D(uCaprockArm, dUvX, dynLodBias).rg * dynTriW.x +
+          texture2D(uCaprockArm, dUvY, dynLodBias).rg * dynTriW.y +
+          texture2D(uCaprockArm, dUvZ, dynLodBias).rg * dynTriW.z;
+        vec2 dNx = texture2D(uCaprockNor, dUvX, dynLodBias).xy * 2.0 - 1.0;
+        vec2 dNy = (texture2D(uCaprockNor, dUvY, dynLodBias).xy * 2.0 - 1.0) * DYN_TOP_ROT;
+        vec2 dNz = texture2D(uCaprockNor, dUvZ, dynLodBias).xy * 2.0 - 1.0;
         vec3 dynObjOff =
           vec3(0.0, dNx.y, dNx.x) * dynTriW.x +
           vec3(dNy.x, 0.0, dNy.y) * dynTriW.y +
@@ -2471,9 +2514,9 @@ export function createDynamicRockMaterial(
         vec2 bUvX = dynSamplePos.zy * 0.38;
         vec2 bUvY = (DYN_TOP_ROT * dynSamplePos.xz) * 0.35;
         vec2 bUvZ = dynSamplePos.xy * 0.38;
-        vec4 bSx = texture2D(uBiomeRockDetail, bUvX);
-        vec4 bSy = texture2D(uBiomeRockDetail, bUvY);
-        vec4 bSz = texture2D(uBiomeRockDetail, bUvZ);
+        vec4 bSx = texture2D(uBiomeRockDetail, bUvX, dynLodBias);
+        vec4 bSy = texture2D(uBiomeRockDetail, bUvY, dynLodBias);
+        vec4 bSz = texture2D(uBiomeRockDetail, bUvZ, dynLodBias);
         vec2 bNx = (bSx.rg * 2.0 - 1.0) * uBiomeParams.w;
         vec2 bNy = ((bSy.rg * 2.0 - 1.0) * uBiomeParams.w) * DYN_TOP_ROT;
         vec2 bNz = (bSz.rg * 2.0 - 1.0) * uBiomeParams.w;

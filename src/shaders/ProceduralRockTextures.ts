@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { CanyonBiomeId } from '../world/CanyonTheme';
+import type { TextureQuality } from '../core/GraphicsSettings';
 import type { TextureWorkerRequest, TextureWorkerResponse } from './TextureCompressionWorker';
 import { FrameBudget, LoadingProgressCallback } from '../core/LoadingProgress';
 
@@ -21,11 +22,11 @@ export interface ProceduralRockTextureSet {
   // Desert scree / colluvium pebbles & gravel (Poly Haven CC0: sandy_gravel_02)
   gravelDiff: { value: THREE.Texture };
   gravelNor: { value: THREE.Texture };
-  // High-res 512x512 angular faceted rocky gravel + embedded cobbles (RGB=normal, A=height for micro-shadow & POM)
-  trailGravelNor: THREE.DataTexture;
-  // Packed 512x512 gravel metadata (R=crevice AO, G=stone mask, B=mineral tint index, A=roughness)
-  trailGravelData: THREE.DataTexture;
-  // Per-biome 512x512 geological detail map (RG=normal XY, B=POM displacement height, A=vein/crack/grain feature mask)
+  // High-res 1024x1024 (Ultra) / 512x512 (High/Med) angular faceted rocky gravel + embedded cobbles (RGB=normal, A=height)
+  trailGravelNor: { value: THREE.DataTexture };
+  // Packed gravel metadata (R=crevice AO, G=stone mask, B=mineral tint index, A=roughness)
+  trailGravelData: { value: THREE.DataTexture };
+  // Per-biome 1024x1024 (Ultra) / 512x512 geological detail map (RG=normal XY, B=displacement height, A=feature mask)
   biomeRockDetail: { value: THREE.Texture };
   // Photoscanned weathered timber planks for suspension bridges & ramps
   planks: PlankTextureSet;
@@ -33,6 +34,7 @@ export interface ProceduralRockTextureSet {
   photoscanMix: { value: number };
   setBiome: (biomeId: CanyonBiomeId) => void;
   prepareBiomeAsync: (biomeId: CanyonBiomeId) => Promise<void>;
+  setTextureQuality: (quality: TextureQuality) => void;
   setFastFilterMode: () => void;
   dispose: () => void;
 }
@@ -146,6 +148,8 @@ function fillBiomeDetailRows(
   yStart: number,
   yEnd: number
 ): void {
+  const hasMicroGrain = size >= 1024;
+  const microAmp = biomeId === 'marble' || biomeId === 'painted' ? 0.036 : 0.056;
   for (let y = yStart; y < yEnd; y++) {
     const v = y / size;
     for (let x = 0; x < size; x++) {
@@ -154,6 +158,7 @@ function fillBiomeDetailRows(
       const nMacro = periodicFbm2(u, v, 4, 3, 211);
       const nMid = periodicFbm2(u, v, 12, 3, 433);
       const nFine = periodicFbm2(u, v, 32, 2, 719);
+      const nMicro = hasMicroGrain ? (periodicNoise2(u, v, 96, 1031) - 0.5) * microAmp : 0.0;
 
       let h = 0.5;
       let feat = 0.0;
@@ -267,7 +272,7 @@ function fillBiomeDetailRows(
         }
       }
 
-      height[idx] = h;
+      height[idx] = clamp01(h + nMicro);
       feature[idx] = feat;
     }
   }
@@ -284,7 +289,7 @@ function packBiomeDetailTexture(
   // Pack RG = tangent-space normal XY, B = displacement height [0..1], A = biome geological feature mask
   const rgba = new Uint8Array(total * 4);
   const mask = size - 1;
-  const normalStrength =
+  const baseNormalStrength =
     biomeId === 'black_gorge' || biomeId === 'himalaya'
       ? 3.8
       : biomeId === 'painted' || biomeId === 'alpine_gorge'
@@ -292,6 +297,8 @@ function packBiomeDetailTexture(
         : biomeId === 'marble'
           ? 2.4
           : 3.2;
+  // Compensate Sobel texel spacing when synthesizing 1024x1024 maps so macro slopes match while fine cracks double in crispness
+  const normalStrength = baseNormalStrength * Math.max(1.0, size / 512);
 
   for (let y = 0; y < size; y++) {
     const ym = (y - 1) & mask;
@@ -436,10 +443,16 @@ interface TrailGravelBuffers {
   dataRgba: Uint8Array;
 }
 
-function createTrailGravelRunner(isMobileLite: boolean) {
+function proceduralDetailSizeFor(isMobileLite: boolean, quality: TextureQuality): number {
+  if (isMobileLite) return 256;
+  return quality === 'ultra' ? 1024 : 512;
+}
+
+function createTrailGravelRunner(gSize: number) {
   const TWO_PI = Math.PI * 2;
-  const gSize = isMobileLite ? 256 : 512;
   const gScale = gSize / 512;
+  const isUltraSize = gSize >= 1024;
+  const isMobileSize = gSize <= 256;
   const gMask = gSize - 1;
   const gTotal = gSize * gSize;
   const gHeight = new Float32Array(gTotal);
@@ -552,16 +565,17 @@ function createTrailGravelRunner(isMobileLite: boolean) {
         const baseMacro = periodicFbm2(u, v, 5, 3, 907);
         const baseMid = periodicFbm2(u, v, 18, 2, 1013);
         const grit = periodicNoise2(u, v, 96, 1117);
-        gHeight[idx] = 0.06 + baseMacro * 0.13 + baseMid * 0.08 + grit * 0.05;
+        const fineSand = isUltraSize ? periodicNoise2(u, v, 256, 1229) * 0.036 : 0.0;
+        gHeight[idx] = 0.06 + baseMacro * 0.13 + baseMid * 0.08 + grit * 0.05 + fineSand;
         gTint[idx] = 0.45 + (baseMid - 0.5) * 0.25;
         gRough[idx] = clamp01(0.92 + (grit - 0.5) * 0.10);
       }
     }
   };
 
-  const tier1Count = isMobileLite ? 360 : 1500;
-  const tier2Count = isMobileLite ? 110 : 380;
-  const tier3Count = isMobileLite ? 20 : 58;
+  const tier1Count = isMobileSize ? 360 : isUltraSize ? 2100 : 1500;
+  const tier2Count = isMobileSize ? 110 : 380;
+  const tier3Count = isMobileSize ? 20 : 58;
 
   const stampTier1Range = (start: number, end: number) => {
     for (let i = start; i < end; i++) {
@@ -604,23 +618,27 @@ function createTrailGravelRunner(isMobileLite: boolean) {
     const invMaxGH = 1.0 / maxGH;
     for (let i = 0; i < gTotal; i++) gHeight[i] *= invMaxGH;
 
-    // Compute true multi-pixel local cavity AO from (height - localAverage) * contactCrevice
+    // Compute true multi-pixel local cavity AO via O(N) sliding-window separable box blur
     const blurTmp = new Float32Array(gTotal);
     const blurMean = new Float32Array(gTotal);
-    const bRad = isMobileLite ? 3 : 5;
+    const bRad = isMobileSize ? 3 : Math.round(5 * gScale);
     const invSpan = 1 / (bRad * 2 + 1);
     for (let y = 0; y < gSize; y++) {
       const row = y * gSize;
-      for (let x = 0; x < gSize; x++) {
-        let sum = 0;
-        for (let k = -bRad; k <= bRad; k++) sum += gHeight[row + ((x + k) & gMask)];
+      let sum = 0;
+      for (let k = -bRad; k <= bRad; k++) sum += gHeight[row + (k & gMask)];
+      blurTmp[row] = sum * invSpan;
+      for (let x = 1; x < gSize; x++) {
+        sum += gHeight[row + ((x + bRad) & gMask)] - gHeight[row + ((x - bRad - 1) & gMask)];
         blurTmp[row + x] = sum * invSpan;
       }
     }
-    for (let y = 0; y < gSize; y++) {
-      for (let x = 0; x < gSize; x++) {
-        let sum = 0;
-        for (let k = -bRad; k <= bRad; k++) sum += blurTmp[((y + k) & gMask) * gSize + x];
+    for (let x = 0; x < gSize; x++) {
+      let sum = 0;
+      for (let k = -bRad; k <= bRad; k++) sum += blurTmp[(k & gMask) * gSize + x];
+      blurMean[x] = sum * invSpan;
+      for (let y = 1; y < gSize; y++) {
+        sum += blurTmp[((y + bRad) & gMask) * gSize + x] - blurTmp[((y - bRad - 1) & gMask) * gSize + x];
         blurMean[y * gSize + x] = sum * invSpan;
       }
     }
@@ -635,7 +653,7 @@ function createTrailGravelRunner(isMobileLite: boolean) {
       gravelDataRgba[p4 + 3] = Math.round(clamp01(gRough[i]) * 255);
     }
 
-    const trailGravelNorData = buildNormalDataFromHeight(gHeight, gSize, 4.4, gHeight);
+    const trailGravelNorData = buildNormalDataFromHeight(gHeight, gSize, 4.4 * Math.max(1.0, gScale), gHeight);
     return { size: gSize, normalRgba: trailGravelNorData, dataRgba: gravelDataRgba };
   };
 
@@ -658,12 +676,27 @@ function createProceduralRockTexturesFromBuffers(
   isMobileLite: boolean,
   gravel: TrailGravelBuffers,
   initialBiomeId: CanyonBiomeId,
+  initialQuality: TextureQuality,
   initialBiomeTex?: THREE.DataTexture
 ): ProceduralRockTextureSet {
-  const aniso = isMobileLite ? Math.min(2, Math.max(1, maxAnisotropy)) : Math.min(16, Math.max(1, maxAnisotropy));
-  const allManaged: THREE.Texture[] = [];
+  const hwMaxAniso = Math.max(1, maxAnisotropy);
   let fastMode = false;
+  let disposed = false;
+  let currentQuality: TextureQuality = initialQuality;
+  let currentBiomeId: CanyonBiomeId = initialBiomeId;
+  const allManaged: THREE.Texture[] = [];
   const mobileMaxTexDim = isMobileLite ? 512 : undefined;
+
+  const targetAnisoFor = (quality: TextureQuality): number => {
+    if (fastMode) return 1;
+    if (isMobileLite) return Math.min(2, hwMaxAniso);
+    if (quality === 'ultra') return Math.min(16, hwMaxAniso);
+    if (quality === 'high') return Math.min(8, hwMaxAniso);
+    return Math.min(4, hwMaxAniso);
+  };
+
+  let aniso = targetAnisoFor(currentQuality);
+  let detailSize = gravel.size;
 
   const hasS3tc = renderer ? renderer.extensions.has('WEBGL_compressed_texture_s3tc') : false;
   const hasS3tcSrgb = renderer ? renderer.extensions.has('WEBGL_compressed_texture_s3tc_srgb') : false;
@@ -681,27 +714,35 @@ function createProceduralRockTexturesFromBuffers(
     return tex;
   };
 
-  const gSize = gravel.size;
-  const trailGravelNor = new THREE.DataTexture(gravel.normalRgba, gSize, gSize, THREE.RGBAFormat);
-  configureTex(trailGravelNor, false);
+  const makeTrailGravelPair = (buf: TrailGravelBuffers): [THREE.DataTexture, THREE.DataTexture] => {
+    const nor = new THREE.DataTexture(buf.normalRgba, buf.size, buf.size, THREE.RGBAFormat);
+    configureTex(nor, false);
+    const dat = new THREE.DataTexture(buf.dataRgba, buf.size, buf.size, THREE.RGBAFormat);
+    configureTex(dat, false);
+    return [nor, dat];
+  };
 
-  const trailGravelData = new THREE.DataTexture(gravel.dataRgba, gSize, gSize, THREE.RGBAFormat);
-  configureTex(trailGravelData, false);
+  const gravelCache = new Map<number, [THREE.DataTexture, THREE.DataTexture]>();
+  const initialGravelPair = makeTrailGravelPair(gravel);
+  gravelCache.set(gravel.size, initialGravelPair);
+  const trailGravelNor = { value: initialGravelPair[0] };
+  const trailGravelData = { value: initialGravelPair[1] };
 
-  // Per-biome cached 512x512 (256x256 mobile) geological normal + POM height + feature mask textures
-  const biomeTexCache = new Map<CanyonBiomeId, THREE.DataTexture>();
+  // Per-biome cached geological normal + displacement height + feature mask textures keyed by `${size}:${biomeId}`
+  const biomeTexCache = new Map<string, THREE.DataTexture>();
   if (initialBiomeTex) {
     configureTex(initialBiomeTex, false);
-    biomeTexCache.set(initialBiomeId, initialBiomeTex);
+    biomeTexCache.set(`${gravel.size}:${initialBiomeId}`, initialBiomeTex);
   }
-  const getOrBuildBiomeTex = (biomeId: CanyonBiomeId): THREE.DataTexture => {
-    const cached = biomeTexCache.get(biomeId);
+  const getOrBuildBiomeTex = (biomeId: CanyonBiomeId, size = detailSize): THREE.DataTexture => {
+    const key = `${size}:${biomeId}`;
+    const cached = biomeTexCache.get(key);
     if (cached) return cached;
-    const built = buildBiomeGeologicalDetailTexture(biomeId, gSize, configureTex);
-    biomeTexCache.set(biomeId, built);
+    const built = buildBiomeGeologicalDetailTexture(biomeId, size, configureTex);
+    biomeTexCache.set(key, built);
     return built;
   };
-  const biomeRockDetail = { value: getOrBuildBiomeTex(initialBiomeId) as THREE.Texture };
+  const biomeRockDetail = { value: getOrBuildBiomeTex(initialBiomeId, detailSize) as THREE.Texture };
 
   // --- 2. Lightweight Procedural Fallbacks (active for ~30ms until photoscans decode, or if offline) ---
   const pSize = isMobileLite ? 64 : 128;
@@ -894,18 +935,132 @@ function createProceduralRockTexturesFromBuffers(
     if (cliffLoadedCount >= 3) photoscanMix.value = 1.0;
   };
 
-  // Diffuse maps use hardware S3TC BC1 (~8x lower VRAM, with linear-space sRGB mipmaps & principal-axis fitting);
-  // ARM & normal maps stay 8-bit lossless so uncorrelated channels never suffer BC1 line quantization.
-  streamInto(cliffDiff, 'cliff_side_diff_1k.jpg', true, markCliffLoaded, true);
+  // Ultra desktop loads full lossless 8-bit sRGB photoscans (zero BC1 4x4 block quantization);
+  // High/Med & Mobile use hardware S3TC BC1 (~8x lower VRAM). ARM & normal maps always stay 8-bit lossless.
+  const allowBc1Diffuse = isMobileLite || currentQuality !== 'ultra';
+  let diffuseIsLossless = !allowBc1Diffuse;
+  let losslessUpgradeStarted = false;
+  let ultraDetailUpgradeInFlight = false;
+
+  streamInto(cliffDiff, 'cliff_side_diff_1k.jpg', true, markCliffLoaded, allowBc1Diffuse);
   streamInto(cliffNor, 'cliff_side_nor_gl_1k.jpg', false, markCliffLoaded, false);
   streamInto(cliffArm, 'cliff_side_arm_1k.jpg', false, markCliffLoaded, false);
 
-  streamInto(caprockDiff, 'rock_boulder_dry_diff_1k.jpg', true, undefined, true);
+  streamInto(caprockDiff, 'rock_boulder_dry_diff_1k.jpg', true, undefined, allowBc1Diffuse);
   streamInto(caprockNor, 'rock_boulder_dry_nor_gl_1k.jpg', false, undefined, false);
   streamInto(caprockArm, 'rock_boulder_dry_arm_1k.jpg', false, undefined, false);
 
-  streamInto(gravelDiff, 'sandy_gravel_02_diff_1k.jpg', true, undefined, true);
+  streamInto(gravelDiff, 'sandy_gravel_02_diff_1k.jpg', true, undefined, allowBc1Diffuse);
   streamInto(gravelNor, 'sandy_gravel_02_nor_gl_1k.jpg', false, undefined, false);
+
+  const upgradeDiffuseToLosslessAsync = () => {
+    if (diffuseIsLossless || losslessUpgradeStarted || isMobileLite || fastMode || disposed) return;
+    losslessUpgradeStarted = true;
+    const upgradeOne = async (holder: { value: THREE.Texture }, file: string) => {
+      try {
+        if (typeof createImageBitmap !== 'undefined') {
+          const resp = await fetch(resolveTexUrl(file));
+          if (!resp.ok || disposed) return;
+          const blob = await resp.blob();
+          const bitmap = await createImageBitmap(blob, {
+            imageOrientation: 'flipY',
+            premultiplyAlpha: 'none',
+          });
+          if (disposed) {
+            bitmap.close();
+            return;
+          }
+          const bTex = new THREE.Texture(bitmap);
+          bTex.flipY = false;
+          configureTex(bTex, true);
+          holder.value = bTex;
+          return;
+        }
+      } catch {
+        // fall through to TextureLoader
+      }
+      if (disposed) return;
+      loader.load(`./textures/${file}`, (tex) => {
+        if (disposed) {
+          tex.dispose();
+          return;
+        }
+        configureTex(tex, true);
+        holder.value = tex;
+      });
+    };
+    void Promise.all([
+      upgradeOne(cliffDiff, 'cliff_side_diff_1k.jpg'),
+      upgradeOne(caprockDiff, 'rock_boulder_dry_diff_1k.jpg'),
+      upgradeOne(gravelDiff, 'sandy_gravel_02_diff_1k.jpg'),
+    ]).then(() => {
+      if (!disposed) diffuseIsLossless = true;
+    });
+  };
+
+  const upgradeProceduralDetailSizeAsync = async (targetSize: number) => {
+    if (disposed || isMobileLite || fastMode) return;
+    if (gravelCache.has(targetSize)) {
+      const pair = gravelCache.get(targetSize)!;
+      trailGravelNor.value = pair[0];
+      trailGravelData.value = pair[1];
+    } else if (!ultraDetailUpgradeInFlight) {
+      ultraDetailUpgradeInFlight = true;
+      try {
+        const budget = new FrameBudget(10);
+        const runner = createTrailGravelRunner(targetSize);
+        for (let y = 0; y < targetSize; y += 64) {
+          if (disposed) return;
+          runner.fillDirtRows(y, Math.min(targetSize, y + 64));
+          await budget.yieldIfNeeded();
+        }
+        for (let i = 0; i < runner.tier1Count; i += 250) {
+          if (disposed) return;
+          runner.stampTier1Range(i, Math.min(runner.tier1Count, i + 250));
+          await budget.yieldIfNeeded();
+        }
+        for (let i = 0; i < runner.tier2Count; i += 100) {
+          if (disposed) return;
+          runner.stampTier2Range(i, Math.min(runner.tier2Count, i + 100));
+          await budget.yieldIfNeeded();
+        }
+        if (disposed) return;
+        runner.stampTier3Range(0, runner.tier3Count);
+        await budget.yieldIfNeeded();
+        if (disposed) return;
+        const upgraded = runner.finalizeGravel();
+        await budget.yieldIfNeeded();
+        if (disposed) return;
+        const pair = makeTrailGravelPair(upgraded);
+        gravelCache.set(targetSize, pair);
+        if (detailSize === targetSize) {
+          trailGravelNor.value = pair[0];
+          trailGravelData.value = pair[1];
+        }
+      } finally {
+        ultraDetailUpgradeInFlight = false;
+      }
+    }
+
+    if (disposed || detailSize !== targetSize) return;
+    const activeBiome = currentBiomeId;
+    const key = `${targetSize}:${activeBiome}`;
+    const existing = biomeTexCache.get(key);
+    if (existing) {
+      biomeRockDetail.value = existing;
+      return;
+    }
+    const budget = new FrameBudget(10);
+    const built = await buildBiomeGeologicalDetailTextureAsync(activeBiome, targetSize, configureTex, budget);
+    if (disposed) {
+      built.dispose();
+      return;
+    }
+    biomeTexCache.set(key, built);
+    if (currentBiomeId === activeBiome && detailSize === targetSize) {
+      biomeRockDetail.value = built;
+    }
+  };
 
   // Weathered timber planks for suspension bridges & kicker lips (decoded off-main-thread in-place)
   const loadStandardTex = (
@@ -982,21 +1137,65 @@ function createProceduralRockTexturesFromBuffers(
     planks,
     photoscanMix,
     setBiome(biomeId: CanyonBiomeId) {
-      biomeRockDetail.value = getOrBuildBiomeTex(biomeId);
+      currentBiomeId = biomeId;
+      biomeRockDetail.value = getOrBuildBiomeTex(biomeId, detailSize);
     },
     async prepareBiomeAsync(biomeId: CanyonBiomeId) {
-      const cached = biomeTexCache.get(biomeId);
+      currentBiomeId = biomeId;
+      const targetSize = detailSize;
+      const key = `${targetSize}:${biomeId}`;
+      const cached = biomeTexCache.get(key);
       if (cached) {
         biomeRockDetail.value = cached;
         return;
       }
       const budget = new FrameBudget(12);
-      const built = await buildBiomeGeologicalDetailTextureAsync(biomeId, gSize, configureTex, budget);
-      biomeTexCache.set(biomeId, built);
-      biomeRockDetail.value = built;
+      const built = await buildBiomeGeologicalDetailTextureAsync(biomeId, targetSize, configureTex, budget);
+      if (disposed) {
+        built.dispose();
+        return;
+      }
+      biomeTexCache.set(key, built);
+      if (currentBiomeId === biomeId && detailSize === targetSize) {
+        biomeRockDetail.value = built;
+      }
+    },
+    setTextureQuality(quality: TextureQuality) {
+      currentQuality = quality;
+      if (fastMode) return;
+      const nextAniso = targetAnisoFor(quality);
+      if (nextAniso !== aniso) {
+        aniso = nextAniso;
+        for (const tex of allManaged) {
+          tex.anisotropy = aniso;
+          tex.needsUpdate = true;
+        }
+      }
+      if (!isMobileLite) {
+        const nextDetailSize = proceduralDetailSizeFor(false, quality);
+        if (nextDetailSize !== detailSize) {
+          detailSize = nextDetailSize;
+          const cachedGravel = gravelCache.get(nextDetailSize);
+          if (cachedGravel) {
+            trailGravelNor.value = cachedGravel[0];
+            trailGravelData.value = cachedGravel[1];
+          }
+          const cachedBiome = biomeTexCache.get(`${nextDetailSize}:${currentBiomeId}`);
+          if (cachedBiome) {
+            biomeRockDetail.value = cachedBiome;
+          }
+          if (!cachedGravel || !cachedBiome) {
+            void upgradeProceduralDetailSizeAsync(nextDetailSize);
+          }
+        }
+        if (quality === 'ultra') {
+          upgradeDiffuseToLosslessAsync();
+        }
+      }
     },
     setFastFilterMode() {
       fastMode = true;
+      aniso = 1;
       for (const tex of allManaged) {
         tex.anisotropy = 1;
         tex.minFilter = THREE.LinearMipmapNearestFilter;
@@ -1004,6 +1203,7 @@ function createProceduralRockTexturesFromBuffers(
       }
     },
     dispose() {
+      disposed = true;
       if (texWorker) {
         texWorker.terminate();
         texWorker = null;
@@ -1019,18 +1219,27 @@ function createProceduralRockTexturesFromBuffers(
 }
 
 export function createProceduralRockTextures(
-  maxAnisotropy = 8,
+  maxAnisotropy = 16,
   renderer?: THREE.WebGLRenderer,
   isMobileLite = false,
-  initialBiomeId: CanyonBiomeId = 'kaibab'
+  initialBiomeId: CanyonBiomeId = 'kaibab',
+  initialQuality: TextureQuality = 'ultra'
 ): ProceduralRockTextureSet {
-  const runner = createTrailGravelRunner(isMobileLite);
+  const gSize = proceduralDetailSizeFor(isMobileLite, initialQuality);
+  const runner = createTrailGravelRunner(gSize);
   runner.fillDirtRows(0, runner.gSize);
   runner.stampTier1Range(0, runner.tier1Count);
   runner.stampTier2Range(0, runner.tier2Count);
   runner.stampTier3Range(0, runner.tier3Count);
   const gravel = runner.finalizeGravel();
-  return createProceduralRockTexturesFromBuffers(maxAnisotropy, renderer, isMobileLite, gravel, initialBiomeId);
+  return createProceduralRockTexturesFromBuffers(
+    maxAnisotropy,
+    renderer,
+    isMobileLite,
+    gravel,
+    initialBiomeId,
+    initialQuality
+  );
 }
 
 /**
@@ -1038,15 +1247,16 @@ export function createProceduralRockTextures(
  * so initial startup stays smooth and updates progress without freezing the browser.
  */
 export async function createProceduralRockTexturesAsync(
-  maxAnisotropy = 8,
+  maxAnisotropy = 16,
   renderer?: THREE.WebGLRenderer,
   isMobileLite = false,
   initialBiomeId: CanyonBiomeId = 'kaibab',
-  onProgress?: LoadingProgressCallback
+  onProgress?: LoadingProgressCallback,
+  initialQuality: TextureQuality = 'ultra'
 ): Promise<ProceduralRockTextureSet> {
   const budget = new FrameBudget(12);
-  const runner = createTrailGravelRunner(isMobileLite);
-  const gSize = runner.gSize;
+  const gSize = proceduralDetailSizeFor(isMobileLite, initialQuality);
+  const runner = createTrailGravelRunner(gSize);
 
   onProgress?.(0.05, 'SYNTHESIZING ROCK TEXTURES', 'TRAIL GRAVEL');
   for (let y = 0; y < gSize; y += 64) {
@@ -1081,6 +1291,7 @@ export async function createProceduralRockTexturesAsync(
     isMobileLite,
     gravel,
     initialBiomeId,
+    initialQuality,
     initialBiomeTex
   );
   onProgress?.(1.0, 'ROCK TEXTURES READY');
