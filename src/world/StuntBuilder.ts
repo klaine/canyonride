@@ -251,7 +251,8 @@ function buildSingleStunt(
   const ribCount = stunt.kind === 'death_loop' ? 18 : 14;
   const matBasis = new THREE.Matrix4();
   const qRib = new THREE.Quaternion();
-  const baseFloorY = stunt.anchorPos.y - 26;
+  const lowEndY = Math.min(stunt.anchorPos.y, stunt.anchorPos.y + stunt.deltaY);
+  const baseFloorY = lowEndY - 26;
 
   for (let r = 1; r < ribCount; r++) {
     const u = r / ribCount;
@@ -306,7 +307,7 @@ function buildSingleStunt(
       const braceTop = f.pos.clone().addScaledVector(f.normal, -0.5);
       const braceBot = new THREE.Vector3(
         braceTop.x - stunt.right.x * Math.sign(stunt.latShift || 1) * 5.0,
-        stunt.anchorPos.y - 16,
+        lowEndY - 18,
         braceTop.z - stunt.right.z * Math.sign(stunt.latShift || 1) * 5.0
       );
       const vec = new THREE.Vector3().subVectors(braceTop, braceBot);

@@ -390,7 +390,8 @@ export class CameraRig {
       );
     if (activeStunt && activeStunt.kind === 'death_loop') {
       // Hold camera near the mid-height of the loop ring so watching the bike invert at the top is iconic & gimbal-free!
-      const loopMidY = activeStunt.anchorPos.y + activeStunt.radius * 0.92;
+      const loopBaseY = activeStunt.anchorPos.y + activeStunt.deltaY * 0.34 + (activeStunt.archLift ?? 0.55);
+      const loopMidY = loopBaseY + activeStunt.radius * 0.92;
       desiredPos.y = bikePos.y * 0.42 + loopMidY * 0.58 + 2.2;
     } else {
       desiredPos.y +=
@@ -426,7 +427,8 @@ export class CameraRig {
     // Look up the hill on a climb (and lift gaze inside colossal Moria halls to frame the 42m vaults & chandeliers!)
     const riseAhead = Math.max(0, psAhead.ledgeY - ps.ledgeY);
     if (activeStunt && activeStunt.kind === 'death_loop') {
-      const loopCenterY = activeStunt.anchorPos.y + activeStunt.radius * 0.95;
+      const loopBaseY = activeStunt.anchorPos.y + activeStunt.deltaY * 0.34 + (activeStunt.archLift ?? 0.55);
+      const loopCenterY = loopBaseY + activeStunt.radius * 0.95;
       desiredLook.y = bikePos.y * 0.65 + loopCenterY * 0.35;
     } else {
       desiredLook.y += (inHall ? 2.85 : 1.35) - Math.min(4.8, dropAhead * 0.32) + Math.min(5, riseAhead * 0.62);

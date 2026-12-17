@@ -1439,7 +1439,8 @@ export class BikePhysics {
       this.forwardDir.set(0, 0, -1).applyQuaternion(this.worldQuat).normalize();
       this.grounded = false;
       this.airTime += dt;
-      if (!this.isRespawning && (this.stuntDetachTimer >= 0.62 || this.y <= st.anchorPos.y - 2.0)) {
+      const stuntFloorY = Math.min(st.anchorPos.y, st.anchorPos.y + st.deltaY) - 2.0;
+      if (!this.isRespawning && (this.stuntDetachTimer >= 0.62 || this.y <= stuntFloorY)) {
         const runUpS = Math.max(24, st.sStart - 44);
         this.pendingResumeSpeed = Math.max(25, st.minEntrySpeed + 2.5);
         this.activeStunt = null;

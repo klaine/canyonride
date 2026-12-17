@@ -33,6 +33,10 @@ export interface StuntDef {
    * side-by-side (pushed toward the open gorge side to avoid cliff intrusion), or twist direction (±1) for `corkscrew`.
    */
   latShift: number;
+  /** Smooth vertical arch lift (m, along chord normal) so entry/loop/exit & rolled edges clear sloped/convex terrain. */
+  archLift?: number;
+  /** Smooth lateral bias toward the open gorge side (m, along `right`) to clear cliff walls on curved spans & corkscrews. */
+  gorgeBias?: number;
   /** Deck half-width (m). */
   halfWidth: number;
   /** Minimum entry speed (m/s) recommended to hold centrifugal stickiness through the inverted apex. */
@@ -104,22 +108,37 @@ export function evalStuntFrame(stunt: StuntDef, uRaw: number, d = 0): StuntFrame
   const u = Math.max(0, Math.min(1, uRaw));
   const { anchorPos, forward, right, deltaY, spanLength, radius, latShift } = stunt;
 
+  // Orthonormal chord frame (T0, N0, right) tilted to match the trail's entry->exit slope so
+  // loops & corkscrews stay strictly above the sloped canyon shelf on both steep descents and climbs!
+  const chord3D = Math.max(12, Math.hypot(spanLength, deltaY));
+  const cosT = spanLength / chord3D;
+  const sinT = deltaY / chord3D;
+  const t0x = forward.x * cosT;
+  const t0y = sinT;
+  const t0z = forward.z * cosT;
+  const n0x = -forward.x * sinT;
+  const n0y = cosT;
+  const n0z = -forward.z * sinT;
+
   if (stunt.kind === 'death_loop') {
-    // Three seamless segments parameterized by true arc length:
-    // 1) Entry straight run (0..leadIn) along lat = 0
-    // 2) Full 360-deg vertical loop (circumference = 2*PI*R) smoothly shifting laterally 0 -> latShift
-    // 3) Exit S-curve (leadOut) returning smoothly from lat = latShift -> 0 back onto main trail center
-    const leadIn = Math.max(10, spanLength * 0.32);
-    const leadOut = Math.max(18, spanLength - leadIn);
+    // Three seamless C1 segments in the chord-aligned (T0, N0, right) frame:
+    // 1) Entry ramp (0..leadIn) rising smoothly by archLift
+    // 2) Full 360-deg vertical loop (circumference = 2*PI*R) anchored at along = leadIn,
+    //    shifting laterally toward the open gorge side (gorgeBias -> latShift)
+    // 3) Exit S-curve (leadOut) returning smoothly from latShift -> 0 and archLift -> 0 onto p1
+    const leadIn = Math.min(chord3D * 0.42, Math.max(8, chord3D * 0.32));
+    const leadOut = Math.max(1, chord3D - leadIn);
     const loopCirc = Math.PI * 2 * radius;
     const totalL = leadIn + loopCirc + leadOut;
     const dist = u * totalL;
+    const archLift = stunt.archLift ?? 0.55;
+    const gorgeBias = stunt.gorgeBias ?? 0;
 
     let along: number;
-    let height: number;
+    let lift: number;
     let lat: number;
     let dAlongDs: number;
-    let dHeightDs: number;
+    let dLiftDs: number;
     let dLatDs: number;
     let curvatureN = 0;
     let phaseRad = 0;
@@ -127,11 +146,11 @@ export function evalStuntFrame(stunt: StuntDef, uRaw: number, d = 0): StuntFrame
     if (dist < leadIn) {
       const f = dist / leadIn;
       along = dist;
-      height = deltaY * (f * 0.2);
-      lat = 0;
+      lift = archLift * f * (2 - f);
+      lat = gorgeBias * smootherstep(0, 1, f);
       dAlongDs = 1;
-      dHeightDs = (deltaY * 0.2) / leadIn;
-      dLatDs = 0;
+      dLiftDs = (archLift * 2 * (1 - f)) / leadIn;
+      dLatDs = (gorgeBias * smootherstepDeriv(0, 1, f)) / leadIn;
       curvatureN = 0;
     } else if (dist <= leadIn + loopCirc) {
       const sLoop = dist - leadIn;
@@ -139,14 +158,13 @@ export function evalStuntFrame(stunt: StuntDef, uRaw: number, d = 0): StuntFrame
       phaseRad = frac * Math.PI * 2;
       const sinP = Math.sin(phaseRad);
       const cosP = Math.cos(phaseRad);
-      const baseH = deltaY * (0.2 + 0.55 * frac);
       along = leadIn + radius * sinP;
-      height = baseH + radius * (1 - cosP);
-      lat = latShift * smootherstep(0, 1, frac);
+      lift = archLift + radius * (1 - cosP);
+      lat = gorgeBias + (latShift - gorgeBias) * smootherstep(0, 1, frac);
 
       dAlongDs = cosP;
-      dHeightDs = sinP + (deltaY * 0.55) / loopCirc;
-      dLatDs = (latShift * smootherstepDeriv(0, 1, frac)) / loopCirc;
+      dLiftDs = sinP;
+      dLatDs = ((latShift - gorgeBias) * smootherstepDeriv(0, 1, frac)) / loopCirc;
       // Smooth curvature ramp right at loop entry/exit lips so suspension & centrifugal load ease in cleanly
       const lipEnv = smoothstep(0, 0.06, frac) * (1 - smoothstep(0.94, 1.0, frac));
       curvatureN = (1 / radius) * (0.45 + 0.55 * lipEnv);
@@ -155,34 +173,36 @@ export function evalStuntFrame(stunt: StuntDef, uRaw: number, d = 0): StuntFrame
       const f = sExit / leadOut;
       phaseRad = Math.PI * 2;
       along = leadIn + sExit;
-      height = deltaY * (0.75 + 0.25 * f);
+      lift = archLift * (1 - f * f);
       lat = latShift * (1 - smootherstep(0, 1, f));
       dAlongDs = 1;
-      dHeightDs = (deltaY * 0.25) / leadOut;
+      dLiftDs = (-archLift * 2 * f) / leadOut;
       dLatDs = (-latShift * smootherstepDeriv(0, 1, f)) / leadOut;
       curvatureN = 0;
     }
 
     const tangent = new THREE.Vector3(
-      forward.x * dAlongDs + right.x * dLatDs,
-      dHeightDs,
-      forward.z * dAlongDs + right.z * dLatDs
+      t0x * dAlongDs + n0x * dLiftDs + right.x * dLatDs,
+      t0y * dAlongDs + n0y * dLiftDs,
+      t0z * dAlongDs + n0z * dLiftDs + right.z * dLatDs
     ).normalize();
 
-    // Analytic loop deck normal: starts +Y at phi=0, rotates smoothly through -forward -> -Y (apex!) -> +forward -> +Y
+    // Analytic loop deck normal: starts N0 at phi=0, rotates smoothly through -T0 -> -N0 (apex!) -> +T0 -> +N0
+    const sinP = Math.sin(phaseRad);
+    const cosP = Math.cos(phaseRad);
     const rawNormal = new THREE.Vector3(
-      -forward.x * Math.sin(phaseRad),
-      Math.cos(phaseRad),
-      -forward.z * Math.sin(phaseRad)
+      -t0x * sinP + n0x * cosP,
+      -t0y * sinP + n0y * cosP,
+      -t0z * sinP + n0z * cosP
     );
     // Gram-Schmidt orthogonalize normal against true tangent so (tangent, normal, binormal) is strictly orthonormal!
     rawNormal.addScaledVector(tangent, -rawNormal.dot(tangent)).normalize();
     const binormal = new THREE.Vector3().crossVectors(tangent, rawNormal).normalize();
 
     const pos = new THREE.Vector3(
-      anchorPos.x + forward.x * along + right.x * lat + binormal.x * d,
-      anchorPos.y + height + binormal.y * d,
-      anchorPos.z + forward.z * along + right.z * lat + binormal.z * d
+      anchorPos.x + t0x * along + n0x * lift + right.x * lat + binormal.x * d,
+      anchorPos.y + t0y * along + n0y * lift + binormal.y * d,
+      anchorPos.z + t0z * along + n0z * lift + right.z * lat + binormal.z * d
     );
 
     return {
@@ -198,46 +218,54 @@ export function evalStuntFrame(stunt: StuntDef, uRaw: number, d = 0): StuntFrame
 
   // --- CORKSCREW (360-deg axial barrel-roll helix ribbon) ---
   const twistSign = latShift >= 0 ? 1 : -1;
-  const rollFrac = smootherstep(0.05, 0.95, u);
+  const rollFrac = smootherstep(0.06, 0.94, u);
   const roll = rollFrac * Math.PI * 2 * twistSign;
-  const dRollDu = smootherstepDeriv(0.05, 0.95, u) * Math.PI * 2 * twistSign;
-  const env = smoothstep(0.02, 0.16, u) * (1 - smoothstep(0.84, 0.98, u));
-  const dEnvDu =
-    (u > 0.02 && u < 0.16 ? 1 / 0.14 : 0) - (u > 0.84 && u < 0.98 ? 1 / 0.14 : 0);
+  const dRollDu = smootherstepDeriv(0.06, 0.94, u) * Math.PI * 2 * twistSign;
+  const archLift = stunt.archLift ?? 2.05;
+  const archEnv = 4 * u * (1 - u);
+  const dArchEnvDu = 4 * (1 - 2 * u);
+  const gorgeBias = stunt.gorgeBias ?? twistSign * radius * 0.72;
+  const sUp = smootherstep(0.0, 0.24, u);
+  const sDown = 1 - smootherstep(0.76, 1.0, u);
+  const gorgeEnv = sUp * sDown;
+  const dGorgeEnvDu =
+    smootherstepDeriv(0.0, 0.24, u) * sDown - sUp * smootherstepDeriv(0.76, 1.0, u);
 
-  const along = u * spanLength;
-  const lat = radius * Math.sin(roll) * env;
-  const height = deltaY * u + radius * (1 - Math.cos(roll)) * env;
+  const along = u * chord3D;
+  const lat = gorgeBias * gorgeEnv + radius * Math.sin(roll);
+  const lift = archLift * archEnv + radius * (1 - Math.cos(roll));
 
-  const dAlongDu = spanLength;
-  const dLatDu = radius * (Math.cos(roll) * dRollDu * env + Math.sin(roll) * dEnvDu);
-  const dHeightDu = deltaY + radius * (Math.sin(roll) * dRollDu * env + (1 - Math.cos(roll)) * dEnvDu);
+  const dAlongDu = chord3D;
+  const dLatDu = gorgeBias * dGorgeEnvDu + radius * Math.cos(roll) * dRollDu;
+  const dLiftDu = archLift * dArchEnvDu + radius * Math.sin(roll) * dRollDu;
 
   const tangent = new THREE.Vector3(
-    forward.x * dAlongDu + right.x * dLatDu,
-    dHeightDu,
-    forward.z * dAlongDu + right.z * dLatDu
+    t0x * dAlongDu + n0x * dLiftDu + right.x * dLatDu,
+    t0y * dAlongDu + n0y * dLiftDu,
+    t0z * dAlongDu + n0z * dLiftDu + right.z * dLatDu
   ).normalize();
 
-  // Normal points radially inward toward the corkscrew axis (0, radius) as roll spins 0 -> 2*PI!
+  // Normal points radially inward toward the corkscrew axis as roll spins 0 -> 2*PI!
+  const sinR = Math.sin(roll);
+  const cosR = Math.cos(roll);
   const rawNormal = new THREE.Vector3(
-    -right.x * Math.sin(roll),
-    Math.cos(roll),
-    -right.z * Math.sin(roll)
+    -right.x * sinR + n0x * cosR,
+    n0y * cosR,
+    -right.z * sinR + n0z * cosR
   );
   rawNormal.addScaledVector(tangent, -rawNormal.dot(tangent)).normalize();
   const binormal = new THREE.Vector3().crossVectors(tangent, rawNormal).normalize();
 
   const pos = new THREE.Vector3(
-    anchorPos.x + forward.x * along + right.x * lat + binormal.x * d,
-    anchorPos.y + height + binormal.y * d,
-    anchorPos.z + forward.z * along + right.z * lat + binormal.z * d
+    anchorPos.x + t0x * along + n0x * lift + right.x * lat + binormal.x * d,
+    anchorPos.y + t0y * along + n0y * lift + binormal.y * d,
+    anchorPos.z + t0z * along + n0z * lift + right.z * lat + binormal.z * d
   );
 
   // Centripetal curvature of the helical corkscrew scales with (dRoll/ds)^2 * R
-  const speedScale = Math.max(1, Math.hypot(dAlongDu, dLatDu, dHeightDu));
+  const speedScale = Math.max(1, Math.hypot(dAlongDu, dLatDu, dLiftDu));
   const omegaPerM = Math.abs(dRollDu) / speedScale;
-  const curvatureN = omegaPerM * omegaPerM * radius * env;
+  const curvatureN = omegaPerM * omegaPerM * radius;
 
   return {
     pos,
@@ -248,6 +276,26 @@ export function evalStuntFrame(stunt: StuntDef, uRaw: number, d = 0): StuntFrame
     isInverted: rawNormal.y < -0.15,
     phaseRad: Math.abs(roll),
   };
+}
+
+/** Envelope weight in [0..1] of `stunt.archLift` at normalized arc parameter `u`. */
+export function evalStuntArchWeight(stunt: StuntDef, uRaw: number): number {
+  const u = Math.max(0, Math.min(1, uRaw));
+  if (stunt.kind === 'death_loop') {
+    const chord3D = Math.max(12, Math.hypot(stunt.spanLength, stunt.deltaY));
+    const leadIn = Math.min(chord3D * 0.42, Math.max(8, chord3D * 0.32));
+    const leadOut = Math.max(1, chord3D - leadIn);
+    const loopCirc = Math.PI * 2 * stunt.radius;
+    const dist = u * (leadIn + loopCirc + leadOut);
+    if (dist < leadIn) {
+      const f = dist / leadIn;
+      return f * (2 - f);
+    }
+    if (dist <= leadIn + loopCirc) return 1;
+    const f = (dist - leadIn - loopCirc) / leadOut;
+    return 1 - f * f;
+  }
+  return 4 * u * (1 - u);
 }
 
 /** Computes accurate 3D arc length of a stunt by numeric integration (called once at world build). */

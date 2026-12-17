@@ -20,7 +20,7 @@ import {
   JumpCrossingDef,
   PortalCutoutDef,
 } from './CircuitBuilder';
-import { BoostPadDef, computeStuntArcLength, StuntDef } from './StuntTrack';
+import { BoostPadDef, computeStuntArcLength, evalStuntArchWeight, evalStuntFrame, StuntDef } from './StuntTrack';
 
 export type { CircuitMonolithDef, JumpCrossingDef, PortalCutoutDef } from './CircuitBuilder';
 export type { BoostPadDef, StuntDef, StuntKind } from './StuntTrack';
@@ -1595,39 +1595,217 @@ export class CanyonPath {
 
     // 5c. Resolve 3D gravity-defying stunt structures (Death Loops & Corkscrews) into world-space StuntDefs!
     for (const sp of this.layout.stunts) {
-      const i0 = Math.max(0, Math.min(count - 1, Math.round(sp.sStart)));
-      const i1 = Math.max(0, Math.min(count - 1, Math.round(sp.sEnd)));
+      const targetSpan = Math.max(44, sp.sEnd - sp.sStart);
+      const minSpan = sp.kind === 'death_loop' ? 38 : 48;
+      let i0 = Math.max(0, Math.min(count - 2, Math.round(sp.sStart)));
+      let i1 = Math.max(i0 + 1, Math.min(count - 1, Math.round(sp.sEnd)));
+      const wallAtStart = this.mainWallSide(i0 * this.sampleStep) || this.startSide;
+
+      // Helper to check if index k stays cleanly on the same cliff wall and clear of bridges/drops
+      const isClearMainIdx = (k: number): boolean => {
+        if (k < 20 || k >= count - 25) return false;
+        const sk = k * this.sampleStep;
+        if ((this.mainWallSide(sk) || this.startSide) !== wallAtStart) return false;
+        for (const br of this.bridges) {
+          if (sk >= br.sStart - 10 && sk <= br.sEnd + 10) return false;
+        }
+        for (const dr of this.drops) {
+          if (sk >= dr.sLipStart - 6 && sk <= dr.sSlopeEnd + 6) return false;
+        }
+        return true;
+      };
+
+      // Inner meander bends can compress river-axis `s` relative to world meters: extend i1 forward
+      // until the true horizontal chord reaches minSpan (up to targetSpan) without crossing bridges/drops or hairpins!
+      const evaluateSpan = (startIdx: number, endIdx: number) => {
+        const a = mainPos[startIdx];
+        const b = mainPos[endIdx];
+        const ddx = b.x - a.x;
+        const ddz = b.z - a.z;
+        const dist = Math.hypot(ddx, ddz);
+        const t0 = this.samples[startIdx].tangent2D;
+        const t1 = this.samples[endIdx].tangent2D;
+        const dot = t0.x * t1.x + t0.z * t1.z;
+        const grade = dist > 1 ? Math.abs(b.y - a.y) / dist : 99;
+        // Measure max lateral bow of the trail relative to the straight chord a->b (and direction toward cliff wall)
+        let maxWallBow = 0;
+        let maxAbsBow = 0;
+        if (dist > 1) {
+          const rx = -ddz / dist;
+          const rz = ddx / dist;
+          const step = Math.max(1, Math.floor((endIdx - startIdx) / 14));
+          for (let k = startIdx + step; k < endIdx; k += step) {
+            const pk = mainPos[k];
+            const lat = (pk.x - a.x) * rx + (pk.z - a.z) * rz;
+            maxAbsBow = Math.max(maxAbsBow, Math.abs(lat));
+            // Trail curving toward gorge means chord cuts into cliff wall (-lat * wallAtStart > 0)
+            maxWallBow = Math.max(maxWallBow, -lat * wallAtStart);
+          }
+        }
+        return { endIdx, dist, dot, grade, maxAbsBow, maxWallBow };
+      };
+
+      const extendSpanFrom = (startIdx: number) => {
+        const a = mainPos[startIdx];
+        let endIdx = Math.min(count - 25, startIdx + Math.round(targetSpan));
+        let dist = Math.hypot(mainPos[endIdx].x - a.x, mainPos[endIdx].z - a.z);
+        if (dist < minSpan) {
+          const maxEnd = Math.min(count - 25, startIdx + Math.round(targetSpan * 1.9));
+          for (let k = endIdx + 1; k <= maxEnd; k++) {
+            if (!isClearMainIdx(k)) break;
+            const d = Math.hypot(mainPos[k].x - a.x, mainPos[k].z - a.z);
+            endIdx = k;
+            dist = d;
+            if (dist >= targetSpan) break;
+          }
+        }
+        return evaluateSpan(startIdx, endIdx);
+      };
+
+      let resolved = extendSpanFrom(i0);
+      // If the planned entry falls inside a compressed hairpin, steep chute, or sharp inner cliff curve,
+      // search nearby along the stunt zone for a clean straight shelf span!
+      const isCleanSpan = (r: ReturnType<typeof evaluateSpan>) =>
+        r.dist >= minSpan && r.dot >= 0.72 && r.grade <= 0.52 && r.maxAbsBow <= 4.5 && r.maxWallBow <= 3.0;
+
+      if (!isCleanSpan(resolved)) {
+        let bestScore = -Infinity;
+        let bestI0 = i0;
+        let bestRes = resolved;
+        for (let shift = -64; shift <= 80; shift += 4) {
+          const cand0 = i0 + shift;
+          if (!isClearMainIdx(cand0)) continue;
+          const res = extendSpanFrom(cand0);
+          if (res.dist < 28 || res.dot < 0.55 || res.grade > 0.58 || res.maxAbsBow > 6.5) continue;
+          const score =
+            Math.min(res.dist, targetSpan) +
+            res.dot * 30 -
+            res.maxAbsBow * 5 -
+            res.maxWallBow * 6 -
+            Math.max(0, res.grade - 0.35) * 40 -
+            Math.abs(shift) * 0.08;
+          if (score > bestScore) {
+            bestScore = score;
+            bestI0 = cand0;
+            bestRes = res;
+          }
+        }
+        i0 = bestI0;
+        resolved = bestRes;
+      }
+      i1 = resolved.endIdx;
       const p0 = mainPos[i0];
       const p1 = mainPos[i1];
       const dx = p1.x - p0.x;
       const dz = p1.z - p0.z;
-      const spanLength = Math.max(12, Math.hypot(dx, dz));
-      const forward = new THREE.Vector3(dx / spanLength, 0, dz / spanLength);
+      const rawDist = Math.hypot(dx, dz);
+      // Guard against extreme hairpins / near-vertical cliff bends where no safe stunt span exists
+      if (rawDist < 26 || resolved.dot < 0.50 || resolved.grade > 0.60 || resolved.maxAbsBow > 7.5) continue;
+
+      const spanLength = rawDist;
+      const forward = new THREE.Vector3(dx / rawDist, 0, dz / rawDist);
       const right = new THREE.Vector3(-forward.z, 0, forward.x);
-      const wallAtMid = this.mainWallSide((sp.sStart + sp.sEnd) * 0.5) || this.startSide;
-      // Push loop exit helix outward over the open gorge side (-wallAtMid) so it NEVER clips the cliff wall!
+      const resolvedStart = i0 * this.sampleStep;
+      const resolvedEnd = i1 * this.sampleStep;
+      const wallAtMid = this.mainWallSide((resolvedStart + resolvedEnd) * 0.5) || wallAtStart;
+      // Push loop exit helix & corkscrew axis outward over the open gorge side (-wallAtMid) so they NEVER clip the cliff wall!
       const gorgeSign: -1 | 1 = wallAtMid === 1 ? -1 : 1;
       const latShift = sp.kind === 'death_loop' ? gorgeSign * 6.2 : gorgeSign;
+      const deltaY = p1.y - p0.y;
+      const chord3D = Math.max(12, Math.hypot(spanLength, deltaY));
+      const cosT = spanLength / chord3D;
+
       const stunt: StuntDef = {
         id: sp.id,
         kind: sp.kind,
         branch: 'main',
-        sStart: sp.sStart,
-        sEnd: sp.sEnd,
+        sStart: resolvedStart,
+        sEnd: resolvedEnd,
         anchorPos: p0.clone(),
         forward,
         right,
-        deltaY: p1.y - p0.y,
+        deltaY,
         spanLength,
         arcLength: spanLength,
         radius: sp.radius,
         latShift,
+        archLift: sp.kind === 'death_loop' ? 0.55 : 2.05,
+        gorgeBias: sp.kind === 'death_loop' ? 0 : gorgeSign * sp.radius * 0.72,
         halfWidth: sp.halfWidth,
         minEntrySpeed: sp.minEntrySpeed,
         hasBypass: sp.hasBypass,
         bypassSide: wallAtMid === 1 ? 1 : -1,
         label: sp.label,
       };
+
+      // Local nearest-sample helper along main trail for exact cliff-wall & ground clearance solving
+      const sSearchMin = Math.max(0, i0 - 18);
+      const sSearchMax = Math.min(count - 1, i1 + 18);
+      const nearestTrailAt = (x: number, z: number) => {
+        let bestIdx = i0;
+        let bestD2 = Infinity;
+        for (let k = sSearchMin; k <= sSearchMax; k++) {
+          const mp = mainPos[k];
+          const ddx = x - mp.x;
+          const ddz = z - mp.z;
+          const d2 = ddx * ddx + ddz * ddz;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            bestIdx = k;
+          }
+        }
+        const ps = this.samples[bestIdx];
+        const latTrail = (x - ps.trailPos.x) * ps.right2D.x + (z - ps.trailPos.z) * ps.right2D.z;
+        return { ps, latTrail };
+      };
+
+      // Pass 1: Lateral cliff-wall clearance — ensure curved trail bends never push either deck edge into the cliff wall/berm!
+      let maxCliffIntrusion = 0;
+      const latSteps = 44;
+      for (let i = 1; i < latSteps; i++) {
+        const u = i / latSteps;
+        for (const dEdge of [-stunt.halfWidth, stunt.halfWidth]) {
+          const fr = evalStuntFrame(stunt, u, dEdge);
+          const { ps, latTrail } = nearestTrailAt(fr.pos.x, fr.pos.z);
+          if (ps.wallSide === 0) continue;
+          const wallReach = latTrail * ps.wallSide;
+          const safeLimit = ps.halfWidth - 1.35;
+          if (wallReach > safeLimit) {
+            maxCliffIntrusion = Math.max(maxCliffIntrusion, wallReach - safeLimit);
+          }
+        }
+      }
+      if (maxCliffIntrusion > 0) {
+        const extraShift = Math.min(4.5, maxCliffIntrusion + 0.35);
+        stunt.gorgeBias = (stunt.gorgeBias ?? 0) + gorgeSign * extraShift;
+        if (stunt.kind === 'death_loop' && Math.abs(stunt.gorgeBias) > Math.abs(stunt.latShift) - 1.5) {
+          stunt.latShift = gorgeSign * (Math.abs(stunt.gorgeBias) + 5.6);
+        }
+      }
+
+      // Pass 2: Vertical ground clearance — lift archLift if convex trail crests or rolled deck edges dip near the shelf!
+      let neededArchLift = stunt.archLift ?? 0.55;
+      const vertSteps = 60;
+      for (let i = 2; i < vertSteps - 1; i++) {
+        const u = i / vertSteps;
+        const w = evalStuntArchWeight(stunt, u);
+        if (w < 0.2) continue;
+        for (const dEdge of [-stunt.halfWidth, 0, stunt.halfWidth]) {
+          const fr = evalStuntFrame(stunt, u, dEdge);
+          const { ps, latTrail } = nearestTrailAt(fr.pos.x, fr.pos.z);
+          // Only check against shelf elevation when horizontally over the shelf or cliff side (not out over the open gorge dropoff)
+          if (latTrail * gorgeSign > ps.halfWidth + 1.2) continue;
+          const wallEdgeDist = ps.wallSide !== 0 ? Math.max(0, latTrail * ps.wallSide - (ps.halfWidth - 1.4)) : 0;
+          const estGroundY = ps.ledgeY + wallEdgeDist * 0.65;
+          // Taper deck-thickness + safety margin smoothly to 0 at entry/exit abutments so endpoints stay flush with the trail
+          const margin = (0.28 + Math.max(0, fr.normal.y) * 0.34) * w;
+          const deficit = estGroundY + margin - fr.pos.y;
+          if (deficit > 0) {
+            neededArchLift = Math.max(neededArchLift, (stunt.archLift ?? 0.55) + deficit / (w * Math.max(0.65, cosT)));
+          }
+        }
+      }
+      stunt.archLift = Math.min(6.0, neededArchLift);
       stunt.arcLength = computeStuntArcLength(stunt);
       this.stunts.push(stunt);
     }
