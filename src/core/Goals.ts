@@ -117,6 +117,7 @@ interface GoalContext {
 
 type GoalMaker = (ctx: GoalContext, rng: SeededRandom) => Goal | null;
 
+const destination = (path: CanyonPath) => (path.climbs ? 'rim' : 'river');
 const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.round(seconds % 60)).padStart(2, '0')}`;
 const atLeast = (id: string, text: string, target: number, count: Goal['count']): Goal => ({ id, text, target, count });
 
@@ -125,19 +126,19 @@ const RIDING: readonly GoalMaker[] = [
     const n = Math.max(3, Math.round(path.layout.sections.length * 0.55));
     return atLeast('clean', `Ride ${n} sections clean`, n, (t) => t.cleanSections);
   },
-  ({ parTime }) => {
+  ({ path, parTime }) => {
     const limit = Math.round(parTime * 1.12);
     return {
       id: 'time',
-      text: `Reach the river in ${clock(limit)}`,
+      text: `Reach the ${destination(path)} in ${clock(limit)}`,
       target: 1,
       count: (t) => (t.finishTime !== null && t.finishTime <= limit ? 1 : 0),
       state: (t) => (t.finishTime === null ? 'open' : t.finishTime <= limit ? 'done' : 'failed'),
     };
   },
-  () => ({
+  ({ path }) => ({
     id: 'upright',
-    text: 'Reach the river without going down',
+    text: `Reach the ${destination(path)} without going down`,
     target: 1,
     count: (t) => (t.crashes === 0 && t.finishTime !== null ? 1 : 0),
     state: (t) => (t.crashes > 0 ? 'failed' : t.finishTime !== null ? 'done' : 'open'),

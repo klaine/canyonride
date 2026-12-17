@@ -8,6 +8,8 @@ const STICK_MAX_RADIUS = 52;
 const STICK_DEADZONE = 0.10;
 const AIM_FINGER_OFFSET_Y = -20;
 const FIRE_PAD_SENSITIVITY = 1.5;
+/** A thumb holding FIRE always wobbles; it only starts aiming once it has moved this far (px). */
+const FIRE_PAD_SLOP = 14;
 const PRELOAD_RING_CIRCUMFERENCE = 213.6; // 2 * PI * 34
 
 /**
@@ -53,6 +55,7 @@ export class TouchControls {
   private firePadPointerId: number | null = null;
   private firePadLastX = 0;
   private firePadLastY = 0;
+  private firePadDragging = false;
 
   private canvasAimPointerId: number | null = null;
 
@@ -168,6 +171,7 @@ export class TouchControls {
         this.firePadPointerId = e.pointerId;
         this.firePadLastX = e.clientX;
         this.firePadLastY = e.clientY;
+        this.firePadDragging = false;
       }
       this.fireBtn.classList.add('pressed');
       this.syncFireState(true);
@@ -225,6 +229,15 @@ export class TouchControls {
       if (e.pointerId === this.stickPointerId) {
         this.updateStickFromPoint(e.clientX, e.clientY);
       } else if (e.pointerId === this.firePadPointerId) {
+        const moved = Math.hypot(e.clientX - this.firePadLastX, e.clientY - this.firePadLastY);
+        if (!this.firePadDragging && moved < FIRE_PAD_SLOP) return;
+        if (!this.firePadDragging) {
+          // Start from here, so crossing the threshold doesn't jerk the sight
+          this.firePadDragging = true;
+          this.firePadLastX = e.clientX;
+          this.firePadLastY = e.clientY;
+          return;
+        }
         const dx = (e.clientX - this.firePadLastX) * FIRE_PAD_SENSITIVITY;
         const dy = (e.clientY - this.firePadLastY) * FIRE_PAD_SENSITIVITY;
         this.firePadLastX = e.clientX;

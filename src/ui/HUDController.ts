@@ -1,7 +1,7 @@
 import { CalloutItem } from '../entities/TrickSystem';
 import { CameraMode } from '../camera/CameraRig';
 import type { GoalState, Medal } from '../core/Goals';
-import type { CanyonBiomeId, CanyonCustomOptions, TimeOfDayId, WeatherId } from '../world/CanyonTheme';
+import type { CanyonBiomeId, CanyonCustomOptions, Route, TimeOfDayId, WeatherId } from '../world/CanyonTheme';
 
 export type GamePhase = 'title' | 'playing' | 'paused' | 'finished' | 'gameover';
 
@@ -33,6 +33,8 @@ export interface HudSnapshot {
   /** Seconds behind (+) or ahead of (-) your best run here, when there is one. */
   ghostDelta: number | null;
   damageFlash?: number;
+  /** Auto-aim has the sight on a target. */
+  aimLocked: boolean;
   reticleX: number;
   reticleY: number;
 }
@@ -124,6 +126,12 @@ export class HUDController {
   readonly weatherSelect = document.getElementById('weather-select') as HTMLSelectElement;
   readonly camPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.cam-pill'));
   readonly enemyPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.enemy-pill[data-enemies]'));
+  readonly routePills = Array.from(document.querySelectorAll<HTMLButtonElement>('.route-pill'));
+  readonly otherWayBtn = document.getElementById('other-way-btn') as HTMLButtonElement;
+  private readonly hudTo = document.getElementById('hud-to')!;
+  private readonly hudToElev = document.getElementById('hud-to-elev')!;
+  private climbing = false;
+  readonly autoAimPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.autoaim-pill'));
   readonly assistPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.assist-pill'));
   readonly motionBlurInputs = Array.from(
     document.querySelectorAll<HTMLInputElement>('input[data-blur-input="motion"]')
@@ -174,6 +182,7 @@ export class HUDController {
   private prevMuteLabel = '';
   private prevTrailNote: string | null = null;
   private prevGoals = '';
+  private prevAimLocked = false;
   private prevGhostDelta = '';
   private prevRespawnHidden: boolean | null = null;
   private prevReticleX = -9999;
@@ -246,6 +255,21 @@ export class HUDController {
     const val = enabled ? 'on' : 'off';
     for (const btn of this.assistPills) {
       btn.classList.toggle('active', btn.dataset.assist === val);
+    }
+  }
+
+  setRouteUI(route: Route): void {
+    this.climbing = route === 'climb';
+    for (const btn of this.routePills) btn.classList.toggle('active', btn.dataset.route === route);
+    this.hudTo.textContent = this.climbing ? 'RIM' : 'RIVER';
+    this.hudToElev.textContent = this.climbing ? '535m' : '10m';
+    this.otherWayBtn.textContent = this.climbing ? 'RIDE BACK DOWN TO THE RIVER' : 'CLIMB BACK TO THE RIM';
+  }
+
+  setAutoAimUI(enabled: boolean): void {
+    const val = enabled ? 'on' : 'off';
+    for (const btn of this.autoAimPills) {
+      btn.classList.toggle('active', btn.dataset.autoaim === val);
     }
   }
 
@@ -408,7 +432,7 @@ export class HUDController {
       this.hudSeedBadge.textContent = seedBadge;
     }
 
-    const progressPct = `${Math.round(pct)}% TO RIVER`;
+    const progressPct = `${Math.round(pct)}% TO ${this.climbing ? 'RIM' : 'RIVER'}`;
     if (progressPct !== this.prevProgressPct) {
       this.prevProgressPct = progressPct;
       this.hudProgressPct.textContent = progressPct;
@@ -520,6 +544,11 @@ export class HUDController {
       this.reticle.style.transform = `translate3d(${snap.reticleX}px, ${snap.reticleY}px, 0)`;
     }
 
+    if (snap.aimLocked !== this.prevAimLocked) {
+      this.prevAimLocked = snap.aimLocked;
+      this.reticle.classList.toggle('locked', snap.aimLocked);
+    }
+
     if (snap.isReloading !== this.prevReloading) {
       this.prevReloading = snap.isReloading;
       this.reticle.classList.toggle('reloading', snap.isReloading);
@@ -553,8 +582,13 @@ export class HUDController {
 
   showSummary(summary: FinishSummary): void {
     this.setPhase(summary.won ? 'finished' : 'gameover');
-    this.finishEyebrow.textContent = summary.won ? 'CANYON RIVER REACHED' : 'OUT OF GRIT ON THE LEDGE';
-    this.finishTitle.textContent = summary.won ? 'DESCENT COMPLETE' : 'WIPED OUT';
+    this.finishEyebrow.textContent = summary.won
+      ? this.climbing
+        ? 'BACK ON THE RIM'
+        : 'CANYON RIVER REACHED'
+      : 'OUT OF GRIT ON THE LEDGE';
+    this.finishTitle.textContent = !summary.won ? 'WIPED OUT' : this.climbing ? 'CLIMB COMPLETE' : 'DESCENT COMPLETE';
+    this.otherWayBtn.classList.toggle('hidden', !summary.won);
 
     let rank = 'C';
     if (!summary.won) rank = 'D';

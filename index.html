@@ -54,12 +54,12 @@
     <header id="hud-top" class="hud-top hidden">
       <div class="hud-panel descent-panel">
         <div class="descent-labels">
-          <span class="tag-label">RIM <strong id="hud-elev">535m</strong></span>
+          <span class="tag-label">ALT <strong id="hud-elev">535m</strong></span>
           <span class="timer-block">
             <span class="timer-readout" id="hud-timer">00:00.0</span>
             <span id="hud-ghost-delta" class="ghost-delta" title="Against your best run"></span>
           </span>
-          <span class="tag-label">RIVER <strong>10m</strong></span>
+          <span class="tag-label"><span id="hud-to">RIVER</span> <strong id="hud-to-elev">10m</strong></span>
         </div>
         <div class="descent-track">
           <div id="descent-fill" class="descent-fill"></div>
@@ -278,6 +278,13 @@
               </select>
             </label>
           </div>
+          <div class="route-row">
+            <span class="param-label">ROUTE</span>
+            <div class="enemies-pills" role="group" aria-label="Route">
+              <button type="button" class="enemy-pill route-pill active" data-route="descent">RIM TO RIVER</button>
+              <button type="button" class="enemy-pill route-pill" data-route="climb">CLIMB BACK TO THE RIM</button>
+            </div>
+          </div>
           <div class="toggle-params-row">
             <div class="camera-mode-row">
               <span class="param-label">CAMERA VIEW</span>
@@ -293,6 +300,13 @@
               <div class="enemies-pills" role="group" aria-label="Toggle riding assist">
                 <button type="button" class="enemy-pill assist-pill" data-assist="on">ON</button>
                 <button type="button" class="enemy-pill assist-pill active" data-assist="off">OFF</button>
+              </div>
+            </div>
+            <div class="enemies-toggle-row" title="Swings the sight onto targets for you. Firing is still up to you">
+              <span class="param-label">AUTO-AIM</span>
+              <div class="enemies-pills" role="group" aria-label="Toggle auto-aim">
+                <button type="button" class="enemy-pill autoaim-pill" data-autoaim="on">ON</button>
+                <button type="button" class="enemy-pill autoaim-pill active" data-autoaim="off">OFF</button>
               </div>
             </div>
             <div class="enemies-toggle-row">
@@ -353,12 +367,12 @@
           <div class="ctrl-item"><strong>SHIFT + A/D</strong><span>Motocross Tailwhip in Air</span></div>
           <div class="ctrl-item"><strong>SPACE</strong><span>Hold Preload · Release to Pop</span></div>
           <div class="ctrl-item"><strong>Q / E</strong><span>One-Handed Nac-Nac / Superman Grab</span></div>
-          <div class="ctrl-item"><strong>MOUSE + CLICK</strong><span>Aim &amp; Shoot (R Reload · V Cam · Scroll Zoom)</span></div>
+          <div class="ctrl-item"><strong>MOUSE + CLICK</strong><span>Aim &amp; Shoot (R Reload · T Auto-Aim · V Cam)</span></div>
         </div>
 
         <div class="controls-grid controls-grid-touch">
           <div class="ctrl-item"><strong>LEFT STICK</strong><span>Analog Carve · Gas / Brake · Flips &amp; 360s</span></div>
-          <div class="ctrl-item"><strong>TAP / DRAG VIEW</strong><span>Aim &amp; Shoot Canyon Targets Directly</span></div>
+          <div class="ctrl-item"><strong>TAP / DRAG VIEW</strong><span>Pick a Target &amp; Shoot · Auto-Aim Takes Over</span></div>
           <div class="ctrl-item"><strong>HOLD POP</strong><span>Preload Suspension · Release to Launch</span></div>
           <div class="ctrl-item"><strong>WHIP / NAC / SUPER</strong><span>Hold or Slide Stunt Arc Mid-Air</span></div>
           <div class="ctrl-item"><strong>FIRE PAD / RLD</strong><span>Drag-Aim Fire · Airborne Trick Reload</span></div>
@@ -408,6 +422,13 @@
               value="100"
             />
           </label>
+        </div>
+        <div class="assist-inline">
+          <span class="param-label">AUTO-AIM · SWINGS THE SIGHT ONTO TARGETS</span>
+          <div class="enemies-pills" role="group" aria-label="Toggle auto-aim">
+            <button type="button" class="enemy-pill autoaim-pill" data-autoaim="on">ON</button>
+            <button type="button" class="enemy-pill autoaim-pill active" data-autoaim="off">OFF</button>
+          </div>
         </div>
         <div class="assist-inline">
           <span class="param-label">ASSIST · HOLDS CORNERS, DODGES HAZARDS</span>
@@ -465,6 +486,7 @@
           <button type="button" id="retry-seed-btn" class="primary-btn">REPLAY THIS CANYON</button>
           <button type="button" id="new-canyon-btn" class="secondary-btn">NEW RANDOM CANYON</button>
         </div>
+        <button type="button" id="other-way-btn" class="secondary-btn pause-menu-btn">CLIMB BACK TO THE RIM</button>
       </div>
     </section>
 

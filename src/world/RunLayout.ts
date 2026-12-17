@@ -8,7 +8,7 @@ import type { CanyonBiomeId, CanyonTheme } from './CanyonTheme';
  */
 
 /** Bump whenever the same seed would lay out a different run: old best times & ghosts no longer fit then. */
-export const LAYOUT_VERSION = 4;
+export const LAYOUT_VERSION = 5;
 
 export type SurfaceId = 'dirt' | 'sand' | 'slickrock' | 'water';
 
@@ -25,6 +25,8 @@ export type SectionType =
   | 'logs'
   | 'sand'
   | 'tunnel'
+  | 'cave'
+  | 'gallery'
   | 'ford'
   | 'wallride'
   | 'camp'
@@ -85,6 +87,18 @@ export interface Stretch {
   sEnd: number;
 }
 
+/** How a stretch is roofed: a bored-through tunnel, a big cavern, or an overhang on pillars open to the gorge. */
+export type RoofStyle = 'tunnel' | 'cave' | 'gallery';
+
+export interface RoofZone extends Stretch {
+  style: RoofStyle;
+}
+
+/** Gallery pillars: from the start to the first opening, from opening to opening, and how wide each is (m). */
+export const GALLERY_FIRST = 3;
+export const GALLERY_PITCH = 10.5;
+export const GALLERY_OPENING = 8.3;
+
 /** Dirt & rock banked up against the cliff, high enough to ride along. */
 export interface BankZone extends Stretch {
   width: number;
@@ -104,8 +118,7 @@ export interface RunLayout {
   surfaces: SurfaceZone[];
   hazards: HazardDef[];
   banks: BankZone[];
-  /** Rock roofs over the trail, with a wall on the gorge side too. */
-  tunnels: Stretch[];
+  tunnels: RoofZone[];
   fords: FordDef[];
   camps: Stretch[];
   /** The rope bridge that comes apart behind the rider, if this run has one. */
@@ -123,6 +136,8 @@ export interface RunLayoutInput {
   forkZone: ForkZoneDef;
   /** Which side the cliff wall is on at s (the gorge is on the other). */
   wallSideAt: (s: number) => -1 | 1;
+  /** Heading up from the river rather than down to it. */
+  climbs: boolean;
 }
 
 export const SECTION_NAMES: Record<SectionType, string> = {
@@ -138,6 +153,8 @@ export const SECTION_NAMES: Record<SectionType, string> = {
   logs: 'DEADFALL',
   sand: 'DEEP SAND',
   tunnel: 'ROCK TUNNEL',
+  cave: 'CRYSTAL CAVE',
+  gallery: 'CLIFF GALLERY',
   ford: 'WATERFALL CROSSING',
   wallride: 'WALL RIDE',
   camp: 'BANDIT CAMP',
@@ -225,6 +242,8 @@ class LayoutBuilder {
   /** Any sheer step, with the landing slope easing out over `runOut` metres. */
   cliff(s: number, dropHeight: number, runOut: number): boolean {
     if (dropHeight > this.dropBudget) return false;
+    // Down by the river there's nothing to drop into yet
+    if (this.input.climbs && this.progress(s) < 0.2) return false;
     this.dropBudget -= dropHeight;
     // Whole metres: the 1 m path samples then hold the exact upper elevation right at the lip
     const sLipStart = Math.round(s);
@@ -497,10 +516,52 @@ const SECTION_SPECS: Record<Exclude<SectionType, MomentSection>, SectionSpec> = 
     length: [105, 150],
     build(b, s0, s1) {
       const { rng } = b;
-      b.out.tunnels.push({ sStart: s0 + 14, sEnd: s1 - 12 });
+      b.out.tunnels.push({ style: 'tunnel', sStart: s0 + 14, sEnd: s1 - 12 });
       b.out.widths.push({ sStart: s0 + 6, sEnd: s1 - 6, halfWidth: 4.5 });
       b.bends(s0, s1, rng.range(62, 85), rng.range(105, 130));
       b.encounter((s0 + s1) / 2, { barrelCount: 2, banditCount: 1, type: 'bandit_outpost' });
+    },
+  },
+
+  // Out of the sun into a cavern big enough to jump in, then pick a way between the stalagmites
+  cave: {
+    weight: 1,
+    length: [165, 205],
+    build(b, s0, s1) {
+      const { rng } = b;
+      const halfWidth = 6.6;
+      b.out.tunnels.push({ style: 'cave', sStart: s0 + 14, sEnd: s1 - 12 });
+      b.out.widths.push({ sStart: s0 + 4, sEnd: s1 - 4, halfWidth });
+      b.bends(s0, s1, rng.range(85, 115), rng.range(125, 150));
+      const k = b.kicker(s0 + rng.range(44, 52), { length: 9, height: rng.range(1.7, 2.2), halfWidth: 3, dCenter: 0 });
+      let side = rng.chance(0.5) ? 1 : -1;
+      for (let s = k.sEnd + 50; s < s1 - 24; s += rng.range(20, 26)) {
+        const r = rng.range(0.6, 0.85);
+        b.hazard({ kind: 'boulder', s, d: side * rng.range(0.3, 2), halfSpan: r, length: r, height: r * 3 });
+        side = -side;
+      }
+      b.encounter(k.sEnd + 16, { hasAerialTarget: true, barrelCount: 1 });
+    },
+  },
+
+  // Flat out under an overhang, past old ruins, with a target in every other opening between the pillars
+  gallery: {
+    weight: 1,
+    length: [125, 165],
+    build(b, s0, s1) {
+      const { rng } = b;
+      const halfWidth = 5;
+      const zone: RoofZone = { style: 'gallery', sStart: s0 + 12, sEnd: s1 - 12 };
+      b.out.tunnels.push(zone);
+      b.out.widths.push({ sStart: s0, sEnd: s1, halfWidth });
+      b.bends(s0, s1, rng.range(120, 160), rng.range(120, 150));
+      const wall = b.wallSide((s0 + s1) / 2);
+      const targetSpots: { s: number; d: number }[] = [];
+      const firstMiddle = zone.sStart + GALLERY_FIRST + GALLERY_OPENING / 2;
+      for (let s = firstMiddle + GALLERY_PITCH; s < zone.sEnd - 8; s += GALLERY_PITCH * 2) {
+        targetSpots.push({ s, d: -wall * (halfWidth - 0.4) });
+      }
+      b.encounter((s0 + s1) / 2, { targetCount: targetSpots.length, targetSpots });
     },
   },
 
@@ -614,12 +675,12 @@ function momentOdds(input: RunLayoutInput): [MomentSection | 'collapse', number]
 
 /** What each canyon is known for. Anything not listed keeps its normal odds. */
 const BIOME_TASTE: Record<CanyonBiomeId, Partial<Record<SectionType, number>>> = {
-  kaibab: { classic: 1.5, ledges: 1.5, narrows: 1.3, sand: 0.5 },
-  vermilion: { tunnel: 1.9, ford: 1.8, chute: 1.4, rhythm: 0.5 },
-  black_gorge: { boulders: 1.8, tunnel: 1.7, narrows: 1.6, sand: 0.2, bowl: 0.5 },
-  bryce: { wallride: 2, rhythm: 1.8, logs: 1.5, camp: 1.3 },
-  painted: { sand: 2.2, rhythm: 1.7, bowl: 1.8, ford: 0.4, tunnel: 0.5 },
-  marble: { ford: 2.2, ledges: 1.6, washout: 1.5, sand: 0.4 },
+  kaibab: { classic: 1.5, ledges: 1.5, narrows: 1.3, gallery: 1.4, sand: 0.5 },
+  vermilion: { tunnel: 1.7, gallery: 1.8, ford: 1.8, chute: 1.4, rhythm: 0.5 },
+  black_gorge: { boulders: 1.8, tunnel: 1.5, cave: 1.7, narrows: 1.6, sand: 0.2, bowl: 0.5 },
+  bryce: { gallery: 1.6, wallride: 2, rhythm: 1.8, logs: 1.5, camp: 1.3 },
+  painted: { sand: 2.2, rhythm: 1.7, bowl: 1.8, ford: 0.4, tunnel: 0.5, cave: 0.6 },
+  marble: { cave: 2.2, ford: 2, ledges: 1.6, washout: 1.5, sand: 0.4 },
 };
 
 /** Sections gentle enough to start a run with. */

@@ -321,7 +321,7 @@ export class CameraRig {
       .copy(bikePos)
       .addScaledVector(chaseDir, ps.onBridge ? -5.55 : -5.15)
       .addScaledVector(chaseRight, this.smoothShoulder);
-    desiredPos.y += 2.22 + dropExtraHeight + bridgeExtraHeight;
+    desiredPos.y += 2.22 + dropExtraHeight + bridgeExtraHeight + Math.min(0.7, Math.max(0, psAhead.ledgeY - ps.ledgeY) * 0.1);
 
     const lateralFromCenter = this.tmpVec.subVectors(desiredPos, ps.trailPos).dot(ps.right2D);
     if (ps.leftBound === 'wall' && lateralFromCenter < -ps.halfWidth + 1.0) {
@@ -336,7 +336,9 @@ export class CameraRig {
       .copy(bikePos)
       .addScaledVector(chaseDir, 14.5)
       .addScaledVector(chaseRight, this.smoothShoulder * 0.55);
-    desiredLook.y += 1.35 - Math.min(4.8, dropAhead * 0.32);
+    // Look up the hill on a climb, so the trail ahead doesn't fill the screen
+    const riseAhead = Math.max(0, psAhead.ledgeY - ps.ledgeY);
+    desiredLook.y += 1.35 - Math.min(4.8, dropAhead * 0.32) + Math.min(5, riseAhead * 0.62);
 
     if (!this.initialized) {
       this.smoothRelPos.subVectors(desiredPos, bikePos);

@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { SeededRandom, SimplexNoise } from '../core/SeededRandom';
-import { CanyonTheme, createCanyonTheme } from './CanyonTheme';
+import { CanyonTheme, createCanyonTheme, Route } from './CanyonTheme';
 import { TrailRelief } from './TrailRelief';
-import { BankZone, planRun, RunLayout, SurfaceId, TrailSection } from './RunLayout';
+import { BankZone, planRun, RoofStyle, RunLayout, SurfaceId, TrailSection } from './RunLayout';
 import { bakeSafeLine } from './SafeLine';
 
 export type PathBranch = 'main' | 'alt';
@@ -60,6 +60,8 @@ export interface EncounterDef {
   banditCount: number;
   barrelCount: number;
   targetCount: number;
+  /** Exact spots for the roadside targets, when the section has somewhere particular for them. */
+  targetSpots?: readonly { s: number; d: number }[];
 }
 
 export interface PathSample {
@@ -155,6 +157,9 @@ export const FORD_BANK = 3;
 export const PIT_RIM = 0.2;
 export const PIT_WALL = 1.3;
 
+/** Share of the light each kind of roof keeps out. */
+const ROOF_SHADE: Record<RoofStyle, number> = { tunnel: 0.95, cave: 1, gallery: 0.5 };
+
 /** Samples either side used to measure how sharply the trail bends (~metres). */
 const CURVATURE_SPAN = 6;
 
@@ -206,6 +211,8 @@ function relaxTightBends(
 export class CanyonPath {
   readonly seed: string;
   readonly theme: CanyonTheme;
+  /** Rides up from the river to the rim instead of down. */
+  readonly climbs: boolean;
   readonly rng: SeededRandom;
   readonly noise: SimplexNoise;
   /** Worn trail shape shared by the terrain mesh, bike physics & suspension. */
@@ -218,7 +225,10 @@ export class CanyonPath {
   readonly dualWallRows: DualWallRowSample[] = [];
   private readonly downstreamRows: DualWallRowSample[] = [];
   private readonly downstreamStep = 4.0;
-  readonly downstreamLength = 940;
+  /** Scenery past the finish. Up on the rim the canyon is wide, so it takes a longer bend to close off the view. */
+  readonly downstreamLength: number;
+  /** Scenery behind the start (m). */
+  readonly upstreamLength = 420;
 
   readonly bridges: BridgeDef[] = [];
   readonly forkZone: ForkZoneDef;
@@ -242,9 +252,13 @@ export class CanyonPath {
   private readonly alcovePhaseL: number;
   private readonly alcovePhaseR: number;
 
-  constructor(seed: string, theme?: CanyonTheme) {
+  constructor(canyonSeed: string, theme?: CanyonTheme, route: Route = 'descent') {
+    this.climbs = route === 'climb';
+    this.downstreamLength = this.climbs ? 1620 : 940;
+    // The way up is a different trail with its own layout, under the same sky & in the same rock
+    const seed = this.climbs ? `${canyonSeed}-CLIMB` : canyonSeed;
     this.seed = seed;
-    this.theme = theme ?? createCanyonTheme(seed);
+    this.theme = theme ?? createCanyonTheme(canyonSeed);
     this.rng = new SeededRandom(seed);
     this.noise = new SimplexNoise(`${seed}-path`);
     this.isCanonicalSeed = seed.trim().toUpperCase() === 'KAIBAB-402';
@@ -373,6 +387,7 @@ export class CanyonPath {
       bridges: this.bridges,
       forkZone: this.forkZone,
       wallSideAt: (at) => this.mainWallSide(at) || -1,
+      climbs: this.climbs,
     });
     this.kickers.push(...this.layout.kickers);
     this.drops.push(...this.layout.drops);
@@ -448,11 +463,12 @@ export class CanyonPath {
     return 'dirt';
   }
 
-  /** 0..1 how deep inside a rock tunnel s is on the main line (1 = fully roofed). */
+  /** 0..1 how much of the sky is shut out at s on the main line. */
   tunnelCover(s: number): number {
     let cover = 0;
     for (const t of this.layout.tunnels) {
-      cover = Math.max(cover, smoothstep(t.sStart - 2, t.sStart + 12, s) * (1 - smoothstep(t.sEnd - 12, t.sEnd + 2, s)));
+      const inside = smoothstep(t.sStart - 2, t.sStart + 12, s) * (1 - smoothstep(t.sEnd - 12, t.sEnd + 2, s));
+      cover = Math.max(cover, inside * ROOF_SHADE[t.style]);
     }
     return cover;
   }
@@ -481,9 +497,10 @@ export class CanyonPath {
       const level = 1 - smoothstep(0, FORD_RAMP, out);
       const midY = this.samplePath(ford.s, 'main').ledgeY;
       shape += (midY - FORD_DEPTH - this.samplePath(s, 'main').ledgeY) * level;
-      if (s > ford.s) {
-        // The trail keeps falling away downstream, so a bank of washed-up gravel holds the water in
-        const bankS = ford.s + ford.halfLength + FORD_BANK;
+      const lower = this.climbs ? -1 : 1;
+      if ((s - ford.s) * lower > 0) {
+        // The trail falls away on one side, so a bank of washed-up gravel holds the water in there
+        const bankS = ford.s + lower * (ford.halfLength + FORD_BANK);
         const height = 0.3 * (midY - this.samplePath(bankS, 'main').ledgeY) + 0.22;
         shape += Math.max(0.25, height) * Math.exp(-(((out - FORD_BANK) / 1.8) ** 2));
       }
@@ -588,7 +605,9 @@ export class CanyonPath {
       Math.sin(s * this.meanderFreq2 + this.meanderPhase2) * this.meanderAmp2 +
       this.noise.noise2D(s * 0.0008, this.riverNoiseOffset) * this.riverNoiseAmp;
     const z = -s * 0.90;
-    const y = 17.5 - (s / this.totalLength) * 9.0;
+    // The river always runs downhill, so on the way up the rider follows it upstream
+    const along = s / this.totalLength;
+    const y = 17.5 - (this.climbs ? 1 - along : along) * 9.0;
     // Slight river channel bottleneck in gorge bridge narrows creates fast whitewater rapids beneath bridges
     let pinch = 0;
     for (const br of this.bridges) {
@@ -612,7 +631,11 @@ export class CanyonPath {
     const biasExp = Math.pow(2.0, -this.theme.descentCurveBias);
     const valleyFlare = 1.0 - Math.pow(1.0 - u, 1.28);
     const easeU = smoothU * 0.46 + Math.pow(u, biasExp) * 0.30 + valleyFlare * 0.24;
-    let y = START_ELEVATION - easeU * slopeDescent;
+    // Going up, every ledge dropped off along the way has to be climbed again
+    const climbU = u * 0.6 + Math.pow(u, 1.4) * 0.25 + u * u * (3 - 2 * u) * 0.15;
+    let y = this.climbs
+      ? FINISH_ELEVATION + climbU * (totalVertical + totalDrops)
+      : START_ELEVATION - easeU * slopeDescent;
 
     for (const dr of this.drops) {
       if (s > dr.sLipStart) {
@@ -1072,7 +1095,7 @@ export class CanyonPath {
       const s = this.totalLength + ds;
       if (k > 0) {
         // Gentle sweeping right-hand canyon river bend (radius ~680m, ~56 deg total turn) closes the horizon naturally
-        const bendEnv = smoothstep(35, 240, ds) * (1.0 - smoothstep(740, 940, ds));
+        const bendEnv = smoothstep(35, 240, ds) * (1.0 - smoothstep(this.downstreamLength - 200, this.downstreamLength, ds));
         const turnRate = -0.00145 * bendEnv; // negative heading turn bends toward +riverRight2D
         heading += turnRate * this.downstreamStep;
         curX += Math.sin(heading) * this.downstreamStep;
@@ -1083,19 +1106,21 @@ export class CanyonPath {
       const tangZ = Math.cos(heading);
       const rRight = new THREE.Vector3(-tangZ, 0, tangX);
 
-      const riverY = Math.max(4.5, endRow.riverY - ds * 0.0032);
+      const riverY = Math.max(4.5, endRow.riverY - ds * (this.climbs ? -0.0032 : 0.0032));
       const hwWave = Math.sin(s * 0.0065 + this.meanderPhase1) * 2.4;
       const riverHW = Math.max(16.0, Math.min(26.0, endRow.riverHalfWidth + hwWave * smoothstep(0, 120, ds)));
 
       const shelfFade = 1.0 - smoothstep(80, 320, ds);
       const leftHW = endRow.leftHalfWidth * shelfFade + 4.8 * (1.0 - shelfFade);
       const rightHW = endRow.rightHalfWidth;
-      const leftY = riverY + (endRow.leftY - endRow.riverY) * shelfFade + 1.55 * (1.0 - shelfFade);
-      const rightY = riverY + (endRow.rightY - endRow.riverY) * shelfFade + 2.4 * (1.0 - shelfFade);
+      // Past a finish on the rim the canyon simply carries on as deep & wide as it is there
+      const settle = this.climbs ? 1 : shelfFade;
+      const leftY = riverY + (endRow.leftY - endRow.riverY) * settle + 1.55 * (1.0 - settle);
+      const rightY = riverY + (endRow.rightY - endRow.riverY) * settle + 2.4 * (1.0 - settle);
 
       const targetDistL = riverHW + leftHW + 10.5 + this.noise.noise2D(s * 0.004, 77.4) * 6.0 * (1.0 - shelfFade);
       const targetDistR = riverHW + rightHW + 11.5 + this.noise.noise2D(s * 0.004, 141.9) * 7.0 * (1.0 - shelfFade);
-      const blendDist = smoothstep(0, 140, ds);
+      const blendDist = this.climbs ? 0 : smoothstep(0, 140, ds);
       const distL = Math.max(riverHW + leftHW + 9.5, distL0 * (1.0 - blendDist) + targetDistL * blendDist);
       const distR = Math.max(riverHW + rightHW + 9.5, distR0 * (1.0 - blendDist) + targetDistR * blendDist);
 
@@ -1183,7 +1208,7 @@ export class CanyonPath {
         halfWidth = dw.rightHalfWidth;
       }
 
-      if (branch === 'main' && !onBridge && this.layout.tunnels.some((t) => s > t.sStart && s < t.sEnd)) {
+      if (branch === 'main' && !onBridge && this.layout.tunnels.some((t) => t.style !== 'gallery' && s > t.sStart && s < t.sEnd)) {
         leftBound = 'wall';
         rightBound = 'wall';
       }
@@ -1238,7 +1263,7 @@ export class CanyonPath {
         riverCenter: base.riverCenter.clone().addScaledVector(dir, s),
         leftPos: base.leftPos.clone().addScaledVector(dir, s),
         rightPos: base.rightPos.clone().addScaledVector(dir, s),
-        riverY: base.riverY - s * 0.004,
+        riverY: base.riverY - s * (this.climbs ? -0.004 : 0.004),
       };
     }
 

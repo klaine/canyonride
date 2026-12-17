@@ -39,8 +39,8 @@ void main() {
 }
 `;
 
-/** Soft round glow, for lamps & fires. */
-export function createGlowTexture(): THREE.CanvasTexture {
+/** Soft round glow, warm like a lamp or fire unless told otherwise. */
+export function createGlowTexture([red, green, blue]: readonly [number, number, number] = [255, 190, 110]): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 64;
   const ctx = canvas.getContext('2d')!;
@@ -48,7 +48,8 @@ export function createGlowTexture(): THREE.CanvasTexture {
   // Steep falloff: light thins out fast, with no visible rim
   for (let i = 0; i <= 12; i++) {
     const r = i / 12;
-    gradient.addColorStop(r, `rgba(255,${Math.round(190 - 80 * r)},${Math.round(110 - 70 * r)},${((1 - r) ** 3.2).toFixed(4)})`);
+    const cooler = (channel: number, share: number) => Math.round(channel * (1 - share * r));
+    gradient.addColorStop(r, `rgba(${red},${cooler(green, 0.42)},${cooler(blue, 0.64)},${((1 - r) ** 3.2).toFixed(4)})`);
   }
   ctx.fillStyle = gradient;
   ctx.fillRect(0, 0, 64, 64);

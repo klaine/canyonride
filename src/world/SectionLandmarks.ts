@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import { applyCanyonAerialHaze, CanyonShaderUniforms } from '../shaders/CanyonRockMaterial';
-import { createCampBuilder, createGlowTexture } from './BanditCamp';
+import { createCampBuilder } from './BanditCamp';
 import { createArrowBoardTexture } from './TurnSigns';
 import type { CanyonPath } from './CanyonPath';
 import type { CliffProbe } from './CliffProbe';
-import { buildTunnelGeometry } from './RockTunnel';
+import { buildRoofGeometry } from './RockTunnel';
+import { createRoofDresser } from './RoofDressing';
 import { buildWaterfall, createWaterMaterials } from './Waterfall';
 import type { SolidStructureColliderData } from './WorldObstacles';
 
@@ -16,10 +17,7 @@ export interface SectionLandmarksRig {
   dispose: () => void;
 }
 
-/** Distance between lamps along a tunnel wall (m). */
-const LAMP_EVERY = 13;
-
-/** The big set pieces that make a section recognisable: tunnels, waterfalls and camps. */
+/** The big set pieces that make a section recognisable: tunnels & caves, waterfalls and camps. */
 export function buildSectionLandmarks(
   path: CanyonPath,
   rockMaterial: THREE.Material,
@@ -36,51 +34,16 @@ export function buildSectionLandmarks(
   };
 
   if (tunnels.length > 0) {
-    const ironMat = track(new THREE.MeshStandardMaterial({ color: 0x26211e, roughness: 0.55, metalness: 0.78 }));
-    applyCanyonAerialHaze(ironMat, uniforms);
-    const lampMat = track(
-      new THREE.MeshStandardMaterial({ color: 0xffc66e, emissive: 0xff8424, emissiveIntensity: 4.5, roughness: 0.3 })
-    );
-    applyCanyonAerialHaze(lampMat, uniforms);
-    const glowMat = track(
-      new THREE.SpriteMaterial({
-        map: track(createGlowTexture()),
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        opacity: 0.42,
-      })
-    );
-    const lampGeo = track(new THREE.CylinderGeometry(0.1, 0.085, 0.26, 8));
-    const capGeo = track(new THREE.ConeGeometry(0.17, 0.12, 8));
-    const bracketGeo = track(new THREE.BoxGeometry(0.75, 0.05, 0.05));
-
-    for (const tunnel of tunnels) {
+    const dresser = track(createRoofDresser(path, uniforms));
+    for (const zone of tunnels) {
       const group = new THREE.Group();
-      const roof = new THREE.Mesh(track(buildTunnelGeometry(path, tunnel)), rockMaterial);
+      const roof = new THREE.Mesh(track(buildRoofGeometry(path, zone)), rockMaterial);
       roof.castShadow = true;
       roof.receiveShadow = true;
       group.add(roof);
       roofs.push(roof);
-
-      for (let s = tunnel.sStart + 9; s < tunnel.sEnd - 5; s += LAMP_EVERY) {
-        const ps = path.samplePath(s, 'main');
-        const wall = ps.wallSide || -1;
-        const lamp = new THREE.Group();
-        const bracket = new THREE.Mesh(bracketGeo, ironMat);
-        bracket.position.x = wall * 0.36;
-        const cap = new THREE.Mesh(capGeo, ironMat);
-        cap.position.y = -0.1;
-        const glass = new THREE.Mesh(lampGeo, lampMat);
-        glass.position.y = -0.28;
-        const glow = new THREE.Sprite(glowMat);
-        glow.position.y = -0.28;
-        glow.scale.setScalar(6);
-        lamp.add(bracket, cap, glass, glow);
-        lamp.position.copy(path.toWorld(s, wall * (ps.halfWidth - 0.35), ps.ledgeY + 3.1));
-        lamp.rotation.y = Math.atan2(-ps.tangent2D.x, -ps.tangent2D.z);
-        group.add(lamp);
-      }
-      structures.push({ sStart: tunnel.sStart - 4, sEnd: tunnel.sEnd + 4, object: group });
+      dresser.dress(zone, group);
+      structures.push({ sStart: zone.sStart - 4, sEnd: zone.sEnd + 4, object: group });
     }
   }
 

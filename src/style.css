@@ -35,6 +35,8 @@ body {
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
+  /* Scrolling only: no double-tap or pinch zoom anywhere on the page */
+  touch-action: pan-x pan-y;
 }
 
 #game-canvas {
@@ -87,6 +89,23 @@ body.touch-active.playing-cursor {
 
 .reticle.recoil {
   scale: 1.24;
+}
+
+.reticle.locked .reticle-ring {
+  stroke: var(--sun-gold);
+  stroke-width: 2.6;
+}
+
+.reticle.locked .reticle-tick {
+  stroke: var(--sun-gold);
+}
+
+.reticle.locked {
+  scale: 0.86;
+}
+
+.reticle.locked.recoil {
+  scale: 1.12;
 }
 
 .reticle-svg {
@@ -754,9 +773,16 @@ body.mobile-lite .blur-params-grid {
   margin: 0 0 14px;
 }
 
+.route-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 10px;
+}
+
 .toggle-params-row {
   display: grid;
-  grid-template-columns: 1fr auto auto;
+  grid-template-columns: repeat(3, 1fr);
   gap: 8px;
   align-items: end;
   margin-top: 10px;
@@ -767,6 +793,10 @@ body.mobile-lite .blur-params-grid {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.camera-mode-row {
+  grid-column: 1 / -1;
 }
 
 .camera-mode-pills {

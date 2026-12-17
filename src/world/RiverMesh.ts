@@ -366,10 +366,10 @@ export function createRiverMesh(
   worldGeo?: CanyonWorldGeometry,
   theme?: CanyonTheme
 ): THREE.Mesh {
-  // High-res sampling matching the full sculpted terrain & downstream bend extent (-56..totalLength+downstreamLength)
+  // High-res sampling matching the full sculpted terrain & downstream bend extent (-upstreamLength..totalLength+downstreamLength)
   const rowS: number[] = [];
   const sMaxRiver = path.totalLength + path.downstreamLength - 4;
-  for (let s = -54; s <= sMaxRiver; s += s > path.totalLength + 60 ? 6.0 : 4.5) rowS.push(s);
+  for (let s = -path.upstreamLength + 2; s <= sMaxRiver; s += s < -60 || s > path.totalLength + 60 ? 6.0 : 4.5) rowS.push(s);
   if (rowS[rowS.length - 1] < sMaxRiver) rowS.push(sMaxRiver);
 
   const numRows = rowS.length;
@@ -428,7 +428,7 @@ export function createRiverMesh(
       let shadowDeficit = 0.25;
       let skyDeficit = 0.28;
 
-      if (worldGeo && s >= -56 && s <= path.totalLength + path.downstreamLength) {
+      if (worldGeo && s >= -path.upstreamLength && s <= path.totalLength + path.downstreamLength) {
         const env = worldGeo.sampleRiverEnvironment(s, signedDist, wx, ry, wz);
         waterDepth = env.waterDepth;
         shadowDeficit = env.shadowDeficit;
@@ -449,7 +449,7 @@ export function createRiverMesh(
       positions[idx * 3 + 2] = wz;
 
       flowCoords[idx * 2] = signedDist;
-      flowCoords[idx * 2 + 1] = s;
+      flowCoords[idx * 2 + 1] = path.climbs ? -s : s;
 
       riverMetas[idx * 4] = waterDepth;
       riverMetas[idx * 4 + 1] = rapid;

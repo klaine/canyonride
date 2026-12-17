@@ -14,7 +14,11 @@ export type TimeOfDayId = 'dawn' | 'morning' | 'noon' | 'golden' | 'sunset';
 
 export type WeatherId = 'clear' | 'partly_cloudy' | 'overcast' | 'dust_storm' | 'monsoon';
 
+/** Rim down to the river, or the river back up to the rim. */
+export type Route = 'descent' | 'climb';
+
 export interface CanyonCustomOptions {
+  route?: Route;
   biome?: CanyonBiomeId | 'auto';
   timeOfDay?: TimeOfDayId | 'auto';
   weather?: WeatherId | 'auto';

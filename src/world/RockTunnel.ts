@@ -1,119 +1,168 @@
 import * as THREE from 'three';
 import { SeededRandom } from '../core/SeededRandom';
 import type { CanyonPath } from './CanyonPath';
-import type { Stretch } from './RunLayout';
+import { GALLERY_FIRST, GALLERY_OPENING, GALLERY_PITCH } from './RunLayout';
+import type { RoofStyle, RoofZone } from './RunLayout';
 import { TUNNEL_DARKNESS } from './CanyonTerrainKernel';
 
-const ROW_STEP = 1.6;
-/** Windows onto the gorge: how far apart, how long, and which part of the wall profile they cut out. */
-const WINDOW_EVERY = 27;
-const WINDOW_LENGTH = 7;
-const WINDOW_FROM = 3;
-const WINDOW_TO = 7;
-
 /**
- * The tunnel's cross-section, from below the gorge-side ledge up, over, and into the cliff.
- * `w` is metres past the trail's edge on that side (- = over the trail), `y` metres above the ledge.
+ * A point of a roof's cross-section. `w` is metres past the trail's edge on that side (- = over the trail),
+ * or for the roof a share of the trail's width; `y` is metres above the ledge.
  */
-const INNER: readonly { side: 'gorge' | 'roof' | 'cliff'; w: number; y: number }[] = [
-  { side: 'gorge', w: 0.1, y: -2.5 },
-  { side: 'gorge', w: -0.15, y: -0.2 },
-  { side: 'gorge', w: -0.1, y: 0.7 },
-  { side: 'gorge', w: 0.05, y: 1.5 },
-  { side: 'gorge', w: 0.1, y: 2.6 },
-  { side: 'gorge', w: 0, y: 3.6 },
-  { side: 'gorge', w: -0.4, y: 4.7 },
-  { side: 'gorge', w: -1.3, y: 5.7 },
-  { side: 'roof', w: -0.45, y: 6.7 },
-  { side: 'roof', w: 0, y: 7.1 },
-  { side: 'roof', w: 0.5, y: 6.9 },
-  { side: 'cliff', w: 0.2, y: 6.3 },
-  { side: 'cliff', w: 3.4, y: 6.1 },
-];
-const OUTER: typeof INNER = [
-  { side: 'gorge', w: 0.4, y: -11 },
-  { side: 'gorge', w: 1.5, y: -5.5 },
-  { side: 'gorge', w: 2.4, y: -1.2 },
-  { side: 'gorge', w: 2.6, y: 1.2 },
-  { side: 'gorge', w: 2.6, y: 3.4 },
-  { side: 'gorge', w: 2.5, y: 5.6 },
-  { side: 'gorge', w: 1.9, y: 7.8 },
-  { side: 'gorge', w: 0.4, y: 9.6 },
-  { side: 'roof', w: -0.5, y: 10.9 },
-  { side: 'roof', w: 0, y: 12.1 },
-  { side: 'roof', w: 0.5, y: 13.6 },
-  { side: 'cliff', w: 0.6, y: 15.2 },
-  { side: 'cliff', w: 6.5, y: 17.5 },
-];
+interface ProfilePoint {
+  side: 'gorge' | 'roof' | 'cliff';
+  w: number;
+  y: number;
+}
 
-/** A shell of rock over the trail, leaning out from the cliff, with windows onto the gorge. */
-export function buildTunnelGeometry(path: CanyonPath, tunnel: Stretch): THREE.BufferGeometry {
-  const rng = new SeededRandom(`${path.seed}-tunnel-${Math.round(tunnel.sStart)}`);
-  const rows = Math.ceil((tunnel.sEnd - tunnel.sStart) / ROW_STEP) + 1;
-  const step = (tunnel.sEnd - tunnel.sStart) / (rows - 1);
-  const cols = INNER.length;
-  const firstWindow = rng.range(16, 22);
+const gorge = (w: number, y: number): ProfilePoint => ({ side: 'gorge', w, y });
+const roof = (w: number, y: number): ProfilePoint => ({ side: 'roof', w, y });
+const cliff = (w: number, y: number): ProfilePoint => ({ side: 'cliff', w, y });
+
+interface RoofShape {
+  /** Skins of the shell, from below the gorge-side ledge up, over, and into the cliff. Same length. */
+  inner: readonly ProfilePoint[];
+  outer: readonly ProfilePoint[];
+  rowStep: number;
+  /** Holes: how far apart, how long, and which quads of the profile they take out (`to` exclusive). */
+  holes: { every: number; length: number; from: number; to: number; arched: boolean };
+  /** How far rock noise may push the inner skin away from the rider. */
+  roughness: number;
+}
+
+const SHAPES: Record<RoofStyle, RoofShape> = {
+  tunnel: {
+    inner: [
+      gorge(0.1, -2.5), gorge(-0.15, -0.2), gorge(-0.1, 0.7), gorge(0.05, 1.5), gorge(0.1, 2.6), gorge(0, 3.6),
+      gorge(-0.4, 4.7), gorge(-1.3, 5.7), roof(-0.45, 6.7), roof(0, 7.1), roof(0.5, 6.9), cliff(0.2, 6.3), cliff(3.4, 6.1),
+    ],
+    outer: [
+      gorge(0.4, -11), gorge(1.5, -5.5), gorge(2.4, -1.2), gorge(2.6, 1.2), gorge(2.6, 3.4), gorge(2.5, 5.6),
+      gorge(1.9, 7.8), gorge(0.4, 9.6), roof(-0.5, 10.9), roof(0, 12.1), roof(0.5, 13.6), cliff(0.6, 15.2), cliff(6.5, 17.5),
+    ],
+    rowStep: 1.6,
+    holes: { every: 27, length: 7, from: 2, to: 6, arched: false },
+    roughness: 1,
+  },
+  // Tall & wide, with the sky showing through a hole here and there
+  cave: {
+    inner: [
+      gorge(0.3, -2.5), gorge(0.1, -0.2), gorge(0.4, 0.9), gorge(1, 2.4), gorge(1.4, 4.6), gorge(1.2, 7),
+      gorge(0.2, 9.4), gorge(-2, 11.6), roof(-0.32, 13.2), roof(0, 14.2), roof(0.4, 13.4), cliff(0.4, 11.4), cliff(6, 10.8),
+    ],
+    outer: [
+      gorge(0.6, -14), gorge(2.6, -6.5), gorge(4.2, -1.2), gorge(4.8, 1.6), gorge(5, 5), gorge(4.8, 8.6),
+      gorge(4, 12), gorge(2, 15), roof(-0.5, 17.2), roof(0, 18.8), roof(0.5, 20.4), cliff(0.6, 22.4), cliff(8, 25),
+    ],
+    rowStep: 1.8,
+    holes: { every: 38, length: 7.5, from: 7, to: 10, arched: false },
+    roughness: 2.1,
+  },
+  // A roof on pillars, open to the gorge from the ledge up
+  gallery: {
+    inner: [
+      gorge(0.15, -2.5), gorge(0.12, -0.25), gorge(0.2, 0.9), gorge(0.25, 2), gorge(0.25, 3.1), gorge(0.1, 4.2),
+      gorge(-0.35, 5.2), gorge(-1.4, 6.2), roof(-0.42, 7), roof(0, 7.4), roof(0.5, 7.3), cliff(0.2, 6.8), cliff(3.6, 6.6),
+    ],
+    outer: [
+      gorge(0.4, -10), gorge(1.2, -4.5), gorge(1.75, -1.1), gorge(1.85, 1.2), gorge(1.85, 3.1), gorge(1.9, 5),
+      gorge(1.95, 6.8), gorge(1.2, 8.6), roof(-0.5, 10.2), roof(0, 11.6), roof(0.5, 13.2), cliff(0.6, 15), cliff(6.5, 17.5),
+    ],
+    rowStep: 0.95,
+    holes: { every: GALLERY_PITCH, length: GALLERY_OPENING, from: 1, to: 7, arched: true },
+    roughness: 0.55,
+  },
+};
+
+/** Where the holes in a roof start, relative to the roof's own start (m). */
+function holeOffsets(path: CanyonPath, zone: RoofZone): number[] {
+  const { holes } = SHAPES[zone.style];
+  const rng = new SeededRandom(`${path.seed}-tunnel-${Math.round(zone.sStart)}`);
+  const first = zone.style === 'gallery' ? GALLERY_FIRST : rng.range(16, 22);
+  const tail = zone.style === 'gallery' ? GALLERY_FIRST : 12;
+  const offsets: number[] = [];
+  for (let at = first; at + holes.length < zone.sEnd - zone.sStart - tail; at += holes.every) offsets.push(at);
+  return offsets;
+}
+
+/** Middle of each hole along the trail, for hanging targets in and shining light through. */
+export function roofHoles(path: CanyonPath, zone: RoofZone): number[] {
+  return holeOffsets(path, zone).map((at) => zone.sStart + at + SHAPES[zone.style].holes.length / 2);
+}
+
+/** A shell of rock over the trail, leaning out from the cliff. */
+export function buildRoofGeometry(path: CanyonPath, zone: RoofZone): THREE.BufferGeometry {
+  const shape = SHAPES[zone.style];
+  const { holes, roughness } = shape;
+  const span = zone.sEnd - zone.sStart;
+  const rows = Math.ceil(span / shape.rowStep) + 1;
+  const step = span / (rows - 1);
+  const cols = shape.inner.length;
+  const offsets = holeOffsets(path, zone);
   const { noise } = path;
 
-  const isWindow = (row: number, col: number) => {
-    if (col < WINDOW_FROM - 1 || col >= WINDOW_TO - 1) return false;
-    const along = (row + 0.5) * step - firstWindow;
-    if (along < 0 || (row + 1) * step > tunnel.sEnd - tunnel.sStart - 12) return false;
-    return along % WINDOW_EVERY < WINDOW_LENGTH;
+  const isHole = (row: number, col: number) => {
+    if (col < holes.from || col >= holes.to || row < 0 || row >= rows - 1) return false;
+    const at = (row + 0.5) * step;
+    const start = offsets.find((o) => at >= o && at < o + holes.length);
+    if (start === undefined) return false;
+    if (!holes.arched) return true;
+    // Openings narrow toward the top, so the pillars spread into the roof
+    const fromMiddle = Math.abs(((at - start) / holes.length) * 2 - 1);
+    return col < holes.to - Math.round(3.2 * fromMiddle ** 4);
   };
 
   const positions: number[] = [];
   const meta: number[] = [];
-  const point = (profile: typeof INNER, row: number, col: number): THREE.Vector3 => {
+  const point = (profile: readonly ProfilePoint[], row: number, col: number): THREE.Vector3 => {
     // The mouths are ragged: each strand of rock ends at its own length
     const atEnd = row === 0 ? -1 : row === rows - 1 ? 1 : 0;
-    const s = tunnel.sStart + row * step + atEnd * (1.2 + 1.8 * noise.noise2D(col * 0.9, tunnel.sStart * 0.1 + atEnd));
+    const s = zone.sStart + row * step + atEnd * (1.2 + 1.8 * noise.noise2D(col * 0.9, zone.sStart * 0.1 + atEnd));
     const ps = path.samplePath(s, 'main');
-    const cliff = ps.wallSide || -1;
+    const wall = ps.wallSide || -1;
     const { side, w, y } = profile[col];
-    const outer = profile === OUTER;
+    const outer = profile === shape.outer;
     const across =
       side === 'gorge' ? -(ps.halfWidth + w) : side === 'cliff' ? ps.halfWidth + 1.2 + w : ps.halfWidth * 2 * w;
     // Rock noise only ever pushes away from the space the rider needs
-    const rough = noise.fbm2D(s * 0.16 + (outer ? 40 : 0), col * 0.55 + tunnel.sStart, 3);
+    const rough = noise.fbm2D(s * 0.16 + (outer ? 40 : 0), col * 0.55 + zone.sStart, 3);
     const chunk = Math.abs(noise.noise2D(s * 0.42, col * 1.3 + (outer ? 9 : 0)));
-    const push = outer ? rough * 2.8 + chunk * 1.5 : Math.max(0, rough * 0.7 + chunk * 0.5);
+    const push = outer ? rough * 2.8 * Math.min(1, roughness + 0.2) + chunk * 1.5 : Math.max(0, rough * 0.7 + chunk * 0.5) * roughness;
     const sideways = side === 'gorge' ? -push : side === 'cliff' ? push * 0.4 : 0;
     const upward = y > 4 ? push * 0.9 : 0;
-    const d = (across + sideways) * cliff;
-    return new THREE.Vector3(
-      ps.trailPos.x + ps.right2D.x * d,
-      ps.ledgeY + y + upward,
-      ps.trailPos.z + ps.right2D.z * d
-    );
+    const d = (across + sideways) * wall;
+    return new THREE.Vector3(ps.trailPos.x + ps.right2D.x * d, ps.ledgeY + y + upward, ps.trailPos.z + ps.right2D.z * d);
   };
 
-  // Unshared vertices per quad keep the rock faceted, like the cliffs around it
-  const quad = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, d: THREE.Vector3, dark: number) => {
-    for (const p of [a, b, c, b, d, c]) {
+  // Unshared vertices keep the rock faceted, like the cliffs around it
+  const triangle = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, dark: number) => {
+    for (const p of [a, b, c]) {
       positions.push(p.x, p.y, p.z);
       meta.push(0, dark > 0 ? 0.86 : 0, dark);
     }
   };
-
-  const inner = Array.from({ length: rows }, (_, r) => INNER.map((_p, c) => point(INNER, r, c)));
-  const outer = Array.from({ length: rows }, (_, r) => OUTER.map((_p, c) => point(OUTER, r, c)));
   // Quads are wound for a cliff on the rider's left; mirror them when it is on the right
-  const mirrored = (path.samplePath((tunnel.sStart + tunnel.sEnd) / 2, 'main').wallSide || -1) === 1;
-  const face = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, d: THREE.Vector3, dark: number) =>
-    mirrored ? quad(a, c, b, d, dark) : quad(a, b, c, d, dark);
+  const mirrored = (path.samplePath((zone.sStart + zone.sEnd) / 2, 'main').wallSide || -1) === 1;
+  const face = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, d: THREE.Vector3, dark: number) => {
+    const [p, q] = mirrored ? [c, b] : [b, c];
+    triangle(a, p, q, dark);
+    triangle(p, d, q, dark);
+  };
+
+  const inner = Array.from({ length: rows }, (_, r) => shape.inner.map((_p, c) => point(shape.inner, r, c)));
+  const outer = Array.from({ length: rows }, (_, r) => shape.outer.map((_p, c) => point(shape.outer, r, c)));
 
   for (let r = 0; r < rows - 1; r++) {
-    const dark = TUNNEL_DARKNESS * path.tunnelCover(tunnel.sStart + (r + 0.5) * step);
+    const dark = TUNNEL_DARKNESS * path.tunnelCover(zone.sStart + (r + 0.5) * step);
     for (let c = 0; c < cols - 1; c++) {
-      if (isWindow(r, c)) {
+      if (isHole(r, c)) {
         // Edges of the opening: join the inner & outer skins wherever the neighbour is solid
         const i = inner;
         const o = outer;
-        if (!isWindow(r - 1, c)) face(o[r][c], i[r][c], o[r][c + 1], i[r][c + 1], 0.3);
-        if (!isWindow(r + 1, c)) face(i[r + 1][c], o[r + 1][c], i[r + 1][c + 1], o[r + 1][c + 1], 0.3);
-        if (!isWindow(r, c - 1)) face(i[r][c], o[r][c], i[r + 1][c], o[r + 1][c], 0.3);
-        if (!isWindow(r, c + 1)) face(o[r][c + 1], i[r][c + 1], o[r + 1][c + 1], i[r + 1][c + 1], 0.3);
+        if (!isHole(r - 1, c)) face(o[r][c], i[r][c], o[r][c + 1], i[r][c + 1], 0.3);
+        if (!isHole(r + 1, c)) face(i[r + 1][c], o[r + 1][c], i[r + 1][c + 1], o[r + 1][c + 1], 0.3);
+        if (!isHole(r, c - 1)) face(i[r][c], o[r][c], i[r + 1][c], o[r + 1][c], 0.3);
+        if (!isHole(r, c + 1)) face(o[r][c + 1], i[r][c + 1], o[r + 1][c + 1], i[r + 1][c + 1], 0.3);
         continue;
       }
       face(inner[r][c], inner[r][c + 1], inner[r + 1][c], inner[r + 1][c + 1], dark);
@@ -126,13 +175,59 @@ export function buildTunnelGeometry(path: CanyonPath, tunnel: Stretch): THREE.Bu
     face(inner[end][c], inner[end][c + 1], outer[end][c], outer[end][c + 1], 0.15);
   }
 
+  if (zone.style === 'cave') {
+    const isOpen = (s: number) => isHole(Math.floor((s - zone.sStart) / step), holes.from);
+    addDripstone(path, zone, isOpen, (tip, ring, dark) => {
+      for (let k = 0; k < ring.length; k++) triangle(ring[k], ring[(k + 1) % ring.length], tip, dark);
+    });
+  }
+
   const geo = new THREE.BufferGeometry();
   const count = positions.length / 3;
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('aTrailInfo', new THREE.BufferAttribute(new Float32Array(count * 2).fill(-1.2).map((v, i) => (i % 2 ? 0 : v)), 2));
+  // Not trail: far off to the side, with no dirt on it
+  const trailInfo = new Float32Array(count * 2);
+  for (let i = 0; i < count; i++) trailInfo[i * 2] = -1.2;
+  geo.setAttribute('aTrailInfo', new THREE.BufferAttribute(trailInfo, 2));
   geo.setAttribute('aGeoMeta', new THREE.Float32BufferAttribute(meta, 3));
   geo.computeVertexNormals();
   geo.computeBoundingBox();
   geo.computeBoundingSphere();
   return geo;
+}
+
+/** Stalactites all over the roof, and stalagmites along both walls where nobody rides. */
+function addDripstone(
+  path: CanyonPath,
+  zone: RoofZone,
+  isOpen: (s: number) => boolean,
+  addCone: (tip: THREE.Vector3, ring: THREE.Vector3[], dark: number) => void
+): void {
+  const rng = new SeededRandom(`${path.seed}-dripstone-${Math.round(zone.sStart)}`);
+  const cone = (s: number, d: number, baseY: number, length: number, radius: number) => {
+    const ps = path.samplePath(s, 'main');
+    const dark = TUNNEL_DARKNESS * path.tunnelCover(s);
+    const centre = path.toWorld(s, d, ps.ledgeY + baseY);
+    const tip = centre.clone().add(new THREE.Vector3(rng.range(-0.12, 0.12) * length, length, rng.range(-0.12, 0.12) * length));
+    const up = length > 0;
+    const ring = Array.from({ length: 7 }, (_, k) => {
+      const angle = ((up ? -k : k) / 7) * Math.PI * 2;
+      const r = radius * rng.range(0.75, 1.2);
+      return new THREE.Vector3(centre.x + Math.cos(angle) * r, centre.y, centre.z + Math.sin(angle) * r);
+    });
+    addCone(tip, ring, dark);
+  };
+
+  for (let s = zone.sStart + 5; s < zone.sEnd - 5; s += rng.range(0.7, 1.5)) {
+    const { halfWidth } = path.samplePath(s, 'main');
+    if (!isOpen(s)) {
+      const u = rng.range(-0.8, 0.8);
+      // Rooted above the ceiling so no gap shows; tips stay well clear of the biggest jump
+      cone(s, u * halfWidth, 15 - Math.abs(u) * 2.2, -rng.range(3.2, 7), rng.range(0.28, 0.62));
+    }
+    if (rng.chance(0.45)) {
+      const side = rng.pick([-1, 1] as const);
+      cone(s, side * (halfWidth + rng.range(-0.15, 0.5)), -0.4, rng.range(1.2, 3.6), rng.range(0.3, 0.6));
+    }
+  }
 }

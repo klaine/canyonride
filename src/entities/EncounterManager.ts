@@ -1061,11 +1061,12 @@ export class EncounterManager {
 
       // 2. Roadside Bullseye Targets
       for (let t = 0; t < enc.targetCount; t++) {
-        const st = this.path.clearOfHazards(enc.sCenter + this.path.rng.range(-10, 14), enc.branch);
+        const spot = enc.targetSpots?.[t];
+        const st = spot?.s ?? this.path.clearOfHazards(enc.sCenter + this.path.rng.range(-10, 14), enc.branch);
         const ps = this.path.samplePath(st, enc.branch);
         if (ps.onBridge) continue;
         const side = t % 2 === 0 ? -1 : 1;
-        const d = side * (ps.halfWidth * this.path.rng.range(0.68, 0.90));
+        const d = spot?.d ?? side * (ps.halfWidth * this.path.rng.range(0.68, 0.90));
         this.spawnBullseye(st, d, ps.ledgeY + 1.9, false, ps);
       }
 

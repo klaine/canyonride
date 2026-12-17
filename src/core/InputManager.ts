@@ -37,6 +37,7 @@ export class InputManager {
   private mouseDown = false;
   private mouseJustPressed = false;
   private hasMovedMouse = false;
+  private lastManualAimMs = -Infinity;
   private wheelDeltaAccum = 0;
 
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
@@ -176,10 +177,23 @@ export class InputManager {
     const x = THREE.MathUtils.clamp(clientX, 8, w - 8);
     const y = THREE.MathUtils.clamp(clientY, 8, h - 8);
     this.hasMovedMouse = true;
+    this.lastManualAimMs = performance.now();
     this.mouseScreen.x = x;
     this.mouseScreen.y = y;
     this.mouseNDC.x = (x / w) * 2 - 1;
     this.mouseNDC.y = -(y / h) * 2 + 1;
+  }
+
+  /** Seconds since the player last aimed by hand (mouse, tap or drag). */
+  get sinceManualAim(): number {
+    return (performance.now() - this.lastManualAimMs) / 1000;
+  }
+
+  /** Auto-aim moving the sight, which doesn't count as the player aiming. */
+  setAssistedAim(ndcX: number, ndcY: number): void {
+    this.mouseNDC.set(ndcX, ndcY);
+    this.mouseScreen.x = (ndcX + 1) * 0.5 * window.innerWidth;
+    this.mouseScreen.y = (1 - ndcY) * 0.5 * window.innerHeight;
   }
 
   slewAimScreenPosition(dx: number, dy: number): void {

@@ -34,6 +34,44 @@ interface CanyonChunk {
   sStart: number;
   sEnd: number;
   mesh: THREE.Mesh;
+  /** Same vertices, a tenth of the triangles, for when it's a long way off. */
+  farMesh: THREE.Mesh;
+}
+
+/** Terrain further behind or ahead of the rider than this (m) is drawn with the light version. */
+const FULL_DETAIL_BEHIND = 180;
+const FULL_DETAIL_AHEAD = IS_MOBILE_LITE ? 620 : 900;
+/** The light version keeps every so many rows & columns of the grid. */
+const FAR_ROW_STEP = 4;
+const FAR_COL_STEP = 3;
+
+/**
+ * Triangles over a thinned-out terrain grid. The first & last rows keep every point: the next chunk may be in full
+ * detail, and any point only one of the two has would open a sliver of sky between them.
+ */
+function createFarIndex(numRows: number, totalCols: number): THREE.BufferAttribute {
+  const thin = (count: number, step: number) => {
+    const kept: number[] = [];
+    for (let i = 0; i < count - 1; i += step) kept.push(i);
+    kept.push(count - 1);
+    return kept;
+  };
+  const rows = thin(numRows, FAR_ROW_STEP);
+  const cols = thin(totalCols, FAR_COL_STEP);
+  const index: number[] = [];
+  for (let r = 0; r < rows.length - 1; r++) {
+    const top = rows[r] * totalCols;
+    const bottom = rows[r + 1] * totalCols;
+    const topStep = r === 0 ? 1 : FAR_COL_STEP;
+    const bottomStep = r === rows.length - 2 ? 1 : FAR_COL_STEP;
+    for (let c = 0; c < cols.length - 1; c++) {
+      const from = cols[c];
+      const to = cols[c + 1];
+      for (let k = from; k < to; k += topStep) index.push(top + k, top + Math.min(to, k + topStep), bottom + from);
+      for (let k = from; k < to; k += bottomStep) index.push(top + to, bottom + Math.min(to, k + bottomStep), bottom + k);
+    }
+  }
+  return new THREE.BufferAttribute(new Uint32Array(index), 1);
 }
 
 export interface RiverEnvSample {
@@ -166,7 +204,17 @@ export function assembleCanyonWorldFromPayload(
     mesh.castShadow = true;
     mesh.userData.skipFarCascade = true;
     group.add(mesh);
-    chunks.push({ sStart: ch.sStart, sEnd: ch.sEnd, mesh });
+    const farGeo = new THREE.BufferGeometry();
+    for (const [name, attribute] of Object.entries(geo.attributes)) farGeo.setAttribute(name, attribute);
+    farGeo.setIndex(createFarIndex(ch.numRows, ch.totalCols));
+    farGeo.boundingBox = geo.boundingBox;
+    farGeo.boundingSphere = geo.boundingSphere;
+    const farMesh = new THREE.Mesh(farGeo, rockMaterial);
+    farMesh.receiveShadow = true;
+    farMesh.visible = false;
+    farMesh.userData.skipFarCascade = true;
+    group.add(farMesh);
+    chunks.push({ sStart: ch.sStart, sEnd: ch.sEnd, mesh, farMesh });
     if (ch.sStart <= path.totalLength + 40) {
       terrainColliders.push({
         sStart: ch.sStart,
@@ -301,9 +349,12 @@ export function assembleCanyonWorldFromPayload(
     },
     updateVisibility(playerS: number) {
       for (const chunk of chunks) {
-        const visible = chunk.sEnd >= playerS - 180 && chunk.sStart <= playerS + 1360;
-        chunk.mesh.visible = visible;
-        chunk.mesh.castShadow = visible && chunk.sEnd >= playerS - 75 && chunk.sStart <= playerS + 75;
+        // No part of the canyon is ever switched off. Straight stretches show all of it ahead, bends show the far
+        // wall a long way back, and behind it there's nothing but sky.
+        const near = chunk.sEnd >= playerS - FULL_DETAIL_BEHIND && chunk.sStart <= playerS + FULL_DETAIL_AHEAD;
+        chunk.mesh.visible = near;
+        chunk.farMesh.visible = !near;
+        chunk.mesh.castShadow = near && chunk.sEnd >= playerS - 75 && chunk.sStart <= playerS + 75;
       }
       bridges.updateVisibility(playerS);
       for (let i = 0; i < featureVis.length; i++) {
@@ -323,7 +374,10 @@ export function assembleCanyonWorldFromPayload(
       for (const roof of landmarks.roofs) roof.visible = visible;
     },
     dispose() {
-      for (const c of chunks) c.mesh.geometry.dispose();
+      for (const c of chunks) {
+        c.mesh.geometry.dispose();
+        c.farMesh.geometry.dispose();
+      }
       for (const d of disposables) d.dispose();
       bridges.dispose();
       rockMaterial.dispose();
@@ -1204,32 +1258,47 @@ function buildHorizonMesas(
     group.add(cluster);
   }
 
-  // Stepped multi-tier far horizon plateau escarpment
-  const rimCols = 80;
+  // Stepped far horizon escarpment, all the way round: bends, jumps & the view back over the start can face any way
+  const firstS = -path.upstreamLength;
+  const lastS = path.totalLength + path.downstreamLength;
+  const first = path.sampleExtendedDualWall(firstS).riverCenter;
+  const last = path.sampleExtendedDualWall(lastS).riverCenter;
+  const centerX = (first.x + last.x) / 2;
+  const centerZ = (first.z + last.z) / 2;
+  let canyonRadius = 0;
+  for (let s = firstS; s <= lastS; s += 60) {
+    const { riverCenter } = path.sampleExtendedDualWall(s);
+    canyonRadius = Math.max(canyonRadius, Math.hypot(riverCenter.x - centerX, riverCenter.z - centerZ));
+  }
+  const rimRadius = canyonRadius + 3800;
+  const rimCols = Math.round((Math.PI * 2 * rimRadius) / 95);
   const rimRows = 5;
-  const rimSpan = 7400;
   const rimPos = new Float32Array(rimCols * rimRows * 3);
   const rimIdx: number[] = [];
   for (let c = 0; c < rimCols; c++) {
-    const frac = c / (rimCols - 1);
-    const rx = anchorX + (frac - 0.5) * rimSpan;
-    const baseZ = anchorZ - 4700 + Math.sin(frac * Math.PI * 3.0) * 340;
+    // The last column lands on the first, so the ring closes
+    const angle = ((c % (rimCols - 1)) / (rimCols - 1)) * Math.PI * 2;
+    const dirX = Math.sin(angle);
+    const dirZ = -Math.cos(angle);
+    const baseR = rimRadius + Math.sin(angle * 7) * 340;
+    const rimX = centerX + dirX * baseR;
+    const rimZ = centerZ + dirZ * baseR;
     const crestH =
       595 +
       theme.rimHeightOffset * 0.85 +
-      path.noise.ridgeNoise2D(frac * 8.5, 1.4) * 85 +
-      path.noise.fbm2D(frac * 16.0, 4.2, 3) * 45;
+      path.noise.ridgeNoise2D(rimX / 870, rimZ / 870) * 85 +
+      path.noise.fbm2D(rimX / 460, rimZ / 460, 3) * 45;
 
     for (let r = 0; r < rimRows; r++) {
       const u = r / (rimRows - 1);
       const wy = -28 + u * (crestH + 28);
-      const st = computeStrataCoord(rx, Math.min(590, Math.max(0, wy)), baseZ);
+      const st = computeStrataCoord(rimX, Math.min(590, Math.max(0, wy)), rimZ);
       const retreat = strataCol.strataWallProfile(u, 0, st);
-      const rz = baseZ + (1.0 - retreat) * 420;
+      const rad = baseR - (1.0 - retreat) * 420;
       const vIdx = (c * rimRows + r) * 3;
-      rimPos[vIdx] = rx;
+      rimPos[vIdx] = centerX + dirX * rad;
       rimPos[vIdx + 1] = wy;
-      rimPos[vIdx + 2] = rz;
+      rimPos[vIdx + 2] = centerZ + dirZ * rad;
     }
   }
   for (let c = 0; c < rimCols - 1; c++) {
@@ -1251,4 +1320,15 @@ function buildHorizonMesas(
   const rimMesh = new THREE.Mesh(rimGeo, mesaMaterial);
   rimMesh.userData.skipFarCascade = true;
   group.add(rimMesh);
+
+  // Low plain out to the rim. Where the view runs past the end of the river valley it lands on hazy ground instead of
+  // slipping between the valley & the rim into empty sky.
+  const plainGeo = new THREE.CircleGeometry(rimRadius, 40).rotateX(-Math.PI / 2);
+  disposables.push(plainGeo);
+  const plain = new THREE.Mesh(plainGeo, mesaMaterial);
+  plain.position.set(centerX, -8, centerZ);
+  // Nearly all of it is hidden, so it's drawn last
+  plain.renderOrder = 1;
+  plain.userData.skipFarCascade = true;
+  group.add(plain);
 }

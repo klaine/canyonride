@@ -287,18 +287,25 @@ export function computeCanyonTerrainPayload(
 ): CanyonTerrainPayload {
   const effTheme = existing?.theme ?? createCanyonTheme(seed, customOptions);
   const strataCol = existing?.strataCol ?? createStrataColumn(effTheme.formations, seed);
-  const path = existing?.path ?? new CanyonPath(seed, effTheme);
+  const path = existing?.path ?? new CanyonPath(seed, effTheme, customOptions.route);
 
   const totalGenStart = -56;
   const playableGenEnd = path.totalLength + 64;
   const vistaGenEnd = path.totalLength + path.downstreamLength;
   const playableChunkCount = Math.round((playableGenEnd - totalGenStart) / CHUNK_LENGTH);
-  const vistaChunkCount = 4;
+  const vistaChunkCount = Math.round((vistaGenEnd - playableGenEnd) / 220);
   const playableSpan = (playableGenEnd - totalGenStart) / playableChunkCount;
   const vistaSpan = (vistaGenEnd - playableGenEnd) / vistaChunkCount;
   const playableStep = mobileLite ? 3.1 : 2.1;
   const vistaStep = mobileLite ? 8.8 : 6.2;
   const chunkSpecs: { sStart: number; sEnd: number; step: number }[] = [];
+  // Behind the start, only ever seen over the rider's shoulder or by a camera out to the side
+  const behindStart = -path.upstreamLength;
+  const behindMiddle = (behindStart + totalGenStart) / 2;
+  chunkSpecs.push(
+    { sStart: behindStart, sEnd: behindMiddle, step: vistaStep },
+    { sStart: behindMiddle, sEnd: totalGenStart, step: vistaStep }
+  );
   for (let ci = 0; ci < playableChunkCount; ci++) {
     chunkSpecs.push({
       sStart: totalGenStart + ci * playableSpan,

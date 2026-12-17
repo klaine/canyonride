@@ -100,7 +100,8 @@ export class Rockslide implements Moment {
           this.untilSpawn = SPAWN_EVERY * this.rng.range(0.7, 1.3);
           this.dropRock(rider);
         }
-        this.chase(dt, rider);
+        // Rock doesn't roll uphill: on a climb there's only what comes off the cliff
+        if (!this.stage.path.climbs) this.chase(dt, rider);
       }
     } else if (!this.done) {
       this.done = true;
@@ -117,7 +118,7 @@ export class Rockslide implements Moment {
       }
       this.setInstance(i, rock.alive ? rock : null);
     }
-    for (let i = 0; i < CHASING; i++) this.setChaser(i, time, riding);
+    for (let i = 0; i < CHASING; i++) this.setChaser(i, time, riding && !this.stage.path.climbs);
     this.mesh.instanceMatrix.needsUpdate = true;
     if (!riding && !moving) {
       this.started = false;

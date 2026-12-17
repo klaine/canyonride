@@ -20,6 +20,8 @@ const SECTION_CALLS: Partial<Record<SectionType, string>> = {
   rhythm: 'RHYTHM LINE · KEEP YOUR SPEED',
   bowl: 'TRICK BOWL · DOUBLE POINTS',
   tunnel: 'TUNNEL AHEAD',
+  cave: 'CAVE AHEAD · MIND THE ROCKS',
+  gallery: 'CLIFF GALLERY · MIND THE OPEN EDGE',
   ford: 'WATERFALL · SLIPPERY',
   camp: 'BANDIT CAMP',
 };

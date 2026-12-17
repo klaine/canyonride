@@ -242,7 +242,8 @@ export function buildWaterfall(
   const outer = centre.halfWidth + 0.45;
   strip(8, 10, FALL_HEIGHT, (r, u) => {
     const t = r / 8;
-    const s = ford.s + u * (u < 0 ? upstream : downstream);
+    // The banked side is whichever way the trail falls
+    const s = ford.s + u * (u < 0 === path.climbs ? downstream : upstream);
     return {
       s,
       d: wall * (inner - (inner + outer) * t),
