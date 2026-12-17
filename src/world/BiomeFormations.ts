@@ -27,7 +27,11 @@ type FormationArchetype =
   | 'bryce_hoodoo'
   | 'navajo_fin'
   | 'badland_mound'
-  | 'marble_rib';
+  | 'marble_rib'
+  | 'alpine_crag'
+  | 'glacial_slab'
+  | 'himalaya_serac'
+  | 'himalaya_thrust_slab';
 
 interface FormationEntry {
   matrix: THREE.Matrix4;
@@ -549,6 +553,190 @@ function buildNaturalArchGeo(span: number, peakHeight: number, seed: number): TH
   return geo;
 }
 
+/**
+ * Cleaved Dolomite / Alpine granite spire crag with steep jagged arête facets and mossy ledge pockets.
+ */
+function buildAlpineCragGeo(seed: number, highDetail: boolean): THREE.BufferGeometry {
+  const radSegs = highDetail ? 16 : 9;
+  const hSegs = highDetail ? 16 : 8;
+  const geo = new THREE.CylinderGeometry(0.14, 1.22, 1.40, radSegs, hSegs, false);
+  geo.translate(0, 0.32, 0); // spans y = -0.38 .. +1.02
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const ao = new Float32Array(pos.count);
+  const rng = new SeededRandom(`alpine-crag-${seed}`);
+  const planes = Array.from({ length: 5 }, (_, i) => {
+    const a = (i / 5) * Math.PI * 2 + rng.range(-0.30, 0.30);
+    return { nx: Math.cos(a), nz: Math.sin(a), cut: rng.range(0.62, 0.88) };
+  });
+
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+    const h = clamp(y, 0, 1);
+    const r = Math.hypot(x, z);
+    if (r > 0.005) {
+      const ang = Math.atan2(z, x);
+      const n = fFbm3(x * 2.4, h * 3.2, z * 2.4, seed, 3) - 0.5;
+      const rootFlare = y < 0 ? 1.0 + Math.abs(y) * 0.45 : 1.0;
+      // Sharp cleaved Dolomite spire taper with angular vertical ribs
+      const arete = 0.82 + 0.30 * Math.pow(Math.abs(Math.cos(ang * 2.0 + seed * 0.7)), 1.6);
+      const diagShear = 1.0 + 0.14 * Math.sin(h * Math.PI * 3.0 + ang * 1.5);
+      const sc = arete * diagShear * rootFlare * (1.0 + n * 0.26);
+      x = x * sc * 1.28 + h * 0.16;
+      z = z * sc * 0.92;
+      for (const p of planes) {
+        const d = x * p.nx + z * p.nz;
+        const limit = p.cut * (1.0 - h * 0.62) * rootFlare;
+        if (d > limit) {
+          const push = (d - limit) * 0.86;
+          x -= p.nx * push;
+          z -= p.nz * push;
+        }
+      }
+      ao[i] = clamp(0.50 + h * 0.48 + n * 0.22, 0.34, 1.0);
+    } else {
+      y += h > 0.5 ? 0.12 : 0;
+      ao[i] = h > 0.5 ? 1.0 : 0.46;
+    }
+    pos.setXYZ(i, x, y, z);
+  }
+  geo.setAttribute('aVertexAO', new THREE.BufferAttribute(ao, 1));
+  geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/**
+ * Ice-scoured Alpine granite whaleback slab with smooth rounded-angular shoulders.
+ */
+function buildGlacialSlabGeo(seed: number, highDetail: boolean): THREE.BufferGeometry {
+  const radSegs = highDetail ? 18 : 10;
+  const hSegs = highDetail ? 14 : 7;
+  const geo = new THREE.CylinderGeometry(0.42, 1.24, 1.32, radSegs, hSegs, false);
+  geo.translate(0, 0.30, 0);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const ao = new Float32Array(pos.count);
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+    const h = clamp(y, 0, 1);
+    const r = Math.hypot(x, z);
+    if (r > 0.005) {
+      const ang = Math.atan2(z, x);
+      const n = fFbm3(x * 1.9, h * 2.4, z * 1.9, seed, 3) - 0.5;
+      const rootFlare = y < 0 ? 1.0 + Math.abs(y) * 0.42 : 1.0;
+      const dome = Math.pow(Math.max(0.05, 1.0 - h * 0.68), 0.72);
+      const groove = 1.0 + 0.14 * Math.sin(ang * 3.0 + n * 2.0);
+      x = x * 1.34 * dome * groove * rootFlare * (1.0 + n * 0.20) + Math.sin(h * 1.8) * 0.18;
+      z = z * 0.90 * dome * rootFlare * (1.0 + n * 0.18);
+      ao[i] = clamp(0.54 + h * 0.42 + n * 0.20, 0.36, 1.0);
+    } else {
+      ao[i] = h > 0.5 ? 0.98 : 0.48;
+    }
+    pos.setXYZ(i, x, y, z);
+  }
+  geo.setAttribute('aVertexAO', new THREE.BufferAttribute(ao, 1));
+  geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/**
+ * Himalayan Glacial Serac Ice Tower cluster — jagged crystalline tilted blue-white ice fins & crevasse blades.
+ */
+function buildHimalayaSeracGeo(seed: number, highDetail: boolean): THREE.BufferGeometry {
+  const rng = new SeededRandom(`himalaya-serac-${seed}`);
+  const parts: THREE.BufferGeometry[] = [];
+  const shards: [number, number, number, number, number][] = highDetail
+    ? [
+        [0.0, 0.0, 0.42, 1.0, 0.18],
+        [0.44, 0.14, 0.34, 0.78, 0.24],
+        [-0.42, -0.10, 0.32, 0.72, -0.16],
+        [0.14, -0.44, 0.28, 0.56, 0.20],
+        [-0.22, 0.42, 0.26, 0.62, -0.22],
+      ]
+    : [
+        [0.0, 0.0, 0.46, 1.0, 0.18],
+        [0.44, 0.12, 0.35, 0.76, 0.24],
+        [-0.42, -0.10, 0.34, 0.70, -0.16],
+      ];
+
+  for (let s = 0; s < shards.length; s++) {
+    const [cx, cz, rad, hScale, lean] = shards[s];
+    const h = hScale * rng.range(0.90, 1.08);
+    const geo = new THREE.CylinderGeometry(rad * 0.12, rad * 1.15, h + 0.36, 5, highDetail ? 6 : 3, false);
+    geo.translate(0, (h - 0.36) * 0.5, 0);
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    const ao = new Float32Array(pos.count);
+    const yaw = rng.range(0, Math.PI * 2);
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+
+    for (let i = 0; i < pos.count; i++) {
+      let x = pos.getX(i);
+      let y = pos.getY(i);
+      let z = pos.getZ(i);
+      const hn = clamp(y / Math.max(0.01, h), 0, 1);
+      const chip = (fNoise3((x + cx) * 4.2, y * 3.8, (z + cz) * 4.2, seed + s * 29) - 0.5) * 0.18;
+      // Flatten shard into a razor-edged glacial blade leaning forward
+      const rx = (x * 1.48 * (1 + chip)) * cosY - (z * 0.62 * (1 + chip)) * sinY;
+      const rz = (x * 1.48 * (1 + chip)) * sinY + (z * 0.62 * (1 + chip)) * cosY;
+      x = rx + cx + hn * lean;
+      z = rz + cz + hn * lean * 0.45;
+      if (hn > 0.85) y += rx * 0.26;
+      pos.setXYZ(i, x, y, z);
+      ao[i] = clamp(0.56 + hn * 0.44, 0.40, 1.0);
+    }
+    geo.setAttribute('aVertexAO', new THREE.BufferAttribute(ao, 1));
+    geo.computeVertexNormals();
+    parts.push(geo);
+  }
+  return finalizeMergedFormation(parts);
+}
+
+/**
+ * Himalayan Steeply-Tilted Tectonic Gneiss Thrust Slab — cantilevered dark fractured mountain plate.
+ */
+function buildHimalayaThrustSlabGeo(seed: number, highDetail: boolean): THREE.BufferGeometry {
+  const radSegs = highDetail ? 16 : 9;
+  const hSegs = highDetail ? 16 : 8;
+  const geo = new THREE.CylinderGeometry(0.26, 1.24, 1.42, radSegs, hSegs, false);
+  geo.translate(0, 0.33, 0);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const ao = new Float32Array(pos.count);
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+    const h = clamp(y, 0, 1);
+    const r = Math.hypot(x, z);
+    if (r > 0.005) {
+      const ang = Math.atan2(z, x);
+      const n = fFbm3(x * 2.6, h * 3.4, z * 2.6, seed, 3) - 0.5;
+      const rootFlare = y < 0 ? 1.0 + Math.abs(y) * 0.48 : 1.0;
+      const thrustStep = 0.88 + 0.24 * Math.sin((h * 4.5 + x * 1.4) * Math.PI);
+      const knife = 0.80 + 0.32 * Math.abs(Math.cos(ang * 1.5 + 0.5));
+      x = x * 1.46 * thrustStep * knife * rootFlare * (1.0 + n * 0.26) + h * 0.36;
+      z = z * 0.72 * thrustStep * rootFlare * (1.0 + n * 0.22);
+      ao[i] = clamp(0.46 + h * 0.50 + n * 0.24, 0.32, 1.0);
+    } else {
+      x += h * 0.36;
+      y += h > 0.5 ? 0.10 : 0;
+      ao[i] = h > 0.5 ? 0.98 : 0.44;
+    }
+    pos.setXYZ(i, x, y, z);
+  }
+  geo.setAttribute('aVertexAO', new THREE.BufferAttribute(ao, 1));
+  geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
 interface CachedFormationGeos {
   near: Record<FormationArchetype, THREE.BufferGeometry>;
   far: Record<FormationArchetype, THREE.BufferGeometry>;
@@ -565,6 +753,10 @@ function getCachedFormationGeos(): CachedFormationGeos {
     navajo_fin: buildNavajoFinGeo(404, true),
     badland_mound: buildBadlandMoundGeo(505, true),
     marble_rib: buildMarbleRibGeo(606, true),
+    alpine_crag: buildAlpineCragGeo(707, true),
+    glacial_slab: buildGlacialSlabGeo(808, true),
+    himalaya_serac: buildHimalayaSeracGeo(909, true),
+    himalaya_thrust_slab: buildHimalayaThrustSlabGeo(1010, true),
   };
   const far: Record<FormationArchetype, THREE.BufferGeometry> = {
     cliff_buttress: buildCliffButtressGeo(101, false),
@@ -573,6 +765,10 @@ function getCachedFormationGeos(): CachedFormationGeos {
     navajo_fin: buildNavajoFinGeo(404, false),
     badland_mound: buildBadlandMoundGeo(505, false),
     marble_rib: buildMarbleRibGeo(606, false),
+    alpine_crag: buildAlpineCragGeo(707, false),
+    glacial_slab: buildGlacialSlabGeo(808, false),
+    himalaya_serac: buildHimalayaSeracGeo(909, false),
+    himalaya_thrust_slab: buildHimalayaThrustSlabGeo(1010, false),
   };
   const bounds: Record<FormationArchetype, GeoLocalBounds> = {
     cliff_buttress: computeGeoLocalBounds(near.cliff_buttress),
@@ -581,6 +777,10 @@ function getCachedFormationGeos(): CachedFormationGeos {
     navajo_fin: computeGeoLocalBounds(near.navajo_fin),
     badland_mound: computeGeoLocalBounds(near.badland_mound),
     marble_rib: computeGeoLocalBounds(near.marble_rib),
+    alpine_crag: computeGeoLocalBounds(near.alpine_crag),
+    glacial_slab: computeGeoLocalBounds(near.glacial_slab),
+    himalaya_serac: computeGeoLocalBounds(near.himalaya_serac),
+    himalaya_thrust_slab: computeGeoLocalBounds(near.himalaya_thrust_slab),
   };
   cachedFormationGeos = { near, far, bounds };
   return cachedFormationGeos;
@@ -651,6 +851,24 @@ const BIOME_RECIPES: Record<CanyonBiomeId, BiomeFormationRecipe> = {
     scaleRange: { xz: [4.4, 7.6], y: [9, 17] },
     hasChasmArch: false,
   },
+  alpine_gorge: {
+    primaryWall: 'alpine_crag',
+    secondaryWall: 'glacial_slab',
+    gorgeFlank: 'alpine_crag',
+    wallSpacing: [18, 30],
+    oppositeSpacing: [26, 44],
+    scaleRange: { xz: [5.0, 9.0], y: [12, 24] },
+    hasChasmArch: false,
+  },
+  himalaya: {
+    primaryWall: 'himalaya_thrust_slab',
+    secondaryWall: 'himalaya_serac',
+    gorgeFlank: 'himalaya_serac',
+    wallSpacing: [16, 28],
+    oppositeSpacing: [24, 40],
+    scaleRange: { xz: [4.6, 8.6], y: [11, 23] },
+    hasChasmArch: false,
+  },
 };
 
 const ALL_ARCHETYPES: readonly FormationArchetype[] = [
@@ -660,6 +878,10 @@ const ALL_ARCHETYPES: readonly FormationArchetype[] = [
   'navajo_fin',
   'badland_mound',
   'marble_rib',
+  'alpine_crag',
+  'glacial_slab',
+  'himalaya_serac',
+  'himalaya_thrust_slab',
 ];
 
 /**
@@ -726,6 +948,99 @@ function buildMiningHeadframeGeo(): { woodGeo: THREE.BufferGeometry; ironGeo: TH
 }
 
 /**
+ * Alpine Gorge Hero Landmark: Swiss Timber & Steel Mountain Cable-Car Pylon / High Refuge Watchtower (~24m tall).
+ */
+function buildAlpineCablePylonGeo(): { stoneGeo: THREE.BufferGeometry; steelGeo: THREE.BufferGeometry; roofGeo: THREE.BufferGeometry } {
+  const stoneParts: THREE.BufferGeometry[] = [];
+  const steelParts: THREE.BufferGeometry[] = [];
+  const roofParts: THREE.BufferGeometry[] = [];
+
+  // Heavy dry-stone masonry pedestal anchored into alpine rock
+  stoneParts.push(new THREE.BoxGeometry(7.2, 8.0, 6.2).translate(0, 1.0, 0));
+  // Steeply pitched red-slate alpine refuge chalet roof beside the pylon
+  roofParts.push(new THREE.ConeGeometry(5.6, 3.8, 4).rotateY(Math.PI * 0.25).translate(0, 6.8, 0));
+
+  // Towering lattice steel cable-car pylon rising cleanly above the refuge
+  const H = 23.0;
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const p0 = new THREE.Vector3(sx * 2.8, 4.0, sz * 2.4);
+      const p1 = new THREE.Vector3(sx * 0.9, H, sz * 0.9);
+      const dir = new THREE.Vector3().subVectors(p1, p0);
+      const leg = new THREE.BoxGeometry(0.32, dir.length(), 0.32);
+      const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+      leg.applyMatrix4(new THREE.Matrix4().compose(p0.clone().lerp(p1, 0.5), q, new THREE.Vector3(1, 1, 1)));
+      steelParts.push(leg);
+    }
+  }
+  for (let b = 0; b < 4; b++) {
+    const y = 7.5 + b * 4.2;
+    const t = (y - 4.0) / (H - 4.0);
+    const w = 2.8 + (0.9 - 2.8) * t;
+    steelParts.push(new THREE.BoxGeometry(w * 2.1, 0.24, 0.24).translate(0, y, w * 0.85));
+    steelParts.push(new THREE.BoxGeometry(w * 2.1, 0.24, 0.24).translate(0, y, -w * 0.85));
+    steelParts.push(new THREE.BoxGeometry(0.24, 0.24, w * 1.8).translate(w, y, 0));
+    steelParts.push(new THREE.BoxGeometry(0.24, 0.24, w * 1.8).translate(-w, y, 0));
+  }
+  // Wide cable-car saddle crossarm with twin sheave wheels
+  steelParts.push(new THREE.BoxGeometry(10.5, 0.52, 0.85).translate(0, H, 0));
+  steelParts.push(new THREE.TorusGeometry(1.1, 0.14, 7, 16).translate(-4.6, H + 0.6, 0));
+  steelParts.push(new THREE.TorusGeometry(1.1, 0.14, 7, 16).translate(4.6, H + 0.6, 0));
+
+  const mergeClean = (list: THREE.BufferGeometry[]) => {
+    const norm = list.map((g) => {
+      const ng = g.index ? g.toNonIndexed() : g;
+      ng.computeVertexNormals();
+      return ng;
+    });
+    const m = mergeGeometries(norm, false)!;
+    list.forEach((g) => g.dispose());
+    norm.forEach((g) => g.dispose());
+    return m;
+  };
+  return { stoneGeo: mergeClean(stoneParts), steelGeo: mergeClean(steelParts), roofGeo: mergeClean(roofParts) };
+}
+
+/**
+ * Himalayan Pass Hero Landmark: Monumental Whitewashed Tibetan Stone Chorten / Stupa Cairn with Gilded Spire (~22m tall).
+ */
+function buildHimalayaChortenGeo(): { whiteGeo: THREE.BufferGeometry; goldGeo: THREE.BufferGeometry; crimsonGeo: THREE.BufferGeometry } {
+  const whiteParts: THREE.BufferGeometry[] = [];
+  const goldParts: THREE.BufferGeometry[] = [];
+  const crimsonParts: THREE.BufferGeometry[] = [];
+
+  // Stepped square stone plinth anchored deep into mountain rock
+  whiteParts.push(new THREE.BoxGeometry(9.2, 6.4, 9.2).translate(0, 0.4, 0));
+  whiteParts.push(new THREE.BoxGeometry(7.2, 2.2, 7.2).translate(0, 4.7, 0));
+  whiteParts.push(new THREE.BoxGeometry(5.6, 1.6, 5.6).translate(0, 6.6, 0));
+  // Iconic bell-shaped whitewashed Bumpa dome
+  whiteParts.push(new THREE.CylinderGeometry(3.2, 2.5, 4.6, 16).translate(0, 9.7, 0));
+  whiteParts.push(new THREE.SphereGeometry(3.2, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.5).translate(0, 11.9, 0));
+
+  // Crimson monastery band & Harmika eye-box
+  crimsonParts.push(new THREE.BoxGeometry(7.35, 0.65, 7.35).translate(0, 5.5, 0));
+  crimsonParts.push(new THREE.BoxGeometry(2.6, 1.9, 2.6).translate(0, 15.6, 0));
+
+  // Tapered golden 13-ring Chorten spire & sun-crescent finial
+  goldParts.push(new THREE.ConeGeometry(1.45, 5.6, 12).translate(0, 19.3, 0));
+  goldParts.push(new THREE.TorusGeometry(0.95, 0.18, 8, 16).rotateX(Math.PI * 0.5).translate(0, 21.8, 0));
+  goldParts.push(new THREE.SphereGeometry(0.55, 10, 8).translate(0, 22.8, 0));
+
+  const mergeClean = (list: THREE.BufferGeometry[]) => {
+    const norm = list.map((g) => {
+      const ng = g.index ? g.toNonIndexed() : g;
+      ng.computeVertexNormals();
+      return ng;
+    });
+    const m = mergeGeometries(norm, false)!;
+    list.forEach((g) => g.dispose());
+    norm.forEach((g) => g.dispose());
+    return m;
+  };
+  return { whiteGeo: mergeClean(whiteParts), goldGeo: mergeClean(goldParts), crimsonGeo: mergeClean(crimsonParts) };
+}
+
+/**
  * Builds instanced biome-specific cliff kitbash buttresses, hoodoo clusters, hexagonal basalt stacks,
  * Navajo fins, badland mounds, marble slot ribs, grand chasm arches, and hero sightline landmarks.
  */
@@ -779,6 +1094,16 @@ export function buildBiomeFormations(
     keySuffix: 'biome-formation-v1',
   });
   disposables.push(rockMat);
+
+  // Crisp glossy cyan-white glacial serac ice material for Himalaya serac towers
+  const seracIceMat = new THREE.MeshStandardMaterial({
+    color: 0xbce6ff,
+    roughness: 0.24,
+    metalness: 0.06,
+    envMapIntensity: 0.85,
+  });
+  applyCanyonAerialHaze(seracIceMat, uniforms, 'himalaya-serac-ice');
+  disposables.push(seracIceMat);
 
   const sampleLit = (wx: number, wy: number, wz: number) =>
     worldGeo ? worldGeo.sampleMacroLighting(wx, wy, wz) : { shadowDeficit: 0.18, skyDeficit: 0.20 };
@@ -837,6 +1162,10 @@ export function buildBiomeFormations(
       navajo_fin: [],
       badland_mound: [],
       marble_rib: [],
+      alpine_crag: [],
+      glacial_slab: [],
+      himalaya_serac: [],
+      himalaya_thrust_slab: [],
     };
 
     const pushFormation = (
@@ -989,10 +1318,14 @@ export function buildBiomeFormations(
       }
     }
 
-    // 3. Riverbank Signature Formations (basalt column palisades in Black Gorge, water-carved ribs in Marble, hoodoo bases in Bryce)
+    // 3. Riverbank Signature Formations (basalt palisades, marble ribs, hoodoo bases, alpine granite & Himalayan glacial seracs)
     if (
       !isMobileLite &&
-      (theme.biomeId === 'black_gorge' || theme.biomeId === 'marble' || theme.biomeId === 'bryce')
+      (theme.biomeId === 'black_gorge' ||
+        theme.biomeId === 'marble' ||
+        theme.biomeId === 'bryce' ||
+        theme.biomeId === 'alpine_gorge' ||
+        theme.biomeId === 'himalaya')
     ) {
       for (let s = Math.max(24, sStart); s < Math.min(maxS - 24, sEnd); s += rng.range(26, 44)) {
         const dw = path.sampleExtendedDualWall(s);
@@ -1056,7 +1389,8 @@ export function buildBiomeFormations(
         instGeo.setAttribute('aInstGeoMeta', metaAttr);
         disposables.push(instGeo);
 
-        const inst = new THREE.InstancedMesh(instGeo, rockMat, entries.length);
+        const matForArch = arch === 'himalaya_serac' ? seracIceMat : rockMat;
+        const inst = new THREE.InstancedMesh(instGeo, matForArch, entries.length);
         inst.castShadow = isNear;
         inst.receiveShadow = true;
         for (let i = 0; i < entries.length; i++) inst.setMatrixAt(i, entries[i].matrix);
@@ -1153,7 +1487,8 @@ export function buildBiomeFormations(
     }
   }
 
-  // 5. Hero Sightline Landmark ("Weenie"): Abandoned 19th-Century Canyon Timber Ore-Tramway Headframe perched on a high opposite spur!
+  // 5. Hero Sightline Landmark ("Weenie"): biome-authentic overlook monument
+  // (Alpine Cable-Car Pylon / Mountain Refuge, Himalayan Tibetan Chorten Stupa, or Frontier Mining Headframe)
   if (!path.isCircuit && !isMobileLite) {
     const landmarkS = path.totalLength * 0.42;
     const dw = path.sampleExtendedDualWall(landmarkS);
@@ -1164,32 +1499,73 @@ export function buildBiomeFormations(
     const lz = dw.riverCenter.z + dw.riverRight2D.z * oppSide * spurDist;
     const surf = worldGeo ? worldGeo.sampleTerrainSurface(landmarkS, lx, dw.riverY + 6.0, lz, 760.0) : null;
     if (surf && surf.y > dw.riverY + 24.0 && Math.hypot(lx - ps.trailPos.x, lz - ps.trailPos.z) > ps.halfWidth + 24) {
-      const { woodGeo, ironGeo } = buildMiningHeadframeGeo();
-      const headWoodMat = new THREE.MeshStandardMaterial({
-        map: uniforms.planks.map,
-        normalMap: uniforms.planks.normalMap,
-        color: 0x7b5638,
-        roughness: 0.92,
-      });
-      applyCanyonAerialHaze(headWoodMat, uniforms, 'landmark-headframe-wood');
-      const headIronMat = new THREE.MeshStandardMaterial({
-        color: 0x382820,
-        roughness: 0.62,
-        metalness: 0.72,
-      });
-      applyCanyonAerialHaze(headIronMat, uniforms, 'landmark-headframe-iron');
-      disposables.push(woodGeo, ironGeo, headWoodMat, headIronMat);
-
       const towerGroup = new THREE.Group();
       towerGroup.position.set(lx, surf.y - 0.5, lz);
       towerGroup.rotation.y = Math.atan2(-dw.riverRight2D.y * oppSide, dw.riverRight2D.x * oppSide) + Math.PI;
-      const woodMesh = new THREE.Mesh(woodGeo, headWoodMat);
-      const ironMesh = new THREE.Mesh(ironGeo, headIronMat);
-      woodMesh.castShadow = true;
-      woodMesh.receiveShadow = true;
-      ironMesh.castShadow = true;
-      ironMesh.receiveShadow = true;
-      towerGroup.add(woodMesh, ironMesh);
+
+      if (theme.biomeId === 'alpine_gorge') {
+        const { stoneGeo, steelGeo, roofGeo } = buildAlpineCablePylonGeo();
+        const stoneMat = new THREE.MeshStandardMaterial({ color: 0x9aa0a4, roughness: 0.90 });
+        const steelMat = new THREE.MeshStandardMaterial({ color: 0x424a52, roughness: 0.52, metalness: 0.72 });
+        const roofMat = new THREE.MeshStandardMaterial({ color: 0x8e2e24, roughness: 0.78 });
+        applyCanyonAerialHaze(stoneMat, uniforms, 'landmark-alpine-stone');
+        applyCanyonAerialHaze(steelMat, uniforms, 'landmark-alpine-steel');
+        applyCanyonAerialHaze(roofMat, uniforms, 'landmark-alpine-roof');
+        disposables.push(stoneGeo, steelGeo, roofGeo, stoneMat, steelMat, roofMat);
+        for (const [geo, mat] of [
+          [stoneGeo, stoneMat],
+          [steelGeo, steelMat],
+          [roofGeo, roofMat],
+        ] as const) {
+          const m = new THREE.Mesh(geo, mat);
+          m.castShadow = true;
+          m.receiveShadow = true;
+          towerGroup.add(m);
+        }
+      } else if (theme.biomeId === 'himalaya') {
+        const { whiteGeo, goldGeo, crimsonGeo } = buildHimalayaChortenGeo();
+        const whiteMat = new THREE.MeshStandardMaterial({ color: 0xe8edf2, roughness: 0.86 });
+        const goldMat = new THREE.MeshStandardMaterial({ color: 0xdca832, roughness: 0.32, metalness: 0.82 });
+        const crimsonMat = new THREE.MeshStandardMaterial({ color: 0x8c1e1a, roughness: 0.82 });
+        applyCanyonAerialHaze(whiteMat, uniforms, 'landmark-chorten-white');
+        applyCanyonAerialHaze(goldMat, uniforms, 'landmark-chorten-gold');
+        applyCanyonAerialHaze(crimsonMat, uniforms, 'landmark-chorten-crimson');
+        disposables.push(whiteGeo, goldGeo, crimsonGeo, whiteMat, goldMat, crimsonMat);
+        for (const [geo, mat] of [
+          [whiteGeo, whiteMat],
+          [goldGeo, goldMat],
+          [crimsonGeo, crimsonMat],
+        ] as const) {
+          const m = new THREE.Mesh(geo, mat);
+          m.castShadow = true;
+          m.receiveShadow = true;
+          towerGroup.add(m);
+        }
+      } else {
+        const { woodGeo, ironGeo } = buildMiningHeadframeGeo();
+        const headWoodMat = new THREE.MeshStandardMaterial({
+          map: uniforms.planks.map,
+          normalMap: uniforms.planks.normalMap,
+          color: 0x7b5638,
+          roughness: 0.92,
+        });
+        applyCanyonAerialHaze(headWoodMat, uniforms, 'landmark-headframe-wood');
+        const headIronMat = new THREE.MeshStandardMaterial({
+          color: 0x382820,
+          roughness: 0.62,
+          metalness: 0.72,
+        });
+        applyCanyonAerialHaze(headIronMat, uniforms, 'landmark-headframe-iron');
+        disposables.push(woodGeo, ironGeo, headWoodMat, headIronMat);
+
+        const woodMesh = new THREE.Mesh(woodGeo, headWoodMat);
+        const ironMesh = new THREE.Mesh(ironGeo, headIronMat);
+        woodMesh.castShadow = true;
+        woodMesh.receiveShadow = true;
+        ironMesh.castShadow = true;
+        ironMesh.receiveShadow = true;
+        towerGroup.add(woodMesh, ironMesh);
+      }
       rootGroup.add(towerGroup);
     }
   }

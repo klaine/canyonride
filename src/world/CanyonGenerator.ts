@@ -348,7 +348,7 @@ export function assembleCanyonWorldFromPayload(
       inShadow: true,
     });
   }
-  buildHorizonMesas(path, mesaMaterial, group, effTheme, strataCol, disposables);
+  buildHorizonMesas(path, mesaMaterial, uniforms, group, effTheme, strataCol, disposables);
 
   const sampleBedYFromProfile = (pts: { d: number; y: number }[], signedD: number): number => {
     if (signedD <= pts[0].d) return pts[0].y;
@@ -1594,12 +1594,15 @@ function buildLapMutationProps(
 }
 
 /**
- * Builds geology-coupled, flat-topped stepped desert plateau sandstone buttes, temples & mesas
- * (eliminating smooth cone silhouettes in favor of crisp caprock table-tops and stepped benches).
+ * Builds horizon silhouettes coupled to the biome:
+ * - Desert canyons: flat-topped stepped plateau sandstone buttes, temples & mesas
+ * - Alpine Gorge: serrated Dolomite horns & pyramidal glacial peaks
+ * - Himalaya: colossal 8,000m-scale arête massifs with wind-blown summit snow plumes
  */
 function buildHorizonMesas(
   path: CanyonPath,
   mesaMaterial: THREE.MeshStandardMaterial,
+  uniforms: CanyonShaderUniforms,
   group: THREE.Group,
   theme: CanyonTheme,
   strataCol: StrataColumn,
@@ -1610,7 +1613,135 @@ function buildHorizonMesas(
   const anchorX = (startSample.riverCenter.x + endSample.riverCenter.x) * 0.5;
   const anchorZ = endSample.riverCenter.z;
   const isCanonical = path.seed.trim().toUpperCase() === 'KAIBAB-402';
+  const isAlpinePeaks = theme.mesaStyle === 'alpine_peak';
+  const isHimalayaMassifs = theme.mesaStyle === 'himalaya_massif';
+  const isMountainHorizon = isAlpinePeaks || isHimalayaMassifs;
   const mesaRng = new SeededRandom(`${path.seed}-mesas-v2`);
+
+  // Sharp pyramidal multi-arête mountain massif builder for Alpine Gorge & Himalaya (zero flat tabletop!)
+  const createMountainPeak = (
+    rBase: number,
+    height: number,
+    elongationX: number,
+    yaw: number,
+    seedOffset: number,
+    isHimalaya: boolean
+  ): THREE.Mesh => {
+    const radSegs = 40;
+    const hSegs = 28;
+    const geo = new THREE.CylinderGeometry(rBase * 0.012, rBase, height, radSegs, hSegs, false);
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    const areteCount = isHimalaya ? 3 + (Math.floor(hash11(seedOffset + 1.9) * 2) % 2) : 4 + (Math.floor(hash11(seedOffset + 3.1) * 2) % 2);
+    const aretePhase = hash11(seedOffset + 7.7) * Math.PI * 2;
+    const ridgeLeanX = (hash11(seedOffset + 11.3) - 0.5) * rBase * (isHimalaya ? 0.22 : 0.16);
+    const ridgeLeanZ = (hash11(seedOffset + 15.7) - 0.5) * rBase * (isHimalaya ? 0.22 : 0.16);
+
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i);
+      const vy = pos.getY(i);
+      const vz = pos.getZ(i);
+      const hNorm = Math.max(0, Math.min(1, (vy + height * 0.5) / height));
+      const rad = Math.hypot(vx, vz);
+
+      if (rad > 0.01) {
+        const ang = Math.atan2(vz, vx);
+        // Concave glacially carved mountain profile (Matterhorn / Ama Dablam sweeping skirts -> razor spire!)
+        const concaveTaper = Math.pow(1.0 - hNorm, isHimalaya ? 1.24 : 1.38);
+        // Prominent knife-edge radiating arête ridges with concave cirque bowls carved between them
+        const areteWave = Math.abs(Math.cos(ang * (areteCount * 0.5) + aretePhase + Math.sin(hNorm * 2.2) * 0.18));
+        const areteRib = Math.pow(areteWave, isHimalaya ? 2.4 : 2.9);
+        const cirqueScoop = 1.0 - (1.0 - areteRib) * (0.28 + 0.34 * Math.sin(hNorm * Math.PI));
+        const secondaryCrag =
+          0.86 +
+          path.noise.ridgeNoise2D(Math.cos(ang) * 3.1 + seedOffset, hNorm * 3.4 + Math.sin(ang) * 2.4) *
+            (isHimalaya ? 0.36 : 0.42);
+        const targetRad = Math.max(rBase * 0.01, rBase * concaveTaper * cirqueScoop * secondaryCrag);
+        const scale = targetRad / rad;
+        // Elongate summit crest into a knife-edge ridge rather than a round pencil tip
+        const crestKnife = 1.0 + Math.pow(hNorm, 1.8) * (isHimalaya ? 0.85 : 0.55);
+        const nx = vx * scale * elongationX * crestKnife + ridgeLeanX * Math.pow(hNorm, 1.35);
+        const nz = vz * scale + ridgeLeanZ * Math.pow(hNorm, 1.35);
+        const rx = nx * cosY - nz * sinY;
+        const rz = nx * sinY + nz * cosY;
+        // Subtle jagged height teeth along upper ridges
+        const toothY =
+          hNorm > 0.45
+            ? (path.noise.ridgeNoise2D(Math.cos(ang) * 4.2 + seedOffset, Math.sin(ang) * 4.2 + hNorm * 2.0) - 0.5) *
+              height *
+              0.045 *
+              (hNorm - 0.45)
+            : 0;
+        pos.setXYZ(i, rx, vy + toothY, rz);
+      } else if (hNorm > 0.5) {
+        const rx = ridgeLeanX * cosY - ridgeLeanZ * sinY;
+        const rz = ridgeLeanX * sinY + ridgeLeanZ * cosY;
+        pos.setXYZ(i, rx, vy + height * (isHimalaya ? 0.035 : 0.055), rz);
+      }
+    }
+
+    geo.computeVertexNormals();
+    geo.computeBoundingBox();
+    geo.computeBoundingSphere();
+    disposables.push(geo);
+    return new THREE.Mesh(geo, mesaMaterial);
+  };
+
+  // Wind-blown Everest/Himalaya summit snow-plume banner shader (soft streaming ice-crystal banner off high peaks)
+  let plumeMat: THREE.ShaderMaterial | null = null;
+  if (isHimalayaMassifs) {
+    plumeMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: uniforms.uTime,
+        uSunDir: uniforms.uSunDir,
+        uHazeCoolColor: uniforms.uHazeCoolColor,
+        uHazeWarmColor: uniforms.uHazeWarmColor,
+      },
+      vertexShader: /* glsl */ `
+        uniform float uTime;
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          vec3 p = position;
+          float billow = sin(uv.x * 7.5 - uTime * 1.45 + position.z * 0.01) * (14.0 * uv.x)
+                       + cos(uv.x * 13.0 - uTime * 2.3) * (6.0 * uv.x);
+          p.y += billow + uv.x * uv.x * 26.0;
+          p.z += sin(uv.x * 5.2 - uTime * 1.1) * (18.0 * uv.x);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uTime;
+        uniform vec3 uSunDir;
+        uniform vec3 uHazeCoolColor;
+        uniform vec3 uHazeWarmColor;
+        varying vec2 vUv;
+        float phash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float pnoise(vec2 p) {
+          vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(phash(i), phash(i + vec2(1.0, 0.0)), f.x), mix(phash(i + vec2(0.0, 1.0)), phash(i + vec2(1.0, 1.0)), f.x), f.y);
+        }
+        void main() {
+          vec2 q = vec2(vUv.x * 3.6 - uTime * 0.24, vUv.y * 2.4);
+          float wisp = pnoise(q) * 0.62 + pnoise(q * 2.3 + vec2(4.1, 1.7)) * 0.38;
+          float head = smoothstep(0.0, 0.14, vUv.x);
+          float tail = 1.0 - smoothstep(0.32, 1.0, vUv.x);
+          float edgeY = 1.0 - smoothstep(0.18, 0.50, abs(vUv.y - 0.5));
+          float alpha = head * tail * edgeY * smoothstep(0.28, 0.82, wisp) * 0.44;
+          if (alpha < 0.01) discard;
+          vec3 col = mix(uHazeCoolColor * 1.15, mix(vec3(0.96, 0.98, 1.0), uHazeWarmColor, 0.25), 0.72);
+          gl_FragColor = vec4(col, alpha);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    disposables.push(plumeMat);
+  }
 
   const createSteppedButte = (
     worldX: number,
@@ -1736,6 +1867,22 @@ function buildHorizonMesas(
     );
   } else {
     const pickStyleDims = (isFar: boolean) => {
+      if (theme.mesaStyle === 'himalaya_massif') {
+        return {
+          baseR: isFar ? mesaRng.range(540, 820) : mesaRng.range(380, 560),
+          topRatio: 0.02,
+          h: isFar ? mesaRng.range(1220, 1680) : mesaRng.range(1120, 1520),
+          elong: mesaRng.range(1.22, 1.65),
+        };
+      }
+      if (theme.mesaStyle === 'alpine_peak') {
+        return {
+          baseR: isFar ? mesaRng.range(380, 560) : mesaRng.range(260, 390),
+          topRatio: 0.03,
+          h: isFar ? mesaRng.range(860, 1220) : mesaRng.range(820, 1140),
+          elong: mesaRng.range(1.16, 1.52),
+        };
+      }
       if (theme.mesaStyle === 'spire') {
         return {
           baseR: isFar ? mesaRng.range(240, 390) : mesaRng.range(165, 255),
@@ -1760,7 +1907,7 @@ function buildHorizonMesas(
       };
     };
 
-    const flankCount = mesaRng.int(3, 4);
+    const flankCount = isMountainHorizon ? mesaRng.int(5, 6) : mesaRng.int(3, 4);
     const startSide = mesaRng.chance(0.5) ? -1 : 1;
     const spanLen = Math.max(400, path.canyonLength);
     for (let i = 0; i < flankCount; i++) {
@@ -1770,21 +1917,31 @@ function buildHorizonMesas(
       const side = path.isRingCanyon ? 1 : i % 2 === 0 ? startSide : -startSide;
       const dwM = path.sampleExtendedDualWall(sPos);
       const dims = pickStyleDims(false);
+      const flankDist = isHimalayaMassifs
+        ? mesaRng.range(1150, 1560)
+        : isAlpinePeaks
+          ? mesaRng.range(1020, 1380)
+          : mesaRng.range(980, 1260);
       rawButteSpecs.push({
-        wx: dwM.riverCenter.x + dwM.riverRight2D.x * side * mesaRng.range(980, 1260),
-        wz: dwM.riverCenter.z + dwM.riverRight2D.z * side * mesaRng.range(980, 1260),
+        wx: dwM.riverCenter.x + dwM.riverRight2D.x * side * flankDist,
+        wz: dwM.riverCenter.z + dwM.riverRight2D.z * side * flankDist,
         ...dims,
         yaw: mesaRng.range(-Math.PI, Math.PI),
       });
     }
 
-    const farCount = mesaRng.int(2, 3);
+    const farCount = isMountainHorizon ? mesaRng.int(4, 5) : mesaRng.int(2, 3);
     for (let i = 0; i < farCount; i++) {
       const dims = pickStyleDims(true);
-      const xSpread = farCount === 2 ? (i === 0 ? -560 : 580) : (i - 1) * 640;
+      const xSpread =
+        farCount === 2
+          ? i === 0
+            ? -560
+            : 580
+          : (i - (farCount - 1) * 0.5) * (isHimalayaMassifs ? 660 : 580);
       rawButteSpecs.push({
         wx: anchorX + xSpread + mesaRng.range(-240, 240),
-        wz: anchorZ - (760 + i * 520 + mesaRng.range(0, 260)),
+        wz: anchorZ - ((isHimalayaMassifs ? 920 : 760) + i * 440 + mesaRng.range(0, 260)),
         ...dims,
         yaw: mesaRng.range(-Math.PI, Math.PI),
       });
@@ -1831,35 +1988,54 @@ function buildHorizonMesas(
     const cluster = new THREE.Group();
     cluster.position.set(wx, -10, wz);
 
-    const main = createSteppedButte(
-      wx,
-      wz,
-      spec.baseR * spec.topRatio,
-      spec.baseR,
-      spec.h,
-      spec.elong,
-      spec.yaw,
-      m * 17.3
-    );
+    const main = isMountainHorizon
+      ? createMountainPeak(spec.baseR, spec.h, spec.elong, spec.yaw, m * 17.3, isHimalayaMassifs)
+      : createSteppedButte(
+          wx,
+          wz,
+          spec.baseR * spec.topRatio,
+          spec.baseR,
+          spec.h,
+          spec.elong,
+          spec.yaw,
+          m * 17.3
+        );
     main.position.y = spec.h * 0.5;
     cluster.add(main);
 
-    // Stepped flanking temple shoulders & lower Redwall benches
-    for (let k = 0; k < 2; k++) {
-      const ang = spec.yaw + k * Math.PI + 0.45;
-      const subH = spec.h * (0.52 + k * 0.16);
-      const offX = Math.cos(ang) * spec.baseR * 0.58;
-      const offZ = Math.sin(ang) * spec.baseR * 0.58;
-      const sub = createSteppedButte(
-        wx + offX,
-        wz + offZ,
-        spec.baseR * 0.28,
-        spec.baseR * 0.64,
-        subH,
-        1.25,
-        ang,
-        m * 17.3 + k * 6.1
-      );
+    if (isHimalayaMassifs && plumeMat && spec.h > 1220) {
+      // Wind-whipped snow plume streaming off towering 8,000m-style summit crests
+      const plumeW = spec.baseR * 1.15;
+      const plumeH = spec.h * 0.14;
+      const plumeGeo = new THREE.PlaneGeometry(plumeW, plumeH, 16, 2);
+      plumeGeo.translate(plumeW * 0.5, 0, 0);
+      disposables.push(plumeGeo);
+      const plumeMesh = new THREE.Mesh(plumeGeo, plumeMat);
+      plumeMesh.position.set(0, spec.h * 0.99, 0);
+      plumeMesh.rotation.y = 0.35 + (m % 3) * 0.12;
+      plumeMesh.renderOrder = 3;
+      cluster.add(plumeMesh);
+    }
+
+    // Flanking shoulder peaks (or stepped temple shoulders for canyons)
+    const subCount = isMountainHorizon ? 3 : 2;
+    for (let k = 0; k < subCount; k++) {
+      const ang = spec.yaw + (k / subCount) * Math.PI * 2 + 0.45;
+      const subH = spec.h * (isMountainHorizon ? 0.56 + (k % 2) * 0.18 : 0.52 + k * 0.16);
+      const offX = Math.cos(ang) * spec.baseR * (isMountainHorizon ? 0.62 : 0.58);
+      const offZ = Math.sin(ang) * spec.baseR * (isMountainHorizon ? 0.62 : 0.58);
+      const sub = isMountainHorizon
+        ? createMountainPeak(spec.baseR * 0.68, subH, 1.28, ang, m * 17.3 + k * 6.1, isHimalayaMassifs)
+        : createSteppedButte(
+            wx + offX,
+            wz + offZ,
+            spec.baseR * 0.28,
+            spec.baseR * 0.64,
+            subH,
+            1.25,
+            ang,
+            m * 17.3 + k * 6.1
+          );
       sub.position.set(offX, subH * 0.5, offZ);
       cluster.add(sub);
     }
@@ -1880,9 +2056,9 @@ function buildHorizonMesas(
     const { riverCenter } = path.sampleExtendedDualWall(s);
     canyonRadius = Math.max(canyonRadius, Math.hypot(riverCenter.x - centerX, riverCenter.z - centerZ));
   }
-  const rimRadius = canyonRadius + 3800;
-  const rimCols = Math.round((Math.PI * 2 * rimRadius) / 95);
-  const rimRows = 12;
+  const rimRadius = canyonRadius + (isHimalayaMassifs ? 4400 : 3800);
+  const rimCols = Math.round((Math.PI * 2 * rimRadius) / (isMountainHorizon ? 78 : 95));
+  const rimRows = isMountainHorizon ? 14 : 12;
   const rimPos = new Float32Array(rimCols * rimRows * 3);
   const rimIdx: number[] = [];
   for (let c = 0; c < rimCols; c++) {
@@ -1893,18 +2069,33 @@ function buildHorizonMesas(
     const baseR = rimRadius + Math.sin(angle * 7) * 340;
     const rimX = centerX + dirX * baseR;
     const rimZ = centerZ + dirZ * baseR;
-    const crestH =
-      595 +
-      theme.rimHeightOffset * 0.85 +
-      path.noise.ridgeNoise2D(rimX / 870, rimZ / 870) * 85 +
-      path.noise.fbm2D(rimX / 460, rimZ / 460, 3) * 45;
+    let crestH: number;
+    if (isHimalayaMassifs) {
+      // Towering jagged 360-deg Himalayan summit skyline (1080..1680m sharp pyramidal teeth & high glacial saddles)
+      const rMain = Math.pow(path.noise.ridgeNoise2D(rimX / 1150, rimZ / 1150), 1.45);
+      const rSub = Math.pow(path.noise.ridgeNoise2D(rimX / 520 + 7.3, rimZ / 520 - 4.1), 1.75);
+      crestH = 920 + rMain * 540 + rSub * 220 + path.noise.fbm2D(rimX / 420, rimZ / 420, 3) * 85;
+    } else if (isAlpinePeaks) {
+      // Serrated Dolomite / Swiss Alpine sawtooth range (760..1240m horns & passes)
+      const rMain = Math.pow(path.noise.ridgeNoise2D(rimX / 920, rimZ / 920), 1.65);
+      const rSub = Math.pow(path.noise.ridgeNoise2D(rimX / 410 + 3.1, rimZ / 410 + 9.4), 1.85);
+      crestH = 660 + rMain * 420 + rSub * 165 + path.noise.fbm2D(rimX / 360, rimZ / 360, 3) * 55;
+    } else {
+      crestH =
+        595 +
+        theme.rimHeightOffset * 0.85 +
+        path.noise.ridgeNoise2D(rimX / 870, rimZ / 870) * 85 +
+        path.noise.fbm2D(rimX / 460, rimZ / 460, 3) * 45;
+    }
 
     for (let r = 0; r < rimRows; r++) {
       const u = r / (rimRows - 1);
       const wy = -28 + u * (crestH + 28);
-      const st = computeStrataCoord(rimX, Math.min(590, Math.max(0, wy)), rimZ);
-      const retreat = strataCol.strataWallProfile(u, 0, st);
-      const rad = baseR - (1.0 - retreat) * 420;
+      const retreat = isMountainHorizon
+        ? Math.pow(u, isHimalayaMassifs ? 0.86 : 0.92)
+        : strataCol.strataWallProfile(u, 0, computeStrataCoord(rimX, Math.min(590, Math.max(0, wy)), rimZ));
+      const slopeSpan = isHimalayaMassifs ? 1120 : isAlpinePeaks ? 780 : 420;
+      const rad = baseR - (1.0 - retreat) * slopeSpan;
       const vIdx = (c * rimRows + r) * 3;
       rimPos[vIdx] = centerX + dirX * rad;
       rimPos[vIdx + 1] = wy;

@@ -1018,14 +1018,14 @@ const MOMENT_STAGE: SectionSpec = {
 
 /** How likely each big moment is, given the weather. A collapsing bridge needs a rope bridge on the main line. */
 function momentOdds(input: RunLayoutInput): [MomentSection | 'collapse', number][] {
-  const { weatherId, rainIntensity, dustIntensity } = input.theme;
+  const { weatherId, rainIntensity, dustIntensity, isColdMountain, biomeId } = input.theme;
   const raining = rainIntensity > 0.3;
-  const dusty = weatherId === 'dust_storm';
+  const dusty = weatherId === 'dust_storm' && !isColdMountain;
   const ropeBridge = input.bridges.some((br) => br.branch === 'main' && br.style === 'rope_suspension');
   return [
     ['flood', raining ? 4 : 0],
-    ['storm', dusty ? 4 : raining ? 0 : 0.35 * Math.min(2, dustIntensity)],
-    ['rockslide', 1.3],
+    ['storm', isColdMountain ? 0 : dusty ? 4 : raining ? 0 : 0.35 * Math.min(2, dustIntensity)],
+    ['rockslide', biomeId === 'himalaya' ? 2.1 : 1.3],
     ['chase', 1.3],
     ['collapse', ropeBridge ? 1 : 0],
   ];
@@ -1039,6 +1039,8 @@ const BIOME_TASTE: Record<CanyonBiomeId, Partial<Record<SectionType, number>>> =
   bryce: { gallery: 1.6, wallride: 2, rhythm: 1.8, logs: 1.5, camp: 1.3, slot: 1.9, trestle: 1.5, quarry: 1.5, geysers: 1.1 },
   painted: { sand: 2.2, rhythm: 1.7, bowl: 1.8, ford: 0.4, tunnel: 0.5, cave: 0.6, geysers: 2.2, slot: 1.6, quarry: 1.4, halls: 0.7 },
   marble: { cave: 2.2, ford: 2, ledges: 1.6, washout: 1.5, sand: 0.4, halls: 2.0, geysers: 1.8, slot: 1.2, trestle: 1.0 },
+  alpine_gorge: { ford: 2.6, gallery: 2.1, tunnel: 1.7, logs: 1.9, trestle: 1.6, boulders: 1.5, ledges: 1.5, chute: 1.3, sand: 0.05, geysers: 0.1 },
+  himalaya: { narrows: 2.2, halls: 2.3, boulders: 1.9, megadrop: 1.7, chute: 1.6, sand: 1.2, tunnel: 1.4, ledges: 1.5, logs: 0.15, geysers: 0.0, ford: 0.5 },
 };
 
 /** Sections gentle enough to start a run with. */

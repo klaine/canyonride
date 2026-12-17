@@ -790,22 +790,42 @@ function buildRopeSuspensionBridge(
     const clampGeo = new THREE.CylinderGeometry(0.088, 0.088, 0.16, 7);
     clampGeo.rotateX(Math.PI * 0.5);
     const boltGeo = new THREE.BoxGeometry(0.14, 0.11, 0.16);
-    // Triangular weathered cloth trail pennant (hangs downward from y=0 to y=-0.46)
+    // Triangular weathered cloth trail pennant — or rectangular Tibetan Lungta prayer flags in Himalaya!
+    const isHimalayaBridge = path.theme.biomeId === 'himalaya';
+    const isAlpineBridge = path.theme.biomeId === 'alpine_gorge';
     const pennantGeo = new THREE.BufferGeometry();
-    pennantGeo.setAttribute(
-      'position',
-      new THREE.Float32BufferAttribute(
-        [
-          0, 0.0, -0.17,
-          0, 0.0, 0.17,
-          0, -0.24, -0.09,
-          0, -0.24, 0.09,
-          0, -0.46, 0.0,
-        ],
-        3
-      )
-    );
-    pennantGeo.setIndex([0, 1, 2, 1, 3, 2, 2, 3, 4]);
+    if (isHimalayaBridge) {
+      pennantGeo.setAttribute(
+        'position',
+        new THREE.Float32BufferAttribute(
+          [
+            0, 0.0, -0.20,
+            0, 0.0, 0.20,
+            0, -0.26, -0.20,
+            0, -0.26, 0.20,
+            0, -0.52, -0.18,
+            0, -0.52, 0.18,
+          ],
+          3
+        )
+      );
+      pennantGeo.setIndex([0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4]);
+    } else {
+      pennantGeo.setAttribute(
+        'position',
+        new THREE.Float32BufferAttribute(
+          [
+            0, 0.0, -0.17,
+            0, 0.0, 0.17,
+            0, -0.24, -0.09,
+            0, -0.24, 0.09,
+            0, -0.46, 0.0,
+          ],
+          3
+        )
+      );
+      pennantGeo.setIndex([0, 1, 2, 1, 3, 2, 2, 3, 4]);
+    }
     pennantGeo.computeVertexNormals();
     disposables.push(hangerGeo, clampGeo, boltGeo, pennantGeo);
 
@@ -816,7 +836,12 @@ function buildRopeSuspensionBridge(
     const boltInst = new THREE.InstancedMesh(boltGeo, ironMat, hangerPositions.length);
 
     const pennantEntries: { x: number; y: number; z: number; yaw: number; color: number }[] = [];
-    const pennantPalette = [0xb94524, 0xd49b3b, 0xceb896, 0x8d3a24];
+    // Traditional 5-color Tibetan Lungta order: Blue (sky), White (air), Red (fire), Green (water), Yellow (earth)
+    const pennantPalette = isHimalayaBridge
+      ? [0x1c5ec8, 0xf2f4f8, 0xcc2c24, 0x228444, 0xe8b422]
+      : isAlpineBridge
+        ? [0xc82626, 0xf0f2f4]
+        : [0xb94524, 0xd49b3b, 0xceb896, 0x8d3a24];
 
     for (let i = 0; i < hangerPositions.length; i++) {
       const h = hangerPositions[i];
@@ -848,8 +873,27 @@ function buildRopeSuspensionBridge(
       dummy.updateMatrix();
       boltInst.setMatrixAt(i, dummy.matrix);
 
-      // Weathered frontier pennant every 3rd hanger pair
-      if (h.idx % 3 === 1) {
+      if (isHimalayaBridge) {
+        // Dense continuous Tibetan prayer flags draped along BOTH main catenary cables & handrails!
+        const flagIdx = Math.floor(i / 2);
+        pennantEntries.push({
+          x: h.x,
+          y: h.yTop - 0.06,
+          z: h.z,
+          yaw: h.yaw,
+          color: pennantPalette[flagIdx % pennantPalette.length],
+        });
+        if (h.idx % 2 === 0) {
+          pennantEntries.push({
+            x: h.x,
+            y: h.yRail - 0.05,
+            z: h.z,
+            yaw: h.yaw,
+            color: pennantPalette[(flagIdx + 2) % pennantPalette.length],
+          });
+        }
+      } else if (h.idx % 3 === 1) {
+        // Weathered frontier pennant every 3rd hanger pair
         pennantEntries.push({
           x: h.x,
           y: h.yTop - 0.06,
@@ -857,6 +901,29 @@ function buildRopeSuspensionBridge(
           yaw: h.yaw,
           color: pennantPalette[(h.idx + i) % pennantPalette.length],
         });
+      }
+    }
+
+    // Extra intermediate prayer flags between hangers along catenary cables in Himalaya for iconic unbroken flag lines
+    if (isHimalayaBridge) {
+      for (const cablePts of [leftMainCablePts, rightMainCablePts]) {
+        for (let ci = 0; ci < cablePts.length - 1; ci++) {
+          const a = cablePts[ci];
+          const b = cablePts[ci + 1];
+          const segLen = a.distanceTo(b);
+          const subFlags = Math.max(1, Math.min(4, Math.floor(segLen / 0.65)));
+          const yaw = Math.atan2(-(b.x - a.x), -(b.z - a.z));
+          for (let sf = 1; sf < subFlags; sf++) {
+            const t = sf / subFlags;
+            pennantEntries.push({
+              x: a.x + (b.x - a.x) * t,
+              y: a.y + (b.y - a.y) * t - 0.06,
+              z: a.z + (b.z - a.z) * t,
+              yaw,
+              color: pennantPalette[(ci * 3 + sf) % pennantPalette.length],
+            });
+          }
+        }
       }
     }
 

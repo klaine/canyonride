@@ -113,6 +113,58 @@ void main() {
 }
 `;
 
+// GPU toroidal 3D drifting & wind-whipped highland snowfall / Himalayan spindrift
+const SNOW_FLAKE_VERT = /* glsl */ `
+uniform vec3 uCamPos;
+uniform float uTime;
+uniform vec3 uBoxSpan;
+uniform float uSnowIntensity;
+uniform float uWindStrength;
+attribute float aPhase;
+attribute float aSize;
+varying float vAlpha;
+varying vec3 vWorldPos;
+
+void main() {
+  float fallSpeed = 3.2 + fract(aPhase * 11.3) * 3.4;
+  float swirlX = sin(uTime * 1.35 + aPhase * 6.28) * 1.9 + uTime * (2.6 * uWindStrength);
+  float swirlZ = cos(uTime * 1.15 + aPhase * 4.71) * 1.6 + uTime * (1.4 * uWindStrength);
+  vec3 drift = vec3(swirlX, -fallSpeed * uTime, swirlZ);
+  vec3 rel = mod(position + drift - uCamPos + uBoxSpan * 0.5, uBoxSpan) - uBoxSpan * 0.5;
+  vec3 wp = uCamPos + rel;
+  vWorldPos = wp;
+
+  float dist = length(rel);
+  float edgeFade = (1.0 - smoothstep(uBoxSpan.x * 0.30, uBoxSpan.x * 0.49, dist)) * smoothstep(1.2, 4.2, dist);
+  float flutter = 0.72 + 0.28 * sin(uTime * 3.1 + aPhase * 9.0);
+  vAlpha = edgeFade * flutter * uSnowIntensity;
+
+  vec4 mv = viewMatrix * vec4(wp, 1.0);
+  gl_PointSize = clamp(aSize * (340.0 / max(1.2, -mv.z)), 1.6, 14.0);
+  gl_Position = projectionMatrix * mv;
+}
+`;
+
+const SNOW_FLAKE_FRAG = /* glsl */ `
+uniform vec3 uSunDir;
+varying float vAlpha;
+varying vec3 vWorldPos;
+
+void main() {
+  if (vAlpha <= 0.01) discard;
+  vec2 uv = gl_PointCoord * 2.0 - 1.0;
+  float r2 = dot(uv, uv);
+  if (r2 > 1.0) discard;
+  float soft = pow(1.0 - r2, 1.85);
+  vec3 viewRay = normalize(vWorldPos - cameraPosition);
+  float backlit = pow(max(dot(viewRay, normalize(uSunDir)), 0.0), 2.5);
+  vec3 col = mix(vec3(0.84, 0.90, 0.98), vec3(1.0, 1.0, 1.0), 0.55 + 0.45 * backlit);
+  gl_FragColor = vec4(col, clamp(soft * vAlpha * (0.52 + 0.38 * backlit), 0.0, 0.85));
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`;
+
 /**
  * Low-poly swept-wing canyon condor / red-tailed hawk geometry (wings lie in XZ plane, beak toward -Z).
  */
@@ -277,6 +329,7 @@ export function buildCanyonAtmosphere(
 
   const dustIntensity = effTheme.dustIntensity;
   const rainIntensity = effTheme.rainIntensity;
+  const snowIntensity = effTheme.snowIntensity;
   const windStrength = effTheme.windStrength;
 
   // 1. Toroidal ambient sunlit dust motes / blowing Sirocco sandstorm puffs
@@ -300,9 +353,13 @@ export function buildCanyonAtmosphere(
   moteGeo.setAttribute('aSize', new THREE.BufferAttribute(mSize, 1));
 
   const dustTint =
-    dustIntensity > 1.8
-      ? new THREE.Color(0.95, 0.72, 0.44)
-      : new THREE.Color(0.94, 0.80, 0.60);
+    effTheme.biomeId === 'himalaya'
+      ? new THREE.Color(0.90, 0.95, 1.0)
+      : effTheme.biomeId === 'alpine_gorge'
+        ? new THREE.Color(0.84, 0.91, 0.94)
+        : dustIntensity > 1.8
+          ? new THREE.Color(0.95, 0.72, 0.44)
+          : new THREE.Color(0.94, 0.80, 0.60);
 
   const baseDustOpacity = Math.min(2.0, 0.4 + dustIntensity * 0.6);
   const moteMat = new THREE.ShaderMaterial({
@@ -384,10 +441,53 @@ export function buildCanyonAtmosphere(
     group.add(rainLines);
   }
 
-  // 3. Soaring canyon hawks / condors circling high over the chasm (fewer in heavy monsoon)
+  // 2b. Optional GPU-driven 3D Highland Snowfall & Himalayan Spindrift
+  let snowGeo: THREE.BufferGeometry | null = null;
+  let snowMat: THREE.ShaderMaterial | null = null;
+  if (snowIntensity > 0.05) {
+    const flakeCount = Math.round(620 + snowIntensity * 980);
+    const sBoxX = 58.0;
+    const sBoxY = 40.0;
+    const sBoxZ = 58.0;
+    const sPos = new Float32Array(flakeCount * 3);
+    const sPhase = new Float32Array(flakeCount);
+    const sSize = new Float32Array(flakeCount);
+    for (let i = 0; i < flakeCount; i++) {
+      sPos[i * 3] = rng.range(0, sBoxX);
+      sPos[i * 3 + 1] = rng.range(0, sBoxY);
+      sPos[i * 3 + 2] = rng.range(0, sBoxZ);
+      sPhase[i] = rng.range(0, 100);
+      sSize[i] = rng.range(0.08, 0.24);
+    }
+    snowGeo = new THREE.BufferGeometry();
+    snowGeo.setAttribute('position', new THREE.BufferAttribute(sPos, 3));
+    snowGeo.setAttribute('aPhase', new THREE.BufferAttribute(sPhase, 1));
+    snowGeo.setAttribute('aSize', new THREE.BufferAttribute(sSize, 1));
+    snowMat = new THREE.ShaderMaterial({
+      vertexShader: SNOW_FLAKE_VERT,
+      fragmentShader: SNOW_FLAKE_FRAG,
+      uniforms: {
+        uCamPos: { value: new THREE.Vector3() },
+        uTime: uniforms.uTime,
+        uBoxSpan: { value: new THREE.Vector3(sBoxX, sBoxY, sBoxZ) },
+        uSnowIntensity: { value: snowIntensity },
+        uWindStrength: { value: windStrength },
+        uSunDir: uniforms.uSunDir,
+      },
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+    });
+    const snowPoints = new THREE.Points(snowGeo, snowMat);
+    snowPoints.frustumCulled = false;
+    snowPoints.renderOrder = 6;
+    group.add(snowPoints);
+  }
+
+  // 3. Soaring hawks / Alpine Golden Eagles / Himalayan Griffons circling high over the chasm
   const hawkGeo = createHawkGeometry();
   const hawkMat = new THREE.MeshStandardMaterial({
-    color: 0x2d211b,
+    color: effTheme.biomeId === 'himalaya' ? 0x5c5854 : effTheme.biomeId === 'alpine_gorge' ? 0x2c2016 : 0x2d211b,
     roughness: 0.85,
     metalness: 0.0,
     side: THREE.DoubleSide,
@@ -468,7 +568,12 @@ export function buildCanyonAtmosphere(
       radius: rng.range(26, 62),
       angularSpeed: dirSign * rng.range(0.16, 0.28),
       phase: rng.range(0, Math.PI * 2),
-      scale: rng.range(1.15, 1.85),
+      scale:
+        effTheme.biomeId === 'himalaya'
+          ? rng.range(1.45, 2.25)
+          : effTheme.biomeId === 'alpine_gorge'
+            ? rng.range(1.28, 2.05)
+            : rng.range(1.15, 1.85),
       bobAmp: rng.range(2.0, 5.5),
     });
   }
@@ -534,7 +639,7 @@ export function buildCanyonAtmosphere(
   };
 
   const tumbleTracks: TumbleweedTrack[] = [];
-  if (rainIntensity < 0.45) {
+  if (rainIntensity < 0.45 && !effTheme.isColdMountain) {
     for (let s = 85; s < path.totalLength - 85; s += rng.range(135, 215)) {
       const ps = path.samplePath(s, 'main');
       if (ps.onBridge) continue;
@@ -569,6 +674,10 @@ export function buildCanyonAtmosphere(
       if (rainMat) {
         rainMat.uniforms.uCamPos.value.copy(cameraPos);
         rainMat.uniforms.uRainIntensity.value = rainIntensity * outdoor;
+      }
+      if (snowMat) {
+        snowMat.uniforms.uCamPos.value.copy(cameraPos);
+        snowMat.uniforms.uSnowIntensity.value = snowIntensity * outdoor;
       }
 
       let activeCount = 0;
@@ -640,6 +749,8 @@ export function buildCanyonAtmosphere(
       moteMat.dispose();
       if (rainGeo) rainGeo.dispose();
       if (rainMat) rainMat.dispose();
+      if (snowGeo) snowGeo.dispose();
+      if (snowMat) snowMat.dispose();
       hawkGeo.dispose();
       hawkMat.dispose();
       tumbleGeo.dispose();

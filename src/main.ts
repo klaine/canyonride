@@ -223,9 +223,18 @@ class CanyonRideApp {
       this.hud.seedInput.value = this.seed;
     }
 
-    const validBiomes: readonly string[] = ['kaibab', 'vermilion', 'black_gorge', 'bryce', 'painted', 'marble'];
+    const validBiomes: readonly string[] = [
+      'kaibab',
+      'vermilion',
+      'black_gorge',
+      'bryce',
+      'painted',
+      'marble',
+      'alpine_gorge',
+      'himalaya',
+    ];
     const validTimes: readonly string[] = ['dawn', 'morning', 'noon', 'golden', 'sunset'];
-    const validWeathers: readonly string[] = ['clear', 'partly_cloudy', 'overcast', 'dust_storm', 'monsoon'];
+    const validWeathers: readonly string[] = ['clear', 'partly_cloudy', 'overcast', 'dust_storm', 'monsoon', 'snowfall'];
     const urlBiome = params.get('biome')?.toLowerCase();
     const urlTime = params.get('time')?.toLowerCase();
     const urlWeather = params.get('weather')?.toLowerCase();
@@ -674,7 +683,7 @@ class CanyonRideApp {
       theme.biomeId === 'painted';
     const isHotSunTime = theme.timeOfDayId === 'noon' || theme.timeOfDayId === 'golden';
     const heatShimmer =
-      theme.rainIntensity > 0.05 || theme.timeOfDayId === 'dawn'
+      theme.isColdMountain || theme.rainIntensity > 0.05 || theme.snowIntensity > 0.05 || theme.timeOfDayId === 'dawn'
         ? 0.0
         : (isHotDryBiome ? 1.0 : 0.45) * (isHotSunTime ? (theme.timeOfDayId === 'noon' ? 1.0 : 0.65) : 0.25);
 

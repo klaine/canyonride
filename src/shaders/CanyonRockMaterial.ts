@@ -19,10 +19,14 @@ export interface CanyonShaderUniforms {
   uTrailGravelData: { value: THREE.DataTexture };
   /** Per-biome 512x512 geological detail map (RG=normal XY, B=relief height, A=vein/crack/grain feature mask). */
   uBiomeRockDetail: { value: THREE.Texture };
-  /** (biomeIndex 0..5, roughnessOffset, featureColorContrast, reliefNormalStrength) */
+  /** (biomeIndex 0..7, roughnessOffset, featureColorContrast, reliefNormalStrength) */
   uBiomeParams: { value: THREE.Vector4 };
   /** Biome mineral vein / fracture / chalk highlight tint. */
   uBiomeVeinColor: { value: THREE.Color };
+  /** Mountain surface layering: (snowLineY, snowCoverage, mossGrassStrength, glacialIceStrength) */
+  uBiomeSurfaceParams: { value: THREE.Vector4 };
+  /** Mountain geological style: (strataTilt, varnishSuppress, trailColdness, snowSparkle) */
+  uBiomeGeoStyle: { value: THREE.Vector4 };
   planks: PlankTextureSet;
   uSunDir: { value: THREE.Vector3 };
   uHazeCoolColor: { value: THREE.Color };
@@ -103,6 +107,8 @@ export function createCanyonShaderUniforms(
     uBiomeRockDetail: textures.biomeRockDetail,
     uBiomeParams: { value: new THREE.Vector4(0, 0.0, 0.24, 0.58) },
     uBiomeVeinColor: { value: new THREE.Color(0.28, 0.14, 0.08) },
+    uBiomeSurfaceParams: { value: new THREE.Vector4(9999.0, 0.0, 0.0, 0.0) },
+    uBiomeGeoStyle: { value: new THREE.Vector4(0.0, 0.0, 0.0, 0.0) },
     planks: textures.planks,
     // Oblique ~21-deg golden-hour raking sunlight from upper-right-ahead for rich cliff & plank relief
     uSunDir: { value: new THREE.Vector3(0.56, 0.36, -0.74).normalize() },
@@ -134,6 +140,8 @@ export function setCanyonBiomeMaterial(
 ): void {
   textures.setBiome(biomeId);
   uniforms.uBiomeRockDetail.value = textures.biomeRockDetail.value;
+  uniforms.uBiomeSurfaceParams.value.set(9999.0, 0.0, 0.0, 0.0);
+  uniforms.uBiomeGeoStyle.value.set(0.0, 0.0, 0.0, 0.0);
   switch (biomeId) {
     case 'vermilion':
       // Sweeping aeolian Navajo cross-bedding, rich iron-oxide contrast, fine warm sandstone
@@ -159,6 +167,20 @@ export function setCanyonBiomeMaterial(
       // Water-polished sinuous dolomitic marble with luminous calcite veins & satin specular response
       uniforms.uBiomeParams.value.set(5, -0.18, 0.48, 0.64);
       uniforms.uBiomeVeinColor.value.setRGB(0.84, 0.82, 0.78);
+      break;
+    case 'alpine_gorge':
+      // Pale cleaved Dolomite limestone & alpine granite with lush emerald meadows up to ~620m and snow-capped upper peaks (>640m)
+      uniforms.uBiomeParams.value.set(6, -0.08, 0.34, 0.82);
+      uniforms.uBiomeVeinColor.value.setRGB(0.24, 0.29, 0.24);
+      uniforms.uBiomeSurfaceParams.value.set(640.0, 0.78, 1.0, 0.06);
+      uniforms.uBiomeGeoStyle.value.set(0.14, 1.0, 0.85, 0.30);
+      break;
+    case 'himalaya':
+      // High-contrast dark Himalayan gneiss & pale leucogranite sheared at ~35 deg with heavy snowpack & blue glacial ice
+      uniforms.uBiomeParams.value.set(7, -0.14, 0.48, 0.94);
+      uniforms.uBiomeVeinColor.value.setRGB(0.76, 0.80, 0.86);
+      uniforms.uBiomeSurfaceParams.value.set(90.0, 0.94, 0.0, 0.78);
+      uniforms.uBiomeGeoStyle.value.set(0.95, 1.0, 1.0, 0.88);
       break;
     case 'kaibab':
     default:
@@ -978,7 +1000,7 @@ export function createCanyonRockMaterial(
   });
 
   mat.customProgramCacheKey = () =>
-    `canyon-geology-v11-${suffix}-${isFarHorizon ? 'far' : 'near'}-${mobileLite ? 'mob' : 'dsk'}`;
+    `canyon-geology-v12-${suffix}-${isFarHorizon ? 'far' : 'near'}-${mobileLite ? 'mob' : 'dsk'}`;
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uStrataLUT = uniforms.uStrataLUT;
@@ -995,6 +1017,8 @@ export function createCanyonRockMaterial(
     shader.uniforms.uBiomeRockDetail = uniforms.uBiomeRockDetail;
     shader.uniforms.uBiomeParams = uniforms.uBiomeParams;
     shader.uniforms.uBiomeVeinColor = uniforms.uBiomeVeinColor;
+    shader.uniforms.uBiomeSurfaceParams = uniforms.uBiomeSurfaceParams;
+    shader.uniforms.uBiomeGeoStyle = uniforms.uBiomeGeoStyle;
     shader.uniforms.uSunDir = uniforms.uSunDir;
     shader.uniforms.uHazeCoolColor = uniforms.uHazeCoolColor;
     shader.uniforms.uHazeWarmColor = uniforms.uHazeWarmColor;
@@ -1114,6 +1138,8 @@ export function createCanyonRockMaterial(
         uniform sampler2D uBiomeRockDetail;
         uniform vec4 uBiomeParams;
         uniform vec3 uBiomeVeinColor;
+        uniform vec4 uBiomeSurfaceParams;
+        uniform vec4 uBiomeGeoStyle;
         #ifdef CANYON_HAS_TRAIL
           uniform sampler2D uTrailGravelNor;
           uniform sampler2D uTrailGravelData;
@@ -1175,10 +1201,14 @@ export function createCanyonRockMaterial(
         float midNoise = canyonNoise2(wPos.xz * 0.052);
         // Break concentric topographic contour rings on rounded/horizontal cliff crests
         float crestWarp = triW.y * (canyonFbm2(wPos.xz * 0.032 + vec2(3.1, 7.4)) - 0.5) * 0.058;
-        float strataCoord = clamp(canyonStrataCoord(wPos) + crestWarp, 0.0, 1.0);
+        // Steep tectonic thrust tilt for Himalayan gneiss/granite bands (eliminates horizontal canyon layer-cake look!)
+        float tectonicTilt = uBiomeGeoStyle.x * ((wPos.x * 0.42 + wPos.z * 0.26) * 0.00145);
+        float rawStrata = canyonStrataCoord(wPos) + crestWarp + tectonicTilt;
+        float strataCoord = uBiomeGeoStyle.x > 0.3 ? fract(rawStrata * 1.15) : clamp(rawStrata, 0.0, 1.0);
         vec4 strataSample = texture2D(uStrataLUT, vec2(strataCoord, 0.5));
         float stLum = dot(strataSample.rgb, vec3(0.30, 0.59, 0.11));
-        vec3 capWeathered = mix(strataSample.rgb * vec3(1.05, 1.00, 0.93), vec3(stLum) * vec3(1.14, 1.00, 0.84), 0.30);
+        vec3 capTint = mix(vec3(1.14, 1.00, 0.84), vec3(0.96, 1.00, 1.06), uBiomeGeoStyle.z);
+        vec3 capWeathered = mix(strataSample.rgb * mix(vec3(1.05, 1.00, 0.93), vec3(0.98, 1.00, 1.03), uBiomeGeoStyle.z), vec3(stLum) * capTint, 0.30);
         strataSample.rgb = mix(strataSample.rgb, capWeathered, smoothstep(0.30, 0.82, triW.y) * 0.52);
         float formationHardness = strataSample.a;
 
@@ -1253,6 +1283,9 @@ export function createCanyonRockMaterial(
         float biomeDetailAO = 1.0;
         float propContactSoften = 0.0;
         float rainPuddleMask = 0.0;
+        float alpineGrassMask = 0.0;
+        float snowMask = 0.0;
+        float glacialIceMask = 0.0;
 
         if (rockMask > 0.02) {
           // Pure 3D world-locked coordinates (zero camera-perspective UV sliding or dFdx/dFdy mip swimming on close gorge walls!)
@@ -1392,15 +1425,16 @@ export function createCanyonRockMaterial(
               mix(0.85, 1.45, wallMonolith);
 
             float seamOcc = clamp(bedUndercut * 0.42 + vertJointOcc, 0.0, 0.68);
-            // Modulate macro cliff chiseling per biome (sharper basalt columns in Black Gorge, softer clay rills in Painted Badlands)
+            // Modulate macro cliff chiseling per biome (sharper basalt/gneiss in Black Gorge & Himalaya, softer clay in Painted)
             float biomeChiselScale =
-              uBiomeParams.x > 1.5 && uBiomeParams.x < 2.5 ? 1.24 :
+              (uBiomeParams.x > 1.5 && uBiomeParams.x < 2.5) || uBiomeParams.x > 6.5 ? 1.26 :
+              uBiomeParams.x > 5.5 && uBiomeParams.x < 6.5 ? 1.08 :
               uBiomeParams.x > 3.5 && uBiomeParams.x < 4.5 ? 0.52 :
               uBiomeParams.x > 4.5 ? 0.84 : 1.0;
 
             chiselFacetOffW = vec3(
               wallTan.x * lateralTilt,
-              ledgeTiltY,
+              ledgeTiltY * (1.0 - uBiomeGeoStyle.x * 0.65),
               wallTan.y * lateralTilt
             ) * (cliffHardMask * 1.08 * biomeChiselScale);
 
@@ -1411,6 +1445,8 @@ export function createCanyonRockMaterial(
           #ifndef CANYON_FAR_MESA
           {
             float bioScale =
+              uBiomeParams.x > 6.5 ? 0.14 :
+              uBiomeParams.x > 5.5 ? 0.155 :
               uBiomeParams.x > 1.5 && uBiomeParams.x < 2.5 ? 0.145 :
               uBiomeParams.x > 3.5 && uBiomeParams.x < 4.5 ? 0.28 :
               uBiomeParams.x > 4.5 ? 0.125 : 0.175;
@@ -1521,12 +1557,12 @@ export function createCanyonRockMaterial(
         float macroWeather = canyonFbm2(wPos.xz * 0.010 + vec2(wPos.y * 0.008, 3.4));
         rockDetailMult *= mix(vec3(0.86, 0.82, 0.80), vec3(1.14, 1.06, 0.96), macroWeather);
 
-        // Coconino Sandstone (~0.78..0.88) fossil sand-dune diagonal cross-bedding (plus full-wall Navajo cross-bedding in Vermilion!)
+        // Coconino Sandstone (~0.78..0.88) fossil sand-dune diagonal cross-bedding (disabled on non-canyon mountain rock!)
         float isVermilion = uBiomeParams.x > 0.5 && uBiomeParams.x < 1.5 ? 1.0 : 0.0;
         float coconinoMask = max(
           smoothstep(0.775, 0.795, strataCoord) * (1.0 - smoothstep(0.865, 0.885, strataCoord)),
           isVermilion * smoothstep(0.24, 0.38, strataCoord) * 0.85
-        ) * cliffVertical;
+        ) * cliffVertical * (1.0 - uBiomeGeoStyle.y);
         if (coconinoMask > 0.01) {
           float xbedPhase = (wPos.x * 0.52 + wPos.z * 0.44) * 0.48 + wPos.y * 1.35 + macroNoise * 4.2;
           float xbed = sin(xbedPhase);
@@ -1613,12 +1649,12 @@ export function createCanyonRockMaterial(
         vec3 rockAlbedo = bedrockAlbedo;
 
         // Biome-matched mineral dust settling on flat ledges & caprock benches (excluding active trail)
-        float ledgeDust = flatSlope * (1.0 - trailPresence) * (0.40 + 0.60 * midNoise);
+        float ledgeDust = flatSlope * (1.0 - trailPresence) * (0.40 + 0.60 * midNoise) * (1.0 - uBiomeGeoStyle.y * 0.85);
         rockAlbedo = mix(rockAlbedo, strataSample.rgb * vec3(1.12, 1.06, 0.96) + vec3(0.03, 0.022, 0.014), ledgeDust * 0.30);
 
         // --- INNER-GORGE METAMORPHIC FOLIATION & GRANITE/QUARTZ DIKES (<14% height) ---
         // (Coupled to local biome basement strata — charcoal Vishnu Schist in Kaibab/Black Gorge, marble/coral veins elsewhere!)
-        float vishnuMask = (1.0 - smoothstep(0.08, 0.135, strataCoord)) * cliffVertical;
+        float vishnuMask = (1.0 - smoothstep(0.08, 0.135, strataCoord)) * cliffVertical * (1.0 - uBiomeGeoStyle.y * 0.65);
         if (vishnuMask > 0.01) {
           vec2 vTan = normalize(vec2(-wNorm.z, wNorm.x) + vec2(1e-4));
           vec2 schCoord = (CANYON_ANTI_ROT * wPos.xz) * 0.095 + vec2(wPos.y * 0.014, -wPos.y * 0.022);
@@ -1643,27 +1679,88 @@ export function createCanyonRockMaterial(
           cliffVertical *
           hardCliff *
           (1.0 - rubbleMask * 0.75) *
+          (1.0 - uBiomeGeoStyle.y) *
           smoothstep(0.14, 0.28, strataCoord) *
           smoothstep(0.48, 0.78, broadCurtain * 0.62 + fineStreak * 0.38);
         rockAlbedo = mix(rockAlbedo, vec3(0.058, 0.040, 0.038) * mix(vec3(1.0), rockDetailMult, 0.78), varnishMask * 0.64);
 
-        // Freshly sheared rockfall scars expose brighter unweathered salmon-buff stone between dark varnish drapes
+        // Freshly sheared rockfall scars expose brighter unweathered stone between dark varnish drapes
         float scarNoise = canyonFbm2(vec2((wPos.x - wPos.z) * 0.019 + 11.4, wPos.y * 0.008 + 5.2));
         float scarMask =
           cliffVertical *
           (1.0 - varnishMask) *
           (1.0 - rubbleMask * 0.65) *
+          (1.0 - uBiomeGeoStyle.y * 0.75) *
           smoothstep(0.64, 0.84, scarNoise) *
           smoothstep(0.16, 0.34, strataCoord);
         vec3 freshRockCol = (strataSample.rgb * 1.28 + vec3(0.048, 0.032, 0.020)) * mix(vec3(1.0), rockDetailMult, 0.82);
         rockAlbedo = mix(rockAlbedo, freshRockCol, scarMask * 0.50);
 
+        // --- ALPINE MEADOW GRASS & MOSS, HIGH-ALTITUDE SNOWPACK & BLUE GLACIAL ICE (WORLD-Y ZONATION) ---
+        if (uBiomeSurfaceParams.z > 0.01 || uBiomeSurfaceParams.y > 0.01 || uBiomeSurfaceParams.w > 0.01) {
+          float mtnPatch = canyonFbm2(wPos.xz * 0.0085 + vec2(wPos.y * 0.004, 5.1));
+          float mtnDetail = canyonFbm2(wPos.xz * 0.042 + vec2(3.7, -8.2));
+          float mtnMicro = canyonNoise2(wPos.xz * 0.22 + vec2(wPos.y * 0.14, 1.9));
+
+          // 1. Lush Alpine Meadow Grass & Moss (Alpine Gorge: verdant benches & mountain shoulders, never on sheer vertical cliffs or active trail)
+          if (uBiomeSurfaceParams.z > 0.01) {
+            float timberlineFade = 1.0 - smoothstep(uBiomeSurfaceParams.x - 65.0, uBiomeSurfaceParams.x + 85.0, wPos.y + (mtnPatch - 0.5) * 105.0);
+            float grassSlope = smoothstep(0.36, 0.66, slopeUp + (mtnDetail - 0.5) * 0.20);
+            float riverClear = isRiverBank > 0.5 ? smoothstep(1.2, 4.2, hAboveRiver) : 1.0;
+            alpineGrassMask = grassSlope * timberlineFade * riverClear * (1.0 - trailPresence * 0.92) * uBiomeSurfaceParams.z;
+            // Subtle dark mossy streaks tucked into wet cliff ledges
+            float ledgeMoss = smoothstep(0.22, 0.50, slopeUp) * (1.0 - grassSlope) * smoothstep(0.42, 0.76, mtnDetail) * timberlineFade * uBiomeSurfaceParams.z * 0.48;
+            vec3 emeraldGrass = mix(vec3(0.062, 0.145, 0.044), vec3(0.145, 0.245, 0.068), clamp(mtnPatch * 0.65 + mtnDetail * 0.35, 0.0, 1.0));
+            vec3 sunMeadow = mix(emeraldGrass, vec3(0.215, 0.285, 0.085), smoothstep(0.56, 0.86, mtnDetail) * (0.45 + 0.55 * mtnMicro));
+            vec3 darkMoss = vec3(0.048, 0.105, 0.040) * (0.75 + 0.50 * mtnMicro);
+            rockAlbedo = mix(rockAlbedo, darkMoss, ledgeMoss);
+            rockAlbedo = mix(rockAlbedo, sunMeadow * mix(0.84, 1.14, mtnMicro), alpineGrassMask * 0.94);
+            rockCavityAO = mix(rockCavityAO, clamp(0.68 + 0.32 * mtnMicro, 0.48, 1.0), alpineGrassMask * 0.55);
+          }
+
+          // 2. Blue Glacial Serac Ice (Himalaya steep ice-couloirs, frozen cliff veins & high glacial walls)
+          if (uBiomeSurfaceParams.w > 0.01) {
+            float iceBandNoise = canyonFbm2(vec2(wPos.x * 0.014 - wPos.z * 0.012, wPos.y * 0.011 + 6.4));
+            float iceWallSlope = smoothstep(0.18, 0.62, 1.0 - abs(slopeUp - 0.38)) * (1.0 - trailPresence * 0.95);
+            float iceElev = smoothstep(uBiomeSurfaceParams.x - 45.0, uBiomeSurfaceParams.x + 190.0, wPos.y + (iceBandNoise - 0.5) * 140.0);
+            glacialIceMask = smoothstep(0.50, 0.78, iceBandNoise * 0.68 + mtnDetail * 0.32) * iceWallSlope * iceElev * uBiomeSurfaceParams.w;
+            vec3 iceDeep = vec3(0.18, 0.44, 0.62);
+            vec3 iceFrost = vec3(0.62, 0.82, 0.92);
+            vec3 iceCol = mix(iceDeep, iceFrost, clamp(mtnDetail * 0.65 + mtnMicro * 0.35, 0.0, 1.0));
+            rockAlbedo = mix(rockAlbedo, iceCol, glacialIceMask * 0.82);
+          }
+
+          // 3. Wind-Crusted High-Altitude Snowpack (world-Y snowline + slope accumulation + couloir drift + subtle ice-crystal sparkle)
+          if (uBiomeSurfaceParams.y > 0.01) {
+            float snowElevNoise = (mtnPatch - 0.5) * 140.0 + (mtnDetail - 0.5) * 48.0;
+            float snowElevMask = smoothstep(uBiomeSurfaceParams.x - 55.0, uBiomeSurfaceParams.x + 165.0, wPos.y + snowElevNoise);
+            // High summits (>850m) hold wind-packed snow even on steeper faces
+            float summitSnowBonus = smoothstep(680.0, 1180.0, wPos.y) * 0.26;
+            float slopeThreshLo = max(0.24, 0.56 - uBiomeSurfaceParams.y * 0.14 - summitSnowBonus);
+            float snowSlope = smoothstep(slopeThreshLo, slopeThreshLo + 0.24, slopeUp + (mtnDetail - 0.5) * 0.18);
+            // Keep center wheel track carved through snow, while berms/shoulders/cliffs hold snow
+            float trailCarve = trailPresence * (1.0 - smoothstep(0.46, 0.92, abs(vTrailInfo.x)) * 0.55);
+            snowMask = clamp(snowElevMask * snowSlope * uBiomeSurfaceParams.y * (1.0 - trailCarve * 0.88), 0.0, 1.0);
+            if (snowMask > 0.01) {
+              vec3 snowBase = mix(vec3(0.78, 0.84, 0.92), vec3(0.95, 0.97, 1.00), clamp(0.55 + mtnDetail * 0.35 + slopeUp * 0.20, 0.0, 1.0));
+              // Subtle sunlit diamond-dust snow sparkle at near/mid distance
+              float sparkle = 0.0;
+              if (uBiomeGeoStyle.w > 0.05 && camDist < 85.0) {
+                float spGrid = canyonHash21(floor(wPos.xz * 7.5 + floor(wPos.y * 5.0)));
+                sparkle = smoothstep(0.965, 0.998, spGrid) * (1.0 - smoothstep(25.0, 85.0, camDist)) * uBiomeGeoStyle.w;
+              }
+              rockAlbedo = mix(rockAlbedo, snowBase + vec3(0.28, 0.30, 0.34) * sparkle, snowMask * 0.95);
+              rockCavityAO = mix(rockCavityAO, mix(0.84, 1.0, mtnMicro), snowMask * 0.72);
+            }
+          }
+        }
+
         // --- FAR-WALL & BENCH PINYON-JUNIPER / BLACKBRUSH DESERT SHRUB SPECKLE ---
         float shrubShadowAO = 1.0;
         vec3 shrubNormOff = vec3(0.0);
         #ifndef CANYON_MOBILE_LITE
-        // Only fade in beyond 95m on gentler benches/plateaus (slopeUp > 0.60) with jagged FBM edges so they read as fine distant scrub, never mid-range spots
-        float shrubDistFade = smoothstep(95.0, 210.0, camDist) * (1.0 - smoothstep(700.0, 1200.0, camDist));
+        // Only fade in beyond 95m on gentler benches/plateaus in desert canyons (suppressed on mountain ranges!)
+        float shrubDistFade = smoothstep(95.0, 210.0, camDist) * (1.0 - smoothstep(700.0, 1200.0, camDist)) * (1.0 - uBiomeGeoStyle.y);
         if (shrubDistFade > 0.01 && trailPresence < 0.05 && slopeUp > 0.60 && (isRiverBank < 0.5 || hAboveRiver > 1.8)) {
           float habitat = clamp(
             (1.0 - formationHardness) * 0.65 +
@@ -1788,26 +1885,33 @@ export function createCanyonRockMaterial(
           float gLum = clamp(dot(gPhotoCol, vec3(0.3, 0.59, 0.11)) / 0.22, 0.52, 1.48);
 
           vec3 localGeologyDirt = clamp(strataSample.rgb * 0.98 + vec3(0.03, 0.02, 0.012), vec3(0.06), vec3(0.62));
+          float coldTrail = uBiomeGeoStyle.z;
+          vec3 warmDirtRef = vec3(0.41, 0.23, 0.112);
+          // Alpine Gorge: damp dark grey-slate gravel & forest earth; Himalaya: frost-rimmed charcoal shale & snow shoulders
+          vec3 coldDirtRef = uBiomeParams.x > 6.5 ? vec3(0.24, 0.27, 0.31) : vec3(0.22, 0.23, 0.21);
+          vec3 dirtRef = mix(warmDirtRef, coldDirtRef, coldTrail);
           vec3 dirtBase = mix(
-            mix(vec3(0.41, 0.23, 0.112), localGeologyDirt, 0.54) * sLum,
-            mix(gPhotoCol * 1.10, mix(vec3(0.39, 0.22, 0.108), localGeologyDirt, 0.58) * gLum, 0.52),
+            mix(dirtRef, localGeologyDirt, 0.54 - coldTrail * 0.16) * sLum,
+            mix(gPhotoCol * 1.10, mix(dirtRef * 0.96, localGeologyDirt, 0.58 - coldTrail * 0.16) * gLum, 0.52 + coldTrail * 0.26),
             0.55 + gravelDensity * 0.35
           );
-          // Subtle color variation along the trail (iron-oxide patches vs paler dusty limestone pockets)
+          // Subtle color variation along the trail (iron-oxide patches vs paler dusty limestone pockets / frost-crusted slate)
           float patchTone = canyonFbm2(wPos.xz * 0.038 + vec2(5.2, 8.8));
           dirtBase *= mix(vec3(0.92, 0.86, 0.82), vec3(1.08, 1.02, 0.94), patchTone);
 
           // 4. Multi-Mineral Angular Canyon Gravel & Embedded Cobble Tinting (inherits biome rock clasts!)
           float stoneCov = clamp(max(coarseData.g * gravelDensity, fineStone * (0.42 + 0.40 * gravelDensity)), 0.0, 1.0);
           stoneCov *= 1.0 - sandSection * 0.82;
-          // Blown sand is paler than the dirt around it and hides its grain
-          vec3 looseSand = (localGeologyDirt * 1.12 + vec3(0.085, 0.066, 0.040)) * mix(0.94, 1.05, patchTone) * mix(1.0, sLum, 0.25);
-          dirtBase = mix(dirtBase, looseSand, sandSection * 0.86);
+          // Blown sand in desert canyons — or wind-rippled bright powder snowdrifts in Himalaya!
+          vec3 looseSand = uBiomeParams.x > 6.5
+            ? vec3(0.84, 0.89, 0.95) * mix(0.92, 1.04, patchTone)
+            : (localGeologyDirt * 1.12 + vec3(0.085, 0.066, 0.040)) * mix(0.94, 1.05, patchTone) * mix(1.0, sLum, 0.25);
+          dirtBase = mix(dirtBase, looseSand, sandSection * 0.88);
           float tintKey = mix(fineTint, coarseData.b, step(0.25, coarseData.g));
-          vec3 stoneDark = mix(vec3(0.18, 0.115, 0.085), localGeologyDirt * 0.55, 0.55);
-          vec3 stoneRed = mix(vec3(0.35, 0.165, 0.090), localGeologyDirt * 0.92, 0.55);
-          vec3 stoneOchre = mix(vec3(0.46, 0.285, 0.158), localGeologyDirt * 1.18, 0.55);
-          vec3 stoneBuff = mix(vec3(0.55, 0.425, 0.295), localGeologyDirt * 1.38 + vec3(0.06), 0.52);
+          vec3 stoneDark = mix(mix(vec3(0.18, 0.115, 0.085), vec3(0.14, 0.16, 0.19), coldTrail), localGeologyDirt * 0.55, 0.55);
+          vec3 stoneRed = mix(mix(vec3(0.35, 0.165, 0.090), vec3(0.24, 0.27, 0.30), coldTrail), localGeologyDirt * 0.92, 0.55);
+          vec3 stoneOchre = mix(mix(vec3(0.46, 0.285, 0.158), vec3(0.36, 0.39, 0.42), coldTrail), localGeologyDirt * 1.18, 0.55);
+          vec3 stoneBuff = mix(mix(vec3(0.55, 0.425, 0.295), vec3(0.56, 0.60, 0.64), coldTrail), localGeologyDirt * 1.38 + vec3(0.06), 0.52);
           vec3 stoneCol = mix(stoneDark, stoneRed, smoothstep(0.05, 0.35, tintKey));
           stoneCol = mix(stoneCol, stoneOchre, smoothstep(0.35, 0.68, tintKey));
           stoneCol = mix(stoneCol, stoneBuff, smoothstep(0.68, 0.96, tintKey));
@@ -1815,6 +1919,20 @@ export function createCanyonRockMaterial(
           stoneCol = mix(dirtBase * 0.88, stoneCol * mix(0.84, 1.14, gLum), smoothstep(0.22, 0.72, hCoarse));
 
           sandAlbedo = mix(dirtBase, stoneCol, stoneCov * 0.84);
+
+          // Snow-drifted trail shoulders in Himalaya & mossy-loam outer shoulders in Alpine Gorge
+          if (rawOnTrail > 0.05 && coldTrail > 0.5) {
+            if (uBiomeParams.x > 6.5) {
+              float shoulderSnow = smoothstep(0.44, 0.94, lat + (midNoise - 0.5) * 0.26) * (1.0 - trackMask * 0.85);
+              float frostPatch = smoothstep(0.54, 0.84, patchTone) * (1.0 - trackMask * 0.75) * 0.42;
+              float trailSnow = clamp(max(shoulderSnow * 0.86, frostPatch), 0.0, 0.92);
+              sandAlbedo = mix(sandAlbedo, vec3(0.84, 0.89, 0.96) * mix(0.90, 1.04, midNoise), trailSnow);
+              snowMask = max(snowMask, trailSnow * (1.0 - rockMask));
+            } else {
+              float shoulderMoss = smoothstep(0.64, 0.98, lat + (midNoise - 0.5) * 0.22) * (1.0 - trackMask);
+              sandAlbedo = mix(sandAlbedo, vec3(0.11, 0.18, 0.07) * mix(0.85, 1.15, midNoise), shoulderMoss * 0.58);
+            }
+          }
 
           // Wheel-packed dirt in the rut is darker & finer
           if (rawOnTrail > 0.05) {
@@ -1908,14 +2026,14 @@ export function createCanyonRockMaterial(
             rockCavityAO *= clamp(vRockExtra.x, 0.28, 1.0);
             float isRiverRock = step(-500.0, vRockExtra.y);
 
-            // Vary each boulder naturally between iron-red sandstone, weathered ochre, buff limestone & dark river schist
-            vec3 tintRed = vec3(1.08, 0.86, 0.74);
-            vec3 tintOchre = vec3(1.04, 0.96, 0.84);
+            // Vary each boulder naturally (sandstone/ochre/schist in canyons; pale granite/dark slate in mountain biomes!)
+            vec3 tintRed = mix(vec3(1.08, 0.86, 0.74), vec3(0.96, 1.00, 1.04), uBiomeGeoStyle.z);
+            vec3 tintOchre = mix(vec3(1.04, 0.96, 0.84), vec3(0.86, 0.90, 0.94), uBiomeGeoStyle.z);
             vec3 tintSchist = vec3(0.68, 0.64, 0.62);
             vec3 boulderTint = mix(tintSchist, tintRed, smoothstep(0.15, 0.52, vInstSeed));
             boulderTint = mix(boulderTint, tintOchre, smoothstep(0.52, 0.88, vInstSeed));
             // River-gorge boulders carry heavier dark Vishnu Schist & mineral-stained granite tones
-            boulderTint = mix(boulderTint, mix(vec3(0.56, 0.52, 0.48), vec3(0.84, 0.66, 0.52), vInstSeed), isRiverRock * 0.65);
+            boulderTint = mix(boulderTint, mix(vec3(0.56, 0.52, 0.48), mix(vec3(0.84, 0.66, 0.52), vec3(0.76, 0.80, 0.84), uBiomeGeoStyle.z), vInstSeed), isRiverRock * 0.65);
             rockAlbedo *= boulderTint;
 
             // 2. River waterline dark glossy wetness + subtle river-mineral/moss collar on riverbank boulders
@@ -1941,9 +2059,17 @@ export function createCanyonRockMaterial(
               propContactSoften = dryBaseMask * 0.65;
             }
 
-            // Subtle biome-matched wind-blown dust & pale desert lichen settling on dry upward-facing rock ledges
+            // Subtle biome-matched dust / moss cap (Alpine) / snow cap (Himalaya) settling on dry upward-facing boulder tops
             float topDust = smoothstep(0.60, 0.92, slopeUp) * (1.0 - propWet) * (0.16 + 0.22 * midNoise);
-            rockAlbedo = mix(rockAlbedo, mix(uBiomeBounceColor * 0.82, strataSample.rgb * 1.10, 0.35), topDust);
+            if (uBiomeSurfaceParams.z > 0.5) {
+              rockAlbedo = mix(rockAlbedo, vec3(0.10, 0.18, 0.07) * (0.85 + 0.30 * midNoise), smoothstep(0.54, 0.88, slopeUp) * (1.0 - propWet) * 0.65);
+            } else if (uBiomeSurfaceParams.y > 0.8) {
+              float bSnow = smoothstep(0.52, 0.84, slopeUp) * (1.0 - propWet) * (0.68 + 0.32 * midNoise);
+              rockAlbedo = mix(rockAlbedo, vec3(0.88, 0.93, 0.98), bSnow * 0.86);
+              snowMask = max(snowMask, bSnow);
+            } else {
+              rockAlbedo = mix(rockAlbedo, mix(uBiomeBounceColor * 0.82, strataSample.rgb * 1.10, 0.35), topDust);
+            }
           }
         #endif
 
@@ -1989,7 +2115,12 @@ export function createCanyonRockMaterial(
         rockRough = mix(rockRough, clamp(0.84 + uBiomeParams.y * 0.45, 0.64, 0.92), slickrockMask * 0.70);
         rockRough = mix(rockRough, 0.93, propContactSoften * 0.85);
         rockRough = mix(rockRough, 0.56, riverWetMask * 0.80);
+        // Mountain surface roughness: matte alpine grass, crisp frosty snow, glassy blue glacial ice
+        rockRough = mix(rockRough, 0.94, alpineGrassMask * 0.85);
+        rockRough = mix(rockRough, 0.28, glacialIceMask * 0.82);
+        rockRough = mix(rockRough, 0.58, snowMask * 0.72);
         roughnessFactor = mix(sandFinalRough, rockRough, rockMask);
+        roughnessFactor = mix(roughnessFactor, 0.56, snowMask * (1.0 - rockMask) * 0.65);
         if (uWetness > 0.01) {
           float puddleSheen = smoothstep(0.45, 0.95, slopeUp) * (0.55 + 0.45 * max(slickrockMask, 1.0 - rockMask));
           float wetTarget = mix(mix(0.72, 0.46, puddleSheen), 0.14, rainPuddleMask);

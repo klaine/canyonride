@@ -8,11 +8,13 @@ export type CanyonBiomeId =
   | 'black_gorge'
   | 'bryce'
   | 'painted'
-  | 'marble';
+  | 'marble'
+  | 'alpine_gorge'
+  | 'himalaya';
 
 export type TimeOfDayId = 'dawn' | 'morning' | 'noon' | 'golden' | 'sunset';
 
-export type WeatherId = 'clear' | 'partly_cloudy' | 'overcast' | 'dust_storm' | 'monsoon';
+export type WeatherId = 'clear' | 'partly_cloudy' | 'overcast' | 'dust_storm' | 'monsoon' | 'snowfall';
 
 /** Rim down to the river, river back up to the rim, a multi-level closed canyon circuit, or free-flight canyon glider descent. */
 export type Route = 'descent' | 'climb' | 'circuit' | 'glider';
@@ -50,6 +52,8 @@ const BIOME_CIRCUIT_WEIGHTS: Record<CanyonBiomeId, Record<CircuitArchetype, numb
   bryce: { stacked_gorge: 1.0, figure_eight: 1.6, mesa_ring: 2.2, corkscrew_mine: 0.9, stunt_bowl: 1.9 },
   painted: { stacked_gorge: 0.8, figure_eight: 1.0, mesa_ring: 2.0, corkscrew_mine: 0.7, stunt_bowl: 2.5 },
   marble: { stacked_gorge: 1.8, figure_eight: 1.3, mesa_ring: 1.8, corkscrew_mine: 2.0, stunt_bowl: 0.9 },
+  alpine_gorge: { stacked_gorge: 2.4, figure_eight: 2.1, mesa_ring: 1.6, corkscrew_mine: 1.5, stunt_bowl: 0.7 },
+  himalaya: { stacked_gorge: 2.1, figure_eight: 1.4, mesa_ring: 2.2, corkscrew_mine: 2.4, stunt_bowl: 0.6 },
 };
 
 export function resolveCircuitArchetype(
@@ -82,7 +86,9 @@ export interface CanyonCustomOptions {
   weather?: WeatherId | 'auto';
 }
 
-export type MesaArchetype = 'temple' | 'spire' | 'mesa';
+export type MesaArchetype = 'temple' | 'spire' | 'mesa' | 'alpine_peak' | 'himalaya_massif';
+
+export type TerrainProfile = 'canyon' | 'alpine_gorge' | 'himalaya';
 
 export interface FloraBiomeMix {
   grassDensity: number;
@@ -130,6 +136,7 @@ export interface CanyonTheme {
   // Dynamic weather particle & wind intensity
   dustIntensity: number;
   rainIntensity: number;
+  snowIntensity: number;
   windStrength: number;
 
   // River optics & flow
@@ -142,7 +149,9 @@ export interface CanyonTheme {
   rapidBoost: number;
   riverWidthScale: number;
 
-  // Canyon architecture & track rhythm
+  // Canyon / mountain range architecture & track rhythm
+  terrainProfile: TerrainProfile;
+  isColdMountain: boolean;
   canyonWidthScale: number;
   rimHeightOffset: number;
   sideCanyonScale: number;
@@ -164,6 +173,8 @@ const BIOME_ORDER: readonly CanyonBiomeId[] = [
   'bryce',
   'painted',
   'marble',
+  'alpine_gorge',
+  'himalaya',
 ];
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -251,6 +262,26 @@ const MARBLE_FORMATIONS: readonly FormationUnit[] = [
   { name: 'ToroweapCap', t0: 0.91, t1: 1.00, r0: 184, g0: 154, b0: 122, r1: 172, g1: 142, b1: 112, hardness: 0.90 },
 ];
 
+/** Alpine Gorge — damp river granite & dark alpine slate rising into pale silver-grey Dolomite limestone crags */
+const ALPINE_GORGE_FORMATIONS: readonly FormationUnit[] = [
+  { name: 'RiverGranite', t0: 0.00, t1: 0.14, r0: 76, g0: 84, b0: 90, r1: 102, g1: 110, b1: 114, hardness: 0.92 },
+  { name: 'AlpineSlate', t0: 0.14, t1: 0.28, r0: 98, g0: 106, b0: 112, r1: 126, g1: 132, b1: 136, hardness: 0.68 },
+  { name: 'MeadowScree', t0: 0.28, t1: 0.42, r0: 134, g0: 140, b0: 136, r1: 154, g1: 158, b1: 154, hardness: 0.42 },
+  { name: 'SilverGranite', t0: 0.42, t1: 0.62, r0: 148, g0: 154, b0: 160, r1: 178, g1: 180, b1: 180, hardness: 0.91 },
+  { name: 'DolomiteWall', t0: 0.62, t1: 0.84, r0: 186, g0: 186, b0: 182, r1: 204, g1: 202, b1: 196, hardness: 0.94 },
+  { name: 'CirqueLimestone', t0: 0.84, t1: 1.00, r0: 174, g0: 178, b0: 182, r1: 196, g1: 198, b1: 200, hardness: 0.88 },
+];
+
+/** Himalayan Pass — stark high-contrast charcoal phyllite/gneiss bands sheared by pale silver-white leucogranite */
+const HIMALAYA_FORMATIONS: readonly FormationUnit[] = [
+  { name: 'GorgePhyllite', t0: 0.00, t1: 0.18, r0: 44, g0: 49, b0: 58, r1: 62, g1: 68, b1: 78, hardness: 0.94 },
+  { name: 'LeucograniteA', t0: 0.18, t1: 0.30, r0: 164, g0: 170, b0: 178, r1: 142, g1: 148, b1: 158, hardness: 0.88 },
+  { name: 'DarkGneiss', t0: 0.30, t1: 0.54, r0: 54, g0: 60, b0: 70, r1: 76, g1: 82, b1: 92, hardness: 0.92 },
+  { name: 'MoraineSlate', t0: 0.54, t1: 0.66, r0: 96, g0: 102, b0: 112, r1: 118, g1: 124, b1: 132, hardness: 0.52 },
+  { name: 'BlackPeakGneiss', t0: 0.66, t1: 0.84, r0: 58, g0: 64, b0: 74, r1: 88, g1: 94, b1: 106, hardness: 0.95 },
+  { name: 'SummitGranite', t0: 0.84, t1: 1.00, r0: 158, g0: 166, b0: 176, r1: 192, g1: 198, b1: 208, hardness: 0.93 },
+];
+
 export function resolveBiomeFromSeed(seed: string): CanyonBiomeId {
   const upper = seed.trim().toUpperCase();
   const prefix = upper.split(/[-_\s]/)[0] || '';
@@ -268,6 +299,26 @@ export function resolveBiomeFromSeed(seed: string): CanyonBiomeId {
   }
   if (prefix === 'MARBLE' || prefix === 'TOROWEAP' || prefix === 'REDWALL' || prefix === 'SEDONA') {
     return 'marble';
+  }
+  if (
+    prefix === 'ALPINE' ||
+    prefix === 'DOLOMITE' ||
+    prefix === 'MATTERHORN' ||
+    prefix === 'LAUTER' ||
+    prefix === 'VERDON' ||
+    prefix === 'ALPS'
+  ) {
+    return 'alpine_gorge';
+  }
+  if (
+    prefix === 'HIMALAYA' ||
+    prefix === 'KHUMBU' ||
+    prefix === 'EVEREST' ||
+    prefix === 'KARAKORAM' ||
+    prefix === 'ANNAPURNA' ||
+    prefix === 'ZANSKAR'
+  ) {
+    return 'himalaya';
   }
 
   return BIOME_ORDER[hashSeed(`${upper}-biome`) % BIOME_ORDER.length];
@@ -480,6 +531,17 @@ function muteBlue(color: THREE.Color, amount: number): void {
  * time of day and weather. Dust storms keep their warm tint.
  */
 function neutralizeCoolLight(theme: CanyonTheme): void {
+  // Cold high-altitude mountain ranges naturally carry crisp azure sky-fill and glacial blue shadows;
+  // only softly unify distant horizon haze luminance without stripping alpine/Himalayan blue clarity.
+  if (theme.isColdMountain) {
+    const muteAmt = theme.biomeId === 'himalaya' ? 0.14 : 0.24;
+    muteBlue(theme.hazeCoolColor, muteAmt);
+    const targetCool = theme.skyHorizCool.clone().multiplyScalar(0.90);
+    theme.hazeCoolColor.lerp(targetCool, 0.50);
+    const targetWarm = theme.skyHorizWarm.clone().multiplyScalar(0.92);
+    theme.hazeWarmColor.lerp(targetWarm, 0.45);
+    return;
+  }
   muteBlue(theme.hazeCoolColor, 0.68);
   muteBlue(theme.hemiSkyColor, 0.45);
   // Unify skyHoriz (linear-authored) & haze (sRGB-hex-authored) luminance so distant canyon rims melt smoothly
@@ -506,6 +568,7 @@ function applyWeatherPreset(theme: CanyonTheme, weatherId: WeatherId): void {
       theme.hazeDensity *= 0.72;
       theme.dustIntensity = 0.65;
       theme.rainIntensity = 0.0;
+      theme.snowIntensity = theme.biomeId === 'himalaya' ? 0.22 : 0.0;
       theme.windStrength = 0.75;
       break;
 
@@ -518,6 +581,7 @@ function applyWeatherPreset(theme: CanyonTheme, weatherId: WeatherId): void {
       theme.sunShaftScale = 1.05;
       theme.dustIntensity = 1.0;
       theme.rainIntensity = 0.0;
+      theme.snowIntensity = theme.biomeId === 'himalaya' ? 0.30 : 0.0;
       theme.windStrength = 1.0;
       break;
 
@@ -542,6 +606,7 @@ function applyWeatherPreset(theme: CanyonTheme, weatherId: WeatherId): void {
       theme.exposure = clamp(theme.exposure + 0.07, 0.88, 1.08);
       theme.dustIntensity = 0.45;
       theme.rainIntensity = 0.0;
+      theme.snowIntensity = theme.biomeId === 'himalaya' ? 0.42 : 0.0;
       theme.windStrength = 1.45;
       theme.rapidBoost *= 1.15;
       break;
@@ -568,6 +633,7 @@ function applyWeatherPreset(theme: CanyonTheme, weatherId: WeatherId): void {
       theme.sunShaftScale = 1.35;
       theme.dustIntensity = 3.2;
       theme.rainIntensity = 0.0;
+      theme.snowIntensity = 0.0;
       theme.windStrength = 2.4;
       theme.rapidBoost *= 1.12;
       break;
@@ -594,8 +660,36 @@ function applyWeatherPreset(theme: CanyonTheme, weatherId: WeatherId): void {
       theme.exposure = clamp(theme.exposure + 0.10, 0.90, 1.12);
       theme.dustIntensity = 0.18;
       theme.rainIntensity = 1.0;
+      theme.snowIntensity = 0.0;
       theme.windStrength = 2.1;
       theme.rapidBoost = Math.min(1.65, theme.rapidBoost * 1.38);
+      break;
+
+    case 'snowfall':
+      theme.weatherLabel = 'HIGHLAND SNOW';
+      theme.cloudCoverage = 0.86;
+      theme.cloudShadowStrength = 0.24;
+      theme.cloudTint.setRGB(0.84, 0.89, 0.96);
+      theme.skyZenith.lerp(new THREE.Color(0.24, 0.33, 0.46), 0.66);
+      theme.skyMid.lerp(new THREE.Color(0.48, 0.57, 0.68), 0.68);
+      theme.skyHorizCool.lerp(new THREE.Color(0.74, 0.81, 0.89), 0.74);
+      theme.skyHorizWarm.lerp(new THREE.Color(0.84, 0.87, 0.92), 0.72);
+      theme.sunLightColor.lerp(new THREE.Color(0xe2efff), 0.56);
+      theme.sunLightIntensity *= 0.68;
+      theme.hemiSkyColor.lerp(new THREE.Color(0xa6c4e8), 0.68);
+      theme.hemiGroundColor.lerp(new THREE.Color(0x7c8ca4), 0.52);
+      theme.hemiIntensity = Math.max(theme.hemiIntensity, 0.58);
+      theme.hazeCoolColor.lerp(new THREE.Color(0x98b0cc), 0.74);
+      theme.hazeWarmColor.lerp(new THREE.Color(0xc4d4e6), 0.74);
+      theme.hazeDensity = Math.max(theme.hazeDensity * 1.62, 0.00118);
+      theme.sunDiscScale = 0.28;
+      theme.sunShaftColor.lerp(new THREE.Color(0.86, 0.93, 1.0), 0.68);
+      theme.sunShaftScale = 0.42;
+      theme.exposure = clamp(theme.exposure + 0.04, 0.86, 1.06);
+      theme.dustIntensity = 0.22;
+      theme.rainIntensity = 0.0;
+      theme.snowIntensity = 1.0;
+      theme.windStrength = 1.85;
       break;
   }
 }
@@ -614,6 +708,10 @@ function defaultWeatherForBiome(biomeId: CanyonBiomeId, rng: SeededRandom, isCan
       return roll < 0.52 ? 'partly_cloudy' : roll < 0.82 ? 'clear' : 'dust_storm';
     case 'marble':
       return roll < 0.46 ? 'clear' : roll < 0.84 ? 'partly_cloudy' : 'overcast';
+    case 'alpine_gorge':
+      return roll < 0.45 ? 'partly_cloudy' : roll < 0.76 ? 'clear' : roll < 0.90 ? 'overcast' : 'snowfall';
+    case 'himalaya':
+      return roll < 0.38 ? 'clear' : roll < 0.72 ? 'snowfall' : roll < 0.92 ? 'partly_cloudy' : 'overcast';
     case 'kaibab':
     default:
       return roll < 0.58 ? 'partly_cloudy' : roll < 0.88 ? 'clear' : 'overcast';
@@ -673,6 +771,7 @@ export function createCanyonTheme(seedStr: string, custom?: CanyonCustomOptions)
         exposure: 0.96,
         dustIntensity: 1.0,
         rainIntensity: 0.0,
+        snowIntensity: 0.0,
         windStrength: 1.0,
         waterShallowColor: new THREE.Color(0.068, 0.044, 0.024),
         waterMidColor: new THREE.Color(0.012, 0.034, 0.036),
@@ -682,6 +781,8 @@ export function createCanyonTheme(seedStr: string, custom?: CanyonCustomOptions)
         waterWallShadowColor: new THREE.Color(0.046, 0.024, 0.030),
         rapidBoost: rng.range(0.78, 1.05),
         riverWidthScale: rng.range(0.88, 1.02),
+        terrainProfile: 'canyon',
+        isColdMountain: false,
         canyonWidthScale: rng.range(0.74, 0.90),
         rimHeightOffset: rng.range(20, 44),
         sideCanyonScale: rng.range(0.72, 1.02),
@@ -738,6 +839,7 @@ export function createCanyonTheme(seedStr: string, custom?: CanyonCustomOptions)
         exposure: 0.98,
         dustIntensity: 0.8,
         rainIntensity: 0.0,
+        snowIntensity: 0.0,
         windStrength: 1.15,
         waterShallowColor: new THREE.Color(0.032, 0.092, 0.082),
         waterMidColor: new THREE.Color(0.008, 0.072, 0.078),
@@ -747,6 +849,8 @@ export function createCanyonTheme(seedStr: string, custom?: CanyonCustomOptions)
         waterWallShadowColor: new THREE.Color(0.018, 0.020, 0.028),
         rapidBoost: rng.range(1.28, 1.56),
         riverWidthScale: rng.range(0.84, 0.98),
+        terrainProfile: 'canyon',
+        isColdMountain: false,
         canyonWidthScale: rng.range(0.66, 0.80),
         rimHeightOffset: rng.range(14, 38),
         sideCanyonScale: rng.range(0.62, 0.88),
@@ -803,6 +907,7 @@ export function createCanyonTheme(seedStr: string, custom?: CanyonCustomOptions)
         exposure: 0.86,
         dustIntensity: 0.85,
         rainIntensity: 0.0,
+        snowIntensity: 0.0,
         windStrength: 0.9,
         waterShallowColor: new THREE.Color(0.048, 0.078, 0.068),
         waterMidColor: new THREE.Color(0.012, 0.056, 0.070),
@@ -812,6 +917,8 @@ export function createCanyonTheme(seedStr: string, custom?: CanyonCustomOptions)
         waterWallShadowColor: new THREE.Color(0.064, 0.050, 0.048),
         rapidBoost: rng.range(0.70, 0.96),
         riverWidthScale: rng.range(0.94, 1.08),
+        terrainProfile: 'canyon',
+        isColdMountain: false,
         canyonWidthScale: rng.range(1.12, 1.32),
         rimHeightOffset: rng.range(-28, -4),
         sideCanyonScale: rng.range(1.18, 1.48),
@@ -868,6 +975,7 @@ export function createCanyonTheme(seedStr: string, custom?: CanyonCustomOptions)
         exposure: 0.89,
         dustIntensity: 1.5,
         rainIntensity: 0.0,
+        snowIntensity: 0.0,
         windStrength: 1.25,
         waterShallowColor: new THREE.Color(0.096, 0.064, 0.032),
         waterMidColor: new THREE.Color(0.056, 0.042, 0.024),
@@ -877,6 +985,8 @@ export function createCanyonTheme(seedStr: string, custom?: CanyonCustomOptions)
         waterWallShadowColor: new THREE.Color(0.058, 0.042, 0.044),
         rapidBoost: rng.range(1.05, 1.35),
         riverWidthScale: rng.range(0.96, 1.10),
+        terrainProfile: 'canyon',
+        isColdMountain: false,
         canyonWidthScale: rng.range(1.16, 1.34),
         rimHeightOffset: rng.range(-34, -10),
         sideCanyonScale: rng.range(1.15, 1.45),
@@ -933,6 +1043,7 @@ export function createCanyonTheme(seedStr: string, custom?: CanyonCustomOptions)
         exposure: 0.89,
         dustIntensity: 0.9,
         rainIntensity: 0.0,
+        snowIntensity: 0.0,
         windStrength: 1.0,
         waterShallowColor: new THREE.Color(0.036, 0.068, 0.068),
         waterMidColor: new THREE.Color(0.006, 0.042, 0.066),
@@ -942,6 +1053,8 @@ export function createCanyonTheme(seedStr: string, custom?: CanyonCustomOptions)
         waterWallShadowColor: new THREE.Color(0.036, 0.040, 0.048),
         rapidBoost: rng.range(0.96, 1.24),
         riverWidthScale: rng.range(0.90, 1.05),
+        terrainProfile: 'canyon',
+        isColdMountain: false,
         canyonWidthScale: rng.range(0.82, 1.02),
         rimHeightOffset: rng.range(4, 28),
         sideCanyonScale: rng.range(0.85, 1.15),
@@ -958,6 +1071,144 @@ export function createCanyonTheme(seedStr: string, custom?: CanyonCustomOptions)
           cactusDensity: 0.88,
           willowDensity: 1.35,
           boulderDensity: 1.08,
+        },
+      };
+      break;
+    }
+
+    case 'alpine_gorge': {
+      // Swiss Lauterbrunnen / Dolomites — lush emerald meadows, pale limestone/granite spires, glacial-turquoise torrent
+      const sunDir = jitterSunDir(new THREE.Vector3(0.46, 0.62, -0.63), rng, false, true);
+      theme = {
+        seed: cleanSeed,
+        biomeId,
+        timeOfDayId: 'morning',
+        weatherId: 'partly_cloudy',
+        displayName: 'ALPINE GORGE',
+        timeLabel: 'ALPINE MORNING',
+        weatherLabel: 'PARTLY CLOUDY',
+        formations: jitterFormations(ALPINE_GORGE_FORMATIONS, rng, false),
+        sunDir,
+        sunLightColor: new THREE.Color(0xfff9ee),
+        sunLightIntensity: 4.18 + rng.range(-0.15, 0.18),
+        hemiSkyColor: new THREE.Color(0x78b8f8),
+        hemiGroundColor: new THREE.Color(0x4b6a48),
+        hemiIntensity: 0.46,
+        skyZenith: new THREE.Color(0.07, 0.28, 0.68),
+        skyMid: new THREE.Color(0.30, 0.60, 0.90),
+        skyHorizCool: new THREE.Color(0.76, 0.87, 0.95),
+        skyHorizWarm: new THREE.Color(0.92, 0.94, 0.92),
+        sunGlowColor: new THREE.Color(1.00, 0.97, 0.90),
+        sunDiscScale: 1.0,
+        groundBounceColor: new THREE.Color(0.24, 0.34, 0.24),
+        cloudCoverage: rng.range(0.38, 0.68),
+        cloudTint: new THREE.Color(0.98, 0.99, 1.0),
+        cloudShadowStrength: 0.56,
+        hazeCoolColor: new THREE.Color(0x7ca2c8),
+        hazeWarmColor: new THREE.Color(0xcde0ec),
+        hazeDensity: 0.00054 + rng.range(-0.00006, 0.00010),
+        sunShaftColor: new THREE.Color(0.94, 0.97, 1.0),
+        sunShaftScale: 0.95,
+        exposure: 0.91,
+        dustIntensity: 0.55,
+        rainIntensity: 0.0,
+        snowIntensity: 0.0,
+        windStrength: 0.95,
+        waterShallowColor: new THREE.Color(0.028, 0.135, 0.118),
+        waterMidColor: new THREE.Color(0.006, 0.105, 0.116),
+        waterDeepColor: new THREE.Color(0.002, 0.036, 0.056),
+        waterAeratedColor: new THREE.Color(0.088, 0.265, 0.255),
+        waterWallLitColor: new THREE.Color(0.14, 0.18, 0.14),
+        waterWallShadowColor: new THREE.Color(0.022, 0.036, 0.044),
+        rapidBoost: rng.range(1.16, 1.44),
+        riverWidthScale: rng.range(0.92, 1.10),
+        terrainProfile: 'alpine_gorge',
+        isColdMountain: true,
+        canyonWidthScale: rng.range(0.80, 0.98),
+        rimHeightOffset: rng.range(64, 108),
+        sideCanyonScale: rng.range(0.92, 1.24),
+        meanderScale: rng.range(0.96, 1.24),
+        dropCount: rng.int(6, 8),
+        dropHeightScale: rng.range(0.96, 1.18),
+        descentCurveBias: rng.range(-0.20, 0.22),
+        trailWidthBias: rng.range(-0.14, 0.16),
+        mesaStyle: 'alpine_peak',
+        flora: {
+          grassDensity: 1.55,
+          sageDensity: 0.0,
+          agaveDensity: 0.0,
+          cactusDensity: 0.0,
+          willowDensity: 0.95,
+          boulderDensity: 1.22,
+        },
+      };
+      break;
+    }
+
+    case 'himalaya': {
+      // Khumbu / Karakoram / Kali Gandaki — colossal dark gneiss & white snow tectonic gorge under deep cobalt sky
+      const sunDir = jitterSunDir(new THREE.Vector3(-0.36, 0.64, -0.68), rng, false, true);
+      theme = {
+        seed: cleanSeed,
+        biomeId,
+        timeOfDayId: 'noon',
+        weatherId: 'clear',
+        displayName: 'HIMALAYAN PASS',
+        timeLabel: 'HIGH-ALTITUDE SUN',
+        weatherLabel: 'CLEAR SKIES',
+        formations: jitterFormations(HIMALAYA_FORMATIONS, rng, false),
+        sunDir,
+        sunLightColor: new THREE.Color(0xf4f8ff),
+        sunLightIntensity: 4.30 + rng.range(-0.15, 0.20),
+        hemiSkyColor: new THREE.Color(0x6ea8f8),
+        hemiGroundColor: new THREE.Color(0x6c7c94),
+        hemiIntensity: 0.50,
+        skyZenith: new THREE.Color(0.035, 0.13, 0.46),
+        skyMid: new THREE.Color(0.18, 0.44, 0.82),
+        skyHorizCool: new THREE.Color(0.72, 0.83, 0.94),
+        skyHorizWarm: new THREE.Color(0.92, 0.94, 0.98),
+        sunGlowColor: new THREE.Color(0.98, 0.99, 1.00),
+        sunDiscScale: 1.05,
+        groundBounceColor: new THREE.Color(0.38, 0.44, 0.52),
+        cloudCoverage: rng.range(0.14, 0.48),
+        cloudTint: new THREE.Color(0.96, 0.98, 1.0),
+        cloudShadowStrength: 0.48,
+        hazeCoolColor: new THREE.Color(0x769cc8),
+        hazeWarmColor: new THREE.Color(0xd2e0f0),
+        hazeDensity: 0.00044 + rng.range(-0.00006, 0.00008),
+        sunShaftColor: new THREE.Color(0.90, 0.95, 1.0),
+        sunShaftScale: 0.90,
+        exposure: 0.88,
+        dustIntensity: 0.45,
+        rainIntensity: 0.0,
+        snowIntensity: 0.24,
+        windStrength: 1.55,
+        waterShallowColor: new THREE.Color(0.048, 0.095, 0.125),
+        waterMidColor: new THREE.Color(0.022, 0.068, 0.105),
+        waterDeepColor: new THREE.Color(0.008, 0.024, 0.052),
+        waterAeratedColor: new THREE.Color(0.165, 0.225, 0.275),
+        waterWallLitColor: new THREE.Color(0.18, 0.20, 0.24),
+        waterWallShadowColor: new THREE.Color(0.024, 0.034, 0.056),
+        rapidBoost: rng.range(1.22, 1.52),
+        riverWidthScale: rng.range(0.86, 1.04),
+        terrainProfile: 'himalaya',
+        isColdMountain: true,
+        canyonWidthScale: rng.range(0.92, 1.18),
+        rimHeightOffset: rng.range(125, 200),
+        sideCanyonScale: rng.range(1.08, 1.38),
+        meanderScale: rng.range(0.86, 1.18),
+        dropCount: rng.int(7, 9),
+        dropHeightScale: rng.range(1.04, 1.24),
+        descentCurveBias: rng.range(-0.22, 0.22),
+        trailWidthBias: rng.range(-0.26, 0.04),
+        mesaStyle: 'himalaya_massif',
+        flora: {
+          grassDensity: 0.34,
+          sageDensity: 0.0,
+          agaveDensity: 0.0,
+          cactusDensity: 0.0,
+          willowDensity: 0.0,
+          boulderDensity: 1.48,
         },
       };
       break;
@@ -999,6 +1250,7 @@ export function createCanyonTheme(seedStr: string, custom?: CanyonCustomOptions)
         exposure: 0.92,
         dustIntensity: 1.0,
         rainIntensity: 0.0,
+        snowIntensity: 0.0,
         windStrength: 1.0,
         waterShallowColor: new THREE.Color(0.052, 0.058, 0.028),
         waterMidColor: new THREE.Color(0.010, 0.044, 0.040),
@@ -1008,6 +1260,8 @@ export function createCanyonTheme(seedStr: string, custom?: CanyonCustomOptions)
         waterWallShadowColor: new THREE.Color(0.042, 0.028, 0.024),
         rapidBoost: isCanonical ? 1.0 : rng.range(0.86, 1.18),
         riverWidthScale: isCanonical ? 1.0 : rng.range(0.92, 1.08),
+        terrainProfile: 'canyon',
+        isColdMountain: false,
         canyonWidthScale: isCanonical ? 1.0 : rng.range(0.90, 1.14),
         rimHeightOffset: isCanonical ? 0 : rng.range(-14, 18),
         sideCanyonScale: isCanonical ? 1.0 : rng.range(0.88, 1.20),

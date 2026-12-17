@@ -593,13 +593,25 @@ export class EncounterManager {
     this.dustGeo.setAttribute('aSize', dustSizeAttr);
     this.dustGeo.setAttribute('aAlpha', dustAlphaAttr);
     this.dustGeo.setAttribute('aSeed', dustSeedAttr);
+    const dustColor =
+      path.theme.biomeId === 'himalaya'
+        ? new THREE.Color(0.84, 0.90, 0.96)
+        : path.theme.biomeId === 'alpine_gorge'
+          ? new THREE.Color(0.46, 0.48, 0.46)
+          : path.theme.groundBounceColor.clone().lerp(new THREE.Color(0.64, 0.46, 0.31), 0.55);
+    const roostColor =
+      path.theme.biomeId === 'himalaya'
+        ? new THREE.Color(0.56, 0.62, 0.70)
+        : path.theme.biomeId === 'alpine_gorge'
+          ? new THREE.Color(0.15, 0.16, 0.14)
+          : path.theme.groundBounceColor.clone().lerp(new THREE.Color(0.2, 0.12, 0.075), 0.7).multiplyScalar(0.62);
     this.dustMat = new THREE.ShaderMaterial({
       vertexShader: SOFT_DUST_VERT,
       fragmentShader: SOFT_DUST_FRAG,
       uniforms: {
         uSunDir: uniforms.uSunDir,
         uWetness: uniforms.uWetness ?? { value: 0 },
-        uDustColor: { value: path.theme.groundBounceColor.clone().lerp(new THREE.Color(0.64, 0.46, 0.31), 0.55) },
+        uDustColor: { value: dustColor },
         uPixelsPerUnit: { value: 420 },
         uMacroLightTex: uniforms.uMacroLightTex ?? { value: null },
         uMacroLightBounds: uniforms.uMacroLightBounds ?? { value: new THREE.Vector4(0, 0, 0.001, 0.001) },
@@ -607,8 +619,8 @@ export class EncounterManager {
       transparent: true,
       depthWrite: false,
     });
-    // Freshly dug soil is darker than the sun-baked surface
-    this.roost = new RoostFX(uniforms, path.theme.groundBounceColor.clone().lerp(new THREE.Color(0.2, 0.12, 0.075), 0.7).multiplyScalar(0.62));
+    // Freshly dug soil is darker than the sun-baked surface (or snowy slate in Himalaya)
+    this.roost = new RoostFX(uniforms, roostColor);
     this.group.add(this.roost.points);
     const dustPoints = new THREE.Points(this.dustGeo, this.dustMat);
     dustPoints.frustumCulled = false;

@@ -231,6 +231,33 @@ function buildBiomeGeologicalDetailTexture(
           break;
         }
 
+        case 'alpine_gorge': {
+          // Fractured crystalline alpine granite & cleaved Dolomite limestone blocks with angular diagonal joints
+          const blocks = periodicWorley2(u, v, 6, 5, 1607, 0.62);
+          const subFract = periodicWorley2(u, v, 14, 11, 2111, 0.72);
+          const jointA = 1.0 - smoothstep(0.02, 0.13, blocks.edge);
+          const jointB = 1.0 - smoothstep(0.02, 0.14, subFract.edge);
+          const diagCleav = 1.0 - smoothstep(0.02, 0.09, Math.abs(((u * 4 - v * 3 + (nMacro - 0.5) * 0.45 + 10) % 1) - 0.5) * 2);
+          const crystalGrain = (nFine - 0.5) * 0.18 + (nMid - 0.5) * 0.20;
+          h = clamp01(0.58 + (blocks.cellId - 0.5) * 0.24 - jointA * 0.42 - jointB * 0.18 - diagCleav * 0.18 + crystalGrain);
+          feat = clamp01(jointA * 0.72 + diagCleav * 0.58);
+          break;
+        }
+
+        case 'himalaya': {
+          // Steeply tilted (~35 deg) metamorphic Himalayan gneiss foliation + frost-shattered slate cracks + quartz thrust veins
+          const shearCoord = (u * 4 + v * 6 + (nMacro - 0.5) * 0.72 + (nMid - 0.5) * 0.24 + 10) % 1;
+          const gneissBand = 0.5 + 0.5 * Math.sin(shearCoord * Math.PI * 2);
+          const sharpShale = 1.0 - smoothstep(0.015, 0.085, Math.abs(shearCoord - 0.5) * 2);
+          const shatter = periodicWorley2(u, v, 10, 7, 2503, 0.68);
+          const frostCrack = 1.0 - smoothstep(0.02, 0.12, shatter.edge);
+          const veinCoord = (u * 2 + v * 3 + (nMacro - 0.5) * 0.50 + 10) % 1;
+          const leucoVein = 1.0 - smoothstep(0.01, 0.055, Math.abs(veinCoord - 0.35) * 2);
+          h = clamp01(0.50 + gneissBand * 0.24 + (shatter.cellId - 0.5) * 0.22 - frostCrack * 0.44 - sharpShale * 0.22 + (nFine - 0.5) * 0.14);
+          feat = clamp01(leucoVein * 0.85 + frostCrack * 0.55);
+          break;
+        }
+
         case 'kaibab':
         default: {
           // Classic stratified Grand Canyon Redwall/Supai sandstone beds + vertical fracture blocks + pitted grit
@@ -254,7 +281,13 @@ function buildBiomeGeologicalDetailTexture(
   const rgba = new Uint8Array(total * 4);
   const mask = size - 1;
   const normalStrength =
-    biomeId === 'black_gorge' ? 3.8 : biomeId === 'painted' ? 3.4 : biomeId === 'marble' ? 2.4 : 3.2;
+    biomeId === 'black_gorge' || biomeId === 'himalaya'
+      ? 3.8
+      : biomeId === 'painted' || biomeId === 'alpine_gorge'
+        ? 3.4
+        : biomeId === 'marble'
+          ? 2.4
+          : 3.2;
 
   for (let y = 0; y < size; y++) {
     const ym = (y - 1) & mask;

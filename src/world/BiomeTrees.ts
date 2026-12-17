@@ -39,7 +39,13 @@ interface TreeChunk {
   isNearLod: boolean;
 }
 
-type TreeFoliageStyle = 'juniper_pine' | 'ponderosa_pine' | 'cottonwood';
+type TreeFoliageStyle =
+  | 'juniper_pine'
+  | 'ponderosa_pine'
+  | 'cottonwood'
+  | 'alpine_spruce'
+  | 'alpine_larch'
+  | 'himalaya_cedar';
 
 interface TreeFoliageTextures {
   map: THREE.DataTexture;
@@ -158,7 +164,15 @@ function getCachedTreeFoliageTextures(style: TreeFoliageStyle): TreeFoliageTextu
   };
 
   const barkCol: [number, number, number] =
-    style === 'cottonwood' ? [116, 108, 92] : style === 'ponderosa_pine' ? [92, 62, 46] : [88, 76, 64];
+    style === 'cottonwood'
+      ? [116, 108, 92]
+      : style === 'ponderosa_pine' || style === 'alpine_larch'
+        ? [92, 62, 46]
+        : style === 'alpine_spruce'
+          ? [68, 52, 42]
+          : style === 'himalaya_cedar'
+            ? [76, 74, 72]
+            : [88, 76, 64];
   const nodes: { x: number; y: number; ang: number }[] = [];
 
   // Main woody bough stem rising from bottom center
@@ -193,7 +207,81 @@ function getCachedTreeFoliageTextures(style: TreeFoliageStyle): TreeFoliageTextu
   }
 
   for (const n of nodes) {
-    if (style === 'ponderosa_pine') {
+    if (style === 'alpine_spruce') {
+      // Dense rich emerald-forest Norway Spruce needle fronds
+      const needles = 10;
+      for (let i = 0; i < needles; i++) {
+        const a = n.ang + ((i / (needles - 1)) * 2 - 1) * 1.12 + rng.range(-0.14, 0.14);
+        const len = rng.range(18, 30);
+        const wid = rng.range(4.2, 6.8);
+        const shade = rng.range(0.82, 1.16);
+        drawFoliageStamp(
+          n.x + rng.range(-4, 4),
+          n.y + rng.range(-4, 4),
+          a,
+          len,
+          wid,
+          [22 * shade, 54 * shade, 32 * shade],
+          [44 * shade, 88 * shade, 48 * shade],
+          0.42 + rng.range(0, 0.36),
+          true
+        );
+      }
+    } else if (style === 'alpine_larch') {
+      // Feathery golden-olive & sunlit amber European Alpine Larch needle plumes
+      const needles = 10;
+      for (let i = 0; i < needles; i++) {
+        const a = n.ang + ((i / (needles - 1)) * 2 - 1) * 1.18 + rng.range(-0.16, 0.16);
+        const len = rng.range(16, 28);
+        const wid = rng.range(3.6, 5.8);
+        const golden = rng.chance(0.45);
+        const shade = rng.range(0.84, 1.15);
+        const c0: [number, number, number] = golden
+          ? [118 * shade, 110 * shade, 36 * shade]
+          : [56 * shade, 86 * shade, 38 * shade];
+        const c1: [number, number, number] = golden
+          ? [184 * shade, 162 * shade, 54 * shade]
+          : [112 * shade, 138 * shade, 52 * shade];
+        drawFoliageStamp(
+          n.x + rng.range(-4, 4),
+          n.y + rng.range(-4, 4),
+          a,
+          len,
+          wid,
+          c0,
+          c1,
+          0.42 + rng.range(0, 0.36),
+          true
+        );
+      }
+    } else if (style === 'himalaya_cedar') {
+      // Wind-swept snow-dusted Himalayan Deodar / Tibetan Juniper sprays (deep blue-spruce + crisp white snow frost)
+      const needles = 9;
+      for (let i = 0; i < needles; i++) {
+        const a = n.ang + ((i / (needles - 1)) * 2 - 1) * 1.08 + rng.range(-0.14, 0.14);
+        const len = rng.range(16, 28);
+        const wid = rng.range(4.5, 7.2);
+        const frosted = n.y > size * 0.42 && rng.chance(0.44);
+        const shade = rng.range(0.84, 1.14);
+        const c0: [number, number, number] = frosted
+          ? [164 * shade, 178 * shade, 192 * shade]
+          : [28 * shade, 52 * shade, 48 * shade];
+        const c1: [number, number, number] = frosted
+          ? [226 * shade, 234 * shade, 244 * shade]
+          : [56 * shade, 84 * shade, 76 * shade];
+        drawFoliageStamp(
+          n.x + rng.range(-5, 5),
+          n.y + rng.range(-5, 5),
+          a,
+          len,
+          wid,
+          c0,
+          c1,
+          0.42 + rng.range(0, 0.38),
+          true
+        );
+      }
+    } else if (style === 'ponderosa_pine') {
       // Radiating fan of long Ponderosa pine needle tufts
       const needles = 9;
       for (let i = 0; i < needles; i++) {
@@ -857,7 +945,233 @@ function buildOcotilloGeo(): THREE.BufferGeometry {
   return geo;
 }
 
-type TreeSpeciesKey = 'juniper' | 'ponderosa' | 'cottonwood' | 'saguaro' | 'ocotillo';
+/**
+ * 6. Tall Pyramidal Alpine Norway Spruce (~12.4m base height) for dense Alpine Gorge conifer forests.
+ */
+function buildAlpineSpruceGeo(): TreeGeoBundle {
+  const rng = new SeededRandom('hero-alpine-spruce-v1');
+  const wPos: number[] = [], wCol: number[] = [], wIdx: number[] = [];
+  const fPos: number[] = [], fUv: number[] = [], fCol: number[] = [], fIdx: number[] = [];
+  const barkDark = new THREE.Color(0x2e2119);
+  const barkLight = new THREE.Color(0x543c2e);
+
+  const trunk = [
+    new THREE.Vector3(0, -0.55, 0),
+    new THREE.Vector3(0.04, 3.0, -0.03),
+    new THREE.Vector3(-0.03, 6.2, 0.04),
+    new THREE.Vector3(0.02, 9.4, 0.01),
+    new THREE.Vector3(0.0, 12.2, 0.0),
+  ];
+  addTaperedWoodLimb(wPos, wCol, wIdx, trunk, 0.30, 0.035, 6, barkDark, barkLight);
+
+  // 7 sweeping pyramidal branch whorls from low skirt up to narrow pointed alpine crown
+  const tiers = [
+    { y: 2.0, count: 5, reach: 2.65, scale: 1.18, ao: 0.60 },
+    { y: 3.6, count: 5, reach: 2.40, scale: 1.12, ao: 0.68 },
+    { y: 5.2, count: 5, reach: 2.05, scale: 1.04, ao: 0.76 },
+    { y: 6.7, count: 5, reach: 1.68, scale: 0.94, ao: 0.84 },
+    { y: 8.2, count: 4, reach: 1.28, scale: 0.82, ao: 0.90 },
+    { y: 9.6, count: 4, reach: 0.88, scale: 0.70, ao: 0.96 },
+    { y: 10.9, count: 3, reach: 0.52, scale: 0.56, ao: 1.00 },
+  ];
+
+  for (let ti = 0; ti < tiers.length; ti++) {
+    const tier = tiers[ti];
+    for (let b = 0; b < tier.count; b++) {
+      const az = (b / tier.count) * Math.PI * 2 + ti * 0.64 + rng.range(-0.22, 0.22);
+      const rLen = tier.reach * rng.range(0.86, 1.14);
+      const p0 = new THREE.Vector3(0, tier.y, 0);
+      const p1 = new THREE.Vector3(Math.cos(az) * rLen * 0.52, tier.y - 0.36, Math.sin(az) * rLen * 0.52);
+      const p2 = new THREE.Vector3(Math.cos(az) * rLen, tier.y - 0.24, Math.sin(az) * rLen);
+      addTaperedWoodLimb(wPos, wCol, wIdx, [p0, p1, p2], 0.085 * tier.scale, 0.018, 4, barkDark, barkLight);
+
+      for (const pt of [p1, p2]) {
+        appendVolumetricBoughCard(
+          fPos, fUv, fCol, fIdx,
+          pt.clone().add(new THREE.Vector3(0, 0.06, 0)),
+          az + rng.range(-0.32, 0.32),
+          rng.range(0.58, 1.05),
+          rng.range(-0.22, 0.22),
+          rng.range(1.55, 2.15) * tier.scale,
+          rng.range(1.45, 2.05) * tier.scale,
+          tier.ao * 0.54,
+          tier.ao
+        );
+      }
+    }
+  }
+  for (let k = 0; k < 2; k++) {
+    appendVolumetricBoughCard(
+      fPos, fUv, fCol, fIdx,
+      new THREE.Vector3(0, 11.4, 0),
+      k * 1.57,
+      0.12,
+      0,
+      1.15,
+      1.75,
+      0.74,
+      1.0
+    );
+  }
+
+  return finalizeTreeBundle(wPos, wCol, wIdx, fPos, fUv, fCol, fIdx, {
+    cardCount: 10,
+    centerY: 6.6,
+    spreadR: 1.35,
+    cardW: 3.6,
+    cardH: 7.4,
+    seed: 'far-alpine-spruce',
+  });
+}
+
+/**
+ * 7. Feathery Golden-Olive European Alpine Larch (~9.8m base height) for Alpine Gorge warm conifer contrast.
+ */
+function buildAlpineLarchGeo(): TreeGeoBundle {
+  const rng = new SeededRandom('hero-alpine-larch-v1');
+  const wPos: number[] = [], wCol: number[] = [], wIdx: number[] = [];
+  const fPos: number[] = [], fUv: number[] = [], fCol: number[] = [], fIdx: number[] = [];
+  const barkDark = new THREE.Color(0x453024);
+  const barkLight = new THREE.Color(0x76533e);
+
+  const trunk = [
+    new THREE.Vector3(0, -0.5, 0),
+    new THREE.Vector3(0.08, 2.4, -0.04),
+    new THREE.Vector3(-0.05, 5.0, 0.06),
+    new THREE.Vector3(0.03, 7.6, 0.02),
+    new THREE.Vector3(0.0, 9.8, 0.0),
+  ];
+  addTaperedWoodLimb(wPos, wCol, wIdx, trunk, 0.26, 0.035, 6, barkDark, barkLight);
+
+  const tiers = [
+    { y: 2.5, count: 4, reach: 2.35, scale: 1.12, ao: 0.66 },
+    { y: 4.1, count: 5, reach: 2.10, scale: 1.04, ao: 0.76 },
+    { y: 5.7, count: 5, reach: 1.72, scale: 0.94, ao: 0.85 },
+    { y: 7.2, count: 4, reach: 1.25, scale: 0.82, ao: 0.93 },
+    { y: 8.6, count: 3, reach: 0.72, scale: 0.68, ao: 1.00 },
+  ];
+
+  for (let ti = 0; ti < tiers.length; ti++) {
+    const tier = tiers[ti];
+    for (let b = 0; b < tier.count; b++) {
+      const az = (b / tier.count) * Math.PI * 2 + ti * 0.82 + rng.range(-0.28, 0.28);
+      const rLen = tier.reach * rng.range(0.84, 1.16);
+      const p0 = new THREE.Vector3(0, tier.y, 0);
+      const p1 = new THREE.Vector3(Math.cos(az) * rLen * 0.55, tier.y - 0.18, Math.sin(az) * rLen * 0.55);
+      const p2 = new THREE.Vector3(Math.cos(az) * rLen, tier.y + 0.16, Math.sin(az) * rLen);
+      addTaperedWoodLimb(wPos, wCol, wIdx, [p0, p1, p2], 0.075 * tier.scale, 0.018, 4, barkDark, barkLight);
+
+      for (const pt of [p1, p2]) {
+        appendVolumetricBoughCard(
+          fPos, fUv, fCol, fIdx,
+          pt.clone().add(new THREE.Vector3(0, 0.10, 0)),
+          az + rng.range(-0.36, 0.36),
+          rng.range(0.42, 0.88),
+          rng.range(-0.26, 0.26),
+          rng.range(1.65, 2.25) * tier.scale,
+          rng.range(1.45, 2.0) * tier.scale,
+          tier.ao * 0.58,
+          tier.ao
+        );
+      }
+    }
+  }
+  for (let k = 0; k < 2; k++) {
+    appendVolumetricBoughCard(
+      fPos, fUv, fCol, fIdx,
+      new THREE.Vector3(0, 9.2, 0),
+      k * 1.57,
+      0.16,
+      0,
+      1.3,
+      1.7,
+      0.74,
+      1.0
+    );
+  }
+
+  return finalizeTreeBundle(wPos, wCol, wIdx, fPos, fUv, fCol, fIdx, {
+    cardCount: 9,
+    centerY: 5.5,
+    spreadR: 1.4,
+    cardW: 3.4,
+    cardH: 5.8,
+    seed: 'far-alpine-larch',
+  });
+}
+
+/**
+ * 8. Wind-Sculpted Snow-Dusted Himalayan Deodar Cedar / Stunted Tibetan Juniper (~6.8m base height).
+ */
+function buildHimalayaCedarGeo(): TreeGeoBundle {
+  const rng = new SeededRandom('hero-himalaya-cedar-v1');
+  const wPos: number[] = [], wCol: number[] = [], wIdx: number[] = [];
+  const fPos: number[] = [], fUv: number[] = [], fCol: number[] = [], fIdx: number[] = [];
+  const barkDark = new THREE.Color(0x2d2c30);
+  const barkLight = new THREE.Color(0x5c5b60);
+
+  // Wind-bent gnarled Himalayan trunk leaning slightly from ridge gales
+  const trunk = [
+    new THREE.Vector3(0, -0.45, 0),
+    new THREE.Vector3(0.18, 1.5, 0.08),
+    new THREE.Vector3(0.42, 3.2, 0.14),
+    new THREE.Vector3(0.55, 5.0, 0.10),
+    new THREE.Vector3(0.48, 6.6, 0.06),
+  ];
+  addTaperedWoodLimb(wPos, wCol, wIdx, trunk, 0.28, 0.045, 6, barkDark, barkLight);
+
+  const tiers = [
+    { idx: 1, count: 4, reach: 2.35, scale: 1.12, ao: 0.66 },
+    { idx: 2, count: 4, reach: 2.05, scale: 1.02, ao: 0.78 },
+    { idx: 3, count: 4, reach: 1.55, scale: 0.90, ao: 0.90 },
+    { idx: 4, count: 3, reach: 0.92, scale: 0.78, ao: 1.00 },
+  ];
+
+  for (let ti = 0; ti < tiers.length; ti++) {
+    const tier = tiers[ti];
+    const base = trunk[tier.idx];
+    for (let b = 0; b < tier.count; b++) {
+      const az = (b / tier.count) * Math.PI * 2 + ti * 0.72 + rng.range(-0.26, 0.26);
+      const rLen = tier.reach * rng.range(0.84, 1.18);
+      const p1 = base.clone().add(new THREE.Vector3(Math.cos(az) * rLen * 0.52 + 0.18, -0.14, Math.sin(az) * rLen * 0.52));
+      const p2 = base.clone().add(new THREE.Vector3(Math.cos(az) * rLen + 0.28, -0.05, Math.sin(az) * rLen));
+      addTaperedWoodLimb(wPos, wCol, wIdx, [base, p1, p2], 0.095 * tier.scale, 0.022, 4, barkDark, barkLight);
+
+      for (const pt of [p1, p2]) {
+        appendVolumetricBoughCard(
+          fPos, fUv, fCol, fIdx,
+          pt.clone().add(new THREE.Vector3(0, 0.08, 0)),
+          az + rng.range(-0.35, 0.35),
+          rng.range(0.68, 1.12),
+          rng.range(-0.24, 0.24),
+          rng.range(1.65, 2.30) * tier.scale,
+          rng.range(1.35, 1.85) * tier.scale,
+          tier.ao * 0.58,
+          tier.ao
+        );
+      }
+    }
+  }
+
+  return finalizeTreeBundle(wPos, wCol, wIdx, fPos, fUv, fCol, fIdx, {
+    cardCount: 8,
+    centerY: 3.9,
+    spreadR: 1.65,
+    cardW: 3.4,
+    cardH: 3.8,
+    seed: 'far-himalaya-cedar',
+  });
+}
+
+type TreeSpeciesKey =
+  | 'juniper'
+  | 'ponderosa'
+  | 'cottonwood'
+  | 'saguaro'
+  | 'ocotillo'
+  | 'alpine_spruce'
+  | 'alpine_larch'
+  | 'himalaya_cedar';
 
 function mergeLocalBounds(a: GeoLocalBounds, b: GeoLocalBounds): GeoLocalBounds {
   return {
@@ -871,6 +1185,9 @@ interface CachedTreeGeos {
   juniper: TreeGeoBundle;
   ponderosa: TreeGeoBundle;
   cottonwood: TreeGeoBundle;
+  alpine_spruce: TreeGeoBundle;
+  alpine_larch: TreeGeoBundle;
+  himalaya_cedar: TreeGeoBundle;
   saguaroNear: THREE.BufferGeometry;
   saguaroFar: THREE.BufferGeometry;
   ocotillo: THREE.BufferGeometry;
@@ -883,6 +1200,9 @@ function getCachedTreeGeos(): CachedTreeGeos {
   const juniper = buildJuniperTreeGeo();
   const ponderosa = buildPonderosaPineGeo();
   const cottonwood = buildCottonwoodTreeGeo();
+  const alpine_spruce = buildAlpineSpruceGeo();
+  const alpine_larch = buildAlpineLarchGeo();
+  const himalaya_cedar = buildHimalayaCedarGeo();
   const saguaroNear = buildSaguaroCactusGeo(true);
   const saguaroFar = buildSaguaroCactusGeo(false);
   const ocotillo = buildOcotilloGeo();
@@ -890,6 +1210,9 @@ function getCachedTreeGeos(): CachedTreeGeos {
     juniper,
     ponderosa,
     cottonwood,
+    alpine_spruce,
+    alpine_larch,
+    himalaya_cedar,
     saguaroNear,
     saguaroFar,
     ocotillo,
@@ -897,6 +1220,9 @@ function getCachedTreeGeos(): CachedTreeGeos {
       juniper: mergeLocalBounds(computeGeoLocalBounds(juniper.woodGeo), computeGeoLocalBounds(juniper.foliageGeo)),
       ponderosa: mergeLocalBounds(computeGeoLocalBounds(ponderosa.woodGeo), computeGeoLocalBounds(ponderosa.foliageGeo)),
       cottonwood: mergeLocalBounds(computeGeoLocalBounds(cottonwood.woodGeo), computeGeoLocalBounds(cottonwood.foliageGeo)),
+      alpine_spruce: mergeLocalBounds(computeGeoLocalBounds(alpine_spruce.woodGeo), computeGeoLocalBounds(alpine_spruce.foliageGeo)),
+      alpine_larch: mergeLocalBounds(computeGeoLocalBounds(alpine_larch.woodGeo), computeGeoLocalBounds(alpine_larch.foliageGeo)),
+      himalaya_cedar: mergeLocalBounds(computeGeoLocalBounds(himalaya_cedar.woodGeo), computeGeoLocalBounds(himalaya_cedar.foliageGeo)),
       saguaro: computeGeoLocalBounds(saguaroNear),
       ocotillo: computeGeoLocalBounds(ocotillo),
     },
@@ -910,16 +1236,21 @@ interface BiomeTreeMix {
   cottonwoodRate: number;
   saguaroRate: number;
   ocotilloRate: number;
+  alpineSpruceRate: number;
+  alpineLarchRate: number;
+  himalayaCedarRate: number;
   benchDensity: number;
 }
 
 const BIOME_TREE_MIX: Record<CanyonBiomeId, BiomeTreeMix> = {
-  kaibab: { juniperRate: 1.0, ponderosaRate: 0.9, cottonwoodRate: 1.0, saguaroRate: 0.55, ocotilloRate: 0.65, benchDensity: 1.0 },
-  vermilion: { juniperRate: 0.9, ponderosaRate: 0.5, cottonwoodRate: 1.25, saguaroRate: 1.25, ocotilloRate: 1.0, benchDensity: 0.95 },
-  black_gorge: { juniperRate: 0.85, ponderosaRate: 1.35, cottonwoodRate: 0.85, saguaroRate: 0.0, ocotilloRate: 0.0, benchDensity: 0.9 },
-  bryce: { juniperRate: 1.0, ponderosaRate: 1.45, cottonwoodRate: 0.65, saguaroRate: 0.0, ocotilloRate: 0.2, benchDensity: 1.1 },
-  painted: { juniperRate: 0.45, ponderosaRate: 0.0, cottonwoodRate: 0.45, saguaroRate: 1.35, ocotilloRate: 1.35, benchDensity: 0.65 },
-  marble: { juniperRate: 0.85, ponderosaRate: 0.45, cottonwoodRate: 1.2, saguaroRate: 0.45, ocotilloRate: 0.5, benchDensity: 0.9 },
+  kaibab: { juniperRate: 1.0, ponderosaRate: 0.9, cottonwoodRate: 1.0, saguaroRate: 0.55, ocotilloRate: 0.65, alpineSpruceRate: 0, alpineLarchRate: 0, himalayaCedarRate: 0, benchDensity: 1.0 },
+  vermilion: { juniperRate: 0.9, ponderosaRate: 0.5, cottonwoodRate: 1.25, saguaroRate: 1.25, ocotilloRate: 1.0, alpineSpruceRate: 0, alpineLarchRate: 0, himalayaCedarRate: 0, benchDensity: 0.95 },
+  black_gorge: { juniperRate: 0.85, ponderosaRate: 1.35, cottonwoodRate: 0.85, saguaroRate: 0.0, ocotilloRate: 0.0, alpineSpruceRate: 0, alpineLarchRate: 0, himalayaCedarRate: 0, benchDensity: 0.9 },
+  bryce: { juniperRate: 1.0, ponderosaRate: 1.45, cottonwoodRate: 0.65, saguaroRate: 0.0, ocotilloRate: 0.2, alpineSpruceRate: 0, alpineLarchRate: 0, himalayaCedarRate: 0, benchDensity: 1.1 },
+  painted: { juniperRate: 0.45, ponderosaRate: 0.0, cottonwoodRate: 0.45, saguaroRate: 1.35, ocotilloRate: 1.35, alpineSpruceRate: 0, alpineLarchRate: 0, himalayaCedarRate: 0, benchDensity: 0.65 },
+  marble: { juniperRate: 0.85, ponderosaRate: 0.45, cottonwoodRate: 1.2, saguaroRate: 0.45, ocotilloRate: 0.5, alpineSpruceRate: 0, alpineLarchRate: 0, himalayaCedarRate: 0, benchDensity: 0.9 },
+  alpine_gorge: { juniperRate: 0.0, ponderosaRate: 0.0, cottonwoodRate: 0.0, saguaroRate: 0.0, ocotilloRate: 0.0, alpineSpruceRate: 1.55, alpineLarchRate: 0.95, himalayaCedarRate: 0.0, benchDensity: 1.65 },
+  himalaya: { juniperRate: 0.0, ponderosaRate: 0.0, cottonwoodRate: 0.0, saguaroRate: 0.0, ocotilloRate: 0.0, alpineSpruceRate: 0.0, alpineLarchRate: 0.0, himalayaCedarRate: 0.55, benchDensity: 0.38 },
 };
 
 /**
@@ -952,6 +1283,9 @@ export function buildBiomeTrees(
   const juniperTex = getCachedTreeFoliageTextures('juniper_pine');
   const ponderosaTex = getCachedTreeFoliageTextures('ponderosa_pine');
   const cottonwoodTex = getCachedTreeFoliageTextures('cottonwood');
+  const spruceTex = getCachedTreeFoliageTextures('alpine_spruce');
+  const larchTex = getCachedTreeFoliageTextures('alpine_larch');
+  const cedarTex = getCachedTreeFoliageTextures('himalaya_cedar');
   const useAlphaToCov = !isMobileLite && !isSoftware;
 
   const makeWoodMat = (key: string, heightScale: number, swayAmp: number) => {
@@ -1004,6 +1338,12 @@ export function buildBiomeTrees(
   const pineLeafMat = makeCanopyMat(ponderosaTex, 'tree-pine-leaf', new THREE.Color(0.42, 0.58, 0.28), 10.0, 0.048);
   const cottonWoodMat = makeWoodMat('tree-cotton-wood', 9.5, 0.024);
   const cottonLeafMat = makeCanopyMat(cottonwoodTex, 'tree-cotton-leaf', new THREE.Color(0.82, 0.78, 0.30), 9.5, 0.065);
+  const spruceWoodMat = makeWoodMat('tree-spruce-wood', 12.0, 0.020);
+  const spruceLeafMat = makeCanopyMat(spruceTex, 'tree-spruce-leaf', new THREE.Color(0.28, 0.52, 0.26), 12.0, 0.044);
+  const larchWoodMat = makeWoodMat('tree-larch-wood', 9.6, 0.022);
+  const larchLeafMat = makeCanopyMat(larchTex, 'tree-larch-leaf', new THREE.Color(0.76, 0.72, 0.28), 9.6, 0.056);
+  const cedarWoodMat = makeWoodMat('tree-cedar-wood', 6.6, 0.018);
+  const cedarLeafMat = makeCanopyMat(cedarTex, 'tree-cedar-leaf', new THREE.Color(0.46, 0.58, 0.62), 6.6, 0.042);
 
   const saguaroMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
@@ -1087,6 +1427,9 @@ export function buildBiomeTrees(
     const juniperEntries: TreeInstanceEntry[] = [];
     const pineEntries: TreeInstanceEntry[] = [];
     const cottonwoodEntries: TreeInstanceEntry[] = [];
+    const spruceEntries: TreeInstanceEntry[] = [];
+    const larchEntries: TreeInstanceEntry[] = [];
+    const cedarEntries: TreeInstanceEntry[] = [];
     const saguaroEntries: TreeInstanceEntry[] = [];
     const ocotilloEntries: TreeInstanceEntry[] = [];
 
@@ -1146,7 +1489,25 @@ export function buildBiomeTrees(
 
       // Elevation-aware species selection
       const roll = rng.next();
-      if (isHighRim && mix.ponderosaRate > 0.1 && roll < 0.34 * mix.ponderosaRate) {
+      if (mix.alpineSpruceRate > 0.1 || mix.alpineLarchRate > 0.1) {
+        // Alpine Gorge: lush forest of tall pyramidal Norway Spruce & golden-green Alpine Larch below timberline (~615m)
+        if (surf.y < 615) {
+          const larchShare = mix.alpineLarchRate / Math.max(0.01, mix.alpineSpruceRate + mix.alpineLarchRate);
+          if (roll < larchShare) {
+            const sc = rng.range(0.76, 1.30);
+            pushEntry(larchEntries, 'alpine_larch', wx, surf.y - 0.22, wz, sc, sc * rng.range(0.92, 1.22), sc, 4.8, 0.55);
+          } else {
+            const sc = rng.range(0.72, 1.32);
+            pushEntry(spruceEntries, 'alpine_spruce', wx, surf.y - 0.24, wz, sc, sc * rng.range(0.94, 1.26), sc, 5.8, 0.55);
+          }
+        }
+      } else if (mix.himalayaCedarRate > 0.1) {
+        // Himalayan Pass: stark above-treeline — sparse wind-twisted snow-dusted Deodar/Juniper only in lower sheltered gorge
+        if (surf.y < 235 && roll < 0.42 * mix.himalayaCedarRate) {
+          const sc = rng.range(0.68, 1.18);
+          pushEntry(cedarEntries, 'himalaya_cedar', wx, surf.y - 0.18, wz, sc, sc * rng.range(0.86, 1.14), sc, 3.4, 0.50);
+        }
+      } else if (isHighRim && mix.ponderosaRate > 0.1 && roll < 0.34 * mix.ponderosaRate) {
         const sc = rng.range(0.75, 1.25);
         pushEntry(pineEntries, 'ponderosa', wx, surf.y - 0.18, wz, sc, sc * rng.range(0.9, 1.18), sc, 4.5, 0.45);
       } else if (isLowArid && mix.saguaroRate > 0.1 && roll < 0.28 * mix.saguaroRate) {
@@ -1181,7 +1542,24 @@ export function buildBiomeTrees(
 
           const isHigh = surf.y > 225;
           const roll = rng.next();
-          if (isHigh && mix.ponderosaRate > 0.1 && roll < 0.48 * mix.ponderosaRate) {
+          if (mix.alpineSpruceRate > 0.1 || mix.alpineLarchRate > 0.1) {
+            // Dense Alpine conifer forest below timberline (~610m), transitioning cleanly to bare limestone & snow above!
+            if (surf.y < 610) {
+              const larchShare = mix.alpineLarchRate / Math.max(0.01, mix.alpineSpruceRate + mix.alpineLarchRate);
+              if (roll < larchShare) {
+                const sc = rng.range(0.90, 1.55);
+                pushEntry(larchEntries, 'alpine_larch', wx, surf.y - 0.26, wz, sc, sc * rng.range(0.92, 1.24), sc, 5.2, 1.2);
+              } else {
+                const sc = rng.range(0.88, 1.62);
+                pushEntry(spruceEntries, 'alpine_spruce', wx, surf.y - 0.28, wz, sc, sc * rng.range(0.92, 1.28), sc, 6.4, 1.2);
+              }
+            }
+          } else if (mix.himalayaCedarRate > 0.1) {
+            if (surf.y < 215 && roll < 0.45 * mix.himalayaCedarRate) {
+              const sc = rng.range(0.75, 1.25);
+              pushEntry(cedarEntries, 'himalaya_cedar', wx, surf.y - 0.22, wz, sc, sc * rng.range(0.86, 1.15), sc, 3.6, 1.2);
+            }
+          } else if (isHigh && mix.ponderosaRate > 0.1 && roll < 0.48 * mix.ponderosaRate) {
             const sc = rng.range(0.85, 1.55);
             pushEntry(pineEntries, 'ponderosa', wx, surf.y - 0.25, wz, sc, sc * rng.range(0.88, 1.22), sc, 5.0, 1.2);
           } else if (!isHigh && mix.saguaroRate > 0.1 && roll < 0.24 * mix.saguaroRate) {
@@ -1269,6 +1647,21 @@ export function buildBiomeTrees(
     addInst(geos.cottonwood.woodGeo, cottonWoodMat, cottonwoodEntries, true, 'near', false);
     addInst(geos.cottonwood.foliageGeo, cottonLeafMat, cottonwoodEntries, true, 'near', true);
     addInst(geos.cottonwood.farFoliageGeo, cottonLeafMat, cottonwoodEntries, false, 'far', true);
+
+    // Alpine Norway Spruces
+    addInst(geos.alpine_spruce.woodGeo, spruceWoodMat, spruceEntries, true, 'near', false);
+    addInst(geos.alpine_spruce.foliageGeo, spruceLeafMat, spruceEntries, true, 'near', true);
+    addInst(geos.alpine_spruce.farFoliageGeo, spruceLeafMat, spruceEntries, false, 'far', true);
+
+    // Golden European Alpine Larches
+    addInst(geos.alpine_larch.woodGeo, larchWoodMat, larchEntries, true, 'near', false);
+    addInst(geos.alpine_larch.foliageGeo, larchLeafMat, larchEntries, true, 'near', true);
+    addInst(geos.alpine_larch.farFoliageGeo, larchLeafMat, larchEntries, false, 'far', true);
+
+    // Snow-Dusted Himalayan Deodar Cedars
+    addInst(geos.himalaya_cedar.woodGeo, cedarWoodMat, cedarEntries, true, 'near', false);
+    addInst(geos.himalaya_cedar.foliageGeo, cedarLeafMat, cedarEntries, true, 'near', true);
+    addInst(geos.himalaya_cedar.farFoliageGeo, cedarLeafMat, cedarEntries, false, 'far', true);
 
     // Giant Saguaros (solid geometry casts crisp CSM shadows!) & Ocotillos
     addInst(geos.saguaroNear, saguaroMat, saguaroEntries, true, 'near', false);

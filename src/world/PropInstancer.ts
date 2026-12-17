@@ -1379,12 +1379,18 @@ export function buildCanyonProps(
   const flora = effTheme.flora;
   const lowPolyProps = isSoftware || isMobileLite;
   const mobileStepMult = isMobileLite ? 1.55 : 1.0;
-  const grassStepScale = (1.0 / Math.max(0.35, flora.grassDensity)) * mobileStepMult;
+  const grassStepScale = (1.0 / Math.max(0.20, flora.grassDensity)) * mobileStepMult;
+  const allowAgave = flora.agaveDensity > 0.01;
+  const allowCactus = flora.cactusDensity > 0.01;
+  const allowSage = flora.sageDensity > 0.01;
   const agaveStepScale = (1.0 / Math.max(0.30, flora.agaveDensity)) * mobileStepMult;
   const cactusStepScale = (1.0 / Math.max(0.28, flora.cactusDensity)) * mobileStepMult;
   const sageStepScale = (1.0 / Math.max(0.35, flora.sageDensity)) * mobileStepMult;
   const boulderStepScale = (1.0 / Math.max(0.55, flora.boulderDensity)) * (isMobileLite ? 1.25 : 1.0);
-  const willowChance = Math.max(0.18, Math.min(0.92, 0.72 * flora.willowDensity)) * (isMobileLite ? 0.78 : 1.0);
+  const willowChance =
+    flora.willowDensity <= 0.01
+      ? 0
+      : Math.max(0.18, Math.min(0.92, 0.72 * flora.willowDensity)) * (isMobileLite ? 0.78 : 1.0);
   const riverRockChance = Math.max(0.28, Math.min(0.88, 0.58 * flora.boulderDensity)) * (isMobileLite ? 0.80 : 1.0);
   const shoreRockChance = Math.max(0.22, Math.min(0.82, 0.48 * flora.boulderDensity)) * (isMobileLite ? 0.80 : 1.0);
 
@@ -1427,6 +1433,12 @@ export function buildCanyonProps(
     worldGeo ? worldGeo.sampleMacroLighting(wx, wy, wz) : { shadowDeficit: 0.15, skyDeficit: 0.18 };
 
   const grassMat = new THREE.MeshStandardMaterial({
+    color:
+      effTheme.biomeId === 'alpine_gorge'
+        ? 0x62b858
+        : effTheme.biomeId === 'himalaya'
+          ? 0xc4be98
+          : 0xffffff,
     vertexColors: true,
     roughness: 0.88,
     metalness: 0.0,
@@ -1436,7 +1448,11 @@ export function buildCanyonProps(
     grassMat,
     uniforms,
     0.055,
-    new THREE.Color(0.86, 0.74, 0.40),
+    effTheme.biomeId === 'alpine_gorge'
+      ? new THREE.Color(0.42, 0.76, 0.28)
+      : effTheme.biomeId === 'himalaya'
+        ? new THREE.Color(0.76, 0.74, 0.62)
+        : new THREE.Color(0.86, 0.74, 0.40),
     'prop-bunchgrass-wind',
     { normalUpBlend: 0.55, useInstLit: true, tintVariance: 0.18 }
   );
@@ -1933,78 +1949,84 @@ export function buildCanyonProps(
         }
       }
 
-      // 4. Sculpted Fibonacci-Spiral Desert Agave / Banana Yucca Rosettes
-      for (let s = lo; s < hi; s += propRng.range(10, 17) * agaveStepScale) {
-        if (isBlockedBridgeOrFork(s)) continue;
-        const ps = path.samplePath(s, branch);
-        const wallSign = ps.wallSide === 1 ? -1 : 1;
-        const onWallSide = propRng.chance(0.62) || ps.halfWidth < 3;
-        const side = onWallSide ? -wallSign : wallSign;
-        const d = onWallSide
-          ? side * ps.halfWidth * propRng.range(0.90, 1.06)
-          : side * Math.min(ps.halfWidth - 0.22, ps.halfWidth * propRng.range(0.82, 0.93));
-        const ax = ps.trailPos.x + ps.right2D.x * d;
-        const az = ps.trailPos.z + ps.right2D.z * d;
-        let ay = ps.ledgeY - 0.01;
-        if (path.isCircuit && worldGeo) {
-          const gY = worldGeo.sampleTerrainY(s, ax, ps.ledgeY + 1.2, az);
-          if (gY === null || gY < ps.ledgeY - 0.50 || gY > ps.ledgeY + 1.5) continue;
-          ay = gY - 0.03;
+      // 4. Sculpted Fibonacci-Spiral Desert Agave / Banana Yucca Rosettes (disabled on cold mountain biomes)
+      if (allowAgave) {
+        for (let s = lo; s < hi; s += propRng.range(10, 17) * agaveStepScale) {
+          if (isBlockedBridgeOrFork(s)) continue;
+          const ps = path.samplePath(s, branch);
+          const wallSign = ps.wallSide === 1 ? -1 : 1;
+          const onWallSide = propRng.chance(0.62) || ps.halfWidth < 3;
+          const side = onWallSide ? -wallSign : wallSign;
+          const d = onWallSide
+            ? side * ps.halfWidth * propRng.range(0.90, 1.06)
+            : side * Math.min(ps.halfWidth - 0.22, ps.halfWidth * propRng.range(0.82, 0.93));
+          const ax = ps.trailPos.x + ps.right2D.x * d;
+          const az = ps.trailPos.z + ps.right2D.z * d;
+          let ay = ps.ledgeY - 0.01;
+          if (path.isCircuit && worldGeo) {
+            const gY = worldGeo.sampleTerrainY(s, ax, ps.ledgeY + 1.2, az);
+            if (gY === null || gY < ps.ledgeY - 0.50 || gY > ps.ledgeY + 1.5) continue;
+            ay = gY - 0.03;
+          }
+          dummy.position.set(ax, ay, az);
+          dummy.rotation.set(propRng.range(-0.08, 0.08), propRng.range(0, Math.PI * 2), propRng.range(-0.08, 0.08));
+          dummy.scale.setScalar(propRng.range(0.85, 1.40));
+          dummy.updateMatrix();
+          pushPlant(agaveEntries, ax, ay, az);
         }
-        dummy.position.set(ax, ay, az);
-        dummy.rotation.set(propRng.range(-0.08, 0.08), propRng.range(0, Math.PI * 2), propRng.range(-0.08, 0.08));
-        dummy.scale.setScalar(propRng.range(0.85, 1.40));
-        dummy.updateMatrix();
-        pushPlant(agaveEntries, ax, ay, az);
       }
 
-      // 4b. Clumping Desert Prickly Pear Cacti tucked strictly on solid cliff-toe apron or rim shoulder (never floating off drop lip!)
-      for (let s = lo; s < hi; s += propRng.range(18, 32) * cactusStepScale) {
-        if (isBlockedBridgeOrFork(s)) continue;
-        const ps = path.samplePath(s, branch);
-        const wallSign = ps.wallSide === 1 ? -1 : 1;
-        const onWallSide = propRng.chance(0.80) || ps.halfWidth < 3;
-        const d = onWallSide
-          ? -wallSign * (ps.halfWidth + propRng.range(0.15, 0.92))
-          : wallSign * (ps.halfWidth - propRng.range(0.05, 0.25));
-        const cx = ps.trailPos.x + ps.right2D.x * d;
-        const cz = ps.trailPos.z + ps.right2D.z * d;
-        const sampledY = worldGeo ? worldGeo.sampleTerrainY(s, cx, ps.ledgeY + 1.2, cz) : null;
-        if (worldGeo && path.isCircuit && sampledY === null) continue;
-        if (sampledY !== null && sampledY < ps.ledgeY - 0.65) continue;
-        const cy = (sampledY !== null ? sampledY : ps.ledgeY) - 0.03;
-        dummy.position.set(cx, cy, cz);
-        dummy.rotation.set(propRng.range(-0.08, 0.08), propRng.range(0, Math.PI * 2), propRng.range(-0.08, 0.08));
-        dummy.scale.setScalar(propRng.range(0.75, 1.18));
-        dummy.updateMatrix();
-        pushPlant(cactusEntries, cx, cy, cz);
+      // 4b. Clumping Desert Prickly Pear Cacti tucked strictly on solid cliff-toe apron or rim shoulder (disabled on mountain biomes)
+      if (allowCactus) {
+        for (let s = lo; s < hi; s += propRng.range(18, 32) * cactusStepScale) {
+          if (isBlockedBridgeOrFork(s)) continue;
+          const ps = path.samplePath(s, branch);
+          const wallSign = ps.wallSide === 1 ? -1 : 1;
+          const onWallSide = propRng.chance(0.80) || ps.halfWidth < 3;
+          const d = onWallSide
+            ? -wallSign * (ps.halfWidth + propRng.range(0.15, 0.92))
+            : wallSign * (ps.halfWidth - propRng.range(0.05, 0.25));
+          const cx = ps.trailPos.x + ps.right2D.x * d;
+          const cz = ps.trailPos.z + ps.right2D.z * d;
+          const sampledY = worldGeo ? worldGeo.sampleTerrainY(s, cx, ps.ledgeY + 1.2, cz) : null;
+          if (worldGeo && path.isCircuit && sampledY === null) continue;
+          if (sampledY !== null && sampledY < ps.ledgeY - 0.65) continue;
+          const cy = (sampledY !== null ? sampledY : ps.ledgeY) - 0.03;
+          dummy.position.set(cx, cy, cz);
+          dummy.rotation.set(propRng.range(-0.08, 0.08), propRng.range(0, Math.PI * 2), propRng.range(-0.08, 0.08));
+          dummy.scale.setScalar(propRng.range(0.75, 1.18));
+          dummy.updateMatrix();
+          pushPlant(cactusEntries, cx, cy, cz);
+        }
       }
 
       // 5. Gnarled Branching Desert Sagebrush & Utah Juniper Shrubs strictly grounded on cliff toes & rim shoulders
-      for (let s = lo; s < hi; s += propRng.range(7.5, 13.5) * sageStepScale) {
-        if (isBlockedBridgeOrFork(s)) continue;
-        const ps = path.samplePath(s, branch);
-        const wallSign = ps.wallSide === 1 ? -1 : 1;
-        const onWallSide = propRng.chance(0.76) || ps.halfWidth < 3;
-        const d = onWallSide
-          ? -wallSign * (ps.halfWidth + propRng.range(0.40, 1.15))
-          : wallSign * (ps.halfWidth - propRng.range(0.02, 0.28));
-        const jx = ps.trailPos.x + ps.right2D.x * d;
-        const jz = ps.trailPos.z + ps.right2D.z * d;
-        const sampledY = worldGeo ? worldGeo.sampleTerrainY(s, jx, ps.ledgeY + 1.5, jz) : null;
-        if (worldGeo && path.isCircuit && sampledY === null) continue;
-        if (sampledY !== null && sampledY < ps.ledgeY - 0.85) continue;
-        const jy = (sampledY !== null ? sampledY : ps.ledgeY) - 0.04;
-        dummy.position.set(jx, jy, jz);
-        dummy.rotation.set(
-          propRng.range(-0.10, 0.10),
-          propRng.range(0, Math.PI * 2),
-          propRng.range(-0.10, 0.10)
-        );
-        const sc = propRng.range(0.92, 1.65);
-        dummy.scale.set(sc * propRng.range(0.92, 1.25), sc * propRng.range(0.84, 1.16), sc);
-        dummy.updateMatrix();
-        pushPlant(sageEntries, jx, jy, jz);
+      if (allowSage) {
+        for (let s = lo; s < hi; s += propRng.range(7.5, 13.5) * sageStepScale) {
+          if (isBlockedBridgeOrFork(s)) continue;
+          const ps = path.samplePath(s, branch);
+          const wallSign = ps.wallSide === 1 ? -1 : 1;
+          const onWallSide = propRng.chance(0.76) || ps.halfWidth < 3;
+          const d = onWallSide
+            ? -wallSign * (ps.halfWidth + propRng.range(0.40, 1.15))
+            : wallSign * (ps.halfWidth - propRng.range(0.02, 0.28));
+          const jx = ps.trailPos.x + ps.right2D.x * d;
+          const jz = ps.trailPos.z + ps.right2D.z * d;
+          const sampledY = worldGeo ? worldGeo.sampleTerrainY(s, jx, ps.ledgeY + 1.5, jz) : null;
+          if (worldGeo && path.isCircuit && sampledY === null) continue;
+          if (sampledY !== null && sampledY < ps.ledgeY - 0.85) continue;
+          const jy = (sampledY !== null ? sampledY : ps.ledgeY) - 0.04;
+          dummy.position.set(jx, jy, jz);
+          dummy.rotation.set(
+            propRng.range(-0.10, 0.10),
+            propRng.range(0, Math.PI * 2),
+            propRng.range(-0.10, 0.10)
+          );
+          const sc = propRng.range(0.92, 1.65);
+          dummy.scale.set(sc * propRng.range(0.92, 1.25), sc * propRng.range(0.84, 1.16), sc);
+          dummy.updateMatrix();
+          pushPlant(sageEntries, jx, jy, jz);
+        }
       }
 
       // 5b. Gnarled Sun-Bleached Desert Juniper Driftwood & Deadwood Snags along dry cliff toes

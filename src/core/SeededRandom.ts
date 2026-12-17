@@ -23,6 +23,12 @@ export function generateRandomSeedString(): string {
     'MARBLE',
     'REDWALL',
     'TOROWEAP',
+    'ALPINE',
+    'DOLOMITE',
+    'MATTERHORN',
+    'HIMALAYA',
+    'KHUMBU',
+    'KARAKORAM',
   ];
   const prefix = prefixes[Math.floor(Math.random() * prefixes.length)];
   const num = Math.floor(100 + Math.random() * 900);
