@@ -3101,7 +3101,7 @@ class CanyonRideApp {
         syncRiverSceneDepth(this.world.riverMesh, null);
       }
       const viewports: SplitViewportInput[] = activeSplitSlots.map((slot, slotIdx) => {
-        const sn = Math.min(1, slot.physics.speed / 31);
+        const sn = Math.min(1, slot.physics.speed / 35);
         const tc = this.world.path.tunnelCover(slot.physics.s, slot.physics.branch);
         return {
           camera: slot.cameraRig.camera,
@@ -3537,7 +3537,7 @@ class CanyonRideApp {
     }
 
     // Update World Chunks, Props, Atmosphere, Sky Shadows, Audio & Post
-    const speedNorm = Math.min(1, this.physics.speed / 31);
+    const speedNorm = Math.min(1, this.physics.speed / 35);
     const tunnelCover = this.world.path.tunnelCover(this.physics.s, this.physics.branch);
     this.world.worldGeo.updateVisibility(this.physics.s, this.physics.renderPos);
     this.world.worldGeo.setRoofsVisible(this.cameraRig.mode === 'third' || this.cameraRig.mode === 'first');

@@ -311,7 +311,7 @@ export class CameraRig {
         this.camera.rotateX(this.shakeNoise(6) * rumble * 0.0035);
       }
 
-      const targetFov = 78 + Math.min(1, physics.speed / 30) * 10;
+      const targetFov = 78 + Math.min(1, physics.speed / 34) * 10;
       const nextFov = this.camera.fov + (targetFov - this.camera.fov) * Math.min(1, dt * 8);
       this.setCameraLens(0.06, nextFov);
       this.initialized = false;
@@ -459,7 +459,7 @@ export class CameraRig {
     this.camera.lookAt(this.smoothLook);
     if (shakeAmp > 0.001) this.camera.rotateZ(this.shakeNoise(4) * shakeAmp * 0.03);
 
-    const speedNorm = Math.min(1, physics.speed / 31);
+    const speedNorm = Math.min(1, physics.speed / 35);
     const targetFov = 62 + speedNorm * 14 + (physics.airTime > 0.25 ? 3 : 0);
     const nextFov = this.camera.fov + (targetFov - this.camera.fov) * Math.min(1, dt * 6);
     this.setCameraLens(0.25, nextFov);
@@ -507,7 +507,7 @@ export class CameraRig {
     const fwd = this.smoothFwd;
     const right = this.tmpChaseRight.set(-fwd.z, 0, fwd.x);
 
-    const speedNorm = Math.min(1, physics.speed / 31);
+    const speedNorm = Math.min(1, physics.speed / 35);
     const airBoost = Math.min(1, Math.max(0, physics.airTime - 0.08) / 0.85);
     const dropAhead = Math.max(0, ps.ledgeY - psFar.ledgeY);
     const riseAhead = Math.max(0, psFar.ledgeY - ps.ledgeY);
@@ -633,7 +633,7 @@ export class CameraRig {
     const fwd = this.smoothFwd;
     const right = this.tmpChaseRight.set(-fwd.z, 0, fwd.x);
 
-    const speedNorm = Math.min(1, physics.speed / 31);
+    const speedNorm = Math.min(1, physics.speed / 35);
     const airBoost = Math.min(1, Math.max(0, physics.airTime - 0.10) / 0.90);
     const dropAhead = Math.max(0, ps.ledgeY - psFar.ledgeY);
     const riseAhead = Math.max(0, psFar.ledgeY - ps.ledgeY);

@@ -52,8 +52,8 @@ const WHEEL_OFFSET = 0.7;
 /** Metres of bump to suspension compression units (DirtBike maps 1.0 to 0.16 m of fork travel). */
 const BUMP_TO_TRAVEL = 1 / 0.16;
 const MIN_SPEED = 6;
-const MAX_SPEED = 32.5;
-const MAX_OVERDRIVE_SPEED = 36.5;
+const MAX_SPEED = 36.15;
+const MAX_OVERDRIVE_SPEED = 40.5;
 /** Brief grace period after leaving ground where releasing Space still pops (s). */
 const COYOTE_TIME = 0.095;
 /** Half the bike's width, for hitting things (m). */
@@ -660,7 +660,7 @@ export class BikePhysics {
         // Pulls hard off the line & out of corners; scales smoothly with analog RT pressure
         const tractionEfficiency = 1 - 0.32 * this.wheelSpin;
         drive =
-          23.2 *
+          15.3 *
           throttleAmt *
           (1 - 0.54 * Math.min(1.15, (this.speed / MAX_SPEED) ** 2)) *
           tractionEfficiency *

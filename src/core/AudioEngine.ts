@@ -228,7 +228,7 @@ export class AudioEngine {
     }
     this.gliderVarioGain?.gain.setTargetAtTime(0, now, 0.08);
 
-    const speedNorm = Math.min(1, speed / 30);
+    const speedNorm = Math.min(1, speed / 34);
     // Simulate shifting gears smoothly across speed range + crisp RPM rev-flare when rear tyre spins loose
     const gearMod = ((speedNorm * 3.2) % 1.0) * 0.35 + speedNorm * 0.65;
     const spinRev = grounded ? wheelSpin * 34 : 0;
