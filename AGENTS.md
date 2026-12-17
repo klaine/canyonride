@@ -1,0 +1,146 @@
+# AGENTS.md — Canyon Ride
+
+Guidance for coding agents navigating, modifying, and verifying **Canyon Ride** (procedural 3D canyon dirt-bike & hang-glider game built with Three.js `0.187`, TypeScript `5.8`, and Vite `6`).
+
+---
+
+## 1. Commands & Verification
+
+```bash
+npm install          # Install dependencies (three, vite, typescript)
+npm run dev          # Start Vite dev server (enables DEV-only URL hooks like ?shot=, ?startS=)
+npm run build        # Mandatory gate: `tsc --noEmit && vite build`
+npm run preview      # Preview production dist/ bundle
+```
+
+- **No automated test suite exists yet.** Always run `npm run build` after changes to verify strict TypeScript (`strict`, `noUnusedLocals`, `noUnusedParameters`, `noFallthroughCasesInSwitch`) and bundle integrity (including Web Workers).
+- **Runtime & visual verification:** Use `npm run dev` with the built-in URL query parameters, `window.__CANYON_RIDE__` telemetry API, `F8` Free-Fly camera, and `F9`/`` ` `` Debug Snapshot modal (see Section 6).
+- **Deployment:** `.github/workflows/deploy.yml` runs `npm ci && npm run build` and publishes `dist/` to GitHub Pages (`vite.config.ts` uses `base: './'`).
+
+---
+
+## 2. High-Level Architecture
+
+`src/main.ts` (`CanyonRideApp`) is the single top-level orchestrator owning the WebGLRenderer, game loop, world lifecycle, loading progress, URL/localStorage state, and UI bindings.
+
+### Game Modes (`Route` in `src/world/CanyonTheme.ts`)
+- **`descent`** (default): Rim-to-river linear run (`START_ELEVATION = 535` → `FINISH_ELEVATION = 10`).
+- **`climb`**: Reversed uphill linear run.
+- **`circuit`**: Closed multi-tier loop (`3 LAPS` race or `HOT LAP ∞` endless) across 5 archetypes (`stacked_gorge`, `figure_eight`, `mesa_ring`, `corkscrew_mine`, `stunt_bowl`) with Lap 2 rockfall & Lap 3 bridge-collapse mutations.
+- **`glider`**: Solo free-3D hang-glider flight through rings and thermal updrafts (`GliderPhysics` + `HangGlider` + `GliderCourse`).
+- **Local Split-Screen (`playerCount` 2–4)**: Supported for bike routes only (disables glider). Each player has its own `DirtBike`, `BikePhysics`, `TrickSystem`, `PistolCombat`, `CameraRig`, `AutoAim`, and `PlayerInputView`. Rendered via `SplitScreenRenderer` (bypasses `PostProcessing`).
+
+### End-to-End World Build Pipeline
+1. **Theme & Strata:** `createCanyonTheme(seed, customOptions)` (`CanyonTheme.ts`) resolves biome, time of day, weather, terrain profile, and rock formations; `createStrataColumn()` (`StrataProfile.ts`) generates coupled CPU LUTs + GPU `uStrataLUT`.
+2. **Off-Thread Terrain Sculpt:** `CanyonTerrainWorker.ts` runs `computeCanyonTerrainPayload()` (`CanyonTerrainKernel.ts`) + 1-bounce `createBounceBaker()` (`BounceLight.ts`) off-thread, producing per-chunk geometry buffers, a DEM heightfield, and the RGBA16F macro lighting probe grid (`uMacroLightTex`), transferred zero-copy to the main thread.
+3. **Main-Thread Path & Assembly:** Main thread deterministically builds the exact same `CanyonPath` (calling `planRun()` in `RunLayout.ts` for linear runs or `buildCircuitPath()` in `CircuitBuilder.ts` for circuits), bakes `TrailRelief` and lazy `SafeLine`, then runs `assembleCanyonWorldFromPayloadAsync()` (`CanyonGenerator.ts`).
+4. **World Dressing & Systems:** `SectionLandmarks.ts` (tunnels, Moria hall, waterfalls, trestles, bandit camps, thermal vents, quarry barricades, 3D stunts), `BridgeBuilder.ts`, `RiverMesh.ts`, `PropInstancer.ts` (rocks, flora, hazards, signs, biome formations/trees), `CanyonAtmosphere.ts`, `WorldObstacleIndex` (`WorldObstacles.ts`), `EncounterManager.ts`, `BigMoments.ts`, `GhostRider.ts`, and `GliderCourse.ts` (glider only).
+
+### Frame Loop (`CanyonRideApp.loop` in `src/main.ts`)
+- Fixed-timestep **120 Hz** physics (`fixedStep = 1 / 120`) with sub-frame render interpolation (`capturePrevState` / `updateRenderInterpolation`) to eliminate stutter.
+- `stepPlaying` dispatches to `stepMultiPlayerPlaying` (split-screen), `stepGliderPlaying` (glider), or solo bike update.
+- Rendering: desktop 1P uses `PostProcessing` (`EffectComposer` with 4× MSAA HalfFloat scene target); split-screen uses `SplitScreenRenderer`; mobile (`IS_MOBILE_LITE`), software WebGL, or sustained `<10 fps` (`adaptiveFastMode`) fall back to direct rendering.
+
+---
+
+## 3. Navigation Guide: Where to Go to Change X
+
+| Goal / Area | Primary Files | Notes & Key Symbols |
+| :--- | :--- | :--- |
+| **App wiring, URL params, modes, loop** | `src/main.ts`, `index.html`, `src/style.css` | `CanyonRideApp`, `loadSeedWorld`, `stepPlaying`, `exposeTelemetry` |
+| **Bike speed, drift, grip, suspension, collisions** | `src/entities/BikePhysics.ts`, `src/entities/TyreGrip.ts` | Top tuning constants at lines 50–73 of `BikePhysics.ts` (`MAX_SPEED`, `MAX_OVERDRIVE_SPEED`, `SHOULDER_*`, `COYOTE_TIME`) & `SURFACES` / `HANDS_OFF` / `STEERING_IN` / `BRAKE_SLIDE` in `TyreGrip.ts` |
+| **Tricks, auto-tricks, scoring, combos** | `src/entities/TrickSystem.ts`, `src/core/Goals.ts` | `planAutoTrick`, `evaluateLanding`, `FLIP_SPEED`, `SPIN_SPEED`, `tallyCallout` |
+| **Bike & rider 3D model, liveries, roost FX** | `src/entities/DirtBike.ts`, `src/entities/RoostFX.ts`, `src/entities/ModelGeometry.ts`, `src/entities/EntityMaterials.ts` | `PLAYER_BIKE_LIVERIES`, `createOutlaw`, `bakeJoint`, `createEntitySurfaceMaterial` |
+| **Glider flight physics, wing model, rings/thermals** | `src/entities/GliderPhysics.ts`, `src/entities/HangGlider.ts`, `src/world/GliderCourse.ts` | Aerodynamics constants at top of `GliderPhysics.ts`; rings & thermal columns in `GliderCourse.ts` |
+| **Pistol shooting, auto-aim, bandits, barrels** | `src/entities/PistolCombat.ts`, `src/entities/AutoAim.ts`, `src/entities/EncounterManager.ts`, `src/entities/BarrelExplosionFX.ts` | Magnetism cone, LOS via `WorldObstacleIndex`, chain blasts, `addExternalTarget` |
+| **Big Moments (set-pieces)** | `src/entities/BigMoments.ts`, `src/entities/moments/Moment.ts`, `src/entities/moments/*.ts` | `BridgeCollapse`, `DustWall`, `FlashFlood`, `OutlawRiders`, `Rockslide`; placed by `RunLayout.ts` |
+| **Biomes, palettes, time of day, weather** | `src/world/CanyonTheme.ts`, `src/world/StrataProfile.ts`, `src/world/SkyEnvironment.ts`, `src/world/CanyonAtmosphere.ts`, `src/world/CloudShadows.ts` | 8 biomes (`kaibab`, `vermilion`, `black_gorge`, `bryce`, `painted`, `marble`, `alpine_gorge`, `himalaya`), 5 times, 6 weathers |
+| **Terrain cliffs, mountains, DEM shadows, chunk LOD** | `src/world/CanyonTerrainKernel.ts`, `src/world/CanyonTerrainWorker.ts`, `src/world/CanyonGenerator.ts`, `src/world/BounceLight.ts` | `heroCliffSlabDisplacement`, `evalMountainRidgeY`, `projectOutwardXZ`, `sampleTerrainSurface`, `createFarIndex` |
+| **Track spline, linear sections, hazards, relief, safe line** | `src/world/CanyonPath.ts`, `src/world/RunLayout.ts`, `src/world/TrailRelief.ts`, `src/world/SafeLine.ts`, `src/world/PaceNotes.ts` | `planRun`, `LAYOUT_VERSION`, `getSurfaceInfo`, `evalInnerBerm`, `bakeSafeLine` |
+| **Circuits & multi-level jumps** | `src/world/CircuitBuilder.ts`, `src/world/CanyonGenerator.ts` | `buildCircuitPath`, `JumpCrossingDef`, `PortalCutoutDef`, Lap 2/3 mutations |
+| **3D death loops, corkscrews, boost pads** | `src/world/StuntTrack.ts`, `src/world/StuntBuilder.ts`, `src/entities/BikePhysics.ts` | `evalStuntFrame` (shared between visual trusses & `stepActiveStunt`) |
+| **Bridges, tunnels, Moria hall, waterfalls, trestles, vents, camps, quarry** | `src/world/SectionLandmarks.ts`, `src/world/BridgeBuilder.ts`, `src/world/RockTunnel.ts`, `src/world/RoofDressing.ts`, `src/world/MoriaHallBuilder.ts`, `src/world/Waterfall.ts`, `src/world/TrestleBuilder.ts`, `src/world/ThermalVents.ts`, `src/world/BanditCamp.ts`, `src/world/QuarryProps.ts`, `src/world/CliffProbe.ts` | `SectionLandmarks.ts` aggregates all section set pieces and roof visibility |
+| **River water, props, foliage, trees, formations, clearance, raycasts** | `src/world/RiverMesh.ts`, `src/world/PropInstancer.ts`, `src/world/HazardProps.ts`, `src/world/TurnSigns.ts`, `src/world/BiomeFormations.ts`, `src/world/BiomeTrees.ts`, `src/world/TrackClearance.ts`, `src/world/WorldObstacles.ts` | `TrackClearanceIndex` keeps decorative props off rideable lanes; `WorldObstacleIndex` handles bullet/glider/camera LOS |
+| **Rock shaders, procedural/photoscan textures** | `src/shaders/CanyonRockMaterial.ts`, `src/shaders/ProceduralRockTextures.ts`, `src/shaders/TextureCompressionWorker.ts`, `public/textures/*` | Triplanar + strata LUT + 3-cascade shadow handoff + BC1 worker |
+| **Post-processing, GTAO, SSGI, Vol. Fog, TAA, Split-Screen** | `src/shaders/PostProcessing.ts`, `src/shaders/SsgiPass.ts`, `src/shaders/VolumetricFogPass.ts`, `src/shaders/TemporalAAPass.ts`, `src/shaders/SplitScreenRenderer.ts`, `src/core/GraphicsSettings.ts`, `src/core/DynamicResolution.ts` | Pass order & quality tiers in `PostProcessing.ts` |
+| **Camera modes & Free-Fly inspection** | `src/camera/CameraRig.ts`, `src/camera/FreeFlyCamera.ts` | `third`, `side`, `top`, `first` + `F8` 6-DOF Free-Fly |
+| **Input, gamepads, key remapping, touch** | `src/core/InputManager.ts`, `src/core/ControlBindings.ts`, `src/ui/ControlsModal.ts`, `src/ui/TouchControls.ts`, `src/core/ZoomGuard.ts` | 15 remappable `ControlAction`s for P1–P4, 3 gamepad presets |
+| **HUD, menus, records, ghosts, audio** | `src/ui/HUDController.ts`, `src/core/RunRecords.ts`, `src/entities/GhostRider.ts`, `src/core/AudioEngine.ts` | Procedural Web Audio synth (no audio files); dirty-checked DOM HUD |
+| **Debug snapshots & error recorder** | `src/debug/DebugSnapshot.ts`, `src/ui/DebugModal.ts` | `F9`/`` ` `` click-to-raycast bug report modal |
+
+---
+
+## 4. Critical Invariants & Gotchas
+
+Violating any of these causes subtle, hard-to-diagnose bugs:
+
+1. **Worker ↔ Main-Thread Determinism (`CanyonTerrainWorker.ts` ↔ `main.ts`):**
+   - `CanyonPath` is **not** serialized across `postMessage`. Both the worker (`computeCanyonTerrainPayload`) and the main thread construct `CanyonTheme`, `StrataColumn`, and `CanyonPath` independently from `(seed, customOptions)`.
+   - Any new option that affects theme, path, layout, or terrain **must** be included in `TerrainWorkerRequest`, `CanyonCustomOptions`, and `computeWorldKey()` in `src/main.ts` — otherwise rendered terrain will silently desync from physics, bridges, and props.
+   - `CanyonTerrainKernel.ts` and everything it imports must stay strictly **DOM/WebGL-free**.
+
+2. **Visual ↔ Physics Parity:**
+   - Terrain, stunts, and vents share exact math between rendering and physics: `evalInnerBerm`, `TrailRelief.height`, `CanyonPath.trailShape`, `CanyonPath.pitDepth`, `evalVentState`, `evalStuntFrame`. Change both sides together or keep them reading the same helper.
+   - `CanyonGenerator.sampleTerrainSurface` uses the exact quad triangulation `(a, b, d)` / `(b, e, d)` from `CanyonTerrainKernel.ts`.
+   - `WALL_CLEARANCE = 1.05` (`RunLayout.ts`) must stay aligned with bike wall-clamp clearance in `BikePhysics.ts` and `SafeLine.ts`.
+   - Decorative formations/trees (`BiomeFormations.ts`, `BiomeTrees.ts`) must query `TrackClearanceIndex` (`TrackClearance.ts`) so nothing clips into `main` or `alt` lanes, bridges, or jump arcs.
+
+3. **Track Coordinate System & Circuit Wraparound:**
+   - Track coordinates are `(s, d, y)` where `s` is arc length (metres), **`+d` is rider's right**, **`-d` is rider's left**, and `y` is world elevation.
+   - Always use `path.wrapS()`, `path.advanceS()`, and `path.wrapDelta()` when computing track distances so circuits wrap cleanly across `s = 0 == totalLength`.
+   - Multi-tier circuits distinguish canyon cross-section coordinate `canyonU` (`DualWallRowSample`) from track `s`, with upper tiers strictly higher (`>= +44m`) and further back (`>= +34m`) to avoid heightfield folding.
+   - Linear/wide valleys use `projectOutwardXZ` in `CanyonTerrainKernel.ts` to prevent inner-bend wall folding; `mesa_ring` (`isRingCanyon`) requires periodic circular trig in `heroCliffSlabDisplacement` so there is no seam at `u = 0`.
+   - Chunk normal continuity relies on 1-row overlap trimming in `CanyonTerrainKernel.ts` and keeping boundary rows intact in `CanyonGenerator.createFarIndex`.
+
+4. **CPU ↔ GPU Shader Parity:**
+   - `computeStrataCoord` ↔ `CANYON_STRATA_COORD_GLSL` (`StrataProfile.ts`).
+   - `cloudCoverageAt` / `sunScaleAt` ↔ `CLOUD_SHADOW_GLSL` (`CloudShadows.ts`).
+   - Tone mapping is intentionally `THREE.NeutralToneMapping` (Khronos PBR Neutral) to keep desert sandstone hues faithful.
+
+5. **Helmet Cam Motion-Blur & TAA Masking (`PostProcessing.ts`):**
+   - `BikeMaskPass` identifies the player vehicle/rider by checking top-level `scene.children` for `root.userData?.playerMaskUuid === root.uuid` (set in `DirtBike.ts`), **not** Three.js `layers`. Keep this `userData` contract intact if adding new first-person player attachments.
+
+6. **Mobile Lite (`IS_MOBILE_LITE`) & Zero-Allocation Hot Paths:**
+   - On `IS_MOBILE_LITE` (`DeviceProfile.ts`): keep `NUM_POINT_LIGHTS === 0` (no `PointLight`s in `PistolCombat`, `BarrelExplosionFX`, etc.), use `createEntitySurfaceMaterial` (`MeshStandardMaterial` vs desktop `MeshPhysicalMaterial`), respect `#define CANYON_MOBILE_LITE 1` in `CanyonRockMaterial.ts`, and keep textures `<= 512px`.
+   - Never allocate `THREE.Vector3` / `Matrix4` / `Quaternion` or geometries inside per-frame or 120 Hz physics loops; use pre-allocated scratch objects and pooled FX (`BarrelExplosionFX`, `PistolCombat`, `RoostFX`).
+   - Any new world geometry, materials, or textures created per-seed **must** be disposed in `disposeCurrentWorld()` (`src/main.ts`) / the owning rig's `dispose()`.
+
+7. **Adding a New Big Moment or Changing Run Layouts:**
+   - New Big Moments implement `Moment` (`src/entities/moments/Moment.ts`), use `MomentHooks` (never reach into `CanyonRideApp`), respect `rider.assist` and `rider.isRespawning`, clean up persistent hooks (`rumble(0)`, `dustVolume(null)`, `rider.shove = 0`, `rider.flooded = false`) on reset/exit, and register in `BigMoments.ts` + `RunLayout.ts`.
+   - If you change `RunLayout.ts` in a way that alters track length/layout for existing seeds, bump `LAYOUT_VERSION` so saved records/ghosts stay separated.
+
+---
+
+## 5. Persistence (`localStorage` Keys)
+
+- Gameplay switches (`src/main.ts`): `canyonride_assist_v1`, `canyonride_autoaim_v1`, `canyonride_autothrottle_v2`, `canyonride_autotricks_v1`, `canyonride_forgiving_gaps_v1`, `canyonride_circuit_mode_v1`, `canyonride_two_player_v1`, `canyonride_player_count_v2`, `canyonride_pvp_collide_v1`, `canyonride_pvp_shoot_v1`, `canyonride_split_layout_v1`.
+- Graphics (`GraphicsSettings.ts`): `canyonride_graphics_v2`.
+- Controls (`ControlBindings.ts`): `canyonride_controls_v1`.
+- Records & ghosts (`RunRecords.ts`): `canyonride_records_v1`, `canyonride_ghost_v1:<key>`, `canyonride_daily_v1`.
+
+---
+
+## 6. Built-In Dev, Debug & Visual Inspection Harness
+
+Use these when reproducing bugs or verifying visual/physics changes in a browser against `npm run dev`:
+
+### URL Query Parameters
+- **World & Mode:** `?seed=KAIBAB-402`, `?daily`, `?route=descent|climb|circuit|glider`, `?biome=kaibab|vermilion|black_gorge|bryce|painted|marble|alpine_gorge|himalaya`, `?time=dawn|morning|noon|golden|sunset`, `?weather=clear|partly_cloudy|overcast|dust_storm|monsoon|snowfall`, `?style=<LinearArchetype>`, `?circuit=<CircuitArchetype>`, `?circuitMode=race|hotlap`, `?gaps=strict|forgiving`, `?enemies=on|off`.
+- **Players & Camera:** `?players=1|2|3|4`, `?splitLayout=side|stack`, `?collide=on|off`, `?pvpShoot=on|off`, `?cam=third|side|top|first`, `?zoom=<dist>`, `?assist=on|off`, `?autoaim=on|off`, `?autogas=on|off`, `?autotricks=on|off`.
+- **Graphics & Device Emulation:** `?preset=ultra|balanced|fast`, `?dynamicRes=on|off`, `?motionBlur=0..200`, `?depthBlur=0..200`, `?quality=mobile|high` (forces `IS_MOBILE_LITE` on/off), `?touch=1|0`.
+- **DEV-Only Start / Capture Hooks (`import.meta.env.DEV`):**
+  - `?startS=680&branch=main|alt&d=0&lap=1|2|3` — teleport start position/lap.
+  - `?shot=title` — title vista with all HUD hidden.
+  - `?shot=ride&t=4&s=680&branch=alt&d=0&cam=first` — hides HUD, auto-throttles for `t` seconds, then freezes on pause (deterministic screenshot capture, disables dynamic resolution).
+  - `?freecam=1&camPos=x,y,z&camTarget=x,y,z` (or `&camYaw=deg&camPitch=deg`, or live hash `#fc=x,y,z,...`) — jump straight into 6-DOF Free-Fly inspection.
+
+### Runtime Console API (`window.__CANYON_RIDE__`)
+Exposed in `src/main.ts` (`exposeTelemetry()`):
+- `getState()` — full snapshot of phase, `worldReady`, seed/route/biome/weather, rider `(s, d, y, branch, speedKmh, grounded, hp)`, score, `drops`, `bridges`, `jumpCrossings`, split-screen `players[]`, `glider` stats, FPS, `renderScale`, and `graphicsSettings`.
+- `startRun()`, `setCameraMode(mode)`, `toggleCamera()`, `setTopDistance(dist)`, `setTouchMode(bool)`, `setGraphicsSettings(patch)`, `setSplitScreenOptions(opts)`.
+- `setFreeCam(enabled, { x, y, z, yawDeg, pitchDeg, lookAt, showRoofs, hideHud })`, `getFreeCamState()`.
+- `openDebugSnapshot()`, `closeDebugSnapshot()`, `openControlsModal(player)`, `getControlProfile()`.
+
+### In-Game Inspection Hotkeys
+- **`F8`**: Toggle 6-DOF Free-Fly camera (`WASD` move, `E`/`Space` up, `Q`/`C`/`Ctrl` down, mouse drag/arrows look, `Shift`/`Alt`/wheel speed, **`R`** toggle tunnel roofs, **`H`** toggle HUD).
+- **`F9` or `` ` ``**: Open Debug Snapshot modal (captures WebGL frame immediately, click anywhere on the screenshot to raycast 3D world/track `(s, d, y)` coordinates, copies full Markdown bug report + deep-link repro URL + recent console errors).
