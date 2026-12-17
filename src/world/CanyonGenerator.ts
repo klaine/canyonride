@@ -85,6 +85,13 @@ export interface RiverEnvSample {
   skyDeficit: number;
 }
 
+export interface TerrainSurfaceSample {
+  y: number;
+  nx: number;
+  ny: number;
+  nz: number;
+}
+
 export interface CanyonWorldGeometry {
   group: THREE.Group;
   chunks: CanyonChunk[];
@@ -94,7 +101,14 @@ export interface CanyonWorldGeometry {
   terrainColliders: TerrainChunkColliderData[];
   solidStructures: SolidStructureColliderData[];
   campLanternPositions: THREE.Vector3[];
-  sampleTerrainY: (s: number, wx: number, wy: number, wz: number) => number | null;
+  sampleTerrainY: (s: number, wx: number, wy: number, wz: number, maxAbove?: number) => number | null;
+  sampleTerrainSurface: (
+    s: number,
+    wx: number,
+    wy: number,
+    wz: number,
+    maxAbove?: number
+  ) => TerrainSurfaceSample | null;
   sampleRiverEnvironment: (
     s: number,
     signedDistFromCenter: number,
@@ -195,6 +209,7 @@ export function assembleCanyonWorldFromPayload(
   const riverProfiles = payload.riverProfiles;
   const chunks: CanyonChunk[] = [];
   const terrainColliders: TerrainChunkColliderData[] = [];
+  const colliderRowStripBounds: Float32Array[] = [];
 
   for (let i = 0; i < payload.chunks.length; i++) {
     const ch = payload.chunks[i];
@@ -240,6 +255,33 @@ export function assembleCanyonWorldFromPayload(
         maxZ: ch.maxZ,
         positions: ch.positions,
       });
+      // Precompute 2D XZ bounding box per adjacent row strip [r, r+1] for O(1) exact triangle queries
+      const stripCount = Math.max(0, ch.numRows - 1);
+      const stripBounds = new Float32Array(stripCount * 4);
+      const pos = ch.positions;
+      const tcCols = ch.totalCols;
+      for (let r = 0; r < stripCount; r++) {
+        let sMinX = Infinity;
+        let sMaxX = -Infinity;
+        let sMinZ = Infinity;
+        let sMaxZ = -Infinity;
+        const startVert = r * tcCols;
+        const endVert = (r + 2) * tcCols;
+        for (let v = startVert; v < endVert; v++) {
+          const vx = pos[v * 3];
+          const vz = pos[v * 3 + 2];
+          if (vx < sMinX) sMinX = vx;
+          if (vx > sMaxX) sMaxX = vx;
+          if (vz < sMinZ) sMinZ = vz;
+          if (vz > sMaxZ) sMaxZ = vz;
+        }
+        const bi = r * 4;
+        stripBounds[bi] = sMinX;
+        stripBounds[bi + 1] = sMaxX;
+        stripBounds[bi + 2] = sMinZ;
+        stripBounds[bi + 3] = sMaxZ;
+      }
+      colliderRowStripBounds.push(stripBounds);
     }
   }
 
@@ -317,6 +359,132 @@ export function assembleCanyonWorldFromPayload(
     return pts[last].y;
   };
 
+  // Exact barycentric XZ triangle intersection over rendered terrain quads (0.000m vertical error + true slope normal!)
+  const sampleTerrainSurface = (
+    s: number,
+    wx: number,
+    wy: number,
+    wz: number,
+    maxAbove = 3.5
+  ): TerrainSurfaceSample | null => {
+    const minY = wy - 16.0;
+    const maxY = wy + maxAbove;
+    let best: TerrainSurfaceSample | null = null;
+
+    const testTri = (
+      ax: number,
+      ay: number,
+      az: number,
+      bx: number,
+      by: number,
+      bz: number,
+      cx: number,
+      cy: number,
+      cz: number
+    ) => {
+      const v0x = cx - ax;
+      const v0z = cz - az;
+      const v1x = bx - ax;
+      const v1z = bz - az;
+      const denom = v0x * v1z - v0z * v1x;
+      if (Math.abs(denom) < 1e-7) return;
+      const v2x = wx - ax;
+      const v2z = wz - az;
+      const invDenom = 1 / denom;
+      const u = (v2x * v1z - v2z * v1x) * invDenom;
+      if (u < -1e-4) return;
+      const v = (v0x * v2z - v0z * v2x) * invDenom;
+      if (v < -1e-4 || u + v > 1 + 1e-4) return;
+      const uc = u < 0 ? 0 : u > 1 ? 1 : u;
+      const vc = v < 0 ? 0 : v > 1 - uc ? 1 - uc : v;
+      const wc = 1 - uc - vc;
+      const y = wc * ay + vc * by + uc * cy;
+      if (y > maxY || y < minY) return;
+      if (best && y <= best.y) return;
+
+      const e1y = by - ay;
+      const e2y = cy - ay;
+      let nx = e1y * v0z - v1z * e2y;
+      let ny = v1z * v0x - v1x * v0z;
+      let nz = v1x * e2y - e1y * v0x;
+      const len = Math.hypot(nx, ny, nz);
+      if (len < 1e-7) return;
+      const sign = ny < 0 ? -1 / len : 1 / len;
+      nx *= sign;
+      ny *= sign;
+      nz *= sign;
+      best = { y, nx, ny, nz };
+    };
+
+    const scanChunk = (chunkIdx: number) => {
+      const tc = terrainColliders[chunkIdx];
+      if (
+        tc.minX !== undefined &&
+        tc.maxX !== undefined &&
+        tc.minZ !== undefined &&
+        tc.maxZ !== undefined &&
+        (wx < tc.minX - 0.5 || wx > tc.maxX + 0.5 || wz < tc.minZ - 0.5 || wz > tc.maxZ + 0.5)
+      ) {
+        return;
+      }
+      const { positions, numRows, totalCols } = tc;
+      const stripBounds = colliderRowStripBounds[chunkIdx];
+      const stripCount = numRows - 1;
+      for (let r = 0; r < stripCount; r++) {
+        const bi = r * 4;
+        if (
+          wx < stripBounds[bi] - 0.05 ||
+          wx > stripBounds[bi + 1] + 0.05 ||
+          wz < stripBounds[bi + 2] - 0.05 ||
+          wz > stripBounds[bi + 3] + 0.05
+        ) {
+          continue;
+        }
+        const row0 = r * totalCols;
+        const row1 = (r + 1) * totalCols;
+        for (let c = 0; c < totalCols - 1; c++) {
+          const ia = (row0 + c) * 3;
+          const ib = (row0 + c + 1) * 3;
+          const id = (row1 + c) * 3;
+          const ie = (row1 + c + 1) * 3;
+          const ax = positions[ia];
+          const bx = positions[ib];
+          const dx = positions[id];
+          const ex = positions[ie];
+          const qMinX = Math.min(ax, bx, dx, ex);
+          if (wx < qMinX - 0.05) continue;
+          const qMaxX = Math.max(ax, bx, dx, ex);
+          if (wx > qMaxX + 0.05) continue;
+          const az = positions[ia + 2];
+          const bz = positions[ib + 2];
+          const dz = positions[id + 2];
+          const ez = positions[ie + 2];
+          const qMinZ = Math.min(az, bz, dz, ez);
+          if (wz < qMinZ - 0.05) continue;
+          const qMaxZ = Math.max(az, bz, dz, ez);
+          if (wz > qMaxZ + 0.05) continue;
+
+          const ay = positions[ia + 1];
+          const by = positions[ib + 1];
+          const dy = positions[id + 1];
+          const ey = positions[ie + 1];
+          if (Math.max(ay, by, dy, ey) < minY || Math.min(ay, by, dy, ey) > maxY) continue;
+
+          // Exact same triangulation as CanyonTerrainKernel: (a, b, d) and (b, e, d)
+          testTri(ax, ay, az, bx, by, bz, dx, dy, dz);
+          testTri(bx, by, bz, ex, ey, ez, dx, dy, dz);
+        }
+      }
+    };
+
+    for (let i = 0; i < terrainColliders.length; i++) {
+      const tc = terrainColliders[i];
+      if (!path.isCircuit && (s < tc.sStart - 16 || s > tc.sEnd + 16)) continue;
+      scanChunk(i);
+    }
+    return best;
+  };
+
   return {
     group,
     chunks,
@@ -366,14 +534,18 @@ export function assembleCanyonWorldFromPayload(
       };
     },
     sampleMacroLighting,
-    // O(1) cross-section grid interpolation over terrainColliders (spatial 2D AABB lookup on circuits!)
-    sampleTerrainY(s: number, wx: number, wy: number, wz: number): number | null {
+    sampleTerrainSurface,
+    // Exact mesh height query (uses barycentric triangle hit first, with tight nearest-segment fallback for edge props)
+    sampleTerrainY(s: number, wx: number, wy: number, wz: number, maxAbove = 3.5): number | null {
+      const exact = sampleTerrainSurface(s, wx, wy, wz, maxAbove);
+      if (exact !== null) return exact.y;
+
       const sampleChunk = (chunk: TerrainChunkColliderData, useS: number | null): { y: number; distSq: number } | null => {
         const { positions, numRows, totalCols } = chunk;
         const sampleRow = (row: number): { y: number; distSq: number } | null => {
           const base = row * totalCols;
           let bestY: number | null = null;
-          let bestDistSq = path.isCircuit ? 4.0 : 100;
+          let bestDistSq = 2.25;
           for (let c = 0; c < totalCols - 1; c++) {
             const i0 = (base + c) * 3;
             const i1 = (base + c + 1) * 3;
@@ -390,7 +562,7 @@ export function assembleCanyonWorldFromPayload(
             const distSq = (wx - px) * (wx - px) + (wz - pz) * (wz - pz);
             if (distSq < bestDistSq) {
               const y = positions[i0 + 1] + (positions[i1 + 1] - positions[i0 + 1]) * u;
-              if (y <= wy + 3.5 && y >= wy - 12.5) {
+              if (y <= wy + maxAbove && y >= wy - 12.5) {
                 bestDistSq = distSq;
                 bestY = y;
               }
@@ -414,7 +586,6 @@ export function assembleCanyonWorldFromPayload(
           if (h0 && h1) return { y: h0.y + (h1.y - h0.y) * rt, distSq: Math.min(h0.distSq, h1.distSq) };
           return h0 ?? h1;
         }
-        // Spatial search across rows using 3 lateral anchors (left wall, river, right wall) so bends never pick a wrong row!
         let bestRow = 0;
         let bestRowD2 = Infinity;
         const probeCols = [Math.min(totalCols - 1, 18), totalCols >> 1, Math.max(0, totalCols - 19)];
@@ -449,7 +620,6 @@ export function assembleCanyonWorldFromPayload(
         return sampleChunk(chunk, s)?.y ?? null;
       }
 
-      // Circuits: filter chunks by 2D AABB containing (wx, wz) and pick the nearest surface vertically!
       let bestHit: { y: number; distSq: number } | null = null;
       for (let i = 0; i < terrainColliders.length; i++) {
         const tc = terrainColliders[i];

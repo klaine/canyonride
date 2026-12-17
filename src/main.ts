@@ -671,7 +671,7 @@ class CanyonRideApp {
     this.bestLapGhostSamples = null;
     this.bestLapGhostEncoded = null;
 
-    this.physics = new BikePhysics(path, this.tricks, worldGeo.sampleTerrainY);
+    this.physics = new BikePhysics(path, this.tricks, worldGeo.sampleTerrainSurface);
     this.physics.assist = this.assist;
     this.physics.autoThrottle = this.autoThrottlePref;
     this.physics.resetToStart();

@@ -384,7 +384,9 @@ function createCorridorSpine(
     const lo = Math.min(uFrom, uTo);
     const hi = Math.max(uFrom, uTo);
     const dir: 1 | -1 = uTo >= uFrom ? 1 : -1;
-    const pad = 3.5;
+    // Upper tiers taper gently over 11m so high canyon cliffs never shear 12m sideways in a 3m boxy step;
+    // lower tiers keep a crisp 3.5m fade so narrow step-up jump gaps remain clean and unbridged.
+    const pad = tier === 1 ? 11.0 : 3.5;
     for (let u = Math.max(0, Math.floor(lo - pad)); u <= Math.min(canyonLength, Math.ceil(hi + pad)); u++) {
       const w = smoothstep(lo - pad, lo - 0.5, u) * (1 - smoothstep(hi + 0.5, hi + pad, u));
       if (w <= 0.001) continue;
@@ -645,6 +647,8 @@ function appendJumpCrossingSegment(
     forgivingGaps: boolean;
     fromSide: -1 | 1;
     toSide: -1 | 1;
+    /** Optional unit 2D direction of the receiving lower runway so tier-drops align directly down the landing shelf. */
+    landRunwayDir?: THREE.Vector3;
   }
 ): void {
   const horizDist = Math.hypot(p1.x - p0.x, p1.z - p0.z);
@@ -653,59 +657,130 @@ function appendJumpCrossingSegment(
   const m1 = new THREE.Vector3(t1.x * handle, 0, t1.z * handle);
   const steps = Math.max(24, Math.round(horizDist * 1.1));
 
-  // Long chasm jumps (e.g. Mesa Ring lake crossing, Corkscrew Mine abyss) use cantilevered broken stone arch
-  // promontories on both cliffs so the open air jump is an authentic, clearable 42..54m canyon gap!
-  const useBrokenArchStubs = opts.kind === 'gorge_gap' && horizDist > 58;
-  const targetGap = clamp(40 + Math.max(0, p0.y - p1.y) * 0.18, 42, 54);
-  const uGapStart = useBrokenArchStubs ? clamp(((horizDist - targetGap) * 0.5) / horizDist, 0.14, 0.36) : 0;
-  const uGapEnd = useBrokenArchStubs ? 1 - uGapStart : 1;
-  const yAtTakeoff = useBrokenArchStubs ? lerp(p0.y, p1.y, uGapStart * 0.55) : p0.y;
-  const yAtLand = useBrokenArchStubs ? lerp(p0.y, p1.y, 1 - (1 - uGapEnd) * 0.45) : p1.y;
+  // Chasm jumps (gorge_gap) and multi-tier drops (tier_drop) use cantilevered stone arch promontories on both cliffs
+  // so the rider curves away from the upper cliff wall onto a dead-straight launch pad aimed straight at the landing,
+  // flying over open air with zero mid-air spline curvature and zero cliff intrusion!
+  const useBrokenArchStubs =
+    opts.kind === 'tier_drop' || (opts.kind === 'gorge_gap' && horizDist > 58);
 
-  for (let i = 1; i <= steps; i++) {
-    const u = i / steps;
-    const pos = evalHermite(p0, m0, p1, m1, u);
-    const inApproachStub = useBrokenArchStubs && u < uGapStart;
-    const inCatchStub = useBrokenArchStubs && u > uGapEnd;
-    const inJumpGap = !inApproachStub && !inCatchStub;
+  if (useBrokenArchStubs) {
+    const tDir: 1 | -1 = u1 >= u0 ? 1 : -1;
+    const approachHW = opts.kind === 'tier_drop' ? 5.4 : 4.4;
 
-    if (inApproachStub) {
-      const ua = u / uGapStart;
-      pos.y = lerp(p0.y, yAtTakeoff, smoothstep(0, 1, ua));
-    } else if (inCatchStub) {
-      const uc = (u - uGapEnd) / Math.max(1e-4, 1 - uGapEnd);
-      pos.y = lerp(yAtLand, p1.y, smoothstep(0, 1, uc));
-    } else {
-      const ug = (u - uGapStart) / Math.max(1e-4, uGapEnd - uGapStart);
-      const chordY = lerp(yAtTakeoff, yAtLand, ug);
-      const archLift = opts.forgivingGaps ? -Math.sin(Math.PI * ug) * (opts.kind === 'step_up' ? 0.0 : 1.1) : 0;
-      pos.y = chordY + archLift;
-    }
+    if (opts.kind === 'tier_drop') {
+      // Ballistically aligned Tier-Drop:
+      // 1) Cantilevered sandstone launch promontory sweeps out from the upper cliff to sit directly in line with
+      //    the receiving lower shelf runway (landDir), ending in a dead-straight launch pad carrying the kicker.
+      // 2) Open-air jump flies dead-straight along landDir directly down the lower shelf, so both min-speed and
+      //    full-throttle jumps land squarely on the lower shelf without ever overshooting into the river or clipping cliffs!
+      const landDir = (opts.landRunwayDir ?? t1).clone().setY(0).normalize();
+      const approxApproach = clamp(horizDist * 0.42, 26, 48);
+      const yAtTakeoff = p0.y - Math.min(Math.max(0, p0.y - p1.y) * 0.08, approxApproach * 0.08);
+      const dropH = Math.max(10, yAtTakeoff + opts.kickerHeight - p1.y);
+      const vMin = opts.minClearSpeed;
+      const kickerSlope = Math.max(0.25, (opts.kickerHeight * 1.6) / Math.max(1, opts.kickerLength));
+      const vyMin = vMin * kickerSlope + 0.8;
+      const tFlightMin = (vyMin + Math.sqrt(vyMin * vyMin + 2 * 23.5 * dropH)) / 23.5;
+      const minRange = vMin * tFlightMin;
+      const gapLen = clamp(minRange * 0.80, 38, Math.min(60, horizDist * 0.58));
 
-    const ug = clamp((u - uGapStart) / Math.max(1e-4, uGapEnd - uGapStart), 0, 1);
-    const stubBridge = inApproachStub
-      ? {
-          tag: `${opts.tag}_approach`,
-          style: 'rock_arch' as BridgeStyle,
-          role: 'mandatory_crossing' as BridgeDef['role'],
-          fromSide: opts.fromSide,
-          toSide: opts.toSide,
-          deckHalfWidth: 4.3,
-          midVerticalOffset: 0.6,
-          u: u / Math.max(1e-4, uGapStart),
-        }
-      : inCatchStub
-        ? {
-            tag: `${opts.tag}_catch`,
-            style: 'rock_arch' as BridgeStyle,
-            role: 'mandatory_crossing' as BridgeDef['role'],
+      const pCatch = p1.clone();
+      const yAtLand = p1.y;
+      const pTake = new THREE.Vector3(
+        pCatch.x - landDir.x * gapLen,
+        yAtTakeoff,
+        pCatch.z - landDir.z * gapLen
+      );
+      const padLen = opts.kickerLength + 2.5;
+      const pPadStart = new THREE.Vector3(
+        pTake.x - landDir.x * padLen,
+        yAtTakeoff,
+        pTake.z - landDir.z * padLen
+      );
+
+      const curveALen = Math.max(10, Math.hypot(pPadStart.x - p0.x, pPadStart.z - p0.z));
+      const hA = curveALen * 0.36;
+      const mA0 = new THREE.Vector3(t0.x * hA, 0, t0.z * hA);
+      const mA1 = new THREE.Vector3(landDir.x * hA, 0, landDir.z * hA);
+
+      const totalRun = curveALen + padLen + gapLen;
+      const uPadStart = lerp(u0, u1, curveALen / Math.max(1, totalRun));
+      const uTake = lerp(u0, u1, (curveALen + padLen) / Math.max(1, totalRun));
+
+      // Stage 1a: Sweeping cantilevered sandstone approach spur off the high shelf
+      const stepsA = Math.max(16, Math.round(curveALen * 1.15));
+      const stepsPad = Math.max(10, Math.round(padLen * 1.15));
+      const totalApproachSteps = stepsA + stepsPad;
+      for (let i = 1; i <= stepsA; i++) {
+        const f = i / stepsA;
+        const pos = evalHermite(p0, mA0, pPadStart, mA1, f);
+        pos.y = lerp(p0.y, yAtTakeoff, smoothstep(0, 1, f));
+        pts.push({
+          pos,
+          halfWidth: approachHW,
+          wallSide: 0,
+          leftBound: 'drop',
+          rightBound: 'drop',
+          tier: 1,
+          canyonU: lerp(u0, uPadStart, f),
+          canyonSide: 0,
+          travelDir: tDir,
+          segTag: opts.tag,
+          bridgeTag: {
+            tag: `${opts.tag}_approach`,
+            style: 'rock_arch',
+            role: 'mandatory_crossing',
             fromSide: opts.fromSide,
             toSide: opts.toSide,
-            deckHalfWidth: opts.landingHalfWidth,
-            midVerticalOffset: 0.5,
-            u: (u - uGapEnd) / Math.max(1e-4, 1 - uGapEnd),
-          }
-        : opts.forgivingGaps
+            deckHalfWidth: approachHW,
+            midVerticalOffset: 0.35,
+            u: i / totalApproachSteps,
+          },
+        });
+      }
+
+      // Stage 1b: Dead-straight launch pad carrying the dirt kicker aimed straight down the lower shelf!
+      for (let i = 1; i <= stepsPad; i++) {
+        const f = i / stepsPad;
+        const pos = new THREE.Vector3(
+          lerp(pPadStart.x, pTake.x, f),
+          yAtTakeoff,
+          lerp(pPadStart.z, pTake.z, f)
+        );
+        pts.push({
+          pos,
+          halfWidth: approachHW,
+          wallSide: 0,
+          leftBound: 'drop',
+          rightBound: 'drop',
+          tier: 1,
+          canyonU: lerp(uPadStart, uTake, f),
+          canyonSide: 0,
+          travelDir: tDir,
+          segTag: opts.tag,
+          bridgeTag: {
+            tag: `${opts.tag}_approach`,
+            style: 'rock_arch',
+            role: 'mandatory_crossing',
+            fromSide: opts.fromSide,
+            toSide: opts.toSide,
+            deckHalfWidth: approachHW,
+            midVerticalOffset: 0.35,
+            u: (stepsA + i) / totalApproachSteps,
+          },
+        });
+      }
+
+      // Stage 2: Straight-line open-air drop straight onto the receiving lower shelf (0.0 deg curvature!)
+      const stepsGap = Math.max(28, Math.round(gapLen * 1.15));
+      for (let i = 1; i <= stepsGap; i++) {
+        const ug = i / stepsGap;
+        const pos = new THREE.Vector3(
+          lerp(pTake.x, pCatch.x, ug),
+          lerp(yAtTakeoff, yAtLand, ug) + (opts.forgivingGaps ? -Math.sin(Math.PI * ug) * 1.1 : 0),
+          lerp(pTake.z, pCatch.z, ug)
+        );
+        const bailoutBridge = opts.forgivingGaps
           ? {
               tag: `${opts.tag}_bailout`,
               style: 'rope_suspension' as BridgeStyle,
@@ -713,29 +788,23 @@ function appendJumpCrossingSegment(
               fromSide: opts.fromSide,
               toSide: opts.toSide,
               deckHalfWidth: 3.1,
-              midVerticalOffset: opts.kind === 'step_up' ? 0 : -1.1,
+              midVerticalOffset: -1.1,
               u: ug,
             }
           : undefined;
-
-    pts.push({
-      pos,
-      halfWidth: inApproachStub
-        ? 4.3
-        : inCatchStub
-          ? opts.landingHalfWidth
-          : lerp(4.4, opts.landingHalfWidth, smoothstep(0.55, 0.95, ug)),
-      wallSide: 0,
-      leftBound: stubBridge ? (stubBridge.style === 'rope_suspension' ? 'railing' : 'drop') : 'drop',
-      rightBound: stubBridge ? (stubBridge.style === 'rope_suspension' ? 'railing' : 'drop') : 'drop',
-      tier: pos.y > 115 ? 1 : 0,
-      canyonU: lerp(u0, u1, u),
-      canyonSide: 0,
-      travelDir: u1 >= u0 ? 1 : -1,
-      segTag: opts.tag,
-      bridgeTag: stubBridge,
-      jumpTag: inJumpGap
-        ? {
+        pts.push({
+          pos,
+          halfWidth: lerp(approachHW, opts.landingHalfWidth, smoothstep(0.55, 0.95, ug)),
+          wallSide: 0,
+          leftBound: bailoutBridge ? 'railing' : 'drop',
+          rightBound: bailoutBridge ? 'railing' : 'drop',
+          tier: pos.y > 115 ? 1 : 0,
+          canyonU: lerp(uTake, u1, ug),
+          canyonSide: 0,
+          travelDir: tDir,
+          segTag: opts.tag,
+          bridgeTag: bailoutBridge,
+          jumpTag: {
             tag: opts.tag,
             kind: opts.kind,
             yTakeoff: yAtTakeoff,
@@ -746,8 +815,286 @@ function appendJumpCrossingSegment(
             landingHalfWidth: opts.landingHalfWidth,
             label: opts.label,
             u: ug,
+          },
+        });
+      }
+      return;
+    }
+
+    const targetGap = clamp(40 + Math.max(0, p0.y - p1.y) * 0.18, 42, 54);
+    const approachTarget = clamp((horizDist - targetGap) * 0.5, horizDist * 0.14, horizDist * 0.36);
+    const uGapStart = clamp(approachTarget / Math.max(1, horizDist), 0.14, 0.38);
+    const uGapEnd = clamp(uGapStart + targetGap / Math.max(1, horizDist), uGapStart + 0.36, 0.86);
+
+    const pTake = evalHermite(p0, m0, p1, m1, uGapStart);
+    const pCatch = evalHermite(p0, m0, p1, m1, uGapEnd);
+    const jumpDx = pCatch.x - pTake.x;
+    const jumpDz = pCatch.z - pTake.z;
+    const gapLen = Math.max(12, Math.hypot(jumpDx, jumpDz));
+    const jumpDir = new THREE.Vector3(jumpDx / gapLen, 0, jumpDz / gapLen);
+
+    const approachChord = Math.max(8, Math.hypot(pTake.x - p0.x, pTake.z - p0.z));
+    const catchChord = Math.max(8, Math.hypot(p1.x - pCatch.x, p1.z - pCatch.z));
+
+    const yAtTakeoff = lerp(p0.y, p1.y, uGapStart * 0.45);
+    const yAtLand = lerp(p0.y, p1.y, 1 - (1 - uGapEnd) * 0.45);
+
+    pTake.y = yAtTakeoff;
+    pCatch.y = yAtLand;
+
+    const padLen = Math.min(opts.kickerLength + 2.0, approachChord * 0.52);
+    const pPadStart = new THREE.Vector3(
+      pTake.x - jumpDir.x * padLen,
+      yAtTakeoff,
+      pTake.z - jumpDir.z * padLen
+    );
+    const curveALen = Math.max(4, Math.hypot(pPadStart.x - p0.x, pPadStart.z - p0.z));
+    const hA = curveALen * 0.46;
+    const mA0 = new THREE.Vector3(t0.x * hA, 0, t0.z * hA);
+    const mA1 = new THREE.Vector3(jumpDir.x * hA, 0, jumpDir.z * hA);
+
+    const apronLen = Math.min(7.5, catchChord * 0.45);
+    const pCatchEnd = new THREE.Vector3(
+      pCatch.x + jumpDir.x * apronLen,
+      lerp(yAtLand, p1.y, apronLen / Math.max(1, catchChord)),
+      pCatch.z + jumpDir.z * apronLen
+    );
+    const curveCLen = Math.max(4, Math.hypot(p1.x - pCatchEnd.x, p1.z - pCatchEnd.z));
+    const hC = curveCLen * 0.46;
+    const mC0 = new THREE.Vector3(jumpDir.x * hC, 0, jumpDir.z * hC);
+    const mC1 = new THREE.Vector3(t1.x * hC, 0, t1.z * hC);
+
+    const uTake = lerp(u0, u1, uGapStart);
+    const uCatch = lerp(u0, u1, uGapEnd);
+    const uPadStart = lerp(u0, uTake, curveALen / Math.max(1, curveALen + padLen));
+    const uCatchEnd = lerp(uCatch, u1, apronLen / Math.max(1, apronLen + curveCLen));
+
+    // Stage 1a: Curved cantilevered sandstone approach spur peeling cleanly off the cliff wall
+    const stepsA = Math.max(10, Math.round(curveALen * 1.15));
+    const stepsPad = Math.max(8, Math.round(padLen * 1.15));
+    const totalApproachSteps = stepsA + stepsPad;
+    for (let i = 1; i <= stepsA; i++) {
+      const f = i / stepsA;
+      const pos = evalHermite(p0, mA0, pPadStart, mA1, f);
+      pos.y = lerp(p0.y, yAtTakeoff, smoothstep(0, 1, f));
+      const ua = i / totalApproachSteps;
+      pts.push({
+        pos,
+        halfWidth: approachHW,
+        wallSide: 0,
+        leftBound: 'drop',
+        rightBound: 'drop',
+        tier: pos.y > 115 ? 1 : 0,
+        canyonU: lerp(u0, uPadStart, f),
+        canyonSide: 0,
+        travelDir: tDir,
+        segTag: opts.tag,
+        bridgeTag: {
+          tag: `${opts.tag}_approach`,
+          style: 'rock_arch',
+          role: 'mandatory_crossing',
+          fromSide: opts.fromSide,
+          toSide: opts.toSide,
+          deckHalfWidth: approachHW,
+          midVerticalOffset: 0.4,
+          u: ua,
+        },
+      });
+    }
+
+    // Stage 1b: Dead-straight launch pad carrying the dirt kicker aimed 0.0 deg at the landing catch deck!
+    for (let i = 1; i <= stepsPad; i++) {
+      const f = i / stepsPad;
+      const pos = new THREE.Vector3(
+        lerp(pPadStart.x, pTake.x, f),
+        yAtTakeoff,
+        lerp(pPadStart.z, pTake.z, f)
+      );
+      const ua = (stepsA + i) / totalApproachSteps;
+      pts.push({
+        pos,
+        halfWidth: approachHW,
+        wallSide: 0,
+        leftBound: 'drop',
+        rightBound: 'drop',
+        tier: pos.y > 115 ? 1 : 0,
+        canyonU: lerp(uPadStart, uTake, f),
+        canyonSide: 0,
+        travelDir: tDir,
+        segTag: opts.tag,
+        bridgeTag: {
+          tag: `${opts.tag}_approach`,
+          style: 'rock_arch',
+          role: 'mandatory_crossing',
+          fromSide: opts.fromSide,
+          toSide: opts.toSide,
+          deckHalfWidth: approachHW,
+          midVerticalOffset: 0.4,
+          u: ua,
+        },
+      });
+    }
+
+    // Stage 2: Pure straight-line open-air jump flight (0.0 deg curvature from takeoff lip to landing lip!)
+    const stepsGap = Math.max(24, Math.round(gapLen * 1.15));
+    for (let i = 1; i <= stepsGap; i++) {
+      const ug = i / stepsGap;
+      const pos = new THREE.Vector3(
+        lerp(pTake.x, pCatch.x, ug),
+        lerp(yAtTakeoff, yAtLand, ug) + (opts.forgivingGaps ? -Math.sin(Math.PI * ug) * 1.1 : 0),
+        lerp(pTake.z, pCatch.z, ug)
+      );
+      const bailoutBridge = opts.forgivingGaps
+        ? {
+            tag: `${opts.tag}_bailout`,
+            style: 'rope_suspension' as BridgeStyle,
+            role: 'mandatory_crossing' as BridgeDef['role'],
+            fromSide: opts.fromSide,
+            toSide: opts.toSide,
+            deckHalfWidth: 3.1,
+            midVerticalOffset: -1.1,
+            u: ug,
           }
-        : undefined,
+        : undefined;
+      pts.push({
+        pos,
+        halfWidth: lerp(approachHW, opts.landingHalfWidth, smoothstep(0.55, 0.95, ug)),
+        wallSide: 0,
+        leftBound: bailoutBridge ? 'railing' : 'drop',
+        rightBound: bailoutBridge ? 'railing' : 'drop',
+        tier: pos.y > 115 ? 1 : 0,
+        canyonU: lerp(uTake, uCatch, ug),
+        canyonSide: 0,
+        travelDir: tDir,
+        segTag: opts.tag,
+        bridgeTag: bailoutBridge,
+        jumpTag: {
+          tag: opts.tag,
+          kind: opts.kind,
+          yTakeoff: yAtTakeoff,
+          yLand: yAtLand,
+          minClearSpeed: opts.minClearSpeed,
+          kickerHeight: opts.kickerHeight,
+          kickerLength: opts.kickerLength,
+          landingHalfWidth: opts.landingHalfWidth,
+          label: opts.label,
+          u: ug,
+        },
+      });
+    }
+
+    // Stage 3a: Straight touchdown apron aligned with flight direction so fast/long landings stay rock-steady
+    const stepsApron = Math.max(6, Math.round(apronLen * 1.15));
+    const stepsC = Math.max(10, Math.round(curveCLen * 1.15));
+    const totalCatchSteps = stepsApron + stepsC;
+    for (let i = 1; i <= stepsApron; i++) {
+      const f = i / stepsApron;
+      const pos = new THREE.Vector3(
+        lerp(pCatch.x, pCatchEnd.x, f),
+        lerp(yAtLand, pCatchEnd.y, f),
+        lerp(pCatch.z, pCatchEnd.z, f)
+      );
+      const uc = i / totalCatchSteps;
+      pts.push({
+        pos,
+        halfWidth: opts.landingHalfWidth,
+        wallSide: 0,
+        leftBound: 'drop',
+        rightBound: 'drop',
+        tier: pos.y > 115 ? 1 : 0,
+        canyonU: lerp(uCatch, uCatchEnd, f),
+        canyonSide: 0,
+        travelDir: tDir,
+        segTag: opts.tag,
+        bridgeTag: {
+          tag: `${opts.tag}_catch`,
+          style: 'rock_arch',
+          role: 'mandatory_crossing',
+          fromSide: opts.fromSide,
+          toSide: opts.toSide,
+          deckHalfWidth: opts.landingHalfWidth,
+          midVerticalOffset: 0.4,
+          u: uc,
+        },
+      });
+    }
+
+    // Stage 3b: Smooth C1 Hermite merge back onto the receiving canyon shelf
+    for (let i = 1; i <= stepsC; i++) {
+      const f = i / stepsC;
+      const pos = evalHermite(pCatchEnd, mC0, p1, mC1, f);
+      pos.y = lerp(pCatchEnd.y, p1.y, smoothstep(0, 1, f));
+      const uc = (stepsApron + i) / totalCatchSteps;
+      pts.push({
+        pos,
+        halfWidth: opts.landingHalfWidth,
+        wallSide: 0,
+        leftBound: 'drop',
+        rightBound: 'drop',
+        tier: pos.y > 115 ? 1 : 0,
+        canyonU: lerp(uCatchEnd, u1, f),
+        canyonSide: 0,
+        travelDir: tDir,
+        segTag: opts.tag,
+        bridgeTag: {
+          tag: `${opts.tag}_catch`,
+          style: 'rock_arch',
+          role: 'mandatory_crossing',
+          fromSide: opts.fromSide,
+          toSide: opts.toSide,
+          deckHalfWidth: opts.landingHalfWidth,
+          midVerticalOffset: 0.4,
+          u: uc,
+        },
+      });
+    }
+    return;
+  }
+
+  for (let i = 1; i <= steps; i++) {
+    const u = i / steps;
+    const pos = evalHermite(p0, m0, p1, m1, u);
+    const chordY = lerp(p0.y, p1.y, u);
+    const archLift = opts.forgivingGaps ? -Math.sin(Math.PI * u) * (opts.kind === 'step_up' ? 0.0 : 1.1) : 0;
+    pos.y = chordY + archLift;
+
+    const stubBridge = opts.forgivingGaps
+      ? {
+          tag: `${opts.tag}_bailout`,
+          style: 'rope_suspension' as BridgeStyle,
+          role: 'mandatory_crossing' as BridgeDef['role'],
+          fromSide: opts.fromSide,
+          toSide: opts.toSide,
+          deckHalfWidth: 3.1,
+          midVerticalOffset: opts.kind === 'step_up' ? 0 : -1.1,
+          u,
+        }
+      : undefined;
+
+    pts.push({
+      pos,
+      halfWidth: lerp(4.4, opts.landingHalfWidth, smoothstep(0.55, 0.95, u)),
+      wallSide: 0,
+      leftBound: stubBridge ? 'railing' : 'drop',
+      rightBound: stubBridge ? 'railing' : 'drop',
+      tier: pos.y > 115 ? 1 : 0,
+      canyonU: lerp(u0, u1, u),
+      canyonSide: 0,
+      travelDir: u1 >= u0 ? 1 : -1,
+      segTag: opts.tag,
+      bridgeTag: stubBridge,
+      jumpTag: {
+        tag: opts.tag,
+        kind: opts.kind,
+        yTakeoff: p0.y,
+        yLand: p1.y,
+        minClearSpeed: opts.minClearSpeed,
+        kickerHeight: opts.kickerHeight,
+        kickerLength: opts.kickerLength,
+        landingHalfWidth: opts.landingHalfWidth,
+        label: opts.label,
+        u,
+      },
     });
   }
 }
@@ -906,8 +1253,8 @@ function finalizeClosedLoop(
         kind: first.kind,
         sTakeoff: sStart,
         sLand: sEnd,
-        yTakeoff: resampled[sStart].pos.y,
-        yLand: resampled[sEnd].pos.y,
+        yTakeoff: first.yTakeoff,
+        yLand: first.yLand,
         minClearSpeed: first.minClearSpeed,
         kickerHeight: first.kickerHeight,
         kickerLength: first.kickerLength,
@@ -1138,10 +1485,17 @@ function finalizeClosedLoop(
     });
   }
 
-  // Add aerial bullseyes over bridges (leaving deck clear)
+  // Add aerial bullseyes over bridges (leaving deck clear; skip jump-crossing approach/catch stubs!)
   for (const br of bridges) {
     if (br.branch !== 'main') continue;
-    if (jumpCrossings.some((jc) => Math.abs((br.sStart + br.sEnd) * 0.5 - (jc.sTakeoff + jc.sLand) * 0.5) < 25)) {
+    if (
+      jumpCrossings.some(
+        (jc) =>
+          Math.abs(br.sEnd - jc.sTakeoff) <= 4 ||
+          Math.abs(br.sStart - jc.sLand) <= 4 ||
+          Math.abs((br.sStart + br.sEnd) * 0.5 - (jc.sTakeoff + jc.sLand) * 0.5) < 25
+      )
+    ) {
       continue;
     }
     layout.encounters.push({
@@ -1692,32 +2046,34 @@ function buildStackedGorge(
     }
   );
 
-  // 3. East High Terrace (u: 445 -> 555) -> Multi-Level Tier-Drop Jump down to East Low (u: 555 -> 600)!
-  appendShelfSegment(pts, spine, 1, 1, 445, 555, 5.0, 'east_high_terrace');
+  // 3. East High Terrace (u: 445 -> 485) -> Multi-Level Tier-Drop Jump aligned down East Low (u: 485 -> 590)!
+  appendShelfSegment(pts, spine, 1, 1, 445, 485, 5.0, 'east_high_terrace');
+  const sgLandRunway = spine.wallPoint(642, 1, 0).sub(spine.wallPoint(590, 1, 0)).setY(0).normalize();
   appendJumpCrossingSegment(
     pts,
-    spine.wallPoint(555, 1, 1),
-    spine.wallTangent(555, 1, 1, 1),
-    spine.wallPoint(600, 1, 0),
-    spine.wallTangent(600, 1, 0, 1),
-    555,
-    600,
+    spine.wallPoint(485, 1, 1),
+    spine.wallTangent(485, 1, 1, 1),
+    spine.wallPoint(590, 1, 0),
+    spine.wallTangent(590, 1, 0, 1),
+    485,
+    590,
     {
       tag: 'sg_tier_drop',
       kind: 'tier_drop',
       kickerHeight: 2.3,
       kickerLength: 9.0,
       minClearSpeed: 20,
-      landingHalfWidth: 6.2,
+      landingHalfWidth: 6.4,
       label: 'TIER DROP JUMP · SEND IT!',
       forgivingGaps,
       fromSide: 1,
       toSide: 1,
+      landRunwayDir: sgLandRunway,
     }
   );
 
-  // 4. East Low Catch Apron (u: 600 -> 645) -> 180-deg River Monolith Horseshoe Bridge -> West Low (u: 645)!
-  appendShelfSegment(pts, spine, 1, 0, 600, 645, 5.8, 'east_low_catch');
+  // 4. East Low Catch Apron (u: 590 -> 645) -> 180-deg River Monolith Horseshoe Bridge -> West Low (u: 645)!
+  appendShelfSegment(pts, spine, 1, 0, 590, 645, 6.2, 'east_low_catch');
   const riverHairpin = appendHairpinConnector(
     pts,
     spine.wallPoint(645, 1, 0),
@@ -1856,32 +2212,34 @@ function buildFigureEight(
     }
   );
 
-  // 3. East High Descent (u: 465 -> 600) -> Gorge-Crossing Tier-Drop Jump straight across to West Low (u: 600 -> 650)!
-  appendShelfSegment(pts, spine, 1, 1, 465, 595, 5.1, 'f8_east_high');
+  // 3. East High Descent (u: 465 -> 522) -> Tier-Drop Jump aligned down East Low (u: 522 -> 630)!
+  appendShelfSegment(pts, spine, 1, 1, 465, 522, 5.1, 'f8_east_high');
+  const f8LandRunway = spine.wallPoint(672, 1, 0).sub(spine.wallPoint(630, 1, 0)).setY(0).normalize();
   appendJumpCrossingSegment(
     pts,
-    spine.wallPoint(595, 1, 1),
-    spine.wallTangent(595, 1, 1, 1),
-    spine.wallPoint(645, 1, 0),
-    spine.wallTangent(645, 1, 0, 1),
-    595,
-    645,
+    spine.wallPoint(522, 1, 1),
+    spine.wallTangent(522, 1, 1, 1),
+    spine.wallPoint(630, 1, 0),
+    spine.wallTangent(630, 1, 0, 1),
+    522,
+    630,
     {
       tag: 'f8_tier_drop',
       kind: 'tier_drop',
       kickerHeight: 2.3,
       kickerLength: 9.0,
       minClearSpeed: 20,
-      landingHalfWidth: 6.2,
+      landingHalfWidth: 6.4,
       label: 'CLIFF TIER DROP · FULL GAS!',
       forgivingGaps,
       fromSide: 1,
       toSide: 1,
+      landRunwayDir: f8LandRunway,
     }
   );
 
-  // 4. South Crystal Cavern 180-deg Hairpin (East Low u=670 -> West Low u=670)
-  appendShelfSegment(pts, spine, 1, 0, 645, 675, 5.6, 'f8_east_low_catch');
+  // 4. South Crystal Cavern 180-deg Hairpin (East Low u=675 -> West Low u=675)
+  appendShelfSegment(pts, spine, 1, 0, 630, 675, 6.2, 'f8_east_low_catch');
   appendHairpinConnector(
     pts,
     spine.wallPoint(675, 1, 0),
@@ -2549,16 +2907,17 @@ function buildStuntBowl(
   // 1. Wide Start/Finish Trick Bowl on West High (u: 95 -> 240)
   appendShelfSegment(pts, spine, -1, 1, 95, 240, 7.6, 'sb_west_bowl');
 
-  // 2. Main Line drops via Tier-Drop Jump onto West Low Speed Groove (u: 240 -> 282)
+  // 2. Main Line drops via Tier-Drop Jump aligned straight down West Low Speed Groove (u: 240 -> 352)
   //    (Alt Y-fork peels off at u ~ 215 onto a High Rock Arch -> East High Stunt Terrace!)
+  const sbLandRunway = spine.wallPoint(384, -1, 0).sub(spine.wallPoint(352, -1, 0)).setY(0).normalize();
   appendJumpCrossingSegment(
     pts,
     spine.wallPoint(240, -1, 1),
     spine.wallTangent(240, -1, 1, 1),
-    spine.wallPoint(282, -1, 0),
-    spine.wallTangent(282, -1, 0, 1),
+    spine.wallPoint(352, -1, 0),
+    spine.wallTangent(352, -1, 0, 1),
     240,
-    282,
+    352,
     {
       tag: 'sb_bowl_drop',
       kind: 'tier_drop',
@@ -2570,11 +2929,12 @@ function buildStuntBowl(
       forgivingGaps,
       fromSide: -1,
       toSide: -1,
+      landRunwayDir: sbLandRunway,
     }
   );
 
-  // 3. West Low Fast Slickrock Groove (u: 282 -> 535)
-  appendShelfSegment(pts, spine, -1, 0, 282, 535, 6.2, 'sb_west_groove');
+  // 3. West Low Fast Slickrock Groove (u: 352 -> 535)
+  appendShelfSegment(pts, spine, -1, 0, 352, 535, 6.2, 'sb_west_groove');
 
   // 4. Wide Banked Amphitheatre Horseshoe Arch around a central hoodoo spire (West Low u=535 -> East Low u=535)
   const bowlApex = appendHairpinConnector(

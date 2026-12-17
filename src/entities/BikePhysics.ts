@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { CanyonPath, JumpCrossingDef, PathBranch, SurfaceQuery } from '../world/CanyonPath';
+import type { TerrainSurfaceSample } from '../world/CanyonGenerator';
 import { WALL_RIDE_LENGTH } from '../world/RunLayout';
 import type { HazardDef, SurfaceId, TrailSection } from '../world/RunLayout';
 import { TyreGrip } from './TyreGrip';
@@ -49,6 +50,14 @@ const HAZARD_GRACE = 0.6;
 /** Sideways speed into the cliff (m/s) that counts as a scrape rather than leaning on it. */
 const SCRAPE_SPEED = 2.4;
 const RESPAWN_BACKUP = 12;
+/** Steepest off-trail terrain normal.y still rideable as a gentle shoulder (~30° slope). Steeper is a cliff drop. */
+const SHOULDER_MIN_NORMAL_Y = 0.86;
+/** Maximum lateral distance (m) past the trail's drop edge where a gentle visual shoulder can still be ridden. */
+const SHOULDER_MAX_OVER_EDGE = 1.6;
+/** Maximum vertical drop (m) below ledgeY where an off-edge shoulder still counts as rideable. */
+const SHOULDER_MAX_DROP = 1.35;
+/** Seconds of sliding/tumbling on an unrideable cliff slope before triggering a cliff plunge wipeout. */
+const CLIFF_SLIDE_MAX_TIME = 0.35;
 
 export class BikePhysics {
   s = 18;
@@ -150,7 +159,14 @@ export class BikePhysics {
   private readonly euler = new THREE.Euler(0, 0, 0, 'YXZ');
   private readonly path: CanyonPath;
   private readonly tricks: TrickSystem;
-  private readonly sampleVisualTerrainY?: (s: number, wx: number, wy: number, wz: number) => number | null;
+  private readonly sampleVisualTerrainSurface?: (
+    s: number,
+    wx: number,
+    wy: number,
+    wz: number,
+    maxAbove?: number
+  ) => TerrainSurfaceSample | null;
+  private cliffSlideTime = 0;
   private wallScrapeCooldown = 0;
   /** Ground height under each wheel as the sprung bike body has settled to it (suspension reference). */
   private frontBodyH = 0;
@@ -161,12 +177,18 @@ export class BikePhysics {
   constructor(
     path: CanyonPath,
     tricks: TrickSystem,
-    sampleVisualTerrainY?: (s: number, wx: number, wy: number, wz: number) => number | null
+    sampleVisualTerrainSurface?: (
+      s: number,
+      wx: number,
+      wy: number,
+      wz: number,
+      maxAbove?: number
+    ) => TerrainSurfaceSample | null
   ) {
     this.path = path;
     this.tricks = tricks;
     this.grip = new TyreGrip(path.theme);
-    this.sampleVisualTerrainY = sampleVisualTerrainY;
+    this.sampleVisualTerrainSurface = sampleVisualTerrainSurface;
     this.resetToStart();
   }
 
@@ -193,6 +215,7 @@ export class BikePhysics {
     this.respawnTimer = 0;
     this.finished = false;
     this.offCliff = false;
+    this.cliffSlideTime = 0;
     this.wallScrapeCooldown = 0;
     this.hazardGrace = 0;
     this.slideVel = 0;
@@ -241,6 +264,7 @@ export class BikePhysics {
     this.grounded = true;
     this.airTime = 0;
     this.offCliff = false;
+    this.cliffSlideTime = 0;
     this.isRespawning = false;
     this.syncWorldTransform();
     this.snapInterpolationToCurrent();
@@ -490,11 +514,15 @@ export class BikePhysics {
         this.headingOffset *= Math.exp(-1.8 * dt);
         this.slideVel *= Math.exp(-1.5 * dt);
       } else {
-        // In Auto Tricks mode, A/D stays free for gentle mid-air steering line adjustments instead of spinning!
-        if (this.tricks.autoTricks && hasSteer) {
+        // In Auto Tricks mode, A/D stays free for gentle mid-air steering line adjustments on jumps,
+        // but never lets a rider air-steer back uphill after dropping off a cliff below the trail deck!
+        const fallenOffCliff = this.offCliff && (this.cliffSlideTime > 0 || this.y < ps.ledgeY - 0.45);
+        if (this.tricks.autoTricks && hasSteer && !fallenOffCliff) {
           this.headingOffset = THREE.MathUtils.clamp(this.headingOffset + steerCmd * 0.65 * dt, -1.18, 1.18);
         }
-        this.slideVel *= Math.exp(-1.0 * dt);
+        if (this.cliffSlideTime <= 0) {
+          this.slideVel *= Math.exp(-1.0 * dt);
+        }
       }
     }
 
@@ -769,20 +797,34 @@ export class BikePhysics {
     // 6. Vertical Motion, Launch Detection, Real-Mesh Shoulder Grounding & Gorge Plunge
     const GRAVITY = 23.5;
 
-    // Helper: probe real 3D rendered terrain mesh ONLY when off the analytic ledge (prevents EVER falling through solid visible ground!)
-    const queryRealMeshGround = (): number | null => {
-      if (!this.sampleVisualTerrainY || surf.onBridgeStyle) return null;
+    // Helper: probe exact 3D rendered terrain triangle (height + surface normal) ONLY when off the analytic ledge
+    const queryRealMeshSurface = (): { hit: TerrainSurfaceSample; rightX: number; rightZ: number; tangX: number; tangZ: number } | null => {
+      if (!this.sampleVisualTerrainSurface || surf.onBridgeStyle) return null;
       const curPs = this.path.samplePath(this.s, this.branch);
       const wx = curPs.trailPos.x + curPs.right2D.x * this.d;
       const wz = curPs.trailPos.z + curPs.right2D.z * this.d;
-      return this.sampleVisualTerrainY(this.s, wx, Math.max(this.y, curPs.ledgeY), wz);
+      const hit = this.sampleVisualTerrainSurface(this.s, wx, Math.max(this.y, curPs.ledgeY), wz);
+      if (!hit) return null;
+      return {
+        hit,
+        rightX: curPs.right2D.x,
+        rightZ: curPs.right2D.z,
+        tangX: curPs.tangent2D.x,
+        tangZ: curPs.tangent2D.z,
+      };
     };
+
+    const isRideableShoulder = (hit: TerrainSurfaceSample, ledgeY: number, overEdge: number): boolean =>
+      overEdge <= SHOULDER_MAX_OVER_EDGE &&
+      hit.ny >= SHOULDER_MIN_NORMAL_Y &&
+      hit.y >= ledgeY - SHOULDER_MAX_DROP;
 
     if (this.grounded && !poppedNow) {
       if (surf.isGapAir) {
         // Launched cleanly off a multi-level chasm / tier-drop / step-up / broken-bridge kicker into open flight!
         this.grounded = false;
         this.offCliff = false;
+        this.cliffSlideTime = 0;
         this.airTime = 0.02;
         if (surf.activeJump) this.inMultiJump = surf.activeJump;
         const popBoost = this.preload > 0.05 ? 2.8 + this.preload * 3.8 : 0;
@@ -802,12 +844,31 @@ export class BikePhysics {
         const steppedOffLeftDrop = surf.leftBound === 'drop' && this.d < surf.minLedgeD;
         const steppedOffRightDrop = surf.rightBound === 'drop' && this.d > surf.maxLedgeD;
         if (steppedOffLeftDrop || steppedOffRightDrop) {
-          // Before dropping into free-fall, verify if actual visible solid ground still supports the tires right here!
-          const meshY = queryRealMeshGround();
-          if (meshY !== null && this.y - meshY <= 0.55 && meshY >= surf.ledgeY - 4.5) {
-            this.y = meshY;
-            this.vy = Math.min(0, this.speed * surf.slopeTan);
+          const overEdge = steppedOffRightDrop ? this.d - surf.maxLedgeD : surf.minLedgeD - this.d;
+          const sampled = queryRealMeshSurface();
+          if (
+            sampled !== null &&
+            isRideableShoulder(sampled.hit, surf.ledgeY, overEdge) &&
+            this.y - sampled.hit.y <= 0.55
+          ) {
+            const { hit, rightX, rightZ, tangX, tangZ } = sampled;
+            this.y = hit.y;
+            const alongSlope = -(hit.nx * tangX + hit.nz * tangZ) / Math.max(0.25, hit.ny);
+            const crossDot = hit.nx * rightX + hit.nz * rightZ;
+            const crossSlope = -crossDot / Math.max(0.25, hit.ny);
+            this.vy = Math.min(0, this.speed * alongSlope);
+            this.pitch += (Math.atan(alongSlope) - this.pitch) * Math.min(1, dt * 12.0);
+            this.roll += (Math.atan(crossSlope) * 0.9 - this.roll) * Math.min(1, dt * 10.0);
+            // Off-camber gravel shoulder scrubs speed and gently pulls tires downslope toward the drop edge
+            if (!guided) {
+              this.slideVel += crossDot * GRAVITY * 0.42 * dt;
+            }
+            this.speed = Math.max(minGroundSpeed, this.speed * Math.exp(-0.55 * dt));
+            this.frontComp += (0.20 - this.frontComp) * Math.min(1, dt * 16);
+            this.rearComp += (0.20 - this.rearComp) * Math.min(1, dt * 16);
             this.offCliff = false;
+            this.cliffSlideTime = 0;
+            this.tricks.updateGrounded(dt);
           } else {
             this.grounded = false;
             this.offCliff = true;
@@ -912,7 +973,7 @@ export class BikePhysics {
         this.syncWorldTransform();
         return events;
       }
-      // Strict multi-level jump / broken-bridge shortfall detection (only when forgivingGaps = false!)
+      // Strict multi-level jump / broken-bridge shortfall & solid-cliff impact detection!
       if (landSurf.isGapAir) {
         const jc = landSurf.activeJump;
         const floorFailY = jc
@@ -920,13 +981,28 @@ export class BikePhysics {
           : landSurf.ledgeY - 12.5;
         const casedStepUp =
           jc && jc.kind === 'step_up' && this.s >= jc.sLand - 2.2 && this.y < jc.yLand - 1.5;
-        if ((this.y < floorFailY || casedStepUp) && !this.isRespawning) {
+        let hitSolidCliff = false;
+        if (this.sampleVisualTerrainSurface && !roof && this.airTime > 0.12 && !this.isRespawning) {
+          const curPs = this.path.samplePath(this.s, this.branch);
+          const wx = curPs.trailPos.x + curPs.right2D.x * this.d;
+          const wz = curPs.trailPos.z + curPs.right2D.z * this.d;
+          const cliffHit = this.sampleVisualTerrainSurface(this.s, wx, this.y, wz, 80);
+          if (cliffHit !== null && cliffHit.y > this.y + 1.6) {
+            hitSolidCliff = true;
+          }
+        }
+        if ((this.y < floorFailY || casedStepUp || hitSolidCliff) && !this.isRespawning) {
           const runUpS = jc
             ? this.path.advanceS(jc.sTakeoff, -(jc.kickerLength + 38))
             : this.path.advanceS(this.s, -44);
           this.pendingResumeSpeed = jc ? Math.max(20, jc.minClearSpeed - 1) : 22;
           this.inMultiJump = null;
-          this.wipeOut(jc?.kind === 'step_up' ? 'CASED THE STEP-UP!' : 'CAME UP SHORT!', 18, runUpS);
+          const failLabel = casedStepUp
+            ? 'CASED THE STEP-UP!'
+            : hitSolidCliff
+              ? 'CLIFF IMPACT!'
+              : 'CAME UP SHORT!';
+          this.wipeOut(failLabel, hitSolidCliff ? 22 : 18, runUpS);
           events.fellOffCliff = true;
           this.syncWorldTransform();
           return events;
@@ -937,17 +1013,50 @@ export class BikePhysics {
       let effectiveGroundY = landSurf.groundY;
       let canLandHere = !landSurf.isGapAir && (landSurf.isOnLedge || (!fellLeft && !fellRight));
 
-      // If airborne outside the analytic ledge, probe the real 3D terrain mesh so bike never ghosts through solid slopes/sandbars!
+      // If airborne outside the analytic ledge, probe the exact 3D terrain triangle:
+      // - Allow landing ONLY on a genuine gentle shoulder right beside the track (<=30°, <=1.6m wide, <=1.35m below ledge)
+      // - On steeper cliff slopes or further out: keep tires flush on the rock (zero float!), tumble/slide downslope, and wipe out!
       if (!canLandHere && !landSurf.isGapAir) {
-        const meshY = queryRealMeshGround();
-        if (meshY !== null) {
-          effectiveGroundY = meshY;
-          if (meshY >= landSurf.ledgeY - 4.0) {
+        const overEdge = fellRight ? this.d - landSurf.maxLedgeD : fellLeft ? landSurf.minLedgeD - this.d : 0;
+        const sampled = queryRealMeshSurface();
+        if (sampled !== null) {
+          const { hit, rightX, rightZ } = sampled;
+          effectiveGroundY = hit.y;
+          if (isRideableShoulder(hit, landSurf.ledgeY, overEdge)) {
             canLandHere = true;
-          } else if (this.y < meshY) {
-            // Sliding down a lower steep cliff/sandbar before plunge respawn: stay on top of the visual mesh
-            this.y = meshY;
-            this.vy = Math.min(0, this.vy * 0.4);
+          } else if (this.y <= hit.y) {
+            this.y = hit.y;
+            this.vy = Math.min(0, this.vy * 0.25);
+            this.offCliff = true;
+            this.cliffSlideTime += dt;
+
+            // Gravity slides the bike rapidly down the cliff face instead of skimming horizontally along it
+            const dropSign = fellRight ? 1 : fellLeft ? -1 : 1;
+            const crossDot = hit.nx * rightX + hit.nz * rightZ;
+            const downhillDir = Math.abs(crossDot) > 0.15 ? crossDot : dropSign * 0.45;
+            this.slideVel += downhillDir * GRAVITY * 1.15 * dt;
+            this.speed *= Math.exp(-3.2 * dt);
+            const slopeRoll = Math.atan(-crossDot / Math.max(0.25, hit.ny));
+            this.roll += (THREE.MathUtils.clamp(slopeRoll, -1.15, 1.15) - this.roll) * Math.min(1, dt * 14.0);
+            this.frontComp += (0.55 - this.frontComp) * Math.min(1, dt * 14);
+            this.rearComp += (0.55 - this.rearComp) * Math.min(1, dt * 14);
+
+            if (
+              !this.isRespawning &&
+              (this.cliffSlideTime >= CLIFF_SLIDE_MAX_TIME ||
+                this.y < landSurf.ledgeY - 3.6 ||
+                overEdge > 2.6)
+            ) {
+              const isGentleBank = hit.ny >= SHOULDER_MIN_NORMAL_Y && landSurf.ledgeY - ps.riverY <= 12;
+              this.tricks.breakCombo();
+              this.tricks.pushCallout(isGentleBank ? 'OFF THE TRAIL!' : 'CLIFF PLUNGE!', 0, 'crash', false);
+              this.onRiskLine = false;
+              this.applyDamage(isGentleBank ? 16 : 28);
+              this.triggerWipeoutRespawn(1.0);
+              events.fellOffCliff = true;
+              this.syncWorldTransform();
+              return events;
+            }
           }
         }
       }
@@ -1015,12 +1124,14 @@ export class BikePhysics {
     const overDropRight = !surf.isGapAir && surf.rightBound === 'drop' && this.d > surf.maxLedgeD + 0.15;
     if (surf.isOnLedge && this.y >= surf.ledgeY - 1.2) {
       this.offCliff = false;
+      this.cliffSlideTime = 0;
     }
     if (!surf.isGapAir && (overDropLeft || overDropRight || this.y < surf.ledgeY - 14.0)) {
-      if (!this.isRespawning && !this.offCliff) {
+      if (!this.grounded && !this.isRespawning && !this.offCliff) {
         this.offCliff = true;
       }
-      if (this.y < surf.ledgeY - 12.5 && !this.isRespawning) {
+      const plungeDepth = overDropLeft || overDropRight ? 7.5 : 12.5;
+      if (this.y < surf.ledgeY - plungeDepth && !this.isRespawning) {
         this.tricks.breakCombo();
         this.tricks.pushCallout('CLIFF PLUNGE!', 0, 'crash', false);
         this.onRiskLine = false;
@@ -1268,6 +1379,7 @@ export class BikePhysics {
   private respawnOnLedge(): void {
     this.isRespawning = false;
     this.offCliff = false;
+    this.cliffSlideTime = 0;
     const resumeSpeed = this.pendingResumeSpeed ?? 15;
     this.pendingResumeSpeed = null;
     if (this.pendingResumeS !== null) {

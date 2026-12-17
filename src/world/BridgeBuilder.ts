@@ -1006,8 +1006,15 @@ function buildNaturalSandstoneArch(
   const geoMetas = new Float32Array((rings + 1) * profileCols * 3);
   const indices: number[] = [];
 
-  const sPadStart = br.sStart - 3.5;
-  const sPadEnd = br.sEnd + 3.5;
+  // Trim cliff-seat padding at open-air jump lips so broken-arch approach/catch stubs terminate cleanly at the kicker/landing!
+  const abutsJumpLanding = path.jumpCrossings.some(
+    (jc) => jc.branch === br.branch && Math.abs(br.sStart - jc.sLand) <= 2.5
+  );
+  const abutsJumpTakeoff = path.jumpCrossings.some(
+    (jc) => jc.branch === br.branch && Math.abs(br.sEnd - jc.sTakeoff) <= 2.5
+  );
+  const sPadStart = abutsJumpLanding ? br.sStart - 0.25 : br.sStart - 3.5;
+  const sPadEnd = abutsJumpTakeoff ? br.sEnd + 0.25 : br.sEnd + 3.5;
 
   for (let r = 0; r <= rings; r++) {
     const u = r / rings;
