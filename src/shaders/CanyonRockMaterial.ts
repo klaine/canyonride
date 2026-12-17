@@ -17,7 +17,7 @@ export interface CanyonShaderUniforms {
   uGravelNor: { value: THREE.Texture };
   uTrailGravelNor: { value: THREE.DataTexture };
   uTrailGravelData: { value: THREE.DataTexture };
-  /** Per-biome 512x512 geological detail map (RG=normal XY, B=POM height, A=vein/crack/grain feature mask). */
+  /** Per-biome 512x512 geological detail map (RG=normal XY, B=relief height, A=vein/crack/grain feature mask). */
   uBiomeRockDetail: { value: THREE.Texture };
   /** (biomeIndex 0..5, roughnessOffset, featureColorContrast, reliefNormalStrength) */
   uBiomeParams: { value: THREE.Vector4 };
@@ -978,7 +978,7 @@ export function createCanyonRockMaterial(
   });
 
   mat.customProgramCacheKey = () =>
-    `canyon-geology-v10-${suffix}-${isFarHorizon ? 'far' : 'near'}-${mobileLite ? 'mob' : 'dsk'}`;
+    `canyon-geology-v11-${suffix}-${isFarHorizon ? 'far' : 'near'}-${mobileLite ? 'mob' : 'dsk'}`;
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uStrataLUT = uniforms.uStrataLUT;
@@ -1407,85 +1407,86 @@ export function createCanyonRockMaterial(
             chiselJointAO = 1.0 - seamOcc * cliffHardMask * biomeChiselScale;
           }
 
-          // --- PER-BIOME GEOLOGICAL MICRO-DETAIL + ANGLE-ATTENUATED 4-STEP CLIFF/ROCK POM ---
+          // --- PER-BIOME GEOLOGICAL MICRO-DETAIL (PURE WORLD-LOCKED TOP-2 TRIPLANAR + SUN MICRO-SHADOWS) ---
           #ifndef CANYON_FAR_MESA
           {
+            float bioScale =
+              uBiomeParams.x > 1.5 && uBiomeParams.x < 2.5 ? 0.145 :
+              uBiomeParams.x > 3.5 && uBiomeParams.x < 4.5 ? 0.28 :
+              uBiomeParams.x > 4.5 ? 0.125 : 0.175;
+            vec2 bUvX = wPos.zy * bioScale;
+            vec2 bUvY = (CANYON_TOP_ROT * wPos.xz) * (bioScale * 0.92);
+            vec2 bUvZ = wPos.xy * bioScale;
+            vec2 bDxX = dFdx(bUvX), bDyX = dFdy(bUvX);
+            vec2 bDxY = dFdx(bUvY), bDyY = dFdy(bUvY);
+            vec2 bDxZ = dFdx(bUvZ), bDyZ = dFdy(bUvZ);
+
             float bioFade = 1.0 - smoothstep(95.0, 210.0, camDist);
             if (bioFade > 0.01) {
-              float bioScale =
-                uBiomeParams.x > 1.5 && uBiomeParams.x < 2.5 ? 0.145 :
-                uBiomeParams.x > 3.5 && uBiomeParams.x < 4.5 ? 0.28 :
-                uBiomeParams.x > 4.5 ? 0.125 : 0.175;
-              vec3 vToCam = normalize(cameraPosition - wPos);
-              float pomFade = (1.0 - smoothstep(18.0, 38.0, camDist)) * smoothstep(0.20, 0.62, abs(dot(wNorm, vToCam)));
+              vec3 bActW = topTwoTriWeights(triW);
+              float bHeight = 0.0;
+              float bFeat = 0.0;
+              float bHx = 0.5;
+              float bHy = 0.5;
+              float bHz = 0.5;
+              vec3 bWorldOff = vec3(0.0);
+              float bNorScale = uBiomeParams.w * bioFade;
 
-              vec2 bUv;
-              vec2 bTanView = vec2(0.0);
-              int domAxis = 1;
-              if (triW.x >= triW.y && triW.x >= triW.z) {
-                domAxis = 0;
-                bUv = wPos.zy * bioScale;
-                bTanView = vec2(vToCam.z, vToCam.y) / max(0.35, abs(vToCam.x));
-              } else if (triW.z >= triW.y) {
-                domAxis = 2;
-                bUv = wPos.xy * bioScale;
-                bTanView = vec2(vToCam.x, vToCam.y) / max(0.35, abs(vToCam.z));
-              } else {
-                domAxis = 1;
-                bUv = (CANYON_TOP_ROT * wPos.xz) * (bioScale * 0.92);
-                vec2 vRot = CANYON_TOP_ROT * vToCam.xz;
-                bTanView = vRot / max(0.35, abs(vToCam.y));
+              if (bActW.x > 0.0) {
+                vec4 sx = textureGrad(uBiomeRockDetail, bUvX, bDxX, bDyX);
+                vec2 nx = (sx.rg * 2.0 - 1.0) * bNorScale;
+                bWorldOff += vec3(0.0, nx.y, nx.x) * bActW.x;
+                bHx = sx.b;
+                bHeight += sx.b * bActW.x;
+                bFeat += sx.a * bActW.x;
+              }
+              if (bActW.y > 0.0) {
+                vec4 sy = textureGrad(uBiomeRockDetail, bUvY, bDxY, bDyY);
+                vec2 ny = ((sy.rg * 2.0 - 1.0) * bNorScale) * CANYON_TOP_ROT;
+                bWorldOff += vec3(ny.x, 0.0, ny.y) * bActW.y;
+                bHy = sy.b;
+                bHeight += sy.b * bActW.y;
+                bFeat += sy.a * bActW.y;
+              }
+              if (bActW.z > 0.0) {
+                vec4 sz = textureGrad(uBiomeRockDetail, bUvZ, bDxZ, bDyZ);
+                vec2 nz = (sz.rg * 2.0 - 1.0) * bNorScale;
+                bWorldOff += vec3(nz.x, nz.y, 0.0) * bActW.z;
+                bHz = sz.b;
+                bHeight += sz.b * bActW.z;
+                bFeat += sz.a * bActW.z;
               }
 
-              // 4-step angle-attenuated Parallax Occlusion Mapping on close cliffs, boulders & slickrock (<38m)
-              vec2 bioPomUv = bUv;
-              if (pomFade > 0.02) {
-                float pomDepth = 0.026 * uBiomeParams.w * pomFade;
-                vec2 stepUv = clamp(bTanView, vec2(-1.6), vec2(1.6)) * (pomDepth * 0.25);
-                float curLayer = 1.0;
-                vec2 curUv = bUv;
-                float curH = texture2D(uBiomeRockDetail, curUv).b;
-                vec2 prevUv = curUv;
-                float prevH = curH;
-                for (int pi = 0; pi < 4; pi++) {
-                  if (curLayer <= curH) break;
-                  prevUv = curUv;
-                  prevH = curH;
-                  curUv -= stepUv;
-                  curLayer -= 0.25;
-                  curH = texture2D(uBiomeRockDetail, curUv).b;
-                }
-                float afterD = curH - curLayer;
-                float beforeD = prevH - (curLayer + 0.25);
-                float wInterp = clamp(afterD / max(abs(afterD - beforeD), 1e-4), 0.0, 1.0);
-                bioPomUv = mix(curUv, prevUv, wInterp);
-              }
-
-              vec4 bSamp = texture2D(uBiomeRockDetail, bioPomUv);
-              vec2 bNor = (bSamp.rg * 2.0 - 1.0) * (uBiomeParams.w * bioFade);
-              float bHeight = bSamp.b;
-              biomeFeatureMask = bSamp.a * bioFade;
+              biomeFeatureMask = bFeat * bioFade;
               biomeDetailAO = mix(1.0, clamp(0.54 + bHeight * 0.56, 0.42, 1.05), bioFade * 0.72);
-
-              vec3 bWorldOff;
-              if (domAxis == 0) {
-                bWorldOff = vec3(0.0, bNor.y, bNor.x);
-              } else if (domAxis == 2) {
-                bWorldOff = vec3(bNor.x, bNor.y, 0.0);
-              } else {
-                vec2 bTop = bNor * CANYON_TOP_ROT;
-                bWorldOff = vec3(bTop.x, 0.0, bTop.y);
-              }
               microOffW += bWorldOff * 0.78;
 
-              // Close-range POM sun horizon self-shadowing across biome rock joints, flutes & mud-cracks
-              if (pomFade > 0.02) {
+              // World-locked sun horizon self-shadowing across biome rock joints, flutes & mud-cracks (zero view-angle swimming)
+              float bioShadowFade = 1.0 - smoothstep(36.0, 82.0, camDist);
+              if (bioShadowFade > 0.02) {
                 vec3 sdB = normalize(uSunDir);
-                vec2 sunTan = domAxis == 0 ? vec2(sdB.z, sdB.y) : domAxis == 2 ? vec2(sdB.x, sdB.y) : (CANYON_TOP_ROT * sdB.xz);
-                float sh1 = texture2D(uBiomeRockDetail, bioPomUv + sunTan * 0.014).b;
-                float sh2 = texture2D(uBiomeRockDetail, bioPomUv + sunTan * 0.030).b;
-                float occB = max(sh1 - bHeight - 0.05, (sh2 - bHeight - 0.10) * 0.82);
-                microSunShadow *= 1.0 - clamp(occB * 2.2, 0.0, 0.48) * pomFade;
+                vec2 sUv;
+                vec2 sDx;
+                vec2 sDy;
+                vec2 sunTan;
+                float domH;
+                if (triW.x >= triW.y && triW.x >= triW.z) {
+                  sUv = bUvX; sDx = bDxX; sDy = bDyX;
+                  sunTan = vec2(sdB.z, sdB.y);
+                  domH = bHx;
+                } else if (triW.z >= triW.y) {
+                  sUv = bUvZ; sDx = bDxZ; sDy = bDyZ;
+                  sunTan = vec2(sdB.x, sdB.y);
+                  domH = bHz;
+                } else {
+                  sUv = bUvY; sDx = bDxY; sDy = bDyY;
+                  sunTan = CANYON_TOP_ROT * sdB.xz;
+                  domH = bHy;
+                }
+                float sh1 = textureGrad(uBiomeRockDetail, sUv + sunTan * 0.014, sDx, sDy).b;
+                float sh2 = textureGrad(uBiomeRockDetail, sUv + sunTan * 0.030, sDx, sDy).b;
+                float occB = max(sh1 - domH - 0.05, (sh2 - domH - 0.10) * 0.82);
+                microSunShadow *= 1.0 - clamp(occB * 2.2, 0.0, 0.48) * bioShadowFade;
               }
             }
           }
@@ -1700,7 +1701,7 @@ export function createCanyonRockMaterial(
         }
         #endif
 
-        // --- 5-ZONE ROCKY GRAVEL ENDURO TRAIL & RIVERBAR SURFACE (WITH 3-STEP POM + SUN MICRO-SHADOWS) ---
+        // --- 5-ZONE ROCKY GRAVEL ENDURO TRAIL & RIVERBAR SURFACE (PURE WORLD-LOCKED RELIEF + SUN MICRO-SHADOWS) ---
         vec3 sandWorldOff = vec3(0.0);
         float sandFinalRough = 0.88;
         float sandCavityAO = 1.0;
@@ -1735,47 +1736,10 @@ export function createCanyonRockMaterial(
           gravelDensity = mix(gravelDensity, 0.52 + midNoise * 0.32, isRiverBank);
           gravelDensity *= 1.0 - sandSection * 0.9;
 
-          // 2. Angle-attenuated 5-step Parallax Occlusion Mapping on near trail cobbles & gravel (<26m desktop)
+          // 2. Pure world-locked angular faceted cobble/gravel sampling (eliminates approach-distance POM sliding & mip swimming!)
           vec2 gUvCoarse = wPos.xz * 0.50;
-          vec2 pomUv = gUvCoarse;
-          #ifndef CANYON_MOBILE_LITE
-          {
-            float trailPomFade =
-              (1.0 - smoothstep(14.0, 26.0, camDist)) *
-              (1.0 - isRiverBank * 0.65) *
-              (1.0 - sandSection * 0.78);
-            if (trailPomFade > 0.02) {
-              vec3 vCamTrail = normalize(cameraPosition - wPos);
-              // Grazing-angle guard prevents UV swimming on shallow horizon angles while preserving crisp tire-level depth
-              float angleGuard = smoothstep(0.20, 0.58, abs(dot(shapeNorm, vCamTrail)));
-              float pomStr = trailPomFade * angleGuard * (0.014 + 0.012 * gravelDensity);
-              if (pomStr > 0.0008) {
-                vec2 viewXZ = clamp(vCamTrail.xz / max(0.38, abs(vCamTrail.y)), vec2(-1.65), vec2(1.65));
-                vec2 stepUv = viewXZ * (pomStr * 0.20);
-                float curL = 1.0;
-                vec2 curUv = gUvCoarse;
-                float curH = texture2D(uTrailGravelNor, curUv).a;
-                vec2 prevUv = curUv;
-                float prevH = curH;
-                for (int ti = 0; ti < 5; ti++) {
-                  if (curL <= curH) break;
-                  prevUv = curUv;
-                  prevH = curH;
-                  curUv -= stepUv;
-                  curL -= 0.20;
-                  curH = texture2D(uTrailGravelNor, curUv).a;
-                }
-                float afterD = curH - curL;
-                float beforeD = prevH - (curL + 0.20);
-                float wT = clamp(afterD / max(abs(afterD - beforeD), 1e-4), 0.0, 1.0);
-                pomUv = mix(curUv, prevUv, wT);
-              }
-            }
-          }
-          #endif
-
-          vec4 coarseNorH = texture2D(uTrailGravelNor, pomUv);
-          vec4 coarseData = texture2D(uTrailGravelData, pomUv);
+          vec4 coarseNorH = texture2D(uTrailGravelNor, gUvCoarse);
+          vec4 coarseData = texture2D(uTrailGravelData, gUvCoarse);
           vec2 coarseNor = coarseNorH.xy * 2.0 - 1.0;
           float hCoarse = coarseNorH.a;
 
@@ -1784,18 +1748,18 @@ export function createCanyonRockMaterial(
           float fineStone = 0.0;
           float fineTint = 0.5;
           #ifndef CANYON_MOBILE_LITE
-          // Raking golden-hour sun horizon self-shadowing across raised cobbles & gravel mounds (<48m)
-          float sunShadowFade = (1.0 - smoothstep(26.0, 48.0, camDist));
+          // Raking golden-hour sun horizon self-shadowing across raised cobbles & gravel mounds (<62m)
+          float sunShadowFade = 1.0 - smoothstep(32.0, 62.0, camDist);
           if (sunShadowFade > 0.01) {
             vec2 sun2D = normalize(uSunDir.xz + vec2(1e-4));
-            float sH1 = texture2D(uTrailGravelNor, pomUv + sun2D * 0.011).a;
-            float sH2 = texture2D(uTrailGravelNor, pomUv + sun2D * 0.024).a;
+            float sH1 = texture2D(uTrailGravelNor, gUvCoarse + sun2D * 0.011).a;
+            float sH2 = texture2D(uTrailGravelNor, gUvCoarse + sun2D * 0.024).a;
             float occ = max(sH1 - hCoarse - 0.045, (sH2 - hCoarse - 0.095) * 0.86);
             trailMicroShadow = 1.0 - clamp(occ * 2.75, 0.0, 0.58) * (0.40 + 0.60 * gravelDensity) * sunShadowFade;
           }
 
-          // Second rotated high-frequency crushed pebble & sharp grit octave (<28m) prevents close-up softness
-          float closeGritFade = 1.0 - smoothstep(12.0, 28.0, camDist);
+          // Second rotated high-frequency crushed pebble & sharp grit octave (<46m) prevents close-up softness without near pop-in
+          float closeGritFade = 1.0 - smoothstep(20.0, 46.0, camDist);
           vec2 fineUv = (CANYON_ANTI_ROT * wPos.xz) * 1.46 + vec2(0.31, 0.77);
           if (closeGritFade > 0.01) {
             vec4 fNorH = texture2D(uTrailGravelNor, fineUv);
