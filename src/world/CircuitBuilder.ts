@@ -212,7 +212,13 @@ interface CorridorSpine {
   dualWallRows: DualWallRowSample[];
   wallPoint(u: number, side: -1 | 1, tier: 0 | 1): THREE.Vector3;
   wallTangent(u: number, side: -1 | 1, tier: 0 | 1, dir: 1 | -1): THREE.Vector3;
-  markShelf(side: -1 | 1, tier: 0 | 1, uFrom: number, uTo: number, halfWidth: number): void;
+  markShelf(
+    side: -1 | 1,
+    tier: 0 | 1,
+    uFrom: number,
+    uTo: number,
+    halfWidth: number | ((u: number) => number)
+  ): void;
 }
 
 /**
@@ -380,7 +386,13 @@ function createCorridorSpine(
     return v.normalize();
   };
 
-  const markShelf = (side: -1 | 1, tier: 0 | 1, uFrom: number, uTo: number, halfWidth: number) => {
+  const markShelf = (
+    side: -1 | 1,
+    tier: 0 | 1,
+    uFrom: number,
+    uTo: number,
+    halfWidth: number | ((u: number) => number)
+  ) => {
     const lo = Math.min(uFrom, uTo);
     const hi = Math.max(uFrom, uTo);
     const dir: 1 | -1 = uTo >= uFrom ? 1 : -1;
@@ -390,29 +402,30 @@ function createCorridorSpine(
     for (let u = Math.max(0, Math.floor(lo - pad)); u <= Math.min(canyonLength, Math.ceil(hi + pad)); u++) {
       const w = smoothstep(lo - pad, lo - 0.5, u) * (1 - smoothstep(hi + 0.5, hi + pad, u));
       if (w <= 0.001) continue;
+      const hwAtU = typeof halfWidth === 'function' ? halfWidth(u) : halfWidth;
       const dw = dualWallRows[u];
       if (tier === 0 && side < 0) {
         dw.leftShelfWeight = Math.max(dw.leftShelfWeight, w);
         if (w > 0.4) {
-          dw.leftHalfWidth = halfWidth;
+          dw.leftHalfWidth = hwAtU;
           dw.leftDir = dir;
         }
       } else if (tier === 0 && side > 0) {
         dw.rightShelfWeight = Math.max(dw.rightShelfWeight, w);
         if (w > 0.4) {
-          dw.rightHalfWidth = halfWidth;
+          dw.rightHalfWidth = hwAtU;
           dw.rightDir = dir;
         }
       } else if (tier === 1 && side < 0) {
         dw.leftHighShelfWeight = Math.max(dw.leftHighShelfWeight ?? 0, w);
         if (w > 0.4) {
-          dw.leftHighHalfWidth = halfWidth;
+          dw.leftHighHalfWidth = hwAtU;
           dw.leftHighDir = dir;
         }
       } else {
         dw.rightHighShelfWeight = Math.max(dw.rightHighShelfWeight ?? 0, w);
         if (w > 0.4) {
-          dw.rightHighHalfWidth = halfWidth;
+          dw.rightHighHalfWidth = hwAtU;
           dw.rightHighDir = dir;
         }
       }
@@ -420,6 +433,12 @@ function createCorridorSpine(
   };
 
   return { canyonLength, rows, dualWallRows, wallPoint, wallTangent, markShelf };
+}
+
+interface ShelfFlareStart {
+  halfWidth: number;
+  holdSpan: number;
+  taperSpan: number;
 }
 
 /** Appends a canyon shelf run onto the raw point list. */
@@ -432,9 +451,17 @@ function appendShelfSegment(
   uTo: number,
   halfWidth: number,
   segTag: string,
-  roof?: { tag: string; style: RoofStyle }
+  roof?: { tag: string; style: RoofStyle },
+  flareStart?: ShelfFlareStart
 ): void {
-  spine.markShelf(side, tier, uFrom, uTo, halfWidth);
+  const hwAt = flareStart
+    ? (u: number) => {
+        const dist = Math.abs(u - uFrom);
+        const t = smoothstep(flareStart.holdSpan, flareStart.holdSpan + Math.max(1, flareStart.taperSpan), dist);
+        return lerp(flareStart.halfWidth, halfWidth, t);
+      }
+    : () => halfWidth;
+  spine.markShelf(side, tier, uFrom, uTo, flareStart ? hwAt : halfWidth);
   const dir: 1 | -1 = uTo >= uFrom ? 1 : -1;
   // Rider-relative cliff wallSide: West(-1) going downstream(+1) -> cliff on rider's left (-1); upstream(-1) -> rider's right (+1)!
   const wallSide: -1 | 1 = (side * dir) as -1 | 1;
@@ -451,7 +478,7 @@ function appendShelfSegment(
     const pos = spine.wallPoint(u, side, tier);
     pts.push({
       pos,
-      halfWidth,
+      halfWidth: hwAt(u),
       wallSide,
       leftBound,
       rightBound,
@@ -622,6 +649,11 @@ function appendHairpinConnector(
   return { apex };
 }
 
+/** Minimum landing half-width on big gap jumps (gorge_gap / tier_drop): 1.5x the previous 6.4m minimum (19.2m wide). */
+const MIN_BIG_GAP_LANDING_HALF_WIDTH = 9.6;
+/** Minimum landing half-width on step-up jumps: >= 1.5x the previous 5.8m minimum (17.6m wide). */
+const MIN_STEPUP_LANDING_HALF_WIDTH = 8.8;
+
 /**
  * Appends a multi-level Jump Crossing (gorge_gap, tier_drop, or step_up).
  * The spline traces the nominal flight path from takeoff lip to landing catch ramp.
@@ -643,6 +675,8 @@ function appendJumpCrossingSegment(
     kickerLength: number;
     minClearSpeed: number;
     landingHalfWidth: number;
+    /** Optional exit half-width at the cliff end of a gorge_gap catch arch for a seamless merge onto the shelf. */
+    catchExitHalfWidth?: number;
     label: string;
     forgivingGaps: boolean;
     fromSide: -1 | 1;
@@ -651,6 +685,10 @@ function appendJumpCrossingSegment(
     landRunwayDir?: THREE.Vector3;
   }
 ): void {
+  const minLandingHW =
+    opts.kind === 'step_up' ? MIN_STEPUP_LANDING_HALF_WIDTH : MIN_BIG_GAP_LANDING_HALF_WIDTH;
+  const landingHW = Math.max(opts.landingHalfWidth, minLandingHW);
+  const catchExitHW = opts.catchExitHalfWidth ?? Math.min(landingHW, 7.8);
   const horizDist = Math.hypot(p1.x - p0.x, p1.z - p0.z);
   const handle = Math.max(14, horizDist * 0.42);
   const m0 = new THREE.Vector3(t0.x * handle, 0, t0.z * handle);
@@ -682,7 +720,7 @@ function appendJumpCrossingSegment(
       const vyMin = vMin * kickerSlope + 0.8;
       const tFlightMin = (vyMin + Math.sqrt(vyMin * vyMin + 2 * 23.5 * dropH)) / 23.5;
       const minRange = vMin * tFlightMin;
-      const gapLen = clamp(minRange * 0.80, 38, Math.min(60, horizDist * 0.58));
+      const gapLen = clamp(minRange * 0.70, 32, Math.min(50, horizDist * 0.52));
 
       const pCatch = p1.clone();
       const yAtLand = p1.y;
@@ -794,7 +832,7 @@ function appendJumpCrossingSegment(
           : undefined;
         pts.push({
           pos,
-          halfWidth: lerp(approachHW, opts.landingHalfWidth, smoothstep(0.55, 0.95, ug)),
+          halfWidth: lerp(approachHW, landingHW, smoothstep(0.55, 0.95, ug)),
           wallSide: 0,
           leftBound: bailoutBridge ? 'railing' : 'drop',
           rightBound: bailoutBridge ? 'railing' : 'drop',
@@ -812,7 +850,7 @@ function appendJumpCrossingSegment(
             minClearSpeed: opts.minClearSpeed,
             kickerHeight: opts.kickerHeight,
             kickerLength: opts.kickerLength,
-            landingHalfWidth: opts.landingHalfWidth,
+            landingHalfWidth: landingHW,
             label: opts.label,
             u: ug,
           },
@@ -821,10 +859,30 @@ function appendJumpCrossingSegment(
       return;
     }
 
-    const targetGap = clamp(40 + Math.max(0, p0.y - p1.y) * 0.18, 42, 54);
-    const approachTarget = clamp((horizDist - targetGap) * 0.5, horizDist * 0.14, horizDist * 0.36);
-    const uGapStart = clamp(approachTarget / Math.max(1, horizDist), 0.14, 0.38);
-    const uGapEnd = clamp(uGapStart + targetGap / Math.max(1, horizDist), uGapStart + 0.36, 0.86);
+    // Ballistically size gorge_gap to ~76% of min-speed range so the chasm feels massive yet comfortably clearable,
+    // and solve (uGapStart, uGapEnd) directly against 2D Hermite distance so curved chords never overshoot the target gap.
+    const yApproxTake = lerp(p0.y, p1.y, 0.14);
+    const yApproxLand = lerp(p0.y, p1.y, 0.86);
+    const dropH = Math.max(2, yApproxTake + opts.kickerHeight - yApproxLand);
+    const kickerSlope = (opts.kickerHeight * 1.6) / Math.max(1, opts.kickerLength);
+    const launchTan = Math.max(0.36, kickerSlope);
+    const vyMin = opts.minClearSpeed * launchTan + 0.8;
+    const tFlightMin = (vyMin + Math.sqrt(vyMin * vyMin + 2 * 23.5 * dropH)) / 23.5;
+    const minRange = opts.minClearSpeed * tFlightMin;
+    const targetGap = clamp(minRange * 0.76, 34, 50);
+
+    let loU = 0.06;
+    let hiU = 0.36;
+    for (let iter = 0; iter < 12; iter++) {
+      const midU = (loU + hiU) * 0.5;
+      const a = evalHermite(p0, m0, p1, m1, 0.5 - midU);
+      const b = evalHermite(p0, m0, p1, m1, 0.5 + midU);
+      if (Math.hypot(b.x - a.x, b.z - a.z) < targetGap) loU = midU;
+      else hiU = midU;
+    }
+    const halfU = (loU + hiU) * 0.5;
+    const uGapStart = clamp(0.5 - halfU, 0.14, 0.44);
+    const uGapEnd = clamp(0.5 + halfU, 0.56, 0.86);
 
     const pTake = evalHermite(p0, m0, p1, m1, uGapStart);
     const pCatch = evalHermite(p0, m0, p1, m1, uGapEnd);
@@ -853,7 +911,7 @@ function appendJumpCrossingSegment(
     const mA0 = new THREE.Vector3(t0.x * hA, 0, t0.z * hA);
     const mA1 = new THREE.Vector3(jumpDir.x * hA, 0, jumpDir.z * hA);
 
-    const apronLen = Math.min(7.5, catchChord * 0.45);
+    const apronLen = Math.min(14.0, catchChord * 0.52);
     const pCatchEnd = new THREE.Vector3(
       pCatch.x + jumpDir.x * apronLen,
       lerp(yAtLand, p1.y, apronLen / Math.max(1, catchChord)),
@@ -958,7 +1016,7 @@ function appendJumpCrossingSegment(
         : undefined;
       pts.push({
         pos,
-        halfWidth: lerp(approachHW, opts.landingHalfWidth, smoothstep(0.55, 0.95, ug)),
+        halfWidth: lerp(approachHW, landingHW, smoothstep(0.55, 0.95, ug)),
         wallSide: 0,
         leftBound: bailoutBridge ? 'railing' : 'drop',
         rightBound: bailoutBridge ? 'railing' : 'drop',
@@ -976,7 +1034,7 @@ function appendJumpCrossingSegment(
           minClearSpeed: opts.minClearSpeed,
           kickerHeight: opts.kickerHeight,
           kickerLength: opts.kickerLength,
-          landingHalfWidth: opts.landingHalfWidth,
+          landingHalfWidth: landingHW,
           label: opts.label,
           u: ug,
         },
@@ -997,7 +1055,7 @@ function appendJumpCrossingSegment(
       const uc = i / totalCatchSteps;
       pts.push({
         pos,
-        halfWidth: opts.landingHalfWidth,
+        halfWidth: landingHW,
         wallSide: 0,
         leftBound: 'drop',
         rightBound: 'drop',
@@ -1012,22 +1070,23 @@ function appendJumpCrossingSegment(
           role: 'mandatory_crossing',
           fromSide: opts.fromSide,
           toSide: opts.toSide,
-          deckHalfWidth: opts.landingHalfWidth,
+          deckHalfWidth: landingHW,
           midVerticalOffset: 0.4,
           u: uc,
         },
       });
     }
 
-    // Stage 3b: Smooth C1 Hermite merge back onto the receiving canyon shelf
+    // Stage 3b: Smooth C1 Hermite merge back onto the receiving canyon shelf (holds full landing width, then tapers cleanly)
     for (let i = 1; i <= stepsC; i++) {
       const f = i / stepsC;
       const pos = evalHermite(pCatchEnd, mC0, p1, mC1, f);
       pos.y = lerp(pCatchEnd.y, p1.y, smoothstep(0, 1, f));
       const uc = (stepsApron + i) / totalCatchSteps;
+      const catchHW = lerp(landingHW, catchExitHW, smoothstep(0.35, 1.0, f));
       pts.push({
         pos,
-        halfWidth: opts.landingHalfWidth,
+        halfWidth: catchHW,
         wallSide: 0,
         leftBound: 'drop',
         rightBound: 'drop',
@@ -1042,7 +1101,7 @@ function appendJumpCrossingSegment(
           role: 'mandatory_crossing',
           fromSide: opts.fromSide,
           toSide: opts.toSide,
-          deckHalfWidth: opts.landingHalfWidth,
+          deckHalfWidth: landingHW,
           midVerticalOffset: 0.4,
           u: uc,
         },
@@ -1073,7 +1132,7 @@ function appendJumpCrossingSegment(
 
     pts.push({
       pos,
-      halfWidth: lerp(4.4, opts.landingHalfWidth, smoothstep(0.55, 0.95, u)),
+      halfWidth: lerp(4.4, landingHW, smoothstep(0.55, 0.95, u)),
       wallSide: 0,
       leftBound: stubBridge ? 'railing' : 'drop',
       rightBound: stubBridge ? 'railing' : 'drop',
@@ -1091,7 +1150,7 @@ function appendJumpCrossingSegment(
         minClearSpeed: opts.minClearSpeed,
         kickerHeight: opts.kickerHeight,
         kickerLength: opts.kickerLength,
-        landingHalfWidth: opts.landingHalfWidth,
+        landingHalfWidth: landingHW,
         label: opts.label,
         u,
       },
