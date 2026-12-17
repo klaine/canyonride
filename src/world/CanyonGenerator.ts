@@ -1762,44 +1762,177 @@ function buildJumpCrossingLandmarks(
     group.add(takeGrp);
     solidStructures.push({ sStart: jc.sTakeoff - 6, sEnd: jc.sTakeoff + 6, object: takeGrp });
 
-    // Landing catch deck slab + deep anchored cliff buttress (never floats as a thin hovering block!)
+    // Landing catch deck slab + deep anchored cliff buttress following the exact 3D track spline
+    // so it matches getSurfaceInfo's exact front lip (jc.sLand - 1.1), slope, curvature & width
+    // on both linear runs and circuits (never hovers above descending roads or overhangs gap air!).
     const landGrp = new THREE.Group();
-    landGrp.position.copy(psLand.trailPos);
-    landGrp.rotation.y = Math.atan2(-psLand.tangent2D.x, -psLand.tangent2D.z);
+    const deckSegs = 14;
     const buttressH = 18.0;
-    const deckGeo = new THREE.BoxGeometry(jc.landingHalfWidth * 2.05, buttressH, 14.0);
-    // Taper bottom of buttress gently inward so it seats naturally into the cliff face below
-    const dPos = deckGeo.attributes.position as THREE.BufferAttribute;
-    for (let vi = 0; vi < dPos.count; vi++) {
-      if (dPos.getY(vi) < 0) {
-        dPos.setX(vi, dPos.getX(vi) * 0.65);
-        dPos.setZ(vi, dPos.getZ(vi) * 0.72 - 1.8);
-      }
+    const sDeckStart = jc.sLand - 1.1;
+    const sDeckEnd = jc.sLand + 11.5;
+    const deckPositions: number[] = [];
+    const deckTrailInfos: number[] = [];
+    const deckIndices: number[] = [];
+
+    const slices: {
+      topLx: number;
+      topLy: number;
+      topLz: number;
+      topRx: number;
+      topRy: number;
+      topRz: number;
+      botLx: number;
+      botLy: number;
+      botLz: number;
+      botRx: number;
+      botRy: number;
+      botRz: number;
+    }[] = [];
+
+    for (let i = 0; i <= deckSegs; i++) {
+      const u = i / deckSegs;
+      const s = sDeckStart + u * (sDeckEnd - sDeckStart);
+      const ds = s - jc.sLand;
+      const ps = path.samplePath(s, jc.branch);
+      const isRockArch = ps.onBridge?.style === 'rock_arch';
+
+      // Flush with physics ground (-0.02m) over the chasm lip (ds = -1.1..+0.15), then gently tuck
+      // beneath the full-height sloped terrain / rock arch so the real surface takes over seamlessly
+      // with zero floating slab, zero z-fighting, and zero falling through.
+      const uTuck = THREE.MathUtils.smoothstep(ds, 0.15, 4.5);
+      const dropEdgeInset = uTuck * 0.42;
+      const edgeCamber = isRockArch ? 0.14 : 0.0;
+      const topY = ps.ledgeY - 0.02 - uTuck * 0.26;
+      const dropPad = isRockArch ? 0.24 : 0.14;
+
+      const leftD =
+        ps.leftBound === 'wall'
+          ? -(ps.halfWidth + 0.95)
+          : -Math.max(1.5, ps.halfWidth + dropPad - dropEdgeInset);
+      const rightD =
+        ps.rightBound === 'wall'
+          ? ps.halfWidth + 0.95
+          : Math.max(1.5, ps.halfWidth + dropPad - dropEdgeInset);
+
+      const topLy = topY - (ps.leftBound === 'drop' ? edgeCamber : 0);
+      const topRy = topY - (ps.rightBound === 'drop' ? edgeCamber : 0);
+
+      // Taper buttress bottom inward on open-gorge drop sides & longitudinally into the cliff below
+      const botLeftD = ps.leftBound === 'wall' ? leftD : leftD * 0.65;
+      const botRightD = ps.rightBound === 'wall' ? rightD : rightD * 0.65;
+      const alongShift = (1.0 - u) * 2.6 - u * 1.2;
+
+      const cx = ps.trailPos.x;
+      const cz = ps.trailPos.z;
+      const rx = ps.right2D.x;
+      const rz = ps.right2D.z;
+      const tx = ps.tangent2D.x;
+      const tz = ps.tangent2D.z;
+
+      slices.push({
+        topLx: cx + rx * leftD,
+        topLy,
+        topLz: cz + rz * leftD,
+        topRx: cx + rx * rightD,
+        topRy,
+        topRz: cz + rz * rightD,
+        botLx: cx + rx * botLeftD + tx * alongShift,
+        botLy: topLy - buttressH,
+        botLz: cz + rz * botLeftD + tz * alongShift,
+        botRx: cx + rx * botRightD + tx * alongShift,
+        botRy: topRy - buttressH,
+        botRz: cz + rz * botRightD + tz * alongShift,
+      });
     }
+
+    // 1. Top surface ribbon (upward normals, trail-deck shading)
+    const topBase = 0;
+    for (const sl of slices) {
+      deckPositions.push(sl.topLx, sl.topLy, sl.topLz, sl.topRx, sl.topRy, sl.topRz);
+      deckTrailInfos.push(-0.45, 0.80, 0.45, 0.80);
+    }
+    for (let i = 0; i < deckSegs; i++) {
+      const a = topBase + i * 2;
+      deckIndices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+    }
+
+    // 2. Left vertical cliff buttress face (outward -right normals, cliff-rock shading)
+    const leftBase = deckPositions.length / 3;
+    for (const sl of slices) {
+      deckPositions.push(sl.topLx, sl.topLy, sl.topLz, sl.botLx, sl.botLy, sl.botLz);
+      deckTrailInfos.push(-1.0, 0.0, -1.0, 0.0);
+    }
+    for (let i = 0; i < deckSegs; i++) {
+      const t0 = leftBase + i * 2;
+      deckIndices.push(t0 + 1, t0, t0 + 3, t0, t0 + 2, t0 + 3);
+    }
+
+    // 3. Right vertical cliff buttress face (outward +right normals, cliff-rock shading)
+    const rightBase = deckPositions.length / 3;
+    for (const sl of slices) {
+      deckPositions.push(sl.topRx, sl.topRy, sl.topRz, sl.botRx, sl.botRy, sl.botRz);
+      deckTrailInfos.push(1.0, 0.0, 1.0, 0.0);
+    }
+    for (let i = 0; i < deckSegs; i++) {
+      const t0 = rightBase + i * 2;
+      deckIndices.push(t0, t0 + 1, t0 + 2, t0 + 1, t0 + 3, t0 + 2);
+    }
+
+    // 4. Front cliff face cap at sDeckStart (faces -tangent2D toward approaching jumper)
+    const s0 = slices[0];
+    const frontBase = deckPositions.length / 3;
+    deckPositions.push(
+      s0.topLx, s0.topLy, s0.topLz,
+      s0.topRx, s0.topRy, s0.topRz,
+      s0.botLx, s0.botLy, s0.botLz,
+      s0.botRx, s0.botRy, s0.botRz
+    );
+    deckTrailInfos.push(-1.0, 0.0, 1.0, 0.0, -1.0, 0.0, 1.0, 0.0);
+    deckIndices.push(frontBase, frontBase + 2, frontBase + 1, frontBase + 2, frontBase + 3, frontBase + 1);
+
+    // 5. Rear cap at sDeckEnd (faces +tangent2D)
+    const sN = slices[deckSegs];
+    const rearBase = deckPositions.length / 3;
+    deckPositions.push(
+      sN.topLx, sN.topLy, sN.topLz,
+      sN.topRx, sN.topRy, sN.topRz,
+      sN.botLx, sN.botLy, sN.botLz,
+      sN.botRx, sN.botRy, sN.botRz
+    );
+    deckTrailInfos.push(-1.0, 0.0, 1.0, 0.0, -1.0, 0.0, 1.0, 0.0);
+    deckIndices.push(rearBase, rearBase + 1, rearBase + 2, rearBase + 1, rearBase + 3, rearBase + 2);
+
+    const deckGeo = new THREE.BufferGeometry();
+    deckGeo.setAttribute('position', new THREE.Float32BufferAttribute(deckPositions, 3));
+    deckGeo.setAttribute('aTrailInfo', new THREE.Float32BufferAttribute(deckTrailInfos, 2));
+    deckGeo.setAttribute('aGeoMeta', new THREE.BufferAttribute(new Float32Array((deckPositions.length / 3) * 3), 3));
+    deckGeo.setIndex(deckIndices);
     deckGeo.computeVertexNormals();
-    const cnt = dPos.count;
-    deckGeo.setAttribute('aTrailInfo', new THREE.BufferAttribute(new Float32Array(cnt * 2).fill(0.5), 2));
-    deckGeo.setAttribute('aGeoMeta', new THREE.BufferAttribute(new Float32Array(cnt * 3), 3));
     disposables.push(deckGeo);
     const deck = new THREE.Mesh(deckGeo, rockMaterial);
-    deck.position.set(0, -buttressH * 0.5 - 0.04, -5.5);
     deck.receiveShadow = true;
     deck.castShadow = true;
     landGrp.add(deck);
 
-    const landW = jc.landingHalfWidth - 0.1;
-    for (const side of [-1, 1]) {
+    const psPost = path.samplePath(jc.sLand + 1.2, jc.branch);
+    const postGrp = new THREE.Group();
+    postGrp.position.copy(psPost.trailPos);
+    postGrp.rotation.y = Math.atan2(-psPost.tangent2D.x, -psPost.tangent2D.z);
+    for (const side of [-1, 1] as const) {
+      const bound = side < 0 ? psPost.leftBound : psPost.rightBound;
+      const postD = side * (bound === 'wall' ? Math.max(2.0, psPost.halfWidth - 0.45) : psPost.halfWidth - 0.15);
       const post = new THREE.Mesh(postGeo, timberMat);
-      post.position.set(side * landW, 1.8, -1.5);
+      post.position.set(postD, 1.8, 0);
       post.castShadow = true;
       const brd = new THREE.Mesh(boardGeo, landBoardMat);
-      brd.position.set(side * landW, 3.3, -1.3);
+      brd.position.set(postD, 3.3, 0.2);
       const bulb = new THREE.Mesh(lanternGeo, flameMat);
-      bulb.position.set(side * landW, 4.15, -1.5);
-      landGrp.add(post, brd, bulb);
-      const wl = bulb.position.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), landGrp.rotation.y).add(landGrp.position);
+      bulb.position.set(postD, 4.15, 0);
+      postGrp.add(post, brd, bulb);
+      const wl = bulb.position.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), postGrp.rotation.y).add(postGrp.position);
       campLanternPositions.push(wl);
     }
+    landGrp.add(postGrp);
     group.add(landGrp);
     solidStructures.push({ sStart: jc.sLand - 6, sEnd: jc.sLand + 16, object: landGrp });
   }
