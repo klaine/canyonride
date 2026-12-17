@@ -377,10 +377,13 @@ export class CameraRig {
     }
     for (const refPs of [ps, psBehind3rd]) {
       const lat = this.tmpVec.subVectors(desiredPos, refPs.trailPos).dot(refPs.right2D);
-      if (refPs.leftBound === 'wall' && lat < -refPs.halfWidth + 1.05) {
-        desiredPos.addScaledVector(refPs.right2D, -refPs.halfWidth + 1.05 - lat);
-      } else if (refPs.rightBound === 'wall' && lat > refPs.halfWidth - 1.05) {
-        desiredPos.addScaledVector(refPs.right2D, -(lat - (refPs.halfWidth - 1.05)));
+      const closedWalls = inBore || (refPs.leftBound === 'wall' && refPs.rightBound === 'wall');
+      // Open canyon cliffs sit at halfWidth + 1.15m (toe) to +1.80m (at camera height); closed tunnels/bores sit near halfWidth
+      const wallMargin = closedWalls ? -0.45 : 0.45;
+      if (refPs.leftBound === 'wall' && lat < -(refPs.halfWidth + wallMargin)) {
+        desiredPos.addScaledVector(refPs.right2D, -(refPs.halfWidth + wallMargin) - lat);
+      } else if (refPs.rightBound === 'wall' && lat > refPs.halfWidth + wallMargin) {
+        desiredPos.addScaledVector(refPs.right2D, -(lat - (refPs.halfWidth + wallMargin)));
       }
     }
 

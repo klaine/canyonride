@@ -167,7 +167,7 @@ export function buildTurnSigns(
       if (ps.onBridge || ps.wallSide === 0 || nearFeature) continue;
       const outside = -turn.dir;
       const atWall = ps.wallSide === outside;
-      const d = outside * (ps.halfWidth + (atWall ? 0.6 : 0.1));
+      const d = outside * (ps.halfWidth + (atWall ? 0.96 : 0.1));
       const x = ps.trailPos.x + ps.right2D.x * d;
       const z = ps.trailPos.z + ps.right2D.z * d;
       // Turned toward where the rider is coming from

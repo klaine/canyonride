@@ -168,6 +168,16 @@ export class BikePhysics {
   ) => TerrainSurfaceSample | null;
   private cliffSlideTime = 0;
   private wallScrapeCooldown = 0;
+  /** Remaining duration (s) of eased post-wall-hit deflection & recovery. */
+  private wallBounceTimer = 0;
+  private wallBounceDuration = 0.28;
+  /** +1 when deflecting off left wall toward +d, -1 when deflecting off right wall toward -d. */
+  private wallBounceDir: -1 | 0 | 1 = 0;
+  private wallBounceTargetHeading = 0;
+  /** Queued speed loss (m/s) scrubbed smoothly over the wall-hit ease instead of a single-tick cliff. */
+  private wallSpeedScrub = 0;
+  /** Smooth chassis roll impulse (rad) leaning away from a wall impact. */
+  private wallRollKick = 0;
   /** Ground height under each wheel as the sprung bike body has settled to it (suspension reference). */
   private frontBodyH = 0;
   private rearBodyH = 0;
@@ -217,6 +227,7 @@ export class BikePhysics {
     this.offCliff = false;
     this.cliffSlideTime = 0;
     this.wallScrapeCooldown = 0;
+    this.resetWallBounce();
     this.hazardGrace = 0;
     this.slideVel = 0;
     this.slideYaw = 0;
@@ -266,6 +277,7 @@ export class BikePhysics {
     this.offCliff = false;
     this.cliffSlideTime = 0;
     this.isRespawning = false;
+    this.resetWallBounce();
     this.syncWorldTransform();
     this.snapInterpolationToCurrent();
   }
@@ -356,6 +368,11 @@ export class BikePhysics {
     if (this.wallScrapeCooldown > 0) this.wallScrapeCooldown -= dt;
     if (this.hazardGrace > 0) this.hazardGrace -= dt;
     if (this.overdriveTimer > 0) this.overdriveTimer = Math.max(0, this.overdriveTimer - dt);
+    if (Math.abs(this.wallRollKick) > 1e-4) {
+      this.wallRollKick *= Math.exp(-6.5 * dt);
+    } else {
+      this.wallRollKick = 0;
+    }
 
     if (this.isRespawning) {
       this.respawnTimer -= dt;
@@ -427,6 +444,13 @@ export class BikePhysics {
     } else {
       this.speed = THREE.MathUtils.clamp(this.speed * (1 - 0.03 * dt), minGroundSpeed, MAX_OVERDRIVE_SPEED);
     }
+    if (this.wallSpeedScrub > 0.005) {
+      const scrubStep = this.wallSpeedScrub * (1 - Math.exp(-10.5 * dt));
+      this.speed = Math.max(minGroundSpeed, this.speed - scrubStep);
+      this.wallSpeedScrub = Math.max(0, this.wallSpeedScrub - scrubStep);
+    } else {
+      this.wallSpeedScrub = 0;
+    }
 
     // 2. Steering: Side-Scroller / Auto Steering (spline-guided) vs True Manual World-Space Steering (default!)
     const steerCmd = input.steerAxis;
@@ -489,8 +513,15 @@ export class BikePhysics {
             2.25,
             1.42
           );
+          // Briefly soften steering back INTO the wall during the initial post-hit rebound ease so it doesn't jitter.
+          let bounceSteerScale = 1;
+          if (this.wallBounceTimer > 0 && this.wallBounceDir !== 0 && steerCmd * this.wallBounceDir < 0) {
+            const u = THREE.MathUtils.clamp(this.wallBounceTimer / Math.max(0.05, this.wallBounceDuration), 0, 1);
+            const ease = u * u * (3 - 2 * u);
+            bounceSteerScale = 1 - ease * 0.65;
+          }
           this.headingOffset = THREE.MathUtils.clamp(
-            this.headingOffset + steerCmd * turnRate * lowSpeedScale * dt,
+            this.headingOffset + steerCmd * turnRate * lowSpeedScale * bounceSteerScale * dt,
             -1.18,
             1.18
           );
@@ -504,7 +535,7 @@ export class BikePhysics {
         -0.6,
         0.6
       );
-      const targetRoll = lean + Math.atan(this.leanSlope) * 0.9;
+      const targetRoll = lean + Math.atan(this.leanSlope) * 0.9 + this.wallRollKick;
       this.roll += (targetRoll - this.roll) * Math.min(1, dt * 9.0);
     } else {
       this.steerVisual += ((this.tricks.autoTricks ? steerCmd * 0.45 : 0) - this.steerVisual) * Math.min(1, dt * 6.0);
@@ -702,7 +733,7 @@ export class BikePhysics {
     }
 
     // 5. Generalized Left & Right Boundary Collision (Cliff Wall vs Rope Railing vs Sheer Gorge Drop!)
-    // - Generous half-width margins (1.05m against rock walls, 0.70m against bridge curbs/ropes)
+    // - Visual-matched margins (surf.leftWallMargin / rightWallMargin against rock walls, 0.42m against bridge curbs/ropes)
     // - Rope suspension cables & vertical hangers reach up to 5.6m high, so railing bounds hold through jumps too!
     // - Gently funnel riders approaching a rope suspension bridge tower so entering slightly wide stays inside the rails.
     let dClamped = false;
@@ -712,7 +743,7 @@ export class BikePhysics {
       for (const br of this.path.bridges) {
         if (br.branch === this.branch && br.style === 'rope_suspension' && this.s >= br.sStart - 8 && this.s < br.sStart) {
           const funnelT = Math.max(0, Math.min(1, (this.s - (br.sStart - 8)) / 8));
-          const maxEntranceD = surf.halfWidth * (1 - funnelT) + (br.deckHalfWidth - 0.72) * funnelT;
+          const maxEntranceD = surf.halfWidth * (1 - funnelT) + (br.deckHalfWidth - 0.55) * funnelT;
           // On the right side of the Y-fork headland (alt), only clamp outer right & inner left once approaching bridge towers
           if (this.d < -maxEntranceD && (br.id !== 0 || this.s >= br.sStart - 3.5)) {
             this.d = -maxEntranceD;
@@ -728,59 +759,55 @@ export class BikePhysics {
     }
 
     if (surf.leftBound === 'wall') {
-      const minWallD = surf.minLedgeD + 1.05;
+      const noseOffset = Math.sin(Math.max(0, -this.headingOffset)) * 0.34;
+      const minWallD = surf.minLedgeD + surf.leftWallMargin + noseOffset;
       if (this.d < minWallD) {
         this.d = minWallD;
         dClamped = true;
-        if (this.headingOffset < -0.14 || this.slideVel < -SCRAPE_SPEED) {
-          this.headingOffset = 0.14;
-          this.speed *= 0.84;
-          if (this.wallScrapeCooldown <= 0) {
-            this.wallScrapeCooldown = 0.55;
-            this.applyDamage(5);
-            events.scrapedWall = true;
-          }
-        } else {
-          this.headingOffset = Math.max(0.05, this.headingOffset);
-        }
-        this.slideVel = Math.max(0, this.slideVel);
+        this.resolveSidewallHit(1, false, dt, minGroundSpeed, events);
       }
     } else if (surf.leftBound === 'railing' && this.y < surf.ledgeY + 6.0 && this.y > surf.ledgeY - 2.5) {
-      const minRailD = -surf.halfWidth + 0.72;
+      const minRailD = -surf.halfWidth + 0.42;
       if (this.d < minRailD) {
         this.d = minRailD;
         dClamped = true;
-        this.headingOffset = Math.max(0.07, -this.headingOffset * 0.4);
-        this.speed *= 0.96;
+        this.resolveSidewallHit(1, true, dt, minGroundSpeed, events);
       }
     }
 
     if (surf.rightBound === 'wall') {
       // Right Canyon Wall: cliff rises on rider's right (+d)!
-      const maxWallD = surf.maxLedgeD - 1.05;
+      const noseOffset = Math.sin(Math.max(0, this.headingOffset)) * 0.34;
+      const maxWallD = surf.maxLedgeD - surf.rightWallMargin - noseOffset;
       if (this.d > maxWallD) {
         this.d = maxWallD;
         dClamped = true;
-        if (this.headingOffset > 0.14 || this.slideVel > SCRAPE_SPEED) {
-          this.headingOffset = -0.14;
-          this.speed *= 0.84;
-          if (this.wallScrapeCooldown <= 0) {
-            this.wallScrapeCooldown = 0.55;
-            this.applyDamage(5);
-            events.scrapedWall = true;
-          }
-        } else {
-          this.headingOffset = Math.min(-0.05, this.headingOffset);
-        }
-        this.slideVel = Math.min(0, this.slideVel);
+        this.resolveSidewallHit(-1, false, dt, minGroundSpeed, events);
       }
     } else if (surf.rightBound === 'railing' && this.y < surf.ledgeY + 6.0 && this.y > surf.ledgeY - 2.5) {
-      const maxRailD = surf.halfWidth - 0.72;
+      const maxRailD = surf.halfWidth - 0.42;
       if (this.d > maxRailD) {
         this.d = maxRailD;
         dClamped = true;
-        this.headingOffset = Math.min(-0.07, -this.headingOffset * 0.4);
-        this.speed *= 0.96;
+        this.resolveSidewallHit(-1, true, dt, minGroundSpeed, events);
+      }
+    }
+
+    // Continue easing heading smoothly off the wall during the brief post-hit recovery window
+    if (this.wallBounceTimer > 0) {
+      const u = THREE.MathUtils.clamp(this.wallBounceTimer / Math.max(0.05, this.wallBounceDuration), 0, 1);
+      const ease = u * u * (3 - 2 * u);
+      if (!dClamped && this.wallBounceDir !== 0) {
+        const toTarget = this.wallBounceTargetHeading - this.headingOffset;
+        if (toTarget * this.wallBounceDir > 0) {
+          const easeRate = (5.5 + 7.5 * ease) * dt;
+          this.headingOffset += toTarget * (1 - Math.exp(-easeRate));
+        }
+      }
+      this.wallBounceTimer = Math.max(0, this.wallBounceTimer - dt);
+      if (this.wallBounceTimer <= 0) {
+        this.wallBounceDir = 0;
+        this.wallBounceTargetHeading = 0;
       }
     }
 
@@ -1145,6 +1172,89 @@ export class BikePhysics {
     return events;
   }
 
+  private resetWallBounce(): void {
+    this.wallBounceTimer = 0;
+    this.wallBounceDuration = 0.28;
+    this.wallBounceDir = 0;
+    this.wallBounceTargetHeading = 0;
+    this.wallSpeedScrub = 0;
+    this.wallRollKick = 0;
+  }
+
+  /**
+   * Resolves rock-wall or bridge-railing contact with eased heading deflection, cushioned rebound,
+   * smooth speed scrub, and subtle chassis roll kick instead of an abrupt single-tick snap.
+   */
+  private resolveSidewallHit(
+    pushDir: -1 | 1,
+    isRailing: boolean,
+    dt: number,
+    minGroundSpeed: number,
+    events: PhysicsEvents
+  ): void {
+    const lateralVel = this.speed * Math.sin(this.headingOffset) + this.slideVel;
+    const intoWallVel = -lateralVel * pushDir;
+    const inwardAngle = -this.headingOffset * pushDir;
+    const impact = THREE.MathUtils.clamp((Math.max(0, intoWallVel) - 0.5) / 8.5, 0, 1);
+
+    const targetHeading = pushDir * (isRailing ? 0.055 + impact * 0.075 : 0.06 + impact * 0.11);
+
+    // Smoothly rotate heading out of the wall across frames instead of teleporting yaw in one tick
+    const headingDiff = targetHeading - this.headingOffset;
+    if (headingDiff * pushDir > 0) {
+      const turnRate = (isRailing ? 10.0 : 9.2) + Math.min(9.5, Math.max(0, inwardAngle) * 10.5);
+      this.headingOffset += headingDiff * (1 - Math.exp(-turnRate * dt));
+    }
+
+    // Cushion inward lateral slide and apply a gentle outward rebound velocity
+    if (this.slideVel * pushDir < 0) {
+      const reboundSlide = pushDir * Math.min(isRailing ? 2.6 : 3.6, 0.7 + impact * (isRailing ? 1.6 : 2.3));
+      this.slideVel += (reboundSlide - this.slideVel) * (1 - Math.exp(-18.0 * dt));
+    } else if (intoWallVel > 0.6) {
+      const minOutSlide = 0.55 + impact * (isRailing ? 1.3 : 1.9);
+      if (this.slideVel * pushDir < minOutSlide) {
+        this.slideVel += (pushDir * minOutSlide - this.slideVel) * (1 - Math.exp(-14.0 * dt));
+      }
+    }
+
+    // Continuous frame-rate-independent wall friction while rubbing against the barrier
+    const rubDrag = (isRailing ? 0.35 : 0.85) * (0.4 + 0.6 * impact);
+    this.speed = Math.max(minGroundSpeed, this.speed * Math.exp(-rubDrag * dt));
+
+    // Queue smooth impact speed scrub & damage/scrape feedback once per impact
+    const isHardHit = inwardAngle > 0.14 || intoWallVel > SCRAPE_SPEED;
+    if (isHardHit && this.wallScrapeCooldown <= 0) {
+      this.wallScrapeCooldown = 0.55;
+      const scrubFrac = isRailing ? 0.03 + impact * 0.05 : 0.06 + impact * 0.11;
+      this.wallSpeedScrub = Math.max(this.wallSpeedScrub, this.speed * scrubFrac);
+      if (!isRailing) {
+        this.applyDamage(5);
+        events.scrapedWall = true;
+      }
+    }
+
+    // Arm/refresh the post-hit easing envelope so heading & roll continue gliding smoothly off the wall after contact
+    if (intoWallVel > 0.25 || inwardAngle > 0.03) {
+      const dur = (isRailing ? 0.22 : 0.26) + impact * 0.16;
+      const switchingSide = this.wallBounceDir !== pushDir;
+      if (switchingSide || dur > this.wallBounceTimer) {
+        this.wallBounceDuration = switchingSide ? dur : Math.max(dur, this.wallBounceDuration * 0.85);
+        this.wallBounceTimer = dur;
+        this.wallBounceDir = pushDir;
+      }
+      if (switchingSide || Math.abs(targetHeading) > Math.abs(this.wallBounceTargetHeading)) {
+        this.wallBounceTargetHeading = targetHeading;
+      }
+      const rollImpulse = -pushDir * (0.07 + impact * (isRailing ? 0.13 : 0.19));
+      if (
+        Math.abs(rollImpulse) > Math.abs(this.wallRollKick) ||
+        Math.sign(rollImpulse) !== Math.sign(this.wallRollKick)
+      ) {
+        this.wallRollKick += (rollImpulse - this.wallRollKick) * (1 - Math.exp(-16.0 * dt));
+      }
+    }
+  }
+
   /** Runs the bike wide when carving asks for more than the tyres can give, and lets it hook back up after. */
   private updateSlide(
     dt: number,
@@ -1417,6 +1527,7 @@ export class BikePhysics {
     this.d = this.branch === 'main' ? this.path.safeLine(this.s) : 0;
     this.slideVel = 0;
     this.slideYaw = 0;
+    this.resetWallBounce();
     this.y = ps.ledgeY;
     this.vy = ps.slopeTan * resumeSpeed;
     this.speed = resumeSpeed;

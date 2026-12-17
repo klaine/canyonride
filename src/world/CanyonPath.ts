@@ -165,6 +165,9 @@ export interface SurfaceQuery {
   halfWidth: number;
   minLedgeD: number;
   maxLedgeD: number;
+  /** Lateral half-width clearance (m) from minLedgeD / maxLedgeD to bike center at visual wall contact. */
+  leftWallMargin: number;
+  rightWallMargin: number;
   wallSide: -1 | 0 | 1;
   leftBound: BoundaryType;
   rightBound: BoundaryType;
@@ -1771,6 +1774,8 @@ export class CanyonPath {
         halfWidth: hw,
         minLedgeD: -(hw + 0.2),
         maxLedgeD: hw + 0.2,
+        leftWallMargin: 0.42,
+        rightWallMargin: 0.42,
         wallSide: 0,
         leftBound: 'drop',
         rightBound: 'drop',
@@ -1781,12 +1786,45 @@ export class CanyonPath {
       };
     }
 
-    // Exact 1:1 visual drop-edge padding: 0.18m on canyon ledges, 0.42m on natural rock arches (shoulder rock top),
-    // and exact deckHalfWidth on rope suspension bridges (railings keep bike safely inside!).
+    // Exact 1:1 visual boundary padding:
+    // - Drop edges: 0.18m on canyon ledges, 0.42m on natural rock arches, 0.05m on rope bridge decks.
+    // - Wall edges: match CanyonTerrainKernel cliff toe (+1.15m) on open cliffs and RockTunnel inner skins
+    //   inside tunnels/caves/bores, with a smooth 6m portal funnel into bore apertures.
     const effHW = inCollapsedGap && this.forgivingGaps ? Math.min(hw, 1.35) : hw;
     const dropPad = ps.onBridge ? (ps.onBridge.style === 'rock_arch' ? 0.42 : 0.05) : 0.18;
-    const minLedgeD = (ps.leftBound === 'wall' ? -effHW : -(effHW + dropPad)) - extraLeft;
-    const maxLedgeD = (ps.rightBound === 'wall' ? effHW : effHW + dropPad) + extraRight;
+    const roof = ps.onBridge ? null : this.roofAt(ws, branch);
+    let boreBlend = 0;
+    if (!ps.onBridge) {
+      for (const t of this.layout.tunnels) {
+        if ((t.branch ?? 'main') !== branch) continue;
+        if (t.style !== 'bore' && t.style !== 'bore_gallery') continue;
+        const enter = smoothstep(t.sStart - 6, t.sStart + 0.5, ws);
+        const exit = 1 - smoothstep(t.sEnd - 0.5, t.sEnd + 6, ws);
+        boreBlend = Math.max(boreBlend, enter * exit);
+      }
+    }
+    const wallExtentForSide = (side: -1 | 1): { pad: number; margin: number } => {
+      // Open canyon cliff toe sits at effHW + 1.15m and slopes outward (~68 deg) to ~effHW + 1.56m at bar height;
+      // 0.30m bike-center margin from the cliff toe puts tires on the berm and bars right against the rock face.
+      const openPad = 1.15;
+      const openMargin = 0.30;
+      if (boreBlend > 0.001) {
+        // Bore / bore_gallery inner rock walls sit at effHW + 0.12m (vertical), so bike half-width margin is 0.42m.
+        const pad = openPad + (0.12 - openPad) * boreBlend;
+        const margin = openMargin + (0.42 - openMargin) * boreBlend;
+        return { pad, margin };
+      }
+      if (roof && ps.wallSide !== side) {
+        // Gorge-side rock wall of a closed tunnel or cave (opposite the main canyon cliff face)
+        if (roof.style === 'tunnel') return { pad: -0.05, margin: 0.42 };
+        if (roof.style === 'cave') return { pad: 0.45, margin: 0.42 };
+      }
+      return { pad: openPad, margin: openMargin };
+    };
+    const leftWallExt = ps.leftBound === 'wall' ? wallExtentForSide(-1) : { pad: dropPad, margin: 0.42 };
+    const rightWallExt = ps.rightBound === 'wall' ? wallExtentForSide(1) : { pad: dropPad, margin: 0.42 };
+    const minLedgeD = -(effHW + leftWallExt.pad) - extraLeft;
+    const maxLedgeD = effHW + rightWallExt.pad + extraRight;
 
     let groundY = ps.ledgeY;
     let slopeTan = ps.slopeTan;
@@ -1829,9 +1867,9 @@ export class CanyonPath {
         slopeTan += (this.trailShape(ws + 0.5, d) - this.trailShape(ws - 0.5, d)) / 1;
       }
       // Match visual inner cliff-toe dirt berm 1:1 with CanyonTerrainKernel via evalInnerBerm
-      if (ps.leftBound === 'wall' && ps.rightBound !== 'wall') {
+      if (boreBlend < 0.5 && ps.wallSide === -1) {
         groundY += evalInnerBerm(d, effHW, -1);
-      } else if (ps.rightBound === 'wall' && ps.leftBound !== 'wall') {
+      } else if (boreBlend < 0.5 && ps.wallSide === 1) {
         groundY += evalInnerBerm(d, effHW, 1);
       }
     }
@@ -1903,6 +1941,8 @@ export class CanyonPath {
       halfWidth: effHW,
       minLedgeD,
       maxLedgeD,
+      leftWallMargin: leftWallExt.margin,
+      rightWallMargin: rightWallExt.margin,
       wallSide: ps.wallSide,
       leftBound: ps.leftBound,
       rightBound: ps.rightBound,

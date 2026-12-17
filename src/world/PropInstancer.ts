@@ -2405,8 +2405,8 @@ export function buildCanyonProps(
       const wallSign = ps.wallSide === 1 ? -1 : 1; // +1 => wall on left (-d), gorge lip on right (+d)
       const sideSign = lead === 28 ? -wallSign : wallSign;
       const onWallSide = sideSign === -wallSign;
-      // Place strictly outside the rideable lane on the cliff-toe apron or anchored into the outer shoulder lip
-      const dPost = sideSign * (ps.halfWidth + (onWallSide ? 0.58 : 0.16));
+      // Place strictly outside the rideable lane right at the cliff toe or anchored into the outer shoulder lip
+      const dPost = sideSign * (ps.halfWidth + (onWallSide ? 0.96 : 0.16));
       const dBoard = dPost + sideSign * (onWallSide ? 0.0 : 0.14);
 
       const post = new THREE.Mesh(postGeo, postMat);
@@ -2452,7 +2452,7 @@ export function buildCanyonProps(
     const wallSign = ps.wallSide === 1 ? -1 : 1;
     for (const side of [-1, 1]) {
       const onWallSide = side === -wallSign;
-      const dPost = side * (ps.halfWidth + (onWallSide ? 0.58 : 0.16));
+      const dPost = side * (ps.halfWidth + (onWallSide ? 0.96 : 0.16));
       const dBoard = dPost + side * (onWallSide ? 0.0 : 0.14);
       const post = new THREE.Mesh(postGeo, postMat);
       post.position.set(
