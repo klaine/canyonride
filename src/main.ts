@@ -366,11 +366,11 @@ class CanyonRideApp {
     const params = new URLSearchParams(window.location.search);
     const urlSeed = params.get('seed');
     if (params.has('daily')) {
-      this.seed = dailySeed(new Date());
-      this.hud.seedInput.value = this.seed;
+      this.setSeed(dailySeed(new Date()));
     } else if (urlSeed && urlSeed.trim().length > 0) {
-      this.seed = urlSeed.trim().toUpperCase().slice(0, 20);
-      this.hud.seedInput.value = this.seed;
+      this.setSeed(urlSeed);
+    } else {
+      this.setSeed(this.seed);
     }
 
     const validBiomes: readonly string[] = [
@@ -654,6 +654,17 @@ class CanyonRideApp {
 
     window.addEventListener('resize', () => this.handleResize());
     window.addEventListener('hashchange', () => this.applyFreeCamHash());
+    window.addEventListener('popstate', () => {
+      const urlSeed = new URLSearchParams(window.location.search).get('seed');
+      if (urlSeed && urlSeed.trim().length > 0) {
+        const clean = this.normalizeSeed(urlSeed);
+        if (clean !== this.seed) {
+          this.requestSeedWorldAsync(clean);
+          return;
+        }
+      }
+      this.syncSeedUrl(this.seed);
+    });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         this.touchControls.resetAllPointers();
@@ -1014,14 +1025,41 @@ class CanyonRideApp {
     }
   }
 
+  private normalizeSeed(seedStr: string): string {
+    return seedStr.trim().toUpperCase().slice(0, 20) || 'KAIBAB-402';
+  }
+
+  private setSeed(seedStr: string): string {
+    const cleanSeed = this.normalizeSeed(seedStr);
+    this.seed = cleanSeed;
+    this.hud.seedInput.value = cleanSeed;
+    this.syncSeedUrl(cleanSeed);
+    return cleanSeed;
+  }
+
+  private syncSeedUrl(seedStr: string): void {
+    try {
+      const url = new URL(window.location.href);
+      const params = url.searchParams;
+      const hadDaily = params.has('daily');
+      if (hadDaily) params.delete('daily');
+      if (!hadDaily && params.get('seed') === seedStr && params.getAll('seed').length === 1) {
+        return;
+      }
+      params.set('seed', seedStr);
+      const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+      window.history.replaceState(window.history.state, '', nextUrl);
+    } catch {
+      // Ignore History API restrictions in sandboxed/file:// contexts
+    }
+  }
+
   /**
    * Builds a new canyon seed/theme asynchronously inside CanyonTerrainWorker.ts followed by
    * time-sliced world assembly & parallel shader compilation (zero UI/camera freeze!).
    */
   private requestSeedWorldAsync(seedStr: string, onComplete?: () => void, continueBootSession = false): void {
-    const cleanSeed = seedStr.trim().toUpperCase() || 'KAIBAB-402';
-    this.seed = cleanSeed;
-    this.hud.seedInput.value = cleanSeed;
+    const cleanSeed = this.setSeed(seedStr);
     const expectedKey = this.computeWorldKey(cleanSeed);
     const preview = createCanyonTheme(cleanSeed, this.customOptions);
 
@@ -1129,9 +1167,7 @@ class CanyonRideApp {
       return start + frac * (100 - start);
     };
 
-    const cleanSeed = seedStr.trim().toUpperCase() || 'KAIBAB-402';
-    this.seed = cleanSeed;
-    this.hud.seedInput.value = cleanSeed;
+    const cleanSeed = this.setSeed(seedStr);
 
     this.worldReady = false;
     this.disposeCurrentWorld();
@@ -1462,9 +1498,7 @@ class CanyonRideApp {
   }
 
   private loadSeedWorld(seedStr: string, workerPayload?: CanyonTerrainPayload): void {
-    const cleanSeed = seedStr.trim().toUpperCase() || 'KAIBAB-402';
-    this.seed = cleanSeed;
-    this.hud.seedInput.value = cleanSeed;
+    const cleanSeed = this.setSeed(seedStr);
     this.loadedWorldKey = this.computeWorldKey(cleanSeed);
 
     this.disposeCurrentWorld();
