@@ -332,11 +332,16 @@ class CanyonRideApp {
     this.controlsModal = new ControlsModal(this.input, () => {
       this.hud.updateControlsSummary(
         this.input.getControlProfile(),
-        this.input.getConnectedGamepads().length
+        this.input.getConnectedGamepads().length,
+        this.input.getResolvedPadId(0)
       );
     });
     this.input.onControlsChanged((profile) => {
-      this.hud.updateControlsSummary(profile, this.input.getConnectedGamepads().length);
+      this.hud.updateControlsSummary(
+        profile,
+        this.input.getConnectedGamepads().length,
+        this.input.getResolvedPadId(0)
+      );
     });
     this.hud.updateControlsSummary(this.input.getControlProfile(), 0);
     // Allow sharing canyon seeds & custom biome/time/weather via URL query parameters
@@ -2786,7 +2791,8 @@ class CanyonRideApp {
     if (this.phase === 'title') {
       this.hud.updateControlsSummary(
         this.input.getControlProfile(),
-        this.input.getConnectedGamepads().length
+        this.input.getConnectedGamepads().length,
+        this.input.getResolvedPadId(0)
       );
     }
 
@@ -2804,9 +2810,9 @@ class CanyonRideApp {
       }
     } else {
       // Global hotkeys (gated by active phase)
-      if (this.input.wasPressed('KeyT') && (this.phase === 'playing' || this.phase === 'title')) {
+      if (this.input.autoAimToggleJustPressed && (this.phase === 'playing' || this.phase === 'title')) {
         this.setAutoAim(!this.autoAim.enabled);
-        this.hud.showToast(this.autoAim.enabled ? 'AUTO-AIM ON · [T]' : 'AUTO-AIM OFF · [T]');
+        this.hud.showToast(this.autoAim.enabled ? 'AUTO-AIM ON' : 'AUTO-AIM OFF');
       }
       if (this.input.wasPressed('KeyM')) {
         this.audio.unlock();
@@ -2820,7 +2826,7 @@ class CanyonRideApp {
           }
         }
       } else if (
-        (this.input.wasPressed('KeyV') || this.input.wasPressed('KeyC') || this.input.cameraToggleJustPressed) &&
+        this.input.cameraToggleJustPressed &&
         (this.phase === 'playing' || this.phase === 'title' || this.phase === 'paused')
       ) {
         this.toggleCameraMode();
@@ -2828,7 +2834,9 @@ class CanyonRideApp {
       if (this.input.pauseJustPressed && !this.isLoadingWorld) {
         if (this.phase === 'playing') this.setPhase('paused');
         else if (this.phase === 'paused') this.setPhase('playing');
-        else if (this.phase === 'finished' || this.phase === 'gameover') this.setPhase('title');
+        else if (this.phase === 'title' && this.worldReady && this.input.padTitleStartJustPressed) {
+          this.hud.startBtn.click();
+        } else if (this.phase === 'finished' || this.phase === 'gameover') this.setPhase('title');
       }
       if (
         this.input.quickRestartJustPressed &&
@@ -3074,6 +3082,12 @@ class CanyonRideApp {
 
       if (pEvents.landed) {
         this.audio.playLandingThud(pEvents.landed.grade === 'clean' ? 0.65 : 1.0);
+        this.input.rumblePlayer(
+          0,
+          pEvents.landed.grade === 'crash' ? 0.9 : 0.25,
+          pEvents.landed.grade === 'crash' ? 0.7 : 0.15,
+          pEvents.landed.grade === 'crash' ? 240 : 90
+        );
         this.world.encounters.spawnLandingDust(
           this.physics.worldPos,
           pEvents.landed.grade === 'clean' ? 1.0 : 1.6
@@ -3091,6 +3105,7 @@ class CanyonRideApp {
         this.damageFlash = 0.45;
         this.cameraRig.addShake(0.35);
         this.audio.playHitDamage();
+        this.input.rumblePlayer(0, 0.35, 0.55, 110);
       }
 
       if (pEvents.hitHazard) {
@@ -3099,6 +3114,7 @@ class CanyonRideApp {
         this.cameraRig.addShake(crashed ? 0.8 : 0.4);
         this.audio.playHitDamage();
         this.audio.playLandingThud(1);
+        this.input.rumblePlayer(0, crashed ? 0.95 : 0.45, crashed ? 0.8 : 0.4, crashed ? 260 : 120);
         this.world.encounters.spawnLandingDust(this.physics.worldPos, crashed ? 2 : 1.2);
       }
 
@@ -3317,6 +3333,7 @@ class CanyonRideApp {
         this.audio.playPistolShot();
         this.cameraRig.addShake(0.14);
         this.hud.pulseReticleRecoil();
+        this.input.rumblePlayer(0, 0.22, 0.45, 55);
       },
       (trickReload) => {
         this.audio.playReloadClick(trickReload);
@@ -3419,7 +3436,7 @@ class CanyonRideApp {
 
     const slip =
       Math.abs(this.physics.driftAngle) * 1.85 +
-      Math.max(this.input.brake ? 0.8 : 0, this.physics.sliding * 1.35, this.physics.wheelSpin * 0.85);
+      Math.max(this.input.brakeAxis * 0.8, this.physics.sliding * 1.35, this.physics.wheelSpin * 0.85);
     this.audio.updateContinuous(
       !this.physics.isRespawning,
       this.physics.speed,
@@ -3547,6 +3564,12 @@ class CanyonRideApp {
 
       if (ev.landed) {
         this.audio.playLandingThud(ev.landed.grade === 'clean' ? 0.65 : 1.0);
+        this.input.rumblePlayer(
+          slot.idx,
+          ev.landed.grade === 'crash' ? 0.9 : 0.25,
+          ev.landed.grade === 'crash' ? 0.7 : 0.15,
+          ev.landed.grade === 'crash' ? 240 : 90
+        );
         this.world.encounters.spawnLandingDust(phys.worldPos, ev.landed.grade === 'clean' ? 1.0 : 1.6);
         if (ev.landed.grade === 'clean' && ev.landed.pointsAwarded > 0) {
           this.audio.playTrickChime(tricks.multiplier);
@@ -3560,6 +3583,7 @@ class CanyonRideApp {
         slot.setDamageFlash(Math.max(slot.getDamageFlash(), 0.45));
         cam.addShake(0.35);
         this.audio.playHitDamage();
+        this.input.rumblePlayer(slot.idx, 0.35, 0.55, 110);
       }
       if (ev.hitHazard) {
         const { crashed } = ev.hitHazard;
@@ -3567,6 +3591,7 @@ class CanyonRideApp {
         cam.addShake(crashed ? 0.8 : 0.4);
         this.audio.playHitDamage();
         this.audio.playLandingThud(1);
+        this.input.rumblePlayer(slot.idx, crashed ? 0.95 : 0.45, crashed ? 0.8 : 0.4, crashed ? 260 : 120);
         this.world.encounters.spawnLandingDust(phys.worldPos, crashed ? 2 : 1.2);
       }
       if (ev.cleanSection) this.audio.playTrickChime(tricks.multiplier);
@@ -3886,6 +3911,7 @@ class CanyonRideApp {
             this.audio.playPistolShot();
             sl.cameraRig.addShake(0.14);
             this.hud.pulseSplitReticleRecoil(sl.idx);
+            this.input.rumblePlayer(sl.idx, 0.22, 0.45, 55);
           },
           (trickReload) => {
             this.audio.playReloadClick(trickReload);
@@ -4030,7 +4056,7 @@ class CanyonRideApp {
     const slip =
       Math.abs(audioSlot.physics.driftAngle) * 1.85 +
       Math.max(
-        audioSlot.input.brake ? 0.8 : 0,
+        audioSlot.input.brakeAxis * 0.8,
         audioSlot.physics.sliding * 1.35,
         audioSlot.physics.wheelSpin * 0.85
       );
@@ -4315,6 +4341,7 @@ class CanyonRideApp {
         this.audio.playPistolShot();
         this.cameraRig.addShake(0.11);
         this.hud.pulseReticleRecoil();
+        this.input.rumblePlayer(0, 0.2, 0.42, 55);
       },
       (trickReload) => {
         this.audio.playReloadClick(trickReload);

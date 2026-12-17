@@ -7,9 +7,12 @@ import type { SplitLayout } from '../shaders/SplitScreenRenderer';
 import {
   formatAssignmentShort,
   formatKeyList,
+  formatPadBinding,
   MAX_PLAYERS,
   PLAYER_META,
+  resolvePadGlyphStyle,
   type ControlProfile,
+  type PadInputBinding,
   type PlayerCount,
   type PlayerIndex,
 } from '../core/ControlBindings';
@@ -398,6 +401,15 @@ export class HUDController {
   ];
   private readonly summaryRowP2 = document.getElementById('summary-row-p2');
   private readonly summaryRowP3 = document.getElementById('summary-row-p3');
+  private readonly padBikeSummarySpans = Array.from(
+    document.querySelectorAll<HTMLElement>('[data-pad-summary="bike"]')
+  );
+  private readonly padGliderSummarySpans = Array.from(
+    document.querySelectorAll<HTMLElement>('[data-pad-summary="glider"]')
+  );
+  private readonly padSummaryLabels = Array.from(
+    document.querySelectorAll<HTMLElement>('[data-pad-summary-label]')
+  );
   private prevPadCountBadge = -1;
   private prevControlsSig = '';
   private readonly splitMuteLabel = document.getElementById('split-mute-label');
@@ -673,11 +685,18 @@ export class HUDController {
     }
   }
 
-  updateControlsSummary(profile: ControlProfile, connectedPads: number): void {
+  updateControlsSummary(profile: ControlProfile, connectedPads: number, p1PadId?: string): void {
+    const p1 = profile.players[0];
+    const glyphStyle = resolvePadGlyphStyle(p1.padSettings.glyphStyle, p1PadId);
+    const padKeySig = (list: readonly PadInputBinding[]) =>
+      list[0] ? `${list[0].kind}:${list[0].index}:${list[0].kind === 'axis' ? list[0].dir : 0}` : '-';
     const sig =
-      `${connectedPads}|` +
+      `${connectedPads}|${glyphStyle}|${p1.padSettings.aimStick}|` +
       profile.players
-        .map((p) => `${p.gamepad}:${p.keys.throttle[0] ?? ''}:${p.keys.fire[0] ?? ''}:${p.keys.camera[0] ?? ''}`)
+        .map(
+          (p) =>
+            `${p.gamepad}:${p.keys.throttle[0] ?? ''}:${p.keys.fire[0] ?? ''}:${p.keys.camera[0] ?? ''}:${padKeySig(p.pad.throttle)}:${padKeySig(p.pad.brake)}:${padKeySig(p.pad.jump)}:${padKeySig(p.pad.fire)}:${padKeySig(p.pad.reload)}:${padKeySig(p.pad.whip)}:${padKeySig(p.pad.camera)}:${padKeySig(p.pad.autoAim)}`
+        )
         .join('|');
     if (sig === this.prevControlsSig) return;
     this.prevControlsSig = sig;
@@ -691,6 +710,32 @@ export class HUDController {
             ? '1 PAD READY'
             : `${connectedPads} PADS READY`;
       this.titlePadStatusBadge.classList.toggle('has-pads', connectedPads > 0);
+    }
+
+    const p1Btn = (list: readonly PadInputBinding[]) =>
+      list.length > 0 ? formatPadBinding(list[0], glyphStyle) : '—';
+    const aimTxt =
+      p1.padSettings.aimStick === 'right'
+        ? 'R-Stick Aim'
+        : p1.padSettings.aimStick === 'left'
+          ? 'L-Stick Aim'
+          : 'No Stick Aim';
+    const familyLabel =
+      glyphStyle === 'playstation'
+        ? 'GAMEPAD (PS)'
+        : glyphStyle === 'nintendo'
+          ? 'GAMEPAD (SWITCH)'
+          : 'GAMEPAD (XBOX)';
+    for (const el of this.padSummaryLabels) {
+      el.textContent = connectedPads > 0 ? `${familyLabel} · READY` : familyLabel;
+    }
+    const bikePadText = `${p1Btn(p1.pad.throttle)} Gas · ${p1Btn(p1.pad.brake)} Brake · L-Stick Steer/Flips · ${aimTxt} · ${p1Btn(p1.pad.fire)} Shoot · ${p1Btn(p1.pad.jump)} Pop · ${p1Btn(p1.pad.reload)} Reload · ${p1Btn(p1.pad.whip)} Whip · ${p1Btn(p1.pad.camera)} Cam · ${p1Btn(p1.pad.autoAim)} Auto-Aim`;
+    for (const el of this.padBikeSummarySpans) {
+      el.textContent = bikePadText;
+    }
+    const gliderPadText = `L-Stick Bank & Dive/Climb · ${aimTxt} · ${p1Btn(p1.pad.fire)} Shoot · ${p1Btn(p1.pad.jump)} Flare · ${p1Btn(p1.pad.whip)} Tuck Boost · ${p1Btn(p1.pad.nac)}/${p1Btn(p1.pad.superman)} Roll · ${p1Btn(p1.pad.camera)} Cam`;
+    for (const el of this.padGliderSummarySpans) {
+      el.textContent = gliderPadText;
     }
 
     for (let i = 0; i < MAX_PLAYERS; i++) {

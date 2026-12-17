@@ -1,27 +1,61 @@
 import {
+  canCoBindActions,
   CONTROL_ACTIONS,
   createDefaultControlProfile,
   createDefaultPlayerConfig,
+  createPadPresetBindings,
   formatAssignmentShort,
   formatGamepadName,
   formatKeyCode,
-  formatKeyList,
   formatPadBinding,
-  formatPadList,
   MAX_PLAYERS,
+  padBindingsEqual,
+  type AimStickMode,
   type ControlAction,
   type ControlProfile,
   type GamepadAssignment,
+  type PadFamily,
+  type PadGlyphStyle,
   type PadInputBinding,
+  type PadPresetId,
+  type PlayerControlConfig,
   type PlayerIndex,
 } from '../core/ControlBindings';
 import type { ConnectedGamepadInfo, InputManager } from '../core/InputManager';
 
+type BindSlot = 0 | 1;
+
 type CaptureMode =
   | null
-  | { kind: 'key'; player: PlayerIndex; action: ControlAction }
-  | { kind: 'pad'; player: PlayerIndex; action: ControlAction }
+  | { kind: 'key'; player: PlayerIndex; action: ControlAction; slot: BindSlot }
+  | { kind: 'pad'; player: PlayerIndex; action: ControlAction; slot: BindSlot }
   | { kind: 'assign_pad'; player: PlayerIndex };
+
+const PAD_PRESETS: readonly PadPresetId[] = ['xbox-racing', 'bumper-jumper', 'trigger-shooter'];
+
+function matchPadPreset(cfg: PlayerControlConfig): PadPresetId | null {
+  for (const presetId of PAD_PRESETS) {
+    const preset = createPadPresetBindings(presetId);
+    let matches = true;
+    for (const { id } of CONTROL_ACTIONS) {
+      const a = cfg.pad[id];
+      const b = preset[id];
+      if (a.length !== b.length) {
+        matches = false;
+        break;
+      }
+      for (let i = 0; i < a.length; i++) {
+        if (!padBindingsEqual(a[i], b[i])) {
+          matches = false;
+          break;
+        }
+      }
+      if (!matches) break;
+    }
+    if (matches) return presetId;
+  }
+  return null;
+}
 
 export class ControlsModal {
   private readonly overlay = document.getElementById('controls-overlay')!;
@@ -32,6 +66,21 @@ export class ControlsModal {
   private readonly padsStrip = document.getElementById('controls-pads-strip')!;
   private readonly tabBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('.controls-player-tab'));
   private readonly presetBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-ctrl-preset]'));
+  private readonly padLayoutBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-pad-layout]'));
+  private readonly padGlyphBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-pad-glyph]'));
+  private readonly padAimStickBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-pad-aim-stick]'));
+  private readonly padInvertAimBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-pad-invert-aim]'));
+  private readonly padInvertPitchBtns = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[data-pad-invert-pitch]')
+  );
+  private readonly padRumbleBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-pad-rumble]'));
+  private readonly deadzoneInput = document.getElementById('ctrl-pad-deadzone') as HTMLInputElement | null;
+  private readonly deadzoneVal = document.getElementById('ctrl-pad-deadzone-val');
+  private readonly steerSensInput = document.getElementById('ctrl-pad-steer-sens') as HTMLInputElement | null;
+  private readonly steerSensVal = document.getElementById('ctrl-pad-steer-sens-val');
+  private readonly aimSensInput = document.getElementById('ctrl-pad-aim-sens') as HTMLInputElement | null;
+  private readonly aimSensVal = document.getElementById('ctrl-pad-aim-sens-val');
+  private readonly tuningSummaryMeta = document.getElementById('controls-tuning-summary-meta');
   private readonly padSelect = document.getElementById('controls-pad-select') as HTMLSelectElement;
   private readonly detectPadBtn = document.getElementById('controls-detect-pad-btn') as HTMLButtonElement;
   private readonly mouseAimPills = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-ctrl-mouse-aim]'));
@@ -79,6 +128,111 @@ export class ControlsModal {
       });
     }
 
+    for (const btn of this.padLayoutBtns) {
+      btn.addEventListener('click', () => {
+        btn.blur();
+        this.cancelCapture();
+        const layout = btn.dataset.padLayout as PadPresetId | undefined;
+        if (!layout) return;
+        const prof = this.input.getControlProfile();
+        prof.players[this.activePlayer].pad = createPadPresetBindings(layout);
+        this.input.setControlProfile(prof);
+        const label =
+          layout === 'bumper-jumper'
+            ? 'BUMPER JUMPER (LB POP · RB SHOOT · RT/LT GAS/BRAKE)'
+            : layout === 'trigger-shooter'
+              ? 'TRIGGER SHOOTER (RT SHOOT · LT POP · A/B GAS/BRAKE)'
+              : 'XBOX RACING (RT/LT GAS/BRAKE · RB SHOOT · A POP · LB WHIP)';
+        this.setStatus(`APPLIED P${this.activePlayer + 1} PAD LAYOUT: ${label}`);
+        this.renderAll();
+      });
+    }
+
+    for (const btn of this.padGlyphBtns) {
+      btn.addEventListener('click', () => {
+        btn.blur();
+        const style = btn.dataset.padGlyph as PadGlyphStyle | undefined;
+        if (!style) return;
+        const prof = this.input.getControlProfile();
+        prof.players[this.activePlayer].padSettings.glyphStyle = style;
+        this.input.setControlProfile(prof);
+        this.renderAll();
+      });
+    }
+
+    for (const btn of this.padAimStickBtns) {
+      btn.addEventListener('click', () => {
+        btn.blur();
+        const mode = btn.dataset.padAimStick as AimStickMode | undefined;
+        if (!mode) return;
+        const prof = this.input.getControlProfile();
+        prof.players[this.activePlayer].padSettings.aimStick = mode;
+        this.input.setControlProfile(prof);
+        this.renderAll();
+      });
+    }
+
+    for (const btn of this.padInvertAimBtns) {
+      btn.addEventListener('click', () => {
+        btn.blur();
+        const prof = this.input.getControlProfile();
+        prof.players[this.activePlayer].padSettings.invertAimY = btn.dataset.padInvertAim === 'on';
+        this.input.setControlProfile(prof);
+        this.renderAll();
+      });
+    }
+
+    for (const btn of this.padInvertPitchBtns) {
+      btn.addEventListener('click', () => {
+        btn.blur();
+        const prof = this.input.getControlProfile();
+        prof.players[this.activePlayer].padSettings.invertPitchY = btn.dataset.padInvertPitch === 'on';
+        this.input.setControlProfile(prof);
+        this.renderAll();
+      });
+    }
+
+    for (const btn of this.padRumbleBtns) {
+      btn.addEventListener('click', () => {
+        btn.blur();
+        const on = btn.dataset.padRumble === 'on';
+        const prof = this.input.getControlProfile();
+        prof.players[this.activePlayer].padSettings.rumble = on;
+        this.input.setControlProfile(prof);
+        this.renderAll();
+      });
+    }
+
+    this.deadzoneInput?.addEventListener('input', () => {
+      if (!this.deadzoneInput) return;
+      const pct = parseInt(this.deadzoneInput.value, 10);
+      if (!Number.isFinite(pct)) return;
+      const prof = this.input.getControlProfile();
+      prof.players[this.activePlayer].padSettings.deadzone = pct / 100;
+      this.input.setControlProfile(prof);
+      this.renderTuningUI(prof.players[this.activePlayer]);
+    });
+
+    this.steerSensInput?.addEventListener('input', () => {
+      if (!this.steerSensInput) return;
+      const pct = parseInt(this.steerSensInput.value, 10);
+      if (!Number.isFinite(pct)) return;
+      const prof = this.input.getControlProfile();
+      prof.players[this.activePlayer].padSettings.steerSensitivity = pct / 100;
+      this.input.setControlProfile(prof);
+      this.renderTuningUI(prof.players[this.activePlayer]);
+    });
+
+    this.aimSensInput?.addEventListener('input', () => {
+      if (!this.aimSensInput) return;
+      const pct = parseInt(this.aimSensInput.value, 10);
+      if (!Number.isFinite(pct)) return;
+      const prof = this.input.getControlProfile();
+      prof.players[this.activePlayer].padSettings.aimSensitivity = pct / 100;
+      this.input.setControlProfile(prof);
+      this.renderTuningUI(prof.players[this.activePlayer]);
+    });
+
     this.padSelect.addEventListener('change', () => {
       this.cancelCapture();
       const raw = this.padSelect.value;
@@ -115,7 +269,7 @@ export class ControlsModal {
       const prof = this.input.getControlProfile();
       prof.players[this.activePlayer] = createDefaultPlayerConfig(this.activePlayer);
       this.input.setControlProfile(prof);
-      this.setStatus(`RESET PLAYER ${this.activePlayer + 1} CONTROLS TO DEFAULTS`);
+      this.setStatus(`RESET PLAYER ${this.activePlayer + 1} CONTROLS & TUNING TO DEFAULTS`);
       this.renderAll();
     });
 
@@ -123,7 +277,7 @@ export class ControlsModal {
       this.resetAllBtn.blur();
       this.cancelCapture();
       this.input.setControlProfile(createDefaultControlProfile());
-      this.setStatus('RESET ALL P1–P4 CONTROLS TO DEFAULTS');
+      this.setStatus('RESET ALL P1–P4 CONTROLS & TUNING TO DEFAULTS');
       this.renderAll();
     });
 
@@ -145,13 +299,13 @@ export class ControlsModal {
       }
       if (this.capture.kind === 'key') {
         if (e.code === 'Backspace' || e.code === 'Delete') {
-          this.applyKeyBinding(this.capture.player, this.capture.action, null);
+          this.applyKeyBinding(this.capture.player, this.capture.action, this.capture.slot, null);
           return;
         }
         const code = e.code || (e.key.length === 1 ? `Key${e.key.toUpperCase()}` : e.key);
-        this.applyKeyBinding(this.capture.player, this.capture.action, code);
+        this.applyKeyBinding(this.capture.player, this.capture.action, this.capture.slot, code);
       } else if (this.capture.kind === 'pad' && (e.code === 'Backspace' || e.code === 'Delete')) {
-        this.applyPadBinding(this.capture.player, this.capture.action, null);
+        this.applyPadBinding(this.capture.player, this.capture.action, this.capture.slot, null);
       }
     };
 
@@ -162,11 +316,14 @@ export class ControlsModal {
       e.preventDefault();
       e.stopPropagation();
       const mouseCode = `Mouse${e.button}`;
-      this.applyKeyBinding(this.capture.player, this.capture.action, mouseCode);
+      this.applyKeyBinding(this.capture.player, this.capture.action, this.capture.slot, mouseCode);
     };
 
     this.onPadEventBound = () => {
-      if (this.isOpen) this.renderPadsStrip(true);
+      if (this.isOpen) {
+        this.renderPadsStrip(true);
+        this.renderAll();
+      }
     };
 
     window.addEventListener('keydown', this.onKeyDownBound, true);
@@ -221,7 +378,7 @@ export class ControlsModal {
           if (cfg.gamepad === 'none') {
             this.assignGamepad(this.capture.player, hit.padIndex);
           }
-          this.applyPadBinding(this.capture.player, this.capture.action, hit.binding);
+          this.applyPadBinding(this.capture.player, this.capture.action, this.capture.slot, hit.binding);
         }
       }
     }
@@ -235,14 +392,23 @@ export class ControlsModal {
   private startCapture(mode: CaptureMode): void {
     this.capture = mode;
     this.captureArmTimeMs = performance.now();
+    if (mode?.kind === 'assign_pad' || mode?.kind === 'pad') {
+      this.input.capturePadBaseline();
+    }
     if (mode?.kind === 'assign_pad') {
       this.setStatus(`PRESS ANY BUTTON ON A CONTROLLER FOR PLAYER ${mode.player + 1} · ESC TO CANCEL`);
     } else if (mode?.kind === 'key') {
       const meta = CONTROL_ACTIONS.find((a) => a.id === mode.action);
-      this.setStatus(`PRESS A KEY OR MOUSE BUTTON FOR "${meta?.label ?? mode.action}" · BACKSPACE CLEARS · ESC CANCELS`);
+      const slotTag = mode.slot === 1 ? ' (ALT)' : '';
+      this.setStatus(
+        `PRESS A KEY OR MOUSE BUTTON FOR "${meta?.label ?? mode.action}"${slotTag} · BACKSPACE CLEARS · ESC CANCELS`
+      );
     } else if (mode?.kind === 'pad') {
       const meta = CONTROL_ACTIONS.find((a) => a.id === mode.action);
-      this.setStatus(`PRESS A CONTROLLER BUTTON / STICK FOR "${meta?.label ?? mode.action}" · BACKSPACE CLEARS · ESC CANCELS`);
+      const slotTag = mode.slot === 1 ? ' (ALT)' : '';
+      this.setStatus(
+        `PRESS A CONTROLLER BUTTON, TRIGGER, OR STICK FOR "${meta?.label ?? mode.action}"${slotTag} · BACKSPACE CLEARS · ESC CANCELS`
+      );
     }
     this.renderAll();
   }
@@ -269,36 +435,87 @@ export class ControlsModal {
     this.renderAll();
   }
 
-  private applyKeyBinding(player: PlayerIndex, action: ControlAction, code: string | null): void {
+  private applyKeyBinding(player: PlayerIndex, action: ControlAction, slot: BindSlot, code: string | null): void {
     const prof = this.input.getControlProfile();
     const cfg = prof.players[player];
+    const metaLabel = CONTROL_ACTIONS.find((a) => a.id === action)?.label ?? action.toUpperCase();
+
     if (code === null) {
-      cfg.keys[action] = [];
-      this.setStatus(`CLEARED KEY BINDING FOR ${action.toUpperCase()}`);
+      const next = [...cfg.keys[action]];
+      if (slot < next.length) next.splice(slot, 1);
+      cfg.keys[action] = next;
+      this.setStatus(`CLEARED ${slot === 1 ? 'ALT ' : ''}KEY BINDING FOR ${metaLabel}`);
     } else {
-      // Remove duplicate key from other actions on the same player so keys never fight each other
-      for (const { id } of CONTROL_ACTIONS) {
-        if (id !== action) {
-          cfg.keys[id] = cfg.keys[id].filter((k) => k !== code);
+      const movedFrom: string[] = [];
+      for (const other of CONTROL_ACTIONS) {
+        if (!canCoBindActions(action, other.id) && cfg.keys[other.id].includes(code)) {
+          cfg.keys[other.id] = cfg.keys[other.id].filter((k) => k !== code);
+          movedFrom.push(other.label);
         }
       }
-      cfg.keys[action] = [code];
-      this.setStatus(`BOUND P${player + 1} ${action.toUpperCase()} → ${formatKeyCode(code)}`);
+      const next = [...cfg.keys[action]];
+      const existingIdx = next.indexOf(code);
+      if (existingIdx >= 0 && existingIdx !== slot) {
+        next.splice(existingIdx, 1);
+      }
+      if (slot === 0) {
+        next[0] = code;
+      } else if (next.length === 0) {
+        next[0] = code;
+      } else {
+        next[1] = code;
+      }
+      cfg.keys[action] = next.filter(Boolean).slice(0, 6);
+      const movedTxt = movedFrom.length > 0 ? ` (MOVED FROM ${movedFrom[0]})` : '';
+      this.setStatus(`BOUND P${player + 1} ${metaLabel} → ${formatKeyCode(code)}${movedTxt}`);
     }
     this.capture = null;
     this.input.setControlProfile(prof);
     this.renderAll();
   }
 
-  private applyPadBinding(player: PlayerIndex, action: ControlAction, binding: PadInputBinding | null): void {
+  private applyPadBinding(
+    player: PlayerIndex,
+    action: ControlAction,
+    slot: BindSlot,
+    binding: PadInputBinding | null
+  ): void {
     const prof = this.input.getControlProfile();
     const cfg = prof.players[player];
+    const metaLabel = CONTROL_ACTIONS.find((a) => a.id === action)?.label ?? action.toUpperCase();
+    const glyphStyle = this.input.getPlayerPadGlyphStyle(player);
+
     if (binding === null) {
-      cfg.pad[action] = [];
-      this.setStatus(`CLEARED CONTROLLER BINDING FOR ${action.toUpperCase()}`);
+      const next = [...cfg.pad[action]];
+      if (slot < next.length) next.splice(slot, 1);
+      cfg.pad[action] = next;
+      this.setStatus(`CLEARED ${slot === 1 ? 'ALT ' : ''}CONTROLLER BINDING FOR ${metaLabel}`);
     } else {
-      cfg.pad[action] = [binding];
-      this.setStatus(`BOUND P${player + 1} ${action.toUpperCase()} → ${formatPadBinding(binding)}`);
+      const movedFrom: string[] = [];
+      for (const other of CONTROL_ACTIONS) {
+        if (!canCoBindActions(action, other.id)) {
+          const filtered = cfg.pad[other.id].filter((b) => !padBindingsEqual(b, binding));
+          if (filtered.length !== cfg.pad[other.id].length) {
+            cfg.pad[other.id] = filtered;
+            movedFrom.push(other.label);
+          }
+        }
+      }
+      const next = cfg.pad[action].map((b) => ({ ...b }));
+      const dupIdx = next.findIndex((b) => padBindingsEqual(b, binding));
+      if (dupIdx >= 0 && dupIdx !== slot) {
+        next.splice(dupIdx, 1);
+      }
+      if (slot === 0) {
+        next[0] = binding;
+      } else if (next.length === 0) {
+        next[0] = binding;
+      } else {
+        next[1] = binding;
+      }
+      cfg.pad[action] = next.slice(0, 4);
+      const movedTxt = movedFrom.length > 0 ? ` (MOVED FROM ${movedFrom[0]})` : '';
+      this.setStatus(`BOUND P${player + 1} ${metaLabel} → ${formatPadBinding(binding, glyphStyle)}${movedTxt}`);
     }
     this.capture = null;
     this.input.setControlProfile(prof);
@@ -345,8 +562,9 @@ export class ControlsModal {
     const pads: ConnectedGamepadInfo[] = this.input.getConnectedGamepads();
     const resolved = this.input.getResolvedPadIndices();
     const sig =
-      pads.map((p) => `${p.index}:${p.id}:${p.activeNow ? 1 : 0}`).join('|') +
-      `#${resolved.join(',')}`;
+      pads
+        .map((p) => `${p.index}:${p.id}:${p.mapping}:${p.activeNow ? 1 : 0}:${p.lastInputLabel}`)
+        .join('|') + `#${resolved.join(',')}`;
     if (!force && sig === this.lastPadsSig) return;
     this.lastPadsSig = sig;
 
@@ -355,7 +573,7 @@ export class ControlsModal {
       const empty = document.createElement('div');
       empty.className = 'controls-pad-empty';
       empty.textContent =
-        'No game controllers detected — plug in USB/Bluetooth & press any button on a controller to wake it up.';
+        'No game controllers detected — plug in USB/Bluetooth Xbox, PlayStation, Switch, or generic controller & press any button to wake it up.';
       this.padsStrip.appendChild(empty);
       return;
     }
@@ -366,17 +584,152 @@ export class ControlsModal {
       const ownerIdx = resolved.indexOf(pad.index);
       const owner = ownerIdx >= 0 ? `P${ownerIdx + 1}` : 'FREE';
       const ownerCls = ownerIdx >= 0 ? `p${ownerIdx + 1}` : 'free';
-      pill.innerHTML = `<span class="pad-live-dot"></span><span class="pad-chip-name"></span><span class="pad-owner-tag ${ownerCls}">${owner}</span>`;
-      const nameEl = pill.querySelector('.pad-chip-name');
-      if (nameEl) nameEl.textContent = formatGamepadName(pad.id, pad.index);
+      const familyBadge =
+        pad.mapping !== 'standard'
+          ? 'RAW'
+          : pad.family === 'xbox'
+            ? 'XBOX'
+            : pad.family === 'playstation'
+              ? 'PS'
+              : pad.family === 'nintendo'
+                ? 'SWITCH'
+                : 'STD';
+
+      const dot = document.createElement('span');
+      dot.className = 'pad-live-dot';
+      const nameEl = document.createElement('span');
+      nameEl.className = 'pad-chip-name';
+      nameEl.textContent = formatGamepadName(pad.id, pad.index);
+      const famEl = document.createElement('span');
+      famEl.className = 'pad-family-tag';
+      famEl.textContent = familyBadge;
+      const ownerEl = document.createElement('span');
+      ownerEl.className = `pad-owner-tag ${ownerCls}`;
+      ownerEl.textContent = owner;
+
+      pill.append(dot, nameEl, famEl, ownerEl);
+      if (pad.lastInputLabel) {
+        const liveEl = document.createElement('span');
+        liveEl.className = 'pad-live-input-tag';
+        liveEl.textContent = pad.lastInputLabel;
+        pill.appendChild(liveEl);
+      }
       this.padsStrip.appendChild(pill);
     }
+  }
+
+  private renderTuningUI(cfg: PlayerControlConfig): void {
+    const ps = cfg.padSettings;
+    const dzPct = Math.round(ps.deadzone * 100);
+    const steerPct = Math.round(ps.steerSensitivity * 100);
+    const aimPct = Math.round(ps.aimSensitivity * 100);
+
+    if (this.deadzoneInput) this.deadzoneInput.value = String(dzPct);
+    if (this.deadzoneVal) this.deadzoneVal.textContent = `${dzPct}%`;
+    if (this.steerSensInput) this.steerSensInput.value = String(steerPct);
+    if (this.steerSensVal) this.steerSensVal.textContent = `${steerPct}%`;
+    if (this.aimSensInput) this.aimSensInput.value = String(aimPct);
+    if (this.aimSensVal) this.aimSensVal.textContent = `${aimPct}%`;
+
+    if (this.tuningSummaryMeta) {
+      this.tuningSummaryMeta.textContent = `DZ ${dzPct}% · STEER ${steerPct}% · AIM ${aimPct}% · RUMBLE ${ps.rumble ? 'ON' : 'OFF'}`;
+    }
+
+    for (const btn of this.padGlyphBtns) {
+      btn.classList.toggle('active', btn.dataset.padGlyph === ps.glyphStyle);
+    }
+    for (const btn of this.padAimStickBtns) {
+      btn.classList.toggle('active', btn.dataset.padAimStick === ps.aimStick);
+    }
+    for (const btn of this.padInvertAimBtns) {
+      btn.classList.toggle('active', (btn.dataset.padInvertAim === 'on') === ps.invertAimY);
+    }
+    for (const btn of this.padInvertPitchBtns) {
+      btn.classList.toggle('active', (btn.dataset.padInvertPitch === 'on') === ps.invertPitchY);
+    }
+    for (const btn of this.padRumbleBtns) {
+      btn.classList.toggle('active', (btn.dataset.padRumble === 'on') === ps.rumble);
+    }
+  }
+
+  private createKeySlotButton(
+    action: ControlAction,
+    slot: BindSlot,
+    codes: readonly string[]
+  ): HTMLButtonElement {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    const listening =
+      this.capture?.kind === 'key' &&
+      this.capture.player === this.activePlayer &&
+      this.capture.action === action &&
+      this.capture.slot === slot;
+    const code = codes[slot];
+    const isAltEmpty = slot === 1 && !code;
+    btn.className = `controls-bind-btn${slot === 1 ? ' is-alt' : ''}${listening ? ' is-listening' : ''}${!code ? ' is-unbound' : ''}`;
+    btn.textContent = listening ? 'PRESS...' : code ? formatKeyCode(code) : isAltEmpty ? '+' : 'UNBOUND';
+    btn.title = code
+      ? `Click to rebind ${slot === 1 ? 'secondary ' : ''}key/mouse · Right-click or Backspace to clear`
+      : `Click to add ${slot === 1 ? 'secondary ' : ''}key or mouse binding`;
+    btn.addEventListener('click', () => {
+      btn.blur();
+      if (listening) this.cancelCapture();
+      else this.startCapture({ kind: 'key', player: this.activePlayer, action, slot });
+    });
+    btn.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      if (code) {
+        this.applyKeyBinding(this.activePlayer, action, slot, null);
+      }
+    });
+    return btn;
+  }
+
+  private createPadSlotButton(
+    action: ControlAction,
+    slot: BindSlot,
+    bindings: readonly PadInputBinding[],
+    glyphStyle: PadFamily
+  ): HTMLButtonElement {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    const listening =
+      this.capture?.kind === 'pad' &&
+      this.capture.player === this.activePlayer &&
+      this.capture.action === action &&
+      this.capture.slot === slot;
+    const binding = bindings[slot];
+    const isAltEmpty = slot === 1 && !binding;
+    btn.className = `controls-bind-btn pad-col${slot === 1 ? ' is-alt' : ''}${listening ? ' is-listening' : ''}${!binding ? ' is-unbound' : ''}`;
+    btn.textContent = listening
+      ? 'PRESS...'
+      : binding
+        ? formatPadBinding(binding, glyphStyle)
+        : isAltEmpty
+          ? '+'
+          : 'UNBOUND';
+    btn.title = binding
+      ? `Click to rebind ${slot === 1 ? 'secondary ' : ''}controller input · Right-click or Backspace to clear`
+      : `Click to add ${slot === 1 ? 'secondary ' : ''}controller button, trigger, or stick`;
+    btn.addEventListener('click', () => {
+      btn.blur();
+      if (listening) this.cancelCapture();
+      else this.startCapture({ kind: 'pad', player: this.activePlayer, action, slot });
+    });
+    btn.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      if (binding) {
+        this.applyPadBinding(this.activePlayer, action, slot, null);
+      }
+    });
+    return btn;
   }
 
   private renderAll(): void {
     const prof: ControlProfile = this.input.getControlProfile();
     const cfg = prof.players[this.activePlayer];
     const pads = this.input.getConnectedGamepads();
+    const glyphStyle = this.input.getPlayerPadGlyphStyle(this.activePlayer);
 
     for (const tab of this.tabBtns) {
       const idx = parseInt(tab.dataset.playerTab ?? '0', 10);
@@ -418,9 +771,15 @@ export class ControlsModal {
       pill.classList.toggle('active', (pill.dataset.ctrlMouseAim === 'on') === cfg.mouseAim);
     }
 
+    const matchedLayout = matchPadPreset(cfg);
+    for (const btn of this.padLayoutBtns) {
+      btn.classList.toggle('active', btn.dataset.padLayout === matchedLayout);
+    }
+
+    this.renderTuningUI(cfg);
     this.resetPlayerBtn.textContent = `RESET P${this.activePlayer + 1} DEFAULTS`;
 
-    // Render remapping rows
+    // Render remapping rows with Primary + Secondary (Alt) editable slots
     this.bindingsBody.replaceChildren();
     for (const meta of CONTROL_ACTIONS) {
       const row = document.createElement('div');
@@ -434,37 +793,21 @@ export class ControlsModal {
       hint.textContent = meta.hint;
       info.append(title, hint);
 
-      const keyBtn = document.createElement('button');
-      keyBtn.type = 'button';
-      const listeningKey =
-        this.capture?.kind === 'key' &&
-        this.capture.player === this.activePlayer &&
-        this.capture.action === meta.id;
-      keyBtn.className = `controls-bind-btn${listeningKey ? ' is-listening' : ''}${cfg.keys[meta.id].length === 0 ? ' is-unbound' : ''}`;
-      keyBtn.textContent = listeningKey ? 'PRESS KEY / CLICK...' : formatKeyList(cfg.keys[meta.id]);
-      keyBtn.title = 'Click to bind a keyboard key or mouse button (Backspace clears)';
-      keyBtn.addEventListener('click', () => {
-        keyBtn.blur();
-        if (listeningKey) this.cancelCapture();
-        else this.startCapture({ kind: 'key', player: this.activePlayer, action: meta.id });
-      });
+      const keyPair = document.createElement('div');
+      keyPair.className = 'controls-bind-pair';
+      keyPair.append(
+        this.createKeySlotButton(meta.id, 0, cfg.keys[meta.id]),
+        this.createKeySlotButton(meta.id, 1, cfg.keys[meta.id])
+      );
 
-      const padBtn = document.createElement('button');
-      padBtn.type = 'button';
-      const listeningPad =
-        this.capture?.kind === 'pad' &&
-        this.capture.player === this.activePlayer &&
-        this.capture.action === meta.id;
-      padBtn.className = `controls-bind-btn pad-col${listeningPad ? ' is-listening' : ''}${cfg.pad[meta.id].length === 0 ? ' is-unbound' : ''}`;
-      padBtn.textContent = listeningPad ? 'PRESS PAD BTN...' : formatPadList(cfg.pad[meta.id]);
-      padBtn.title = 'Click to bind a game controller button, trigger, or stick direction';
-      padBtn.addEventListener('click', () => {
-        padBtn.blur();
-        if (listeningPad) this.cancelCapture();
-        else this.startCapture({ kind: 'pad', player: this.activePlayer, action: meta.id });
-      });
+      const padPair = document.createElement('div');
+      padPair.className = 'controls-bind-pair';
+      padPair.append(
+        this.createPadSlotButton(meta.id, 0, cfg.pad[meta.id], glyphStyle),
+        this.createPadSlotButton(meta.id, 1, cfg.pad[meta.id], glyphStyle)
+      );
 
-      row.append(info, keyBtn, padBtn);
+      row.append(info, keyPair, padPair);
       this.bindingsBody.appendChild(row);
     }
   }

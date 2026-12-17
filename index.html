@@ -634,6 +634,7 @@
           <div class="ctrl-item"><strong>SPACE</strong><span>Hold Preload · Release Over Lip to Pop</span></div>
           <div class="ctrl-item"><strong>MOUSE</strong><span>LMB Shoot · RMB or R Reload (Fast in Air) · Scroll Zoom</span></div>
           <div class="ctrl-item"><strong>SHORTCUTS</strong><span>T Auto-Aim · V Cam · M Mute · F9 / ` Bug Snapshot · Backspace Retry</span></div>
+          <div class="ctrl-item ctrl-item-wide ctrl-item-pad"><strong data-pad-summary-label="bike">GAMEPAD (XBOX)</strong><span data-pad-summary="bike">RT Gas · LT Brake · L-Stick Steer/Flips · R-Stick Aim · RB Shoot · A Pop · X Reload · LB Whip · View Cam · RS Auto-Aim</span></div>
         </div>
 
         <div class="controls-grid controls-grid-desktop glider-only-controls">
@@ -643,6 +644,7 @@
           <div class="ctrl-item"><strong>Q / E</strong><span>360° Barrel Roll Left / Right (Extra Points Near Cliffs)</span></div>
           <div class="ctrl-item"><strong>THERMALS &amp; RINGS</strong><span>Ride Rising Columns for Altitude · Swoop Under Bridges</span></div>
           <div class="ctrl-item"><strong>MOUSE / V</strong><span>Aim &amp; Shoot Pistol In Flight · V Cam · Backspace Retry</span></div>
+          <div class="ctrl-item ctrl-item-wide ctrl-item-pad"><strong data-pad-summary-label="glider">GAMEPAD (XBOX)</strong><span data-pad-summary="glider">L-Stick Bank &amp; Dive/Climb · R-Stick Aim · RB Shoot · A Flare · LB Tuck Boost · Y/B Barrel Roll · View Cam</span></div>
         </div>
 
         <div class="controls-grid controls-grid-touch controls-grid-touch-3 bike-only-controls">
@@ -935,6 +937,7 @@
             <div class="ctrl-item"><strong>SHIFT / Q / E</strong><span>Whip · Nac · Superman</span></div>
             <div class="ctrl-item"><strong>LMB / RMB / R</strong><span>Shoot · Reload (Air Fast)</span></div>
             <div class="ctrl-item"><strong>T / V / M / F9</strong><span>Auto-Aim · Cam · Mute · Bug Snapshot (`)</span></div>
+            <div class="ctrl-item ctrl-item-wide ctrl-item-pad"><strong data-pad-summary-label="bike">GAMEPAD (XBOX)</strong><span data-pad-summary="bike">RT Gas · LT Brake · L-Stick Steer/Flips · R-Stick Aim · RB Shoot · A Pop · X Reload · LB Whip</span></div>
           </div>
           <div class="controls-grid controls-grid-desktop pause-controls-grid glider-only-controls">
             <div class="ctrl-item"><strong>W / S</strong><span>Dive (Speed) · Climb (Lift)</span></div>
@@ -943,6 +946,7 @@
             <div class="ctrl-item"><strong>Q / E</strong><span>Barrel Roll Left / Right</span></div>
             <div class="ctrl-item"><strong>LMB / RMB / R</strong><span>Shoot · Reload In Flight</span></div>
             <div class="ctrl-item"><strong>T / V / M / F9</strong><span>Auto-Aim · Cam · Mute · Bug Snapshot (`)</span></div>
+            <div class="ctrl-item ctrl-item-wide ctrl-item-pad"><strong data-pad-summary-label="glider">GAMEPAD (XBOX)</strong><span data-pad-summary="glider">L-Stick Bank &amp; Dive/Climb · R-Stick Aim · RB Shoot · A Flare · LB Tuck Boost · Y/B Barrel Roll</span></div>
           </div>
           <div class="controls-grid controls-grid-touch controls-grid-touch-3 pause-controls-grid bike-only-controls">
             <div class="ctrl-item"><strong>LEFT THUMB</strong><span>Steer · Pull Down to Brake</span></div>
@@ -1206,13 +1210,117 @@
           </div>
         </div>
 
+        <div class="controls-pad-presets-bar">
+          <div class="controls-pad-preset-group">
+            <span class="param-label">CONTROLLER LAYOUT</span>
+            <div class="controls-presets-btns" role="group" aria-label="Controller button layout preset">
+              <button
+                type="button"
+                class="enemy-pill"
+                data-pad-layout="xbox-racing"
+                title="Xbox Racing Default: RT Gas · LT Brake · L-Stick Steer/Flips · R-Stick Aim · RB Shoot · A Pop · LB Whip · X Reload"
+              >
+                XBOX RACING
+              </button>
+              <button
+                type="button"
+                class="enemy-pill"
+                data-pad-layout="bumper-jumper"
+                title="Bumper Jumper: RT Gas · LT Brake · LB Pop Jump · RB Shoot · A Whip (keeps right thumb on aim stick)"
+              >
+                BUMPER JUMPER
+              </button>
+              <button
+                type="button"
+                class="enemy-pill"
+                data-pad-layout="trigger-shooter"
+                title="Trigger Shooter: A Gas · B Brake · RT Shoot · LT Pop Jump · RB Reload · LB Whip"
+              >
+                TRIGGER SHOOTER
+              </button>
+            </div>
+          </div>
+          <div class="controls-pad-preset-group">
+            <span class="param-label">BUTTON LABELS</span>
+            <div class="controls-presets-btns" role="group" aria-label="Controller button label style">
+              <button type="button" class="enemy-pill active" data-pad-glyph="auto">AUTO</button>
+              <button type="button" class="enemy-pill" data-pad-glyph="xbox">XBOX</button>
+              <button type="button" class="enemy-pill" data-pad-glyph="playstation">PS</button>
+              <button type="button" class="enemy-pill" data-pad-glyph="nintendo">SWITCH</button>
+            </div>
+          </div>
+        </div>
+
+        <details id="controls-tuning-details" class="controls-tuning-details">
+          <summary class="controls-tuning-summary">
+            <span>CONTROLLER TUNING · DEADZONE, SENSITIVITY, INVERT &amp; RUMBLE</span>
+            <span id="controls-tuning-summary-meta" class="controls-tuning-meta">DZ 14% · AIM 100% · RUMBLE ON</span>
+          </summary>
+          <div class="controls-tuning-body">
+            <div class="controls-tuning-sliders">
+              <label class="slider-field" for="ctrl-pad-deadzone">
+                <div class="slider-label-row">
+                  <span class="param-label">STICK DEADZONE</span>
+                  <span id="ctrl-pad-deadzone-val" class="slider-val">14%</span>
+                </div>
+                <input id="ctrl-pad-deadzone" class="param-slider" type="range" min="4" max="38" step="1" value="14" />
+              </label>
+              <label class="slider-field" for="ctrl-pad-steer-sens">
+                <div class="slider-label-row">
+                  <span class="param-label">STEER SENSITIVITY</span>
+                  <span id="ctrl-pad-steer-sens-val" class="slider-val">100%</span>
+                </div>
+                <input id="ctrl-pad-steer-sens" class="param-slider" type="range" min="50" max="180" step="5" value="100" />
+              </label>
+              <label class="slider-field" for="ctrl-pad-aim-sens">
+                <div class="slider-label-row">
+                  <span class="param-label">AIM SENSITIVITY</span>
+                  <span id="ctrl-pad-aim-sens-val" class="slider-val">100%</span>
+                </div>
+                <input id="ctrl-pad-aim-sens" class="param-slider" type="range" min="40" max="240" step="5" value="100" />
+              </label>
+            </div>
+            <div class="controls-tuning-toggles">
+              <div class="enemies-toggle-row" title="Which analog stick moves the pistol aiming reticle">
+                <span class="param-label">AIM STICK</span>
+                <div class="enemies-pills" role="group" aria-label="Controller aim stick">
+                  <button type="button" class="enemy-pill active" data-pad-aim-stick="right">R-STICK</button>
+                  <button type="button" class="enemy-pill" data-pad-aim-stick="left">L-STICK</button>
+                  <button type="button" class="enemy-pill" data-pad-aim-stick="none">OFF</button>
+                </div>
+              </div>
+              <div class="enemies-toggle-row" title="Flip up/down on the pistol aiming stick">
+                <span class="param-label">INVERT AIM Y</span>
+                <div class="enemies-pills" role="group" aria-label="Invert controller aim Y">
+                  <button type="button" class="enemy-pill active" data-pad-invert-aim="off">OFF</button>
+                  <button type="button" class="enemy-pill" data-pad-invert-aim="on">ON</button>
+                </div>
+              </div>
+              <div class="enemies-toggle-row" title="Flip up/down for air frontflip/backflip and glider dive/climb">
+                <span class="param-label">INVERT AIR / GLIDER Y</span>
+                <div class="enemies-pills" role="group" aria-label="Invert controller pitch Y">
+                  <button type="button" class="enemy-pill active" data-pad-invert-pitch="off">OFF</button>
+                  <button type="button" class="enemy-pill" data-pad-invert-pitch="on">ON</button>
+                </div>
+              </div>
+              <div class="enemies-toggle-row" title="Dual-motor controller vibration on gunshots, landings, and impacts">
+                <span class="param-label">RUMBLE</span>
+                <div class="enemies-pills" role="group" aria-label="Controller rumble">
+                  <button type="button" class="enemy-pill active" data-pad-rumble="on">ON</button>
+                  <button type="button" class="enemy-pill" data-pad-rumble="off">OFF</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </details>
+
         <div id="controls-capture-status" class="controls-capture-status hidden" aria-live="polite"></div>
 
         <div class="controls-bind-table">
           <div class="controls-bind-head">
             <span>ACTION</span>
-            <span>KEYBOARD / MOUSE</span>
-            <span>CONTROLLER</span>
+            <span>KEYBOARD / MOUSE (PRI · ALT)</span>
+            <span>CONTROLLER (PRI · ALT)</span>
           </div>
           <div id="controls-bindings-body" class="controls-bindings-body"></div>
         </div>

@@ -293,15 +293,10 @@ export class GliderPhysics {
       return events;
     }
 
-    // 1. Read Flight Controls
-    // W/Up = Dive (nose down), S/Down = Pull Up (climb), A/D = Bank Left/Right
-    // Space = Flare / Airbrake, Shift = Speed Tuck / Boost, Q/E = Left/Right Barrel Roll
-    const divePressed =
-      input.isDown('KeyW') || input.isDown('ArrowUp') || input.touchAirFrontflip || input.touchThrottle;
-    const climbPressed =
-      input.isDown('KeyS') || input.isDown('ArrowDown') || input.touchAirBackflip || input.touchBrake;
-    const digitalPitchCmd = (climbPressed ? 1 : 0) - (divePressed ? 1 : 0);
-    const rawPitchCmd = Math.abs(input.touchPitchAxis) > 0.01 ? input.touchPitchAxis : digitalPitchCmd;
+    // 1. Read Flight Controls (honors custom keyboard bindings, touch stick, and analog Xbox/gamepad L-Stick!)
+    // W/Up/L-Stick Up = Dive (nose down), S/Down/L-Stick Down = Pull Up (climb), A/D/L-Stick X = Bank Left/Right
+    // Space/A = Flare / Airbrake, Shift/LB = Speed Tuck / Boost, Q/E or Y/B = Left/Right Barrel Roll
+    const rawPitchCmd = input.airPitchAxis; // -1 dive, +1 climb
     const rawRollCmd = input.steerAxis; // -1 left, +1 right
 
     this.flaring = input.jumpHeld;

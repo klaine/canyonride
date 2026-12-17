@@ -2,11 +2,15 @@ import * as THREE from 'three';
 import {
   cloneControlProfile,
   CONTROL_ACTIONS,
+  detectPadFamily,
+  formatPadBinding,
   loadControlProfile,
   MAX_PLAYERS,
+  resolvePadGlyphStyle,
   saveControlProfile,
   type ControlAction,
   type ControlProfile,
+  type PadFamily,
   type PadInputBinding,
   type PlayerControlConfig,
   type PlayerCount,
@@ -20,8 +24,14 @@ export interface PlayerInput {
   readonly isTouchActive: boolean;
   readonly throttle: boolean;
   readonly brake: boolean;
+  /** Analog throttle amount in [0, 1] (keyboard/touch = 0 or 1; Xbox RT = smooth analog). */
+  readonly throttleAxis: number;
+  /** Analog brake amount in [0, 1] (keyboard/touch = 0 or 1; Xbox LT = smooth analog). */
+  readonly brakeAxis: number;
   readonly airFrontflip: boolean;
   readonly airBackflip: boolean;
+  /** Analog air / glider pitch in [-1, 1] (negative = dive/frontflip, positive = climb/backflip). */
+  readonly airPitchAxis: number;
   readonly steerLeft: boolean;
   readonly steerRight: boolean;
   readonly steerAxis: number;
@@ -53,18 +63,26 @@ export interface ViewportRect {
 export interface ConnectedGamepadInfo {
   index: number;
   id: string;
+  mapping: string;
+  family: PadFamily;
   activeNow: boolean;
+  lastInputLabel: string;
 }
 
 interface RawPadSnapshot {
   index: number;
   id: string;
+  mapping: string;
+  family: PadFamily;
   buttonsDown: boolean[];
   buttonsPrev: boolean[];
   buttonValues: number[];
+  buttonValuesPrev: number[];
   axes: number[];
   axesPrev: number[];
   activeNow: boolean;
+  lastInputLabel: string;
+  lastInputTimeMs: number;
 }
 
 interface GamepadState {
@@ -73,8 +91,11 @@ interface GamepadState {
   steerAxis: number;
   throttle: boolean;
   brake: boolean;
+  throttleAxis: number;
+  brakeAxis: number;
   airFrontflip: boolean;
   airBackflip: boolean;
+  airPitchAxis: number;
   jumpHeld: boolean;
   jumpJustPressed: boolean;
   jumpJustReleased: boolean;
@@ -83,13 +104,13 @@ interface GamepadState {
   reloadJustPressed: boolean;
   pauseJustPressed: boolean;
   cameraJustPressed: boolean;
+  autoAimJustPressed: boolean;
   whipHeld: boolean;
   nacHeld: boolean;
   superHeld: boolean;
   aimSlewX: number;
   aimSlewY: number;
   prevActionDown: Record<ControlAction, boolean>;
-  prevPause: boolean;
 }
 
 function createEmptyActionMap(): Record<ControlAction, boolean> {
@@ -98,6 +119,8 @@ function createEmptyActionMap(): Record<ControlAction, boolean> {
     brake: false,
     steerLeft: false,
     steerRight: false,
+    pitchForward: false,
+    pitchBack: false,
     jump: false,
     fire: false,
     reload: false,
@@ -105,6 +128,8 @@ function createEmptyActionMap(): Record<ControlAction, boolean> {
     nac: false,
     superman: false,
     camera: false,
+    autoAim: false,
+    pause: false,
   };
 }
 
@@ -115,8 +140,11 @@ function createGamepadState(): GamepadState {
     steerAxis: 0,
     throttle: false,
     brake: false,
+    throttleAxis: 0,
+    brakeAxis: 0,
     airFrontflip: false,
     airBackflip: false,
+    airPitchAxis: 0,
     jumpHeld: false,
     jumpJustPressed: false,
     jumpJustReleased: false,
@@ -125,13 +153,13 @@ function createGamepadState(): GamepadState {
     reloadJustPressed: false,
     pauseJustPressed: false,
     cameraJustPressed: false,
+    autoAimJustPressed: false,
     whipHeld: false,
     nacHeld: false,
     superHeld: false,
     aimSlewX: 0,
     aimSlewY: 0,
     prevActionDown: createEmptyActionMap(),
-    prevPause: false,
   };
 }
 
@@ -141,8 +169,11 @@ function resetGamepadState(g: GamepadState): void {
   g.steerAxis = 0;
   g.throttle = false;
   g.brake = false;
+  g.throttleAxis = 0;
+  g.brakeAxis = 0;
   g.airFrontflip = false;
   g.airBackflip = false;
+  g.airPitchAxis = 0;
   g.jumpHeld = false;
   g.jumpJustPressed = false;
   g.jumpJustReleased = false;
@@ -151,46 +182,75 @@ function resetGamepadState(g: GamepadState): void {
   g.reloadJustPressed = false;
   g.pauseJustPressed = false;
   g.cameraJustPressed = false;
+  g.autoAimJustPressed = false;
   g.whipHeld = false;
   g.nacHeld = false;
   g.superHeld = false;
   g.aimSlewX = 0;
   g.aimSlewY = 0;
   g.prevActionDown = createEmptyActionMap();
-  g.prevPause = false;
 }
 
-function deadzone(v: number, dz = 0.14): number {
-  return Math.abs(v) <= dz ? 0 : Math.sign(v) * ((Math.abs(v) - dz) / (1 - dz));
+function applyRadialDeadzone(x: number, y: number, dz: number): { x: number; y: number } {
+  const mag = Math.hypot(x, y);
+  if (mag <= dz) return { x: 0, y: 0 };
+  const norm = THREE.MathUtils.clamp((mag - dz) / Math.max(0.05, 1 - dz), 0, 1);
+  // Subtle non-linear curve (1.28) keeps fine micro-aim steady while full deflection sweeps fast
+  const curved = Math.pow(norm, 1.28);
+  return { x: (x / mag) * curved, y: (y / mag) * curved };
 }
 
-function evalPadBindingValue(snap: RawPadSnapshot, b: PadInputBinding): number {
+function evalPadBindingValue(snap: RawPadSnapshot, b: PadInputBinding, stickDeadzone = 0.14): number {
   if (b.kind === 'button') {
     const val = snap.buttonValues[b.index] ?? 0;
     const pressed = snap.buttonsDown[b.index] ?? false;
-    return pressed ? Math.max(val, 1) : val > 0.2 ? val : 0;
+    // True analog triggers (Xbox RT/LT, DualSense R2/L2) report fractional values in (0, 1) even while pressed=true
+    if (val > 0 && val < 0.999) {
+      const trigDz = 0.06;
+      return val <= trigDz ? 0 : THREE.MathUtils.clamp((val - trigDz) / (1 - trigDz), 0, 1);
+    }
+    if (val >= 0.999 || pressed) return 1;
+    return 0;
   }
   const ax = snap.axes[b.index] ?? 0;
+  if (b.range === 'full') {
+    // Full-range trigger axis resting at -dir and pulling to +dir
+    const raw = (ax * b.dir + 1) * 0.5;
+    const trigDz = 0.08;
+    return raw <= trigDz ? 0 : THREE.MathUtils.clamp((raw - trigDz) / (1 - trigDz), 0, 1);
+  }
   const directed = ax * b.dir;
-  if (directed <= 0.16) return 0;
-  return THREE.MathUtils.clamp((directed - 0.16) / 0.84, 0, 1);
+  const dz = THREE.MathUtils.clamp(stickDeadzone, 0.04, 0.38);
+  if (directed <= dz) return 0;
+  return THREE.MathUtils.clamp((directed - dz) / Math.max(0.05, 1 - dz), 0, 1);
 }
 
-function evalPadActionAnalog(snap: RawPadSnapshot, bindings: readonly PadInputBinding[]): number {
+function evalPadActionAnalog(
+  snap: RawPadSnapshot,
+  bindings: readonly PadInputBinding[],
+  stickDeadzone = 0.14
+): number {
   let maxVal = 0;
   for (let i = 0; i < bindings.length; i++) {
-    const v = evalPadBindingValue(snap, bindings[i]);
+    const v = evalPadBindingValue(snap, bindings[i], stickDeadzone);
     if (v > maxVal) maxVal = v;
   }
   return maxVal;
 }
 
-function evalPadActionBool(snap: RawPadSnapshot, bindings: readonly PadInputBinding[], threshold = 0.32): boolean {
+function evalPadActionBool(
+  snap: RawPadSnapshot,
+  bindings: readonly PadInputBinding[],
+  stickDeadzone = 0.14,
+  threshold = 0.32
+): boolean {
   for (let i = 0; i < bindings.length; i++) {
     const b = bindings[i];
+    const v = evalPadBindingValue(snap, b, stickDeadzone);
     if (b.kind === 'button') {
-      if ((snap.buttonsDown[b.index] ?? false) || (snap.buttonValues[b.index] ?? 0) > 0.22) return true;
-    } else if (evalPadBindingValue(snap, b) >= threshold) {
+      // Analog triggers activate digital actions gently (> 0.14); digital buttons return 1.0
+      if (v >= Math.min(threshold, 0.18)) return true;
+    } else if (v >= threshold) {
       return true;
     }
   }
@@ -243,6 +303,9 @@ export class InputManager implements PlayerInput {
     createGamepadState(),
   ];
   private readonly rawPads = new Map<number, RawPadSnapshot>();
+  private resolvedPadIndices: [number, number, number, number] = [-1, -1, -1, -1];
+  private readonly captureBaselineAxes = new Map<number, number[]>();
+  private readonly lastRumbleMs: [number, number, number, number] = [0, 0, 0, 0];
   /** Active local player count (1..4). When > 1, routes split-screen inputs strictly by player config. */
   activePlayerCount: PlayerCount = 1;
   /** Convenience flag reflecting activePlayerCount > 1. */
@@ -524,9 +587,18 @@ export class InputManager implements PlayerInput {
 
   /** Returns live list of all currently connected controllers with activity state. */
   getConnectedGamepads(): ConnectedGamepadInfo[] {
+    const now = performance.now();
     const list: ConnectedGamepadInfo[] = [];
     for (const snap of this.rawPads.values()) {
-      list.push({ index: snap.index, id: snap.id, activeNow: snap.activeNow });
+      const freshLabel = now - snap.lastInputTimeMs < 1400 ? snap.lastInputLabel : '';
+      list.push({
+        index: snap.index,
+        id: snap.id,
+        mapping: snap.mapping,
+        family: snap.family,
+        activeNow: snap.activeNow,
+        lastInputLabel: freshLabel,
+      });
     }
     list.sort((a, b) => a.index - b.index);
     return list;
@@ -535,28 +607,72 @@ export class InputManager implements PlayerInput {
   /** Returns the currently resolved physical gamepad index (-1 if none) for [P1, P2, P3, P4]. */
   getResolvedPadIndices(): [number, number, number, number] {
     return [
-      this.gamepads[0].padIndex,
-      this.gamepads[1].padIndex,
-      this.gamepads[2].padIndex,
-      this.gamepads[3].padIndex,
+      this.resolvedPadIndices[0],
+      this.resolvedPadIndices[1],
+      this.resolvedPadIndices[2],
+      this.resolvedPadIndices[3],
     ];
   }
 
+  /** Returns the connected gamepad id string for a player (or undefined if no controller is resolved). */
+  getResolvedPadId(playerIndex: PlayerIndex): string | undefined {
+    const idx = this.resolvedPadIndices[playerIndex];
+    if (idx >= 0) return this.rawPads.get(idx)?.id;
+    const cfg = this.profile.players[playerIndex];
+    if (typeof cfg.gamepad === 'number') return this.rawPads.get(cfg.gamepad)?.id;
+    return undefined;
+  }
+
+  /** Resolves the effective button glyph family (xbox / playstation / nintendo / generic) for a player. */
+  getPlayerPadGlyphStyle(playerIndex: PlayerIndex): PadFamily {
+    return resolvePadGlyphStyle(this.profile.players[playerIndex].padSettings.glyphStyle, this.getResolvedPadId(playerIndex));
+  }
+
+  /** Snapshots resting axis values right as binding capture starts so full-range triggers (-1..+1) capture cleanly. */
+  capturePadBaseline(): void {
+    this.captureBaselineAxes.clear();
+    for (const snap of this.rawPads.values()) {
+      this.captureBaselineAxes.set(snap.index, [...snap.axes]);
+    }
+  }
+
   /**
-   * Checks if any physical controller just pressed a button or pushed a stick beyond 0.65.
-   * Used by the Controls Modal for "Press any button on controller to assign" and gamepad remapping!
+   * Checks if any physical controller just pressed a button, pulled an analog trigger, or pushed a stick.
+   * Supports both standard W3C gamepads (Xbox One / DualSense / Switch Pro) and raw DirectInput trigger axes.
    */
   detectFreshPadInput(filterPadIndex?: number): { padIndex: number; binding: PadInputBinding } | null {
     for (const snap of this.rawPads.values()) {
       if (filterPadIndex !== undefined && filterPadIndex >= 0 && snap.index !== filterPadIndex) continue;
       for (let bi = 0; bi < snap.buttonsDown.length; bi++) {
-        if (snap.buttonsDown[bi] && !snap.buttonsPrev[bi]) {
+        const curVal = snap.buttonValues[bi] ?? 0;
+        const prevVal = snap.buttonValuesPrev[bi] ?? 0;
+        const downNow = snap.buttonsDown[bi] || curVal > 0.42;
+        const downPrev = snap.buttonsPrev[bi] || prevVal > 0.42;
+        if (downNow && !downPrev) {
           return { padIndex: snap.index, binding: { kind: 'button', index: bi } };
         }
       }
-      for (let ai = 0; ai < Math.min(4, snap.axes.length); ai++) {
+      const base = this.captureBaselineAxes.get(snap.index);
+      const axisCount = Math.min(16, snap.axes.length);
+      for (let ai = 0; ai < axisCount; ai++) {
         const cur = snap.axes[ai] ?? 0;
         const prev = snap.axesPrev[ai] ?? 0;
+        const rest = base?.[ai] ?? 0;
+        // Full-range trigger axis resting near -1 and moving toward +1
+        if (rest < -0.7) {
+          if (cur > -0.15 && prev <= -0.15) {
+            return { padIndex: snap.index, binding: { kind: 'axis', index: ai, dir: 1, range: 'full' } };
+          }
+          continue;
+        }
+        // Full-range inverted trigger axis resting near +1 and moving toward -1
+        if (rest > 0.7) {
+          if (cur < 0.15 && prev >= 0.15) {
+            return { padIndex: snap.index, binding: { kind: 'axis', index: ai, dir: -1, range: 'full' } };
+          }
+          continue;
+        }
+        // Standard bipolar stick axis resting near 0
         if (cur > 0.65 && prev <= 0.65) {
           return { padIndex: snap.index, binding: { kind: 'axis', index: ai, dir: 1 } };
         }
@@ -566,6 +682,47 @@ export class InputManager implements PlayerInput {
       }
     }
     return null;
+  }
+
+  /** Fires subtle dual-motor rumble on Xbox / DualSense / standard controllers if enabled for this player. */
+  rumblePlayer(
+    playerIndex: PlayerIndex,
+    strongMagnitude: number,
+    weakMagnitude: number,
+    durationMs: number
+  ): void {
+    if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') return;
+    if (!this.profile.players[playerIndex].padSettings.rumble) return;
+    const padIdx = this.gamepads[playerIndex].padIndex;
+    if (padIdx < 0) return;
+    const now = performance.now();
+    if (now - this.lastRumbleMs[playerIndex] < 28) return;
+    this.lastRumbleMs[playerIndex] = now;
+    try {
+      const gp = navigator.getGamepads()[padIdx] as
+        | (Gamepad & {
+            vibrationActuator?: {
+              playEffect?: (
+                type: string,
+                params: { startDelay: number; duration: number; strongMagnitude: number; weakMagnitude: number }
+              ) => Promise<unknown>;
+            };
+          })
+        | null;
+      const act = gp?.vibrationActuator;
+      if (act && typeof act.playEffect === 'function') {
+        void act
+          .playEffect('dual-rumble', {
+            startDelay: 0,
+            duration: Math.max(20, Math.min(600, Math.round(durationMs))),
+            strongMagnitude: THREE.MathUtils.clamp(strongMagnitude, 0, 1),
+            weakMagnitude: THREE.MathUtils.clamp(weakMagnitude, 0, 1),
+          })
+          .catch(() => {});
+      }
+    } catch {
+      // ignore unsupported rumble contexts
+    }
   }
 
   setTouchActivatedListener(cb: () => void): void {
@@ -672,31 +829,41 @@ export class InputManager implements PlayerInput {
     this.setAimScreenPosition(this.mouseScreen.x + dx, this.mouseScreen.y + dy);
   }
 
-  /** Polls all connected HTML5 Gamepads and routes them to P1/P2 using ControlProfile assignments & custom bindings. */
+  /** Polls all connected HTML5 Gamepads and routes them to P1..P4 using ControlProfile assignments & custom bindings. */
   pollGamepad(dt: number): void {
     if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') return;
     const pads = navigator.getGamepads();
     const seenIndices = new Set<number>();
+    const nowMs = performance.now();
 
     for (let i = 0; i < pads.length; i++) {
       const p = pads[i];
       if (!p || !p.connected) continue;
       seenIndices.add(p.index);
+      const padId = p.id || `Controller ${p.index + 1}`;
+      const family = detectPadFamily(padId);
       let snap = this.rawPads.get(p.index);
       if (!snap) {
         snap = {
           index: p.index,
-          id: p.id || `Controller ${p.index + 1}`,
+          id: padId,
+          mapping: p.mapping || '',
+          family,
           buttonsDown: [],
           buttonsPrev: [],
           buttonValues: [],
+          buttonValuesPrev: [],
           axes: [],
           axesPrev: [],
           activeNow: false,
+          lastInputLabel: '',
+          lastInputTimeMs: -Infinity,
         };
         this.rawPads.set(p.index, snap);
       }
-      snap.id = p.id || `Controller ${p.index + 1}`;
+      snap.id = padId;
+      snap.mapping = p.mapping || '';
+      snap.family = family;
 
       let activeNow = false;
       const bLen = p.buttons.length;
@@ -704,15 +871,24 @@ export class InputManager implements PlayerInput {
         snap.buttonsDown = new Array<boolean>(bLen).fill(false);
         snap.buttonsPrev = new Array<boolean>(bLen).fill(false);
         snap.buttonValues = new Array<number>(bLen).fill(0);
+        snap.buttonValuesPrev = new Array<number>(bLen).fill(0);
       }
+      const labelStyle: PadFamily = family === 'generic' ? 'xbox' : family;
       for (let bi = 0; bi < bLen; bi++) {
         snap.buttonsPrev[bi] = snap.buttonsDown[bi];
+        snap.buttonValuesPrev[bi] = snap.buttonValues[bi];
         const b = p.buttons[bi];
         const val = b?.value ?? 0;
         const down = Boolean(b?.pressed) || val > 0.28;
         snap.buttonsDown[bi] = down;
         snap.buttonValues[bi] = val;
-        if (down) activeNow = true;
+        if (down) {
+          activeNow = true;
+          if (!snap.buttonsPrev[bi]) {
+            snap.lastInputLabel = formatPadBinding({ kind: 'button', index: bi }, labelStyle);
+            snap.lastInputTimeMs = nowMs;
+          }
+        }
       }
 
       const aLen = p.axes.length;
@@ -724,7 +900,13 @@ export class InputManager implements PlayerInput {
         snap.axesPrev[ai] = snap.axes[ai];
         const v = p.axes[ai] ?? 0;
         snap.axes[ai] = v;
-        if (Math.abs(v) > 0.35) activeNow = true;
+        if (ai < 4 && Math.abs(v) > 0.35) {
+          activeNow = true;
+          if (Math.abs(v) > 0.6 && Math.abs(snap.axesPrev[ai]) <= 0.6) {
+            snap.lastInputLabel = formatPadBinding({ kind: 'axis', index: ai, dir: v < 0 ? -1 : 1 }, labelStyle);
+            snap.lastInputTimeMs = nowMs;
+          }
+        }
       }
       snap.activeNow = activeNow;
     }
@@ -760,8 +942,9 @@ export class InputManager implements PlayerInput {
         }
       }
     }
+    this.resolvedPadIndices = resolved;
 
-    // Populate each player's evaluated GamepadState from their resolved controller + custom pad bindings
+    // Populate each player's evaluated GamepadState from their resolved controller + custom pad bindings & settings
     for (let slot = 0; slot < MAX_PLAYERS; slot++) {
       const g = this.gamepads[slot];
       const padIdx = resolved[slot];
@@ -772,23 +955,33 @@ export class InputManager implements PlayerInput {
       }
 
       const cfg = this.profile.players[slot];
+      const ps = cfg.padSettings;
+      const dz = ps.deadzone;
       g.connected = true;
       g.padIndex = snap.index;
 
-      const leftVal = evalPadActionAnalog(snap, cfg.pad.steerLeft);
-      const rightVal = evalPadActionAnalog(snap, cfg.pad.steerRight);
+      const leftVal = evalPadActionAnalog(snap, cfg.pad.steerLeft, dz);
+      const rightVal = evalPadActionAnalog(snap, cfg.pad.steerRight, dz);
       const rawSteer = THREE.MathUtils.clamp(rightVal - leftVal, -1, 1);
-      g.steerAxis = Math.sign(rawSteer) * Math.pow(Math.abs(rawSteer), 1.15);
+      const curvedSteer = Math.sign(rawSteer) * Math.pow(Math.abs(rawSteer), 1.15) * ps.steerSensitivity;
+      g.steerAxis = THREE.MathUtils.clamp(curvedSteer, -1, 1);
 
-      const throttleNow = evalPadActionBool(snap, cfg.pad.throttle, 0.25);
-      const brakeNow = evalPadActionBool(snap, cfg.pad.brake, 0.25);
-      const ly = deadzone(snap.axes[1] ?? 0, 0.18);
-      g.throttle = throttleNow;
-      g.brake = brakeNow;
-      g.airFrontflip = ly < -0.45 || throttleNow;
-      g.airBackflip = ly > 0.45 || brakeNow;
+      const throttleAnalog = evalPadActionAnalog(snap, cfg.pad.throttle, dz);
+      const brakeAnalog = evalPadActionAnalog(snap, cfg.pad.brake, dz);
+      g.throttleAxis = throttleAnalog;
+      g.brakeAxis = brakeAnalog;
+      g.throttle = throttleAnalog > 0.08;
+      g.brake = brakeAnalog > 0.08;
 
-      const jumpNow = evalPadActionBool(snap, cfg.pad.jump);
+      const pitchFwdAnalog = evalPadActionAnalog(snap, cfg.pad.pitchForward, dz);
+      const pitchBackAnalog = evalPadActionAnalog(snap, cfg.pad.pitchBack, dz);
+      const rawPitch = THREE.MathUtils.clamp(pitchBackAnalog - pitchFwdAnalog, -1, 1);
+      const signedPitch = ps.invertPitchY ? -rawPitch : rawPitch;
+      g.airPitchAxis = signedPitch;
+      g.airFrontflip = signedPitch < -0.34;
+      g.airBackflip = signedPitch > 0.34;
+
+      const jumpNow = evalPadActionBool(snap, cfg.pad.jump, dz);
       g.jumpJustPressed = jumpNow && !g.prevActionDown.jump;
       g.jumpJustReleased = !jumpNow && g.prevActionDown.jump;
       if (slot === 0) {
@@ -802,38 +995,50 @@ export class InputManager implements PlayerInput {
       g.jumpHeld = jumpNow;
       g.prevActionDown.jump = jumpNow;
 
-      const fireNow = evalPadActionBool(snap, cfg.pad.fire);
+      const fireNow = evalPadActionBool(snap, cfg.pad.fire, dz);
       g.fireJustPressed = fireNow && !g.prevActionDown.fire;
       g.fireHeld = fireNow;
       g.prevActionDown.fire = fireNow;
 
-      const reloadNow = evalPadActionBool(snap, cfg.pad.reload);
+      const reloadNow = evalPadActionBool(snap, cfg.pad.reload, dz);
       g.reloadJustPressed = reloadNow && !g.prevActionDown.reload;
       g.prevActionDown.reload = reloadNow;
 
-      const camNow = evalPadActionBool(snap, cfg.pad.camera);
+      const camNow = evalPadActionBool(snap, cfg.pad.camera, dz);
       g.cameraJustPressed = camNow && !g.prevActionDown.camera;
       g.prevActionDown.camera = camNow;
 
-      const pauseNow = Boolean(snap.buttonsDown[9]); // Start / Options
-      g.pauseJustPressed = pauseNow && !g.prevPause;
-      g.prevPause = pauseNow;
+      const autoAimNow = evalPadActionBool(snap, cfg.pad.autoAim, dz);
+      g.autoAimJustPressed = autoAimNow && !g.prevActionDown.autoAim;
+      g.prevActionDown.autoAim = autoAimNow;
 
-      g.whipHeld = evalPadActionBool(snap, cfg.pad.whip);
-      g.nacHeld = evalPadActionBool(snap, cfg.pad.nac);
-      g.superHeld = evalPadActionBool(snap, cfg.pad.superman);
+      const pauseNow = evalPadActionBool(snap, cfg.pad.pause, dz);
+      g.pauseJustPressed = pauseNow && !g.prevActionDown.pause;
+      g.prevActionDown.pause = pauseNow;
 
-      // Right-stick aim slewing
-      const rx = deadzone(snap.axes[2] ?? 0, 0.16);
-      const ry = deadzone(snap.axes[3] ?? 0, 0.16);
+      g.whipHeld = evalPadActionBool(snap, cfg.pad.whip, dz);
+      g.nacHeld = evalPadActionBool(snap, cfg.pad.nac, dz);
+      g.superHeld = evalPadActionBool(snap, cfg.pad.superman, dz);
+
+      // Configurable aim stick slewing (default Right Stick axes 2/3) with radial deadzone & sensitivity
+      let rx = 0;
+      let ry = 0;
+      if (ps.aimStick !== 'none') {
+        const axX = ps.aimStick === 'left' ? (snap.axes[0] ?? 0) : (snap.axes[2] ?? 0);
+        const axY = ps.aimStick === 'left' ? (snap.axes[1] ?? 0) : (snap.axes[3] ?? 0);
+        const aimVec = applyRadialDeadzone(axX, axY, dz);
+        rx = aimVec.x;
+        ry = ps.invertAimY ? -aimVec.y : aimVec.y;
+      }
       g.aimSlewX = rx;
       g.aimSlewY = ry;
 
-      if (Math.hypot(rx, ry) > 0.01 && this.isPlaying) {
+      if (Math.hypot(rx, ry) > 0.005 && this.isPlaying) {
         if (this.splitScreenMode && this.playerViews[slot]) {
-          this.playerViews[slot].slewAimNDC(rx * 1.9 * dt, -ry * 1.9 * dt);
+          const sens = 1.9 * ps.aimSensitivity;
+          this.playerViews[slot].slewAimNDC(rx * sens * dt, -ry * sens * dt);
         } else if (slot === 0) {
-          const speed = Math.min(window.innerWidth, window.innerHeight) * 1.15;
+          const speed = Math.min(window.innerWidth, window.innerHeight) * 1.15 * ps.aimSensitivity;
           this.slewAimScreenPosition(rx * speed * dt, ry * speed * dt);
         }
       }
@@ -913,39 +1118,73 @@ export class InputManager implements PlayerInput {
 
   private soloArrowDown(arrow: string, action: ControlAction): boolean {
     if (this.splitScreenMode) return false;
-    // Allow Arrow keys as a 1P fallback unless the user explicitly bound that arrow to a different P1 action
+    // Allow Arrow keys as a 1P fallback unless the user explicitly bound that arrow to a non-cobindable P1 action
     for (const { id } of CONTROL_ACTIONS) {
-      if (id !== action && this.profile.players[0].keys[id].includes(arrow)) return false;
+      if (id === action) continue;
+      if ((action === 'throttle' && id === 'pitchForward') || (action === 'pitchForward' && id === 'throttle')) continue;
+      if ((action === 'brake' && id === 'pitchBack') || (action === 'pitchBack' && id === 'brake')) continue;
+      if (this.profile.players[0].keys[id].includes(arrow)) return false;
     }
     return this.keysDown.has(arrow);
   }
 
-  get throttle(): boolean {
-    return (
+  get throttleAxis(): number {
+    if (
       this.forceThrottle ||
       this.touchThrottle ||
       (this.autoThrottle && !this.brake) ||
-      this.gamepads[0].throttle ||
       this.isActionKeyDown(this.profile.players[0], 'throttle') ||
       this.soloArrowDown('ArrowUp', 'throttle')
-    );
+    ) {
+      return 1;
+    }
+    return this.gamepads[0].throttleAxis;
+  }
+
+  get brakeAxis(): number {
+    if (
+      this.touchBrake ||
+      this.isActionKeyDown(this.profile.players[0], 'brake') ||
+      this.soloArrowDown('ArrowDown', 'brake')
+    ) {
+      return 1;
+    }
+    return this.gamepads[0].brakeAxis;
+  }
+
+  get throttle(): boolean {
+    return this.throttleAxis > 0.08;
   }
 
   get brake(): boolean {
-    return (
-      this.touchBrake ||
-      this.gamepads[0].brake ||
-      this.isActionKeyDown(this.profile.players[0], 'brake') ||
-      this.soloArrowDown('ArrowDown', 'brake')
-    );
+    return this.brakeAxis > 0.08;
+  }
+
+  get airPitchAxis(): number {
+    const kbFwd =
+      this.isActionKeyDown(this.profile.players[0], 'pitchForward') ||
+      this.soloArrowDown('ArrowUp', 'pitchForward') ||
+      this.touchAirFrontflip
+        ? 1
+        : 0;
+    const kbBack =
+      this.isActionKeyDown(this.profile.players[0], 'pitchBack') ||
+      this.soloArrowDown('ArrowDown', 'pitchBack') ||
+      this.touchAirBackflip
+        ? 1
+        : 0;
+    const digital = kbBack - kbFwd;
+    if (digital !== 0) return digital;
+    if (Math.abs(this.touchPitchAxis) > 0.01) return THREE.MathUtils.clamp(this.touchPitchAxis, -1, 1);
+    return this.gamepads[0].airPitchAxis;
   }
 
   get airFrontflip(): boolean {
     return (
       this.touchAirFrontflip ||
       this.gamepads[0].airFrontflip ||
-      this.isActionKeyDown(this.profile.players[0], 'throttle') ||
-      this.soloArrowDown('ArrowUp', 'throttle')
+      this.isActionKeyDown(this.profile.players[0], 'pitchForward') ||
+      this.soloArrowDown('ArrowUp', 'pitchForward')
     );
   }
 
@@ -953,8 +1192,8 @@ export class InputManager implements PlayerInput {
     return (
       this.touchAirBackflip ||
       this.gamepads[0].airBackflip ||
-      this.isActionKeyDown(this.profile.players[0], 'brake') ||
-      this.soloArrowDown('ArrowDown', 'brake')
+      this.isActionKeyDown(this.profile.players[0], 'pitchBack') ||
+      this.soloArrowDown('ArrowDown', 'pitchBack')
     );
   }
 
@@ -1073,11 +1312,27 @@ export class InputManager implements PlayerInput {
   }
 
   get cameraToggleJustPressed(): boolean {
+    const soloC =
+      !this.splitScreenMode &&
+      !CONTROL_ACTIONS.some((a) => a.id !== 'camera' && this.profile.players[0].keys[a.id].includes('KeyC')) &&
+      this.wasPressed('KeyC');
     return (
       this.gamepads[0].cameraJustPressed ||
       this.wasActionKeyPressed(this.profile.players[0], 'camera') ||
-      (!this.splitScreenMode && this.wasPressed('KeyC'))
+      soloC
     );
+  }
+
+  get autoAimToggleJustPressed(): boolean {
+    for (let i = 0; i < this.activePlayerCount; i++) {
+      if (
+        this.gamepads[i].autoAimJustPressed ||
+        this.wasActionKeyPressed(this.profile.players[i], 'autoAim')
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   wasPlayerCameraTogglePressed(playerIndex: PlayerIndex): boolean {
@@ -1096,14 +1351,25 @@ export class InputManager implements PlayerInput {
   }
 
   get pauseJustPressed(): boolean {
-    let anyPadPause = false;
+    let anyPlayerPause = false;
     for (let i = 0; i < this.activePlayerCount; i++) {
-      if (this.gamepads[i].pauseJustPressed) {
-        anyPadPause = true;
+      if (
+        this.gamepads[i].pauseJustPressed ||
+        this.wasActionKeyPressed(this.profile.players[i], 'pause')
+      ) {
+        anyPlayerPause = true;
         break;
       }
     }
-    return this.touchPauseJustPressed || anyPadPause || this.wasPressed('Escape') || this.wasPressed('KeyP');
+    // Always keep Escape as a guaranteed keyboard safety escape hatch
+    return this.touchPauseJustPressed || anyPlayerPause || this.wasPressed('Escape');
+  }
+
+  get padTitleStartJustPressed(): boolean {
+    for (let i = 0; i < this.activePlayerCount; i++) {
+      if (this.gamepads[i].pauseJustPressed) return true;
+    }
+    return false;
   }
 
   get mouseAimInitialized(): boolean {
@@ -1139,6 +1405,7 @@ export class InputManager implements PlayerInput {
       g.reloadJustPressed = false;
       g.pauseJustPressed = false;
       g.cameraJustPressed = false;
+      g.autoAimJustPressed = false;
     }
   }
 
@@ -1286,21 +1553,44 @@ export class PlayerInputView implements PlayerInput {
     return (performance.now() - this.lastManualAimMs) / 1000;
   }
 
+  get brakeAxis(): number {
+    if (this.mgr.isActionKeyDown(this.cfg, 'brake')) return 1;
+    return this.gp.brakeAxis;
+  }
+
+  get throttleAxis(): number {
+    if (
+      this.mgr.forceThrottle ||
+      (this.mgr.autoThrottle && !this.brake) ||
+      this.mgr.isActionKeyDown(this.cfg, 'throttle')
+    ) {
+      return 1;
+    }
+    return this.gp.throttleAxis;
+  }
+
   get brake(): boolean {
-    return this.gp.brake || this.mgr.isActionKeyDown(this.cfg, 'brake');
+    return this.brakeAxis > 0.08;
   }
 
   get throttle(): boolean {
-    const keyGas = this.mgr.isActionKeyDown(this.cfg, 'throttle');
-    return this.mgr.forceThrottle || (this.mgr.autoThrottle && !this.brake) || this.gp.throttle || keyGas;
+    return this.throttleAxis > 0.08;
+  }
+
+  get airPitchAxis(): number {
+    const kbFwd = this.mgr.isActionKeyDown(this.cfg, 'pitchForward') ? 1 : 0;
+    const kbBack = this.mgr.isActionKeyDown(this.cfg, 'pitchBack') ? 1 : 0;
+    const digital = kbBack - kbFwd;
+    if (digital !== 0) return digital;
+    return this.gp.airPitchAxis;
   }
 
   get airFrontflip(): boolean {
-    return this.gp.airFrontflip || this.mgr.isActionKeyDown(this.cfg, 'throttle');
+    return this.gp.airFrontflip || this.mgr.isActionKeyDown(this.cfg, 'pitchForward');
   }
 
   get airBackflip(): boolean {
-    return this.gp.airBackflip || this.mgr.isActionKeyDown(this.cfg, 'brake');
+    return this.gp.airBackflip || this.mgr.isActionKeyDown(this.cfg, 'pitchBack');
   }
 
   get steerLeft(): boolean {

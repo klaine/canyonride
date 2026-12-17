@@ -590,12 +590,15 @@ export class BikePhysics {
           )
         : 1.0;
 
+    const throttleAmt = input.throttle ? THREE.MathUtils.clamp(input.throttleAxis, 0.08, 1) : 0;
+    const brakeAmt = input.brake ? THREE.MathUtils.clamp(input.brakeAxis, 0.08, 1) : 0;
+
     // 0. Weight Transfer, Rear Wheelspin & Brake Lock (traction circle couples throttle/brake to cornering!)
     if (this.grounded) {
       const targetWeight = input.brake
-        ? -0.88
+        ? -0.88 * brakeAmt
         : input.throttle
-          ? 0.76 * (1 - 0.35 * Math.min(1, this.speed / MAX_SPEED))
+          ? 0.76 * throttleAmt * (1 - 0.35 * Math.min(1, this.speed / MAX_SPEED))
           : this.speed > 5
             ? -0.34
             : 0;
@@ -608,7 +611,7 @@ export class BikePhysics {
       if (input.throttle && !input.brake) {
         const speedFrac = Math.min(1, this.speed / MAX_SPEED);
         const climbTorque = ps.slopeTan > 0.06 ? Math.min(0.24, ps.slopeTan * 0.7) : 0;
-        const torqueDemand = (1.22 - 0.40 * speedFrac + climbTorque) * spinThrottleScale;
+        const torqueDemand = (1.22 - 0.40 * speedFrac + climbTorque) * throttleAmt * spinThrottleScale;
         const spinExcess = Math.max(0, torqueDemand - availRearTraction * 0.86);
         const targetSpin = THREE.MathUtils.clamp(spinExcess * 1.48, 0, 1);
         const spinRate = targetSpin > this.wheelSpin ? 10.5 : 13.5;
@@ -619,8 +622,9 @@ export class BikePhysics {
 
       if (input.brake && this.speed > 3.5) {
         const lockDemand =
-          (0.84 - longTraction * 0.42) * Math.min(1, this.speed / 11) +
-          Math.abs(steerCmd) * 0.36;
+          ((0.84 - longTraction * 0.42) * Math.min(1, this.speed / 11) +
+            Math.abs(steerCmd) * 0.36) *
+          brakeAmt;
         const targetLock = THREE.MathUtils.clamp(lockDemand, 0, 1);
         this.rearLock += (targetLock - this.rearLock) * (1 - Math.exp(-12.0 * dt));
       } else {
@@ -628,9 +632,9 @@ export class BikePhysics {
       }
     } else {
       this.weightTransfer *= Math.exp(-6.0 * dt);
-      const airSpinTarget = input.brake ? 0 : input.throttle ? 0.65 : 0;
+      const airSpinTarget = input.brake ? 0 : input.throttle ? 0.65 * throttleAmt : 0;
       this.wheelSpin += (airSpinTarget - this.wheelSpin) * (1 - Math.exp(-8.0 * dt));
-      this.rearLock = input.brake ? 0.85 : 0;
+      this.rearLock = input.brake ? 0.85 * brakeAmt : 0;
     }
 
     // 1. Speed, Throttle, Slope Gravity & Braking (brake takes priority over throttle on W+S overlap!)
@@ -650,13 +654,14 @@ export class BikePhysics {
       const drag = this.speed > 0.05 ? 0.012 * this.speed * this.speed + 1.4 : 0;
       let drive = 0;
       if (input.brake) {
-        // Braking scales mildly with surface bite so wet rock & sand take slightly longer to haul down
-        drive = -26.5 * (0.74 + 0.26 * Math.min(1.2, longTraction));
+        // Braking scales mildly with surface bite and smoothly with analog brake trigger pressure
+        drive = -26.5 * brakeAmt * (0.74 + 0.26 * Math.min(1.2, longTraction));
       } else if (input.throttle) {
-        // Pulls hard off the line & out of corners; excessive rear wheelspin wastes some forward drive
+        // Pulls hard off the line & out of corners; scales smoothly with analog RT pressure
         const tractionEfficiency = 1 - 0.32 * this.wheelSpin;
         drive =
           23.2 *
+          throttleAmt *
           (1 - 0.54 * Math.min(1.15, (this.speed / MAX_SPEED) ** 2)) *
           tractionEfficiency *
           spinThrottleScale;
