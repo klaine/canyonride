@@ -1,9 +1,9 @@
 import type { HazardDef } from './RunLayout';
 import { WALL_CLEARANCE } from './RunLayout';
 
-/** Lateral grid (m) the line is searched on (wide enough for Deep Halls side aisles & Trick Bowls). */
+/** Lateral grid (m) the line is searched on (wide enough for colossal Deep Halls side aisles & Trick Bowls). */
 const STEP = 0.25;
-const REACH = 7.5;
+const REACH = 9.5;
 const COLS = Math.round((REACH * 2) / STEP) + 1;
 /** Extra room kept around every hazard (m), on top of the bike's own width. */
 const MARGIN = 0.75;

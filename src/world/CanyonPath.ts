@@ -8,7 +8,7 @@ import {
   Route,
 } from './CanyonTheme';
 import { TrailRelief } from './TrailRelief';
-import { BankZone, planRun, RoofStyle, RoofZone, RunLayout, SurfaceId, TrailSection, TrestleDef } from './RunLayout';
+import { BankZone, HallDef, planRun, RoofStyle, RoofZone, RunLayout, SurfaceId, TrailSection, TrestleDef } from './RunLayout';
 import { bakeSafeLine } from './SafeLine';
 import {
   buildCircuitPath,
@@ -229,7 +229,7 @@ const ROOF_SHADE: Record<RoofStyle, number> = {
   gallery: 0.5,
   bore: 0.96,
   bore_gallery: 0.62,
-  hall: 0.96,
+  hall: 0.98,
   slot: 0.44,
 };
 
@@ -741,6 +741,45 @@ export class CanyonPath {
       cover = Math.max(cover, inside * ROOF_SHADE[t.style]);
     }
     return cover;
+  }
+
+  /** Active colossal Moria mountain hall at s on the main line, or null. */
+  hallAt(s: number): HallDef | null {
+    const ws = this.wrapS(s);
+    for (const h of this.layout.halls) {
+      if (ws >= h.sStart && ws <= h.sEnd) return h;
+    }
+    return null;
+  }
+
+  /**
+   * Extra cliffside mountain retreat (m) carved out behind a colossal Moria mountain hall so the outer
+   * cliff-side colonnade, upper arched galleries & sentinel monoliths sit in real unobstructed 3D cavern space.
+   */
+  hallCarveWidth(s: number): number {
+    const ws = this.wrapS(s);
+    for (const h of this.layout.halls) {
+      if (ws <= h.sStart + 1 || ws >= h.sEnd - 1) continue;
+      const enter = smoothstep(h.sStart + 2, h.sStart + 18, ws);
+      const exit = 1 - smoothstep(h.sEnd - 18, h.sEnd - 2, ws);
+      return Math.max(0, h.cavernHalfWidth - 6.0) * enter * exit;
+    }
+    return 0;
+  }
+
+  /**
+   * Subterranean chasm terrain drop (m) carved beneath Chamber II (The Great Chasm Bridge) of a Moria hall
+   * so the narrow stone viaduct soars over a genuine 26m deep dark underground abyss on both sides.
+   */
+  hallChasmDrop(s: number, _d: number): number {
+    const ws = this.wrapS(s);
+    for (const h of this.layout.halls) {
+      if (ws <= h.chasmStart - 4 || ws >= h.chasmEnd + 4) continue;
+      const enter = smoothstep(h.chasmStart - 4, h.chasmStart + 8, ws);
+      const exit = 1 - smoothstep(h.chasmEnd - 8, h.chasmEnd + 4, ws);
+      return 26.0 * enter * exit;
+    }
+    return 0;
   }
 
   /** Active trestle viaduct at s on the main line, or null. */
@@ -1382,6 +1421,9 @@ export class CanyonPath {
       ...this.layout.trestles
         .filter(() => branch === 'main')
         .map((tr): [number, number] => [tr.sStart - 3, tr.sEnd + 3]),
+      ...this.layout.halls
+        .filter(() => branch === 'main')
+        .map((h): [number, number] => [h.sStart - 4, h.sEnd + 4]),
       ...this.layout.vents
         .filter(() => branch === 'main')
         .map((v): [number, number] => [v.s - v.radius - 2, v.s + v.radius + 2]),
@@ -1583,8 +1625,15 @@ export class CanyonPath {
       }
 
       if (branch === 'main' && !onBridge && this.layout.tunnels.some((t) => t.style !== 'gallery' && s > t.sStart && s < t.sEnd)) {
-        leftBound = 'wall';
-        rightBound = 'wall';
+        const hall = this.hallAt(s);
+        if (hall && s > hall.chasmStart + 2 && s < hall.chasmEnd - 2) {
+          // Chamber II: The Bridge of Khazad-dum — genuine subterranean abyss drops on BOTH sides!
+          leftBound = 'drop';
+          rightBound = 'drop';
+        } else {
+          leftBound = 'wall';
+          rightBound = 'wall';
+        }
       }
 
       const yPrev = yArr[Math.max(0, i - 1)];
@@ -1957,11 +2006,14 @@ export class CanyonPath {
         const margin = openMargin + (0.42 - openMargin) * boreBlend;
         return { pad, margin };
       }
+      if (roof && roof.style === 'hall') {
+        // Dressed stone side-aisle balustrades bound Chambers I & III cleanly on BOTH sides
+        return { pad: 0.25, margin: 0.42 };
+      }
       if (roof && ps.wallSide !== side) {
-        // Gorge-side rock wall of a closed tunnel, cave, Moria hall, or Serpent Slot canyon
+        // Gorge-side rock wall of a closed tunnel, cave, or Serpent Slot canyon
         if (roof.style === 'tunnel') return { pad: -0.05, margin: 0.42 };
         if (roof.style === 'cave') return { pad: 0.45, margin: 0.42 };
-        if (roof.style === 'hall') return { pad: 0.35, margin: 0.42 };
         if (roof.style === 'slot') return { pad: 0.18, margin: 0.42 };
       }
       return { pad: openPad, margin: openMargin };
@@ -2004,12 +2056,15 @@ export class CanyonPath {
       }
     } else if (d >= minLedgeD - 0.15 && d <= maxLedgeD + 0.15) {
       const trestle = branch === 'main' ? this.trestleAt(ws) : null;
+      const inHall = branch === 'main' && this.hallAt(ws) !== null;
       if (trestle) {
         // Timber mining trestle: twin iron rails are dead-smooth; plank decking adds subtle timber rumble
         const railD = trestle.railSide * (effHW - 1.35);
         if (Math.abs(d - railD) > 0.85) {
           groundY += Math.sin(ws * 17.5) * 0.008;
         }
+      } else if (inHall) {
+        // Ancient dressed-stone causeway & viaduct flags: dead-flat & fast
       } else {
         const edgeFrac = Math.min(1.1, Math.abs(d) / Math.max(1, effHW));
         groundY += this.noise.noise2D(ws * 0.35, d * 0.4) * 0.06 * edgeFrac;

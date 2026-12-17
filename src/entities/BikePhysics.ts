@@ -997,7 +997,7 @@ export class BikePhysics {
       if (roof && roof.style !== 'slot') {
         const ceilingH =
           roof.style === 'hall'
-            ? 19.5
+            ? 38.0
             : roof.style === 'cave'
               ? 11.4
               : roof.style === 'bore' || roof.style === 'bore_gallery'

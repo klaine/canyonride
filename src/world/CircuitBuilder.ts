@@ -1471,6 +1471,7 @@ function finalizeClosedLoop(
     tunnels: roofSpans.map((r) => ({ sStart: r.sStart, sEnd: r.sEnd, style: r.style, branch: 'main' })),
     fords: [],
     camps: [],
+    halls: [],
     trestles: [],
     vents: [],
     barricades: [],

@@ -8,7 +8,7 @@ import type { CanyonBiomeId, CanyonTheme } from './CanyonTheme';
  */
 
 /** Bump whenever the same seed would lay out a different run: old best times & ghosts no longer fit then. */
-export const LAYOUT_VERSION = 7;
+export const LAYOUT_VERSION = 8;
 
 export type SurfaceId = 'dirt' | 'sand' | 'slickrock' | 'water';
 
@@ -150,6 +150,16 @@ export interface BarricadeDef {
   bypassSide: -1 | 1;
 }
 
+/** Colossal multi-chamber ancient Moria mountain hall: Gatehouse/Grand Nave -> Chasm Bridge -> Sentinel Vault. */
+export interface HallDef extends Stretch {
+  chasmStart: number;
+  chasmEnd: number;
+  /** Lateral half-width of the outer sculpted cavern walls from trail center (m, ~28..33m each side). */
+  cavernHalfWidth: number;
+  /** Peak height of the pointed ribbed stone vault above the roadbed (m, ~39..44m). */
+  vaultHeight: number;
+}
+
 export interface RunLayout {
   sections: TrailSection[];
   corners: CornerZone[];
@@ -160,6 +170,7 @@ export interface RunLayout {
   tunnels: RoofZone[];
   fords: FordDef[];
   camps: Stretch[];
+  halls: HallDef[];
   trestles: TrestleDef[];
   vents: ThermalVentDef[];
   barricades: BarricadeDef[];
@@ -240,6 +251,7 @@ class LayoutBuilder {
     tunnels: [],
     fords: [],
     camps: [],
+    halls: [],
     trestles: [],
     vents: [],
     barricades: [],
@@ -701,51 +713,127 @@ const SECTION_SPECS: Record<Exclude<SectionType, MomentSection>, SectionSpec> = 
     },
   },
 
-  // Colossal Moria-like underground halls: twin colonnades, fire braziers & broken stone causeways
+  // Colossal multi-chamber Moria mountain halls: Gatehouse & Grand Colonnade -> Bridge of Khazad-dum Chasm -> Sentinel Vault
   halls: {
-    weight: 1.15,
+    weight: 1.25,
     air: true,
-    length: [195, 255],
+    length: [315, 445],
     build(b, s0, s1) {
       const { rng } = b;
-      const halfWidth = 8.4;
       const hallStart = s0 + 10;
       const hallEnd = s1 - 10;
+      const span = hallEnd - hallStart;
+      const chasmStart = hallStart + span * 0.36;
+      const chasmEnd = hallStart + span * 0.65;
+      const cavernHalfWidth = rng.range(28, 33);
+      const vaultHeight = rng.range(39, 44);
+      const wall = b.wallSide((s0 + s1) / 2);
+
+      b.out.halls.push({
+        sStart: hallStart,
+        sEnd: hallEnd,
+        chasmStart,
+        chasmEnd,
+        cavernHalfWidth,
+        vaultHeight,
+      });
       b.out.tunnels.push({ style: 'hall', sStart: hallStart, sEnd: hallEnd });
-      b.out.widths.push({ sStart: s0 + 2, sEnd: s1 - 2, halfWidth });
-      b.bends(s0, s1, rng.range(120, 165), rng.range(155, 195));
+      // Three dramatic spatial transitions: 21m wide Grand Colonnade -> 8.6m Chasm Bridge -> 21.6m Sentinel Vault!
+      b.out.widths.push({ sStart: s0 + 2, sEnd: chasmStart - 8, halfWidth: 10.4 });
+      b.out.widths.push({ sStart: chasmStart + 4, sEnd: chasmEnd - 4, halfWidth: 4.3 });
+      b.out.widths.push({ sStart: chasmEnd + 8, sEnd: s1 - 2, halfWidth: 10.8 });
+      // Broad, stately curve so the endless colonnade, hanging chandeliers & distant chasm recede majestically
+      b.bends(s0, s1, rng.range(165, 225), rng.range(230, 290));
       b.surface(s0 + 8, s1 - 8, 'slickrock');
 
-      // Twin rows of colossal carved stone pillars dividing the chamber into a central nave + two side aisles
-      const pillarD = 3.85;
-      for (let s = hallStart + 18; s < hallEnd - 16; s += 22) {
-        b.hazard({ kind: 'pillar', s, d: -pillarD, halfSpan: 0.98, length: 1.96, height: 22 });
-        b.hazard({ kind: 'pillar', s, d: pillarD, halfSpan: 0.98, length: 1.96, height: 22 });
+      // --- CHAMBER I: Grand Colonnade (inner nave pillars, fallen rubble, sunken central crypt trench) ---
+      const pillarD1 = 4.65;
+      for (let s = hallStart + 22; s < chasmStart - 16; s += 24) {
+        b.hazard({ kind: 'pillar', s, d: -pillarD1, halfSpan: 1.05, length: 2.1, height: 42 });
+        b.hazard({ kind: 'pillar', s, d: pillarD1, halfSpan: 1.05, length: 2.1, height: 42 });
       }
+      const c1Mid = (hallStart + chasmStart) * 0.5 + 4;
+      const trenchLen = rng.range(10.0, 12.0);
+      b.hazard({
+        kind: 'washout',
+        s: c1Mid,
+        d: 0,
+        halfSpan: 2.15,
+        length: trenchLen,
+        height: 6.8,
+      });
+      b.kicker(c1Mid - trenchLen * 0.5 - 8.4, {
+        length: 8.0,
+        height: rng.range(1.85, 2.15),
+        halfWidth: 2.25,
+        dCenter: 0,
+      });
+      // Fallen carved rubble in one outer aisle so side-aisle routes still weave
+      b.hazard({
+        kind: 'boulder',
+        s: c1Mid - 6,
+        d: -wall * 7.6,
+        halfSpan: 1.0,
+        length: 1.0,
+        height: 1.45,
+      });
+      b.encounter(c1Mid + 2, {
+        type: 'bandit_outpost',
+        hasAerialTarget: true,
+        banditCount: rng.int(1, 2),
+        barrelCount: 1,
+        targetCount: 1,
+      });
 
-      // 1 or 2 collapsed stone causeway chasms strictly inside the central nave: jump them or dive into a side aisle!
-      const span = hallEnd - hallStart;
-      const pitCenters = span > 205 ? [hallStart + span * 0.34, hallStart + span * 0.69] : [hallStart + span * 0.5];
-      for (const sMid of pitCenters) {
-        const gapLen = rng.range(9.5, 12.0);
-        const start = sMid - gapLen * 0.5;
-        b.hazard({
-          kind: 'washout',
-          s: sMid,
-          d: 0,
-          halfSpan: 2.1,
-          length: gapLen,
-          height: 6.5,
-        });
-        b.kicker(start - 8.2, { length: 7.8, height: rng.range(1.75, 2.05), halfWidth: 2.15, dCenter: 0 });
-        b.encounter(sMid + 1.5, {
-          type: 'bandit_outpost',
-          hasAerialTarget: true,
-          banditCount: rng.int(1, 2),
-          barrelCount: 1,
-          targetCount: 0,
-        });
+      // --- CHAMBER II: The Great Chasm Viaduct Bridge (narrow bridge over 26m abyss + shattered mid-span gap!) ---
+      const c2Mid = (chasmStart + chasmEnd) * 0.5;
+      const gapLen = rng.range(10.5, 12.5);
+      // Narrow 2.4m intact stone bridge rib remains on `wall` side; outer 6.2m of bridge deck is shattered into the abyss!
+      const strip = 2.45;
+      const inner = wall * (4.3 - strip);
+      const outer = -wall * 5.2;
+      b.hazard({
+        kind: 'washout',
+        s: c2Mid,
+        d: (inner + outer) * 0.5,
+        halfSpan: Math.abs(inner - outer) * 0.5,
+        length: gapLen,
+        height: 18,
+      });
+      b.kicker(c2Mid - gapLen * 0.5 - 8.2, {
+        length: 7.8,
+        height: 1.9,
+        halfWidth: 1.85,
+        dCenter: -wall * 1.65,
+      });
+      b.encounter(c2Mid + 1.5, {
+        type: 'target_gallery',
+        hasAerialTarget: true,
+        banditCount: 0,
+        barrelCount: 1,
+        targetCount: 0,
+      });
+
+      // --- CHAMBER III: The Sentinel Vault (colossal monolith statues, twin colonnade & grand kicker arena) ---
+      const pillarD3 = 4.85;
+      for (let s = chasmEnd + 22; s < hallEnd - 18; s += 24) {
+        b.hazard({ kind: 'pillar', s, d: -pillarD3, halfSpan: 1.05, length: 2.1, height: 42 });
+        b.hazard({ kind: 'pillar', s, d: pillarD3, halfSpan: 1.05, length: 2.1, height: 42 });
       }
+      const c3Mid = (chasmEnd + hallEnd) * 0.5;
+      b.kicker(c3Mid - 14, {
+        length: 9.2,
+        height: rng.range(2.25, 2.65),
+        halfWidth: 2.8,
+        dCenter: 0,
+      });
+      b.encounter(c3Mid + 6, {
+        type: 'bandit_outpost',
+        hasAerialTarget: true,
+        banditCount: 2,
+        barrelCount: 2,
+        targetCount: 2,
+      });
     },
   },
 

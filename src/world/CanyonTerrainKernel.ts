@@ -1203,6 +1203,8 @@ export function computeCanyonTerrainPayload(
           : null;
       const leftWallShapeLift =
         leftBranch === 'main' ? Math.max(0, path.trailShape(leftTrackS, -(effLeftHW + leftPadIn) * leftDir) * wL) : 0;
+      const leftHallCarve = leftBranch === 'main' ? path.hallCarveWidth(leftTrackS) * wL : 0;
+      const leftHallChasm = leftBranch === 'main' ? path.hallChasmDrop(leftTrackS, 0) * wL : 0;
 
       for (let i = 0; i < leftHeroCols; i++) {
         const u = 1.0 - i / leftHeroCols;
@@ -1215,7 +1217,7 @@ export function computeCanyonTerrainPayload(
           baseStep * (0.50 + 0.32 * headClear),
           Math.max(-2.4, slab.protrusion * (0.58 + 0.42 * wL) * inactiveSmooth * (0.20 + 0.80 * headClear))
         );
-        const distLeft = bandHalfXL + Math.max(0.65 * wL + 0.08 * inactiveL, baseStep - safeProtrude);
+        const distLeft = bandHalfXL + Math.max(0.65 * wL + 0.08 * inactiveL, baseStep - safeProtrude) + leftHallCarve;
         const dirBlend = smoothstep(0.15, 1.0, u);
         const dirX = lRightX * (1.0 - dirBlend) + rRight.x * dirBlend;
         const dirZ = lRightZ * (1.0 - dirBlend) + rRight.z * dirBlend;
@@ -1224,7 +1226,8 @@ export function computeCanyonTerrainPayload(
         const wz = leftInnerZ - (dirZ / dirL) * distLeft;
         // Blend banked wallride lift smoothly into the hero cliff toe so no V-trench folds behind wallrides!
         const bankLift = leftWallShapeLift * (1.0 - smoothstep(0.0, 0.25, u));
-        const wy = dw.leftY + hAbove + bankLift + slab.yJitter * (0.4 + 0.6 * wL) * inactiveSmooth;
+        const chasmSink = leftHallChasm * (1.0 - smoothstep(0.0, 0.45, u));
+        const wy = dw.leftY + hAbove + bankLift - chasmSink + slab.yJitter * (0.4 + 0.6 * wL) * inactiveSmooth;
         const skirtSand = wL * (hAbove < 1.3 ? (1.0 - hAbove / 1.3) * 0.45 : 0.0);
         writeVert(wx, wy, wz, -1.1, skirtSand, 0.0);
       }
@@ -1237,9 +1240,14 @@ export function computeCanyonTerrainPayload(
         wL
       );
       const leftSurface = leftBranch ? path.surfaceBlend(leftTrackS, leftBranch) * wL : 0;
+      const leftInHall = leftBranch === 'main' && path.hallAt(leftTrackS) !== null;
       const leftPit = (lat: number) =>
         leftBranch === 'main'
-          ? Math.max(path.pitDepth(leftTrackS, lat * leftDir), path.trestleUndercut(leftTrackS, lat * leftDir)) * wL
+          ? Math.max(
+              path.pitDepth(leftTrackS, lat * leftDir),
+              path.trestleUndercut(leftTrackS, lat * leftDir),
+              path.hallChasmDrop(leftTrackS, lat * leftDir)
+            ) * wL
           : 0;
       for (let i = 0; i < leftTrailCols; i++) {
         const frac = leftLats.fracs[i];
@@ -1250,7 +1258,7 @@ export function computeCanyonTerrainPayload(
         const slopeOffY = (0.5 - frac) * 2.0 * bandHalfYL;
         const wx = leftInnerX + (leftOuterX - leftInnerX) * frac + lRightX * slopeOffX;
         const wz = leftInnerZ + (leftOuterZ - leftInnerZ) * frac + lRightZ * slopeOffX;
-        const innerBerm = evalInnerBerm(lat, leftHW, -1) * wL;
+        const innerBerm = leftInHall ? 0 : evalInnerBerm(lat, leftHW, -1) * wL;
         const outerLipCrag =
           i === leftTrailCols - 1
             ? sNoise2D(0.38, 12.4) * 0.16 * wL
@@ -1333,9 +1341,14 @@ export function computeCanyonTerrainPayload(
         : wR > 0.5
           ? path.branchOnWall(s, 1)
           : null;
+      const rightInHall = rightBranch === 'main' && path.hallAt(rightTrackS) !== null;
       const rightPit = (lat: number) =>
         rightBranch === 'main'
-          ? Math.max(path.pitDepth(rightTrackS, lat * rightDir), path.trestleUndercut(rightTrackS, lat * rightDir)) * wR
+          ? Math.max(
+              path.pitDepth(rightTrackS, lat * rightDir),
+              path.trestleUndercut(rightTrackS, lat * rightDir),
+              path.hallChasmDrop(rightTrackS, lat * rightDir)
+            ) * wR
           : 0;
       const rightOuterLat = -(effRightHW + effRightFlare + rightPadIn);
       const rightOuterShape = rightBranch === 'main' ? path.trailShape(rightTrackS, rightOuterLat * rightDir) * wR : 0;
@@ -1400,7 +1413,7 @@ export function computeCanyonTerrainPayload(
         const slopeOffY = (frac - 0.5) * 2.0 * bandHalfYR;
         const wx = rightInnerX + (rightOuterX - rightInnerX) * frac + rAxisX * slopeOffX;
         const wz = rightInnerZ + (rightOuterZ - rightInnerZ) * frac + rAxisZ * slopeOffX;
-        const wallBerm = evalInnerBerm(lat, rightHW, 1) * wR;
+        const wallBerm = rightInHall ? 0 : evalInnerBerm(lat, rightHW, 1) * wR;
         const gorgeLipCrag =
           i === 0
             ? sNoise2D(0.38, 41.7) * 0.16 * wR
@@ -1416,6 +1429,8 @@ export function computeCanyonTerrainPayload(
 
       const rightWallShapeLift =
         rightBranch === 'main' ? Math.max(0, path.trailShape(rightTrackS, (effRightHW + rightPadOut) * rightDir) * wR) : 0;
+      const rightHallCarve = rightBranch === 'main' ? path.hallCarveWidth(rightTrackS) * wR : 0;
+      const rightHallChasm = rightBranch === 'main' ? path.hallChasmDrop(rightTrackS, 0) * wR : 0;
       for (let i = 0; i < rightHeroCols; i++) {
         const u = (i + 1) / rightHeroCols;
         const hAbove = bandHalfYR + u * (rightHeroTopH - bandHalfYR);
@@ -1427,7 +1442,7 @@ export function computeCanyonTerrainPayload(
           baseStep * (0.50 + 0.32 * headClear),
           Math.max(-2.4, slab.protrusion * (0.58 + 0.42 * wR) * inactiveSmooth * (0.20 + 0.80 * headClear))
         );
-        const distRight = bandHalfXR + Math.max(0.65 * wR + 0.08 * inactiveR, baseStep - safeProtrude);
+        const distRight = bandHalfXR + Math.max(0.65 * wR + 0.08 * inactiveR, baseStep - safeProtrude) + rightHallCarve;
         const dirBlend = smoothstep(0.15, 1.0, u);
         const dirX = rAxisX * (1.0 - dirBlend) + rRight.x * dirBlend;
         const dirZ = rAxisZ * (1.0 - dirBlend) + rRight.z * dirBlend;
@@ -1435,7 +1450,8 @@ export function computeCanyonTerrainPayload(
         const wx = rightOuterX + (dirX / dirL) * distRight;
         const wz = rightOuterZ + (dirZ / dirL) * distRight;
         const bankLift = rightWallShapeLift * (1.0 - smoothstep(0.0, 0.25, u));
-        const wy = dw.rightY + hAbove + bankLift + slab.yJitter * (0.4 + 0.6 * wR) * inactiveSmooth;
+        const chasmSink = rightHallChasm * (1.0 - smoothstep(0.0, 0.45, u));
+        const wy = dw.rightY + hAbove + bankLift - chasmSink + slab.yJitter * (0.4 + 0.6 * wR) * inactiveSmooth;
         const skirtSand = wR * (hAbove < 1.3 ? (1.0 - hAbove / 1.3) * 0.45 : 0.0);
         writeVert(wx, wy, wz, 1.1, skirtSand, 0.0);
       }
@@ -1804,13 +1820,14 @@ export function computeCanyonTerrainPayload(
     const holeHalf = 4.2;
     const roofStrength =
       zone.style === 'gallery' || zone.style === 'bore_gallery' ? 0.6 : zone.style === 'slot' ? 0.45 : 1.0;
+    const hall = zone.style === 'hall' ? path.hallAt((zone.sStart + zone.sEnd) * 0.5) : null;
     for (let s = zone.sStart; s <= zone.sEnd; s += 2.5) {
       const cover = path.tunnelCover(s, branch);
       if (cover <= 0.02) continue;
       if (holes.some((hs) => Math.abs(s - hs) < holeHalf)) continue;
       const ps = path.samplePath(s, branch);
-      const latSpan = ps.halfWidth + 2.5;
-      for (let d = -latSpan; d <= latSpan; d += 2.5) {
+      const latSpan = hall ? hall.cavernHalfWidth : ps.halfWidth + 2.5;
+      for (let d = -latSpan; d <= latSpan; d += hall ? 4.0 : 2.5) {
         const wx = ps.trailPos.x + ps.right2D.x * d;
         const wz = ps.trailPos.z + ps.right2D.z * d;
         const px = Math.round(((wx - minX) / spanX) * (pw - 1));

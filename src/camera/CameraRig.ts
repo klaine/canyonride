@@ -358,14 +358,14 @@ export class CameraRig {
     const dropAhead = Math.max(0, ps.ledgeY - psAhead.ledgeY);
     const dropExtraHeight = inBore ? Math.min(0.8, dropAhead * 0.08) : Math.min(2.6, dropAhead * 0.18);
     const bridgeExtraHeight = ps.onBridge ? 0.38 : 0.0;
-    const backDist3rd = inBore ? 4.05 : inHall ? 5.65 : ps.onBridge ? 5.55 : 5.15;
+    const backDist3rd = inBore ? 4.05 : inHall ? 6.45 : ps.onBridge ? 5.55 : 5.15;
 
     const desiredPos = this.tmpDesiredPos
       .copy(bikePos)
       .addScaledVector(chaseDir, -backDist3rd)
-      .addScaledVector(chaseRight, inBore || inSlot || inHall ? this.smoothShoulder * 0.25 : this.smoothShoulder);
+      .addScaledVector(chaseRight, inBore || inSlot || inHall ? this.smoothShoulder * 0.2 : this.smoothShoulder);
     desiredPos.y +=
-      (inBore ? 1.88 : 2.22) +
+      (inBore ? 1.88 : inHall ? 2.55 : 2.22) +
       dropExtraHeight +
       bridgeExtraHeight +
       Math.min(0.7, Math.max(0, psAhead.ledgeY - ps.ledgeY) * 0.1);
@@ -393,9 +393,9 @@ export class CameraRig {
       .copy(bikePos)
       .addScaledVector(chaseDir, 14.5)
       .addScaledVector(chaseRight, this.smoothShoulder * 0.55);
-    // Look up the hill on a climb, so the trail ahead doesn't fill the screen
+    // Look up the hill on a climb (and lift gaze inside colossal Moria halls to frame the 42m vaults & chandeliers!)
     const riseAhead = Math.max(0, psAhead.ledgeY - ps.ledgeY);
-    desiredLook.y += 1.35 - Math.min(4.8, dropAhead * 0.32) + Math.min(5, riseAhead * 0.62);
+    desiredLook.y += (inHall ? 2.85 : 1.35) - Math.min(4.8, dropAhead * 0.32) + Math.min(5, riseAhead * 0.62);
 
     if (!this.initialized) {
       this.smoothRelPos.subVectors(desiredPos, bikePos);

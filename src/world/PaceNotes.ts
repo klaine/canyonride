@@ -95,6 +95,14 @@ export function buildPaceNotes(path: CanyonPath): PaceNote[] {
     const text = h.length > WALL_RIDE_LENGTH ? ride : jump;
     notes.push({ sStart: h.s - h.length / 2 - 8, sEnd: h.s - h.length / 2, text, priority: 3 });
   }
+  for (const hall of path.layout.halls) {
+    notes.push({
+      sStart: Math.max(0, hall.chasmStart - 16),
+      sEnd: hall.chasmStart + 4,
+      text: 'CHASM BRIDGE · STAY ON THE STONE',
+      priority: 4,
+    });
+  }
   for (const bar of path.layout.barricades) {
     const dir = bar.bypassSide > 0 ? 'BYPASS RIGHT ▶' : '◀ BYPASS LEFT';
     notes.push({

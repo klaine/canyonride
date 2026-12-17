@@ -111,7 +111,7 @@ const SHAPES: Record<RoofStyle, RoofShape> = {
       gorge(4.2, 20.5), gorge(2.2, 24.5), roof(-0.5, 26.8), roof(0, 28.0), roof(0.5, 29.2), cliff(0.8, 30.8), cliff(13.5, 32.5),
     ],
     rowStep: 2.0,
-    holes: { every: 44, length: 6.5, from: 8, to: 10, arched: false },
+    holes: { every: 56, length: 7.5, from: 8, to: 10, arched: false },
     roughness: 0.42,
   },
   // Sinuous Antelope-style slot canyon: tall sculpted opposing sandstone wall with continuous open sky slit along the top
@@ -135,7 +135,7 @@ function holeOffsets(path: CanyonPath, zone: RoofZone): number[] {
   if (zone.style === 'slot') return [0];
   const { holes } = SHAPES[zone.style];
   const rng = new SeededRandom(`${path.seed}-tunnel-${Math.round(zone.sStart)}`);
-  const first = zone.style === 'gallery' ? GALLERY_FIRST : zone.style === 'hall' ? 24 : rng.range(16, 22);
+  const first = zone.style === 'gallery' ? GALLERY_FIRST : zone.style === 'hall' ? 36 : rng.range(16, 22);
   const tail = zone.style === 'gallery' ? GALLERY_FIRST : 12;
   const offsets: number[] = [];
   for (let at = first; at + holes.length < zone.sEnd - zone.sStart - tail; at += holes.every) offsets.push(at);

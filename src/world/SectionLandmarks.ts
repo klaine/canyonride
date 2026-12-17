@@ -6,6 +6,7 @@ import type { CanyonPath } from './CanyonPath';
 import type { CliffProbe } from './CliffProbe';
 import { buildBoreFloorGeometry, buildRoofGeometry } from './RockTunnel';
 import { createRoofDresser } from './RoofDressing';
+import { buildMoriaHall } from './MoriaHallBuilder';
 import { buildQuarryLandmarks } from './QuarryProps';
 import { buildThermalVents } from './ThermalVents';
 import { buildTrestle } from './TrestleBuilder';
@@ -45,9 +46,10 @@ export function buildSectionLandmarks(
     return item;
   };
 
-  if (tunnels.length > 0) {
+  const standardTunnels = tunnels.filter((z) => z.style !== 'hall');
+  if (standardTunnels.length > 0) {
     const dresser = track(createRoofDresser(path, uniforms, cliffAt));
-    for (const zone of tunnels) {
+    for (const zone of standardTunnels) {
       const group = new THREE.Group();
       const roofGroup = new THREE.Group();
       const roof = new THREE.Mesh(track(buildRoofGeometry(path, zone)), rockMaterial);
@@ -66,6 +68,14 @@ export function buildSectionLandmarks(
       structures.push({ sStart: zone.sStart - 4, sEnd: zone.sEnd + 4, object: group });
     }
     lanternPositions.push(...dresser.lanternPositions);
+  }
+
+  for (const hall of path.layout.halls) {
+    const built = buildMoriaHall(path, hall, rockMaterial, uniforms);
+    disposables.push(built);
+    roofs.push(built.roofGroup);
+    lanternPositions.push(...built.lanternPositions);
+    structures.push({ sStart: hall.sStart - 10, sEnd: hall.sEnd + 10, object: built.group });
   }
 
   if (fords.length > 0) {
