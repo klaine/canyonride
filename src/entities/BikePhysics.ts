@@ -671,20 +671,20 @@ export class BikePhysics {
         : MAX_SPEED) + railBonus;
     const minGroundSpeed = this.autoThrottle || input.forceThrottle ? MIN_SPEED : 0;
     if (this.grounded) {
-      const slopeAccel = -ps.slopeTan * 22.0;
+      const slopeAccel = -ps.slopeTan * 13.5;
       // Rolling resistance + aerodynamic drag (zero when stationary so bike rests cleanly at 0 km/h)
       const drag = this.speed > 0.05 ? 0.012 * this.speed * this.speed + 1.4 : 0;
       let drive = 0;
       if (input.brake) {
         // Braking scales mildly with surface bite and smoothly with analog brake trigger pressure
-        drive = -26.5 * brakeAmt * (0.74 + 0.26 * Math.min(1.2, longTraction));
+        drive = -17.0 * brakeAmt * (0.74 + 0.26 * Math.min(1.2, longTraction));
       } else if (input.throttle) {
-        // Pulls hard off the line & out of corners; scales smoothly with analog RT pressure
+        // Pulls cleanly off the line (~3.3s 0-100 km/h on flat dirt); scales smoothly with analog RT pressure
         const tractionEfficiency = 1 - 0.32 * this.wheelSpin;
         drive =
-          15.3 *
+          11.8 *
           throttleAmt *
-          (1 - 0.54 * Math.min(1.15, (this.speed / MAX_SPEED) ** 2)) *
+          (1 - 0.46 * Math.min(1.15, (this.speed / MAX_SPEED) ** 2)) *
           tractionEfficiency *
           spinThrottleScale;
       } else if (this.autoThrottle) {
@@ -712,7 +712,7 @@ export class BikePhysics {
         !this.autoThrottle &&
         !input.forceThrottle &&
         this.speed <= 0.15 &&
-        slopeAccel < 2.2
+        slopeAccel < 1.35
       ) {
         this.speed = 0;
       } else {
@@ -1786,7 +1786,7 @@ export class BikePhysics {
       // Tangential gravity pulls backward going up the vertical face and accelerates plunging down the back side!
       const gravAlongT = -GRAVITY * frame.tangent.y * 0.56;
       const drive = input.brake
-        ? -28.0
+        ? -18.5
         : input.throttle || this.autoThrottle || input.forceThrottle
           ? 24.5 * (1 - 0.32 * Math.min(1, (this.speed / MAX_OVERDRIVE_SPEED) ** 2))
           : -1.6;
