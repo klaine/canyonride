@@ -9,7 +9,7 @@ import type { BoostPadDef, StuntKind } from './StuntTrack';
  */
 
 /** Bump whenever the same seed would lay out a different run: old best times & ghosts no longer fit then. */
-export const LAYOUT_VERSION = 9;
+export const LAYOUT_VERSION = 11;
 
 export type SurfaceId = 'dirt' | 'sand' | 'slickrock' | 'water';
 
@@ -236,6 +236,7 @@ export interface RunLayoutInput {
   totalLength: number;
   bridges: readonly BridgeDef[];
   forkZone: ForkZoneDef;
+  forkZones?: readonly ForkZoneDef[];
   hasFork?: boolean;
   /** Which side the cliff wall is on at s (the gorge is on the other). */
   wallSideAt: (s: number) => -1 | 1;
@@ -1486,14 +1487,19 @@ const SECTION_GAP: readonly [number, number] = [16, 28];
 const START_CLEAR = 92;
 const FINISH_CLEAR = 135;
 
-function freeSpans({ totalLength, bridges, forkZone, hasFork = true }: RunLayoutInput): [number, number][] {
+function freeSpans({ totalLength, bridges, forkZone, forkZones, hasFork = true }: RunLayoutInput): [number, number][] {
   const blocked: [number, number][] = [
     ...bridges
       .filter((br) => br.branch === 'main')
       .map((br): [number, number] => [br.sStart - 32, br.sEnd + 30]),
   ];
-  if (hasFork) {
-    blocked.push([forkZone.sWidenStart - 14, forkZone.sSplitDecision + 26]);
+  const activeForks = forkZones ?? (hasFork ? [forkZone] : []);
+  for (const fz of activeForks) {
+    blocked.push([fz.sWidenStart - 14, fz.sSplitDecision + 26]);
+    if (fz.kind === 'tunnel_shortcut' || fz.kind === 'double_cross') {
+      // Keep the merge portal / return-bridge landing apron clear on the main wall
+      blocked.push([fz.sMergeEnd - 30, fz.sMergeEnd + 16]);
+    }
   }
   blocked.sort((a, b) => a[0] - b[0]);
   const spans: [number, number][] = [];
@@ -1621,13 +1627,14 @@ export function planRun(input: RunLayoutInput): RunLayout {
       continue;
     }
     const length = rng.range(...MOMENT_STAGE.length);
-    // Not right out of the gate, and not on the parallel main wall bypassed by the alt Y-fork
-    const forkStart = input.forkZone.sSplitDecision - 25;
-    const forkEnd = input.forkZone.sMergeEnd + 25;
+    // Not right out of the gate, and not on any parallel main wall bypassed by an alt Y-fork
+    const activeForks = input.forkZones ?? (input.hasFork === false ? [] : [input.forkZone]);
     const momentSpans =
-      input.hasFork === false
+      activeForks.length === 0
         ? spans
-        : spans.filter(([from, to]) => to <= forkStart || from >= forkEnd);
+        : spans.filter(([from, to]) =>
+            activeForks.every((fz) => to <= fz.sSplitDecision - 25 || from >= fz.sMergeEnd + 25)
+          );
     const candidateSpans = momentSpans.length > 0 ? momentSpans : spans;
     const room = ([from, to]: [number, number]) => to - Math.max(from, START_CLEAR + 170);
     const span = [...candidateSpans].sort((x, y) => room(y) - room(x))[0];

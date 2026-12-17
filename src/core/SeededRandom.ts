@@ -10,22 +10,37 @@ export function hashSeed(seed: string): number {
 }
 
 export function generateRandomSeedString(): string {
+  // 3 prefixes per biome (8 biomes × 3 = 24) so random seeds sample every canyon biome evenly!
   const prefixes = [
+    // kaibab
     'KAIBAB',
+    'BRIGHT',
+    'COLORADO',
+    // vermilion
     'VERMILION',
     'ZION',
+    'NAVAJO',
+    // black_gorge
     'BLACKGORGE',
     'VISHNU',
+    'GUNNISON',
+    // bryce
     'BRYCE',
     'ESCALANTE',
+    'ARCHES',
+    // painted
     'PAINTED',
     'SUPAI',
+    'CHINLE',
+    // marble
     'MARBLE',
     'REDWALL',
     'TOROWEAP',
+    // alpine_gorge
     'ALPINE',
     'DOLOMITE',
     'MATTERHORN',
+    // himalaya
     'HIMALAYA',
     'KHUMBU',
     'KARAKORAM',

@@ -570,9 +570,9 @@ export function computeCanyonTerrainPayload(
         if (ts >= sHi) break;
       }
     }
-    // 1c. All 360-deg bored cliff tunnels ('bore' & 'bore_gallery') on circuits only:
-    //     Linear runs already carve a continuous trail shelf & intact gorge/cliff walls along bore_gallery sections,
-    //     so cutting terrain quads there punches sky holes in the gorge drop wall and past both portal mouths!
+    // 1c. All 360-deg bored cliff tunnels ('bore' & 'bore_gallery') on circuits:
+    //     Linear main-line bore_gallery sections already carve a continuous shelf & intact cliff wall,
+    //     so only cut bore apertures on circuits OR on linear alt-branch cliff-tunnel shortcuts (`branch === 'alt'`).
     for (const rz of path.layout.tunnels) {
       if (rz.style !== 'bore' && rz.style !== 'bore_gallery') continue;
       const branch = rz.branch ?? 'main';
@@ -591,6 +591,27 @@ export function computeCanyonTerrainPayload(
           // Keep alt-branch cliff portals tight so their carved opening stays 100% enclosed by the tunnel rock collar!
           halfW: bps.halfWidth + (isAltBore ? 0.8 : 2.6),
           ceilH: isAltBore ? 6.6 : 8.0,
+        };
+        addToGrid(boreGrid, sl, sl.halfW + 4.5);
+      }
+    }
+  } else {
+    // Linear alt-branch cliff-bore shortcut tunnels need tight portal apertures cut into the cliff wall
+    for (const rz of path.layout.tunnels) {
+      if (rz.style !== 'bore' || rz.branch !== 'alt') continue;
+      const sPad = 2.5;
+      for (let ts = rz.sStart - sPad; ts <= rz.sEnd + sPad; ts += 1.6) {
+        const bps = path.samplePath(ts, 'alt');
+        const sl: BoreApertureSlice = {
+          posX: bps.trailPos.x,
+          posZ: bps.trailPos.z,
+          tangX: bps.tangent2D.x,
+          tangZ: bps.tangent2D.z,
+          rightX: bps.right2D.x,
+          rightZ: bps.right2D.z,
+          floorY: bps.ledgeY,
+          halfW: bps.halfWidth + 0.8,
+          ceilH: 6.6,
         };
         addToGrid(boreGrid, sl, sl.halfW + 4.5);
       }
@@ -809,21 +830,23 @@ export function computeCanyonTerrainPayload(
 
       const effLeftHW = dw.leftHalfWidth * wL;
       const effLeftFlare = dw.leftExtraOuterWidth * wL;
+      const effLeftCliffFlare = (dw.leftExtraCliffWidth ?? 0) * wL;
       const leftPadIn = 1.15 * wL;
       const leftPadOut = 0.18 * wL;
-      const leftInnerX = dw.leftPos.x - lRightX * (effLeftHW + leftPadIn);
-      const leftInnerZ = dw.leftPos.z - lRightZ * (effLeftHW + leftPadIn);
+      const leftInnerX = dw.leftPos.x - lRightX * (effLeftHW + effLeftCliffFlare + leftPadIn);
+      const leftInnerZ = dw.leftPos.z - lRightZ * (effLeftHW + effLeftCliffFlare + leftPadIn);
       const leftOuterX = dw.leftPos.x + lRightX * (effLeftHW + effLeftFlare + leftPadOut);
       const leftOuterZ = dw.leftPos.z + lRightZ * (effLeftHW + effLeftFlare + leftPadOut);
 
       const effRightHW = dw.rightHalfWidth * wR;
       const effRightFlare = dw.rightExtraInnerWidth * wR;
+      const effRightCliffFlare = (dw.rightExtraCliffWidth ?? 0) * wR;
       const rightPadIn = 0.18 * wR;
       const rightPadOut = 1.15 * wR;
       const rightInnerX = dw.rightPos.x - rAxisX * (effRightHW + effRightFlare + rightPadIn);
       const rightInnerZ = dw.rightPos.z - rAxisZ * (effRightHW + effRightFlare + rightPadIn);
-      const rightOuterX = dw.rightPos.x + rAxisX * (effRightHW + rightPadOut);
-      const rightOuterZ = dw.rightPos.z + rAxisZ * (effRightHW + rightPadOut);
+      const rightOuterX = dw.rightPos.x + rAxisX * (effRightHW + effRightCliffFlare + rightPadOut);
+      const rightOuterZ = dw.rightPos.z + rAxisZ * (effRightHW + effRightCliffFlare + rightPadOut);
 
       const riverLeftX = dw.riverCenter.x - rRight.x * dw.riverHalfWidth;
       const riverLeftZ = dw.riverCenter.z - rRight.z * dw.riverHalfWidth;
@@ -866,7 +889,9 @@ export function computeCanyonTerrainPayload(
             const spanMask = smoothstep(0.01, 0.08, uBr) * (1.0 - smoothstep(0.92, 0.99, uBr));
             if (spanMask > 0.005) {
               const bps = path.samplePath(Math.max(0, Math.min(path.totalLength, s)), br.branch);
-              const protectParallelTrail = (br.id === 0 && uBr < 0.45) || (br.id === 1 && uBr > 0.55);
+              const protectParallelTrail =
+                (br.role === 'optional_fork' && (uBr < 0.45 || uBr > 0.55)) ||
+                (br.role === 'main_merge' && uBr > 0.55);
               rowBridgeGuards.push({
                 posX: bps.trailPos.x,
                 posZ: bps.trailPos.z,

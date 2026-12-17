@@ -161,7 +161,8 @@ export function buildRoofGeometry(path: CanyonPath, zone: RoofZone): THREE.Buffe
   const { noise } = path;
   // Use one consistent wallSide for the entire roof shell so ragged portal mouths overlapping a bridge/bore
   // (where ps.wallSide === 0) NEVER flip from +1 to -1 and twist a solid rock curtain across the road!
-  const zoneWall = path.samplePath((zone.sStart + zone.sEnd) / 2, branch).wallSide || -1;
+  const midS = (zone.sStart + zone.sEnd) / 2;
+  const zoneWall = path.samplePath(midS, branch).wallSide || path.samplePath(midS, 'main').wallSide || -1;
 
   const isHole = (row: number, col: number) => {
     if (holes.length <= 0 || col < holes.from || col >= holes.to || row < 0 || row >= rows - 1) return false;

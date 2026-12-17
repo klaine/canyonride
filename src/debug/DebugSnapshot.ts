@@ -512,10 +512,13 @@ export function buildDebugSnapshot(ctx: DebugSnapshotContext): DebugSnapshotData
         );
       }
     }
-    if (path.hasFork && nearSpan(path.forkZone.sWidenStart, path.forkZone.sMergeEnd, 70)) {
-      nearbyFeatureLines.push(
-        `- Y-Fork Zone: widen=${Math.round(path.forkZone.sWidenStart)}m, split=${Math.round(path.forkZone.sSplitDecision)}m, merge=${Math.round(path.forkZone.sMergeEnd)}m, side=${path.forkZone.forkSide ?? 1}`
-      );
+    for (let fi = 0; fi < path.forkZones.length; fi++) {
+      const fz = path.forkZones[fi];
+      if (nearSpan(fz.sWidenStart, fz.sMergeEnd, 70)) {
+        nearbyFeatureLines.push(
+          `- Y-Fork Zone #${fi + 1} (\`${fz.kind ?? 'standard_bridge'}\`): widen=${Math.round(fz.sWidenStart)}m, split=${Math.round(fz.sSplitDecision)}m, merge=${Math.round(fz.sMergeEnd)}m, side=${fz.forkSide ?? 1}`
+        );
+      }
     }
     if (nearbyFeatureLines.length === 0) {
       nearbyFeatureLines.push('- Open canyon cliff shelf (no bridge/jump/tunnel/hazard within ±90m).');

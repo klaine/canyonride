@@ -356,14 +356,14 @@ export function buildCanyonBridges(
     }
   }
 
-  if (path.hasFork) {
-    const forkObj = buildForkJunctionSignpost(path, rockMaterial, heavyTimberMat, uniforms, group, disposables);
+  for (const fz of path.forkZones) {
+    const forkObj = buildForkJunctionSignpost(path, fz, rockMaterial, heavyTimberMat, uniforms, group, disposables);
     solidObjects.push({
-      sStart: path.forkZone.sSplitDecision - 18,
-      sEnd: path.forkZone.sSplitDecision + 4,
+      sStart: fz.sSplitDecision - 18,
+      sEnd: fz.sSplitDecision + 4,
       object: forkObj,
     });
-    registerVisEntry(path.forkZone.sSplitDecision - 18, path.forkZone.sSplitDecision + 4, forkObj);
+    registerVisEntry(fz.sSplitDecision - 18, fz.sSplitDecision + 4, forkObj);
   }
 
   return {
@@ -1186,15 +1186,16 @@ function buildNaturalSandstoneArch(
  */
 function buildForkJunctionSignpost(
   path: CanyonPath,
+  fz: CanyonPath['forkZone'],
   rockMaterial: THREE.MeshStandardMaterial,
   timberMat: THREE.MeshStandardMaterial,
   uniforms: CanyonShaderUniforms,
   parent: THREE.Group,
   disposables: { dispose: () => void }[]
 ): THREE.Group {
-  const sSign = path.forkZone.sSplitDecision - 10.0;
+  const sSign = fz.sSplitDecision - 10.0;
   const psMain = path.samplePath(sSign, 'main');
-  const fSide = path.forkZone.forkSide ?? 1;
+  const fSide = fz.forkSide ?? 1;
 
   // Anchor the Y-junction cairn & signpost cleanly on the opposite shoulder of the fork peel
   const shoulderD = -fSide * (psMain.halfWidth + 0.68);
@@ -1212,7 +1213,13 @@ function buildForkJunctionSignpost(
       ? 'MESA TUNNEL'
       : path.circuitArchetype === 'stunt_bowl'
         ? 'SKY LINE'
-        : 'HIGH LINE';
+        : fz.kind === 'tunnel_shortcut'
+          ? 'CLIFF TUNNEL'
+          : fz.kind === 'double_cross'
+            ? 'LOOP LINE'
+            : fz.kind === 'long_duel'
+              ? 'DUEL LINE'
+              : 'HIGH LINE';
   const mainLabel = path.circuitArchetype === 'stunt_bowl' ? 'GROOVE' : 'LEDGE';
   const mainBoardTex = createArrowBoardTexture(mainLabel, '#b47824', -fSide as -1 | 1);
   const altBoardTex = createArrowBoardTexture(altLabel, '#b83c1c', fSide);
@@ -1248,16 +1255,16 @@ function buildForkJunctionSignpost(
   mast.position.y = 1.65;
   mast.castShadow = true;
 
-  // Upper board pointing right toward the diverging gorge bridge!
+  // Upper board pointing toward the diverging gorge bridge!
   const signAlt = new THREE.Mesh(arrowGeo, boardAltMat);
-  signAlt.position.set(0.32, 2.86, 0);
-  signAlt.rotation.y = -0.24;
+  signAlt.position.set(0.32 * fSide, 2.86, 0);
+  signAlt.rotation.y = -0.24 * fSide;
   signAlt.castShadow = true;
 
   // Lower board pointing ahead along the canyon cliff ledge
   const signMain = new THREE.Mesh(arrowGeo, boardMainMat);
-  signMain.position.set(-0.24, 2.34, 0);
-  signMain.rotation.y = 0.18;
+  signMain.position.set(-0.24 * fSide, 2.34, 0);
+  signMain.rotation.y = 0.18 * fSide;
   signMain.castShadow = true;
 
   forkGroup.add(mast, signAlt, signMain);

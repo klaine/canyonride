@@ -1052,8 +1052,9 @@ function buildDropLipMeshes(
       const hw = ps.halfWidth;
       wallSign = ps.rightBound === 'wall' && ps.leftBound !== 'wall' ? 1 : -1;
       const extraOuter = ps.wallSide === -1 ? dw.leftExtraOuterWidth : ps.wallSide === 1 ? dw.rightExtraInnerWidth : 0;
-      // Terrain trail columns span (hw + 1.15) into the wall and (hw + flare + 0.18) out to the gorge lip
-      const wallEdge = hw + 1.15;
+      const extraCliff = ps.wallSide === -1 ? (dw.leftExtraCliffWidth ?? 0) : ps.wallSide === 1 ? (dw.rightExtraCliffWidth ?? 0) : 0;
+      // Terrain trail columns span (hw + cliffFlare + 1.15) into the wall and (hw + flare + 0.18) out to the gorge lip
+      const wallEdge = hw + extraCliff + 1.15;
       const gorgeEdge = hw + extraOuter + 0.26;
       const top = topAt(s, ps.ledgeY);
       const bottom =

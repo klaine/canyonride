@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { SeededRandom, SimplexNoise } from '../core/SeededRandom';
 import {
+  CanyonShapeId,
   CanyonTheme,
   CircuitArchetype,
   createCanyonTheme,
@@ -37,6 +38,8 @@ export type PathBranch = 'main' | 'alt';
 export type BoundaryType = 'wall' | 'drop' | 'railing';
 export type BridgeStyle = 'rope_suspension' | 'rock_arch';
 
+export type ForkKind = 'standard_bridge' | 'long_duel' | 'double_cross' | 'tunnel_shortcut';
+
 export interface BridgeDef {
   id: number;
   branch: PathBranch;
@@ -49,6 +52,8 @@ export interface BridgeDef {
   deckHalfWidth: number;
   /** Vertical midpoint offset: negative catenary sag for rope bridge, positive crown rise for rock arch */
   midVerticalOffset: number;
+  /** True for dramatic wide-chasm high-altitude suspension bridges with gentler headland pinching. */
+  wideSpan?: boolean;
 }
 
 export interface ForkZoneDef {
@@ -57,6 +62,22 @@ export interface ForkZoneDef {
   sMergeEnd: number;
   /** Which side (+1 right, -1 left) the alt branch peels toward at the Y-fork. Default +1. */
   forkSide?: -1 | 1;
+  /** Fork topology archetype on linear runs. */
+  kind?: ForkKind;
+  /** Which canyon wall the fork leaves from (-1 left, +1 right) on linear runs. */
+  fromSide?: -1 | 1;
+  /** Which canyon wall the alt branch crosses to (-1 left, +1 right) on linear runs (same as fromSide on tunnel_shortcut). */
+  toSide?: -1 | 1;
+  /** Optional bridge taking the alt branch across the gorge (null on tunnel-only forks). */
+  forkBridge?: BridgeDef | null;
+  /** Main-line bridge that crosses to rejoin the alt branch on standard_bridge / long_duel forks. */
+  mergeBridge?: BridgeDef | null;
+  /** Second alt-branch bridge bringing the rider back to main's wall on double_cross forks. */
+  returnBridge?: BridgeDef | null;
+  /** Cliff-bore tunnel span on tunnel_shortcut forks. */
+  tunnelZone?: { sStart: number; sEnd: number } | null;
+  /** Effective arc-length speed scale inside a tunnel_shortcut chord (< 1 = genuine shortcut!). */
+  arcScale?: number;
 }
 
 export interface KickerDef {
@@ -134,12 +155,14 @@ export interface DualWallRowSample {
   leftY: number;
   leftHalfWidth: number;
   leftExtraOuterWidth: number;
+  leftExtraCliffWidth?: number;
   leftShelfWeight: number;
   /** Right (+riverRight) canyon wall ledge center, elevation, halfWidth, and active trail blend (0..1) */
   rightPos: THREE.Vector3;
   rightY: number;
   rightHalfWidth: number;
   rightExtraInnerWidth: number;
+  rightExtraCliffWidth?: number;
   rightShelfWeight: number;
   /** Optional Tier 1 (Upper Shelf) per wall for multi-level canyon circuits. */
   leftHighPos?: THREE.Vector3;
@@ -206,6 +229,14 @@ interface ElevationWave {
   halfWidth: number;
   /** Positive winds back up over a canyon headland; negative dips into a side basin before climbing again. */
   height: number;
+}
+
+interface WidthWave {
+  center: number;
+  halfWidth: number;
+  /** Positive opens a wide sunlit amphitheater basin; negative squeezes into dramatic gorge narrows. */
+  delta: number;
+  side: -1 | 0 | 1;
 }
 
 function smoothstep(e0: number, e1: number, x: number): number {
@@ -300,6 +331,7 @@ export class CanyonPath {
   readonly infiniteLaps: boolean;
   readonly circuitArchetype: CircuitArchetype | null;
   readonly linearArchetype: LinearArchetype | null;
+  readonly canyonShape: CanyonShapeId;
   readonly elevationProfile: ElevationProfileId;
   readonly runModifier: RunModifierId;
   /** Which canyon wall linear runs start on: -1 = Left (West) wall, +1 = Right (East) wall. */
@@ -328,6 +360,10 @@ export class CanyonPath {
   readonly breachedBarricades = new Set<number>();
   /** Macro up-and-down ridge/basin swells on linear runs so longer runs can climb back up and plunge again. */
   private readonly elevationWaves: ElevationWave[] = [];
+  /** Seed-varied amphitheater basins & tight slot narrows modulating canyon wall retreat along the run. */
+  private readonly widthWaves: WidthWave[] = [];
+  /** Pre-integrated 2D river centerline & signed curvature along s = 0..totalLength (supports doglegs, S-gorges, horseshoes!). */
+  private readonly riverSpineXZ: { x: number; z: number; curv: number }[] = [];
 
   readonly rng: SeededRandom;
   readonly noise: SimplexNoise;
@@ -347,6 +383,7 @@ export class CanyonPath {
   readonly upstreamLength: number;
 
   readonly bridges: BridgeDef[] = [];
+  readonly forkZones: ForkZoneDef[] = [];
   readonly forkZone: ForkZoneDef;
   readonly kickers: KickerDef[] = [];
   readonly drops: DropDef[] = [];
@@ -392,6 +429,7 @@ export class CanyonPath {
       const archetype = resolveCircuitArchetype(canyonSeed, this.theme.biomeId, circuitOpts?.archetype);
       this.circuitArchetype = archetype;
       this.linearArchetype = null;
+      this.canyonShape = 'classic_meander';
       this.elevationProfile = 'terraced';
       this.runModifier = 'none';
       this.startSide = -1;
@@ -420,6 +458,12 @@ export class CanyonPath {
       this.altSamples.push(...built.altSamples);
       this.bridges.push(...built.bridges);
       this.forkZone = built.forkZone;
+      if (built.hasFork) {
+        this.forkZones.push({
+          ...built.forkZone,
+          forkBridge: built.forkBridge,
+        });
+      }
       this.jumpCrossings.push(...built.jumpCrossings);
       this.portals.push(...built.portals);
       this.monoliths.push(...built.monoliths);
@@ -470,21 +514,94 @@ export class CanyonPath {
     // Seeded starting canyon wall: 50% of runs begin on the Right Wall (cliff on right, gorge on left)!
     this.startSide = this.isCanonicalSeed || this.isGlider ? -1 : layoutRng.chance(0.5) ? -1 : 1;
 
-    // Seeded macro elevation profile & flavor modifier so every seed carves a distinct vertical & structural rhythm
+    // Seeded macro elevation profile, canyon spine silhouette & flavor modifier so every seed feels structurally distinct
     if (this.isCanonicalSeed || this.isGlider) {
+      this.canyonShape = 'classic_meander';
       this.elevationProfile = 'terraced';
       this.runModifier = 'none';
     } else {
+      const shapeRoll = layoutRng.next();
+      if (this.linearArchetype === 'switchback_pass') {
+        this.canyonShape =
+          shapeRoll < 0.30
+            ? 's_gorge'
+            : shapeRoll < 0.56
+              ? 'horseshoe'
+              : shapeRoll < 0.80
+                ? 'dogleg'
+                : 'classic_meander';
+      } else if (this.linearArchetype === 'stunt_canyon') {
+        this.canyonShape =
+          shapeRoll < 0.28
+            ? 'straight_slot'
+            : shapeRoll < 0.52
+              ? 'dogleg'
+              : shapeRoll < 0.74
+                ? 'classic_meander'
+                : shapeRoll < 0.88
+                  ? 's_gorge'
+                  : 'horseshoe';
+      } else {
+        this.canyonShape =
+          shapeRoll < 0.20
+            ? 'classic_meander'
+            : shapeRoll < 0.42
+              ? 'dogleg'
+              : shapeRoll < 0.64
+                ? 's_gorge'
+                : shapeRoll < 0.84
+                  ? 'horseshoe'
+                  : 'straight_slot';
+      }
+
+      // Balanced 6-profile elevation distribution across all archetypes (terraced, rim_hugger, early_plunge, rollercoaster, staircase, double_valley)
       const epRoll = layoutRng.next();
       if (this.linearArchetype === 'river_slalom') {
-        this.elevationProfile = epRoll < 0.62 ? 'early_plunge' : epRoll < 0.86 ? 'rollercoaster' : 'terraced';
+        this.elevationProfile =
+          epRoll < 0.34
+            ? 'early_plunge'
+            : epRoll < 0.58
+              ? 'double_valley'
+              : epRoll < 0.76
+                ? 'rollercoaster'
+                : epRoll < 0.90
+                  ? 'staircase'
+                  : 'terraced';
       } else if (this.linearArchetype === 'stunt_canyon' || this.linearArchetype === 'cataclysm') {
-        this.elevationProfile = epRoll < 0.45 ? 'rollercoaster' : epRoll < 0.78 ? 'rim_hugger' : 'terraced';
+        this.elevationProfile =
+          epRoll < 0.24
+            ? 'rollercoaster'
+            : epRoll < 0.46
+              ? 'staircase'
+              : epRoll < 0.66
+                ? 'double_valley'
+                : epRoll < 0.84
+                  ? 'rim_hugger'
+                  : 'early_plunge';
       } else if (this.linearArchetype === 'abyss_crossings') {
-        this.elevationProfile = epRoll < 0.50 ? 'rim_hugger' : epRoll < 0.78 ? 'terraced' : 'rollercoaster';
+        this.elevationProfile =
+          epRoll < 0.28
+            ? 'rim_hugger'
+            : epRoll < 0.50
+              ? 'staircase'
+              : epRoll < 0.70
+                ? 'double_valley'
+                : epRoll < 0.86
+                  ? 'terraced'
+                  : 'rollercoaster';
       } else {
         this.elevationProfile =
-          epRoll < 0.30 ? 'terraced' : epRoll < 0.56 ? 'rim_hugger' : epRoll < 0.80 ? 'early_plunge' : 'rollercoaster';
+          epRoll < 0.17
+            ? 'terraced'
+            : epRoll < 0.34
+              ? 'rim_hugger'
+              : epRoll < 0.51
+                ? 'early_plunge'
+                : epRoll < 0.68
+                  ? 'rollercoaster'
+                  : epRoll < 0.84
+                    ? 'staircase'
+                    : 'double_valley';
       }
 
       const modRoll = layoutRng.next();
@@ -556,89 +673,25 @@ export class CanyonPath {
       this.alcovePhaseR = layoutRng.range(0, Math.PI * 2);
     }
 
-    // Seed-varied fork & mandatory crossing positions (generalized for BOTH Left-Wall and Right-Wall starts!)
-    let sForkSplit: number;
-    let sMainCross: number;
-    let sMandCross: number;
-    let br0Len: number;
-    let br1Len: number;
-    let br2Len: number;
+    // 1. Pre-integrate the 2D macro canyon river spine (classic meander, dogleg, S-gorge, horseshoe bend, or straight slot)
+    this.bakeRiverCenterline(layoutRng);
 
-    {
-      br0Len = Math.round(layoutRng.range(78, 98));
-      br1Len = Math.round(layoutRng.range(78, 98));
-      br2Len = Math.round(layoutRng.range(78, 98));
-      const scale = Math.max(0.74, Math.min(1.22, this.totalLength / 2300));
-      // Vary whether the Y-fork arrives early (~380m) or deep mid-run (~920m) so run pacing diverges seed to seed
-      const earlyFork = this.linearArchetype === 'abyss_crossings' || layoutRng.chance(0.45);
-      sForkSplit = Math.round(
-        (earlyFork ? layoutRng.range(360, 560) : layoutRng.range(620, 920)) * scale
-      );
-      const altSpan = Math.round(layoutRng.range(Math.max(270, br0Len + 185), 290 + 150 * scale));
-      sMainCross = sForkSplit + altSpan;
-      const mergeEndEst = sMainCross + br1Len + 28;
-      const mandMin = mergeEndEst + 170;
-      const mandMax = this.totalLength - 330 - br2Len;
-      sMandCross = Math.round(layoutRng.range(mandMin, Math.max(mandMin + 12, Math.min(mandMax, mandMin + 420 * scale))));
+    // 2. Plan asymmetric canyon width basins / slot narrows so canyon silhouette opens & pinches organically
+    if (!this.isCanonicalSeed) {
+      this.planWidthWaves(layoutRng);
     }
 
-    const otherSide: -1 | 1 = this.startSide === -1 ? 1 : -1;
-    this.forkZone = {
-      sWidenStart: sForkSplit - 42,
-      sSplitDecision: sForkSplit,
-      sMergeEnd: sMainCross + br1Len + 28,
-      // Peel toward the open gorge: +1 right when starting on Left Wall (-1), -1 left when starting on Right Wall (+1)!
-      forkSide: otherSide,
-    };
+    // 3. Seed-varied crossing & Y-fork sequence: forks can arrive early, mid-run, or late (after mandatory crossings),
+    //    can occur 1–3 times per run, and vary across 4 distinct topologies (standard, long duel, double-cross, cliff tunnel)!
+    this.planLinearCrossings(layoutRng);
+    this.hasFork = this.forkZones.length > 0;
+    this.forkZone = this.forkZones[0] ?? { sWidenStart: -999, sSplitDecision: -999, sMergeEnd: -999 };
+    this.forkBridge = this.forkZones[0]?.forkBridge ?? null;
 
-    const styleA: BridgeStyle = this.rng.chance(0.5) ? 'rope_suspension' : 'rock_arch';
-    const styleB: BridgeStyle = styleA === 'rope_suspension' ? 'rock_arch' : 'rope_suspension';
-    const styleC: BridgeStyle = this.rng.chance(0.55) ? 'rope_suspension' : 'rock_arch';
-    const finalStyleC: BridgeStyle = styleB === styleC ? styleA : styleC;
+    // 4. Populate full riverCache (x, z, y, hw with bridge narrows pinch) before elevation/layout baking
+    this.bakeRiverProfiles();
 
-    this.bridges.push(
-      {
-        id: 0,
-        branch: 'alt',
-        style: styleA,
-        role: 'optional_fork',
-        sStart: sForkSplit + 2,
-        sEnd: sForkSplit + 2 + br0Len,
-        fromSide: this.startSide,
-        toSide: otherSide,
-        deckHalfWidth: styleA === 'rope_suspension' ? 2.85 : 3.05,
-        midVerticalOffset: styleA === 'rope_suspension' ? -2.35 : 2.75,
-      },
-      {
-        id: 1,
-        branch: 'main',
-        style: styleB,
-        role: 'main_merge',
-        sStart: sMainCross,
-        sEnd: sMainCross + br1Len,
-        fromSide: this.startSide,
-        toSide: otherSide,
-        deckHalfWidth: styleB === 'rope_suspension' ? 2.95 : 3.15,
-        midVerticalOffset: styleB === 'rope_suspension' ? -2.45 : 2.85,
-      },
-      {
-        id: 2,
-        branch: 'main',
-        style: finalStyleC,
-        role: 'mandatory_crossing',
-        sStart: sMandCross,
-        sEnd: sMandCross + br2Len,
-        fromSide: otherSide,
-        toSide: this.startSide,
-        deckHalfWidth: finalStyleC === 'rope_suspension' ? 2.95 : 3.15,
-        midVerticalOffset: finalStyleC === 'rope_suspension' ? -2.55 : 2.65,
-      }
-    );
-
-    this.addLateCrossings(layoutRng, sMandCross + br2Len);
-    this.forkBridge = this.bridges[0] ?? null;
-
-    // Seed-varied undulating climbs & plunges on linear runs so longer tracks wind up and down again naturally!
+    // 5. Seed-varied undulating climbs & plunges on linear runs so longer tracks wind up and down again naturally!
     this.planElevationWaves(layoutRng);
     const waveGain = this.elevationWaves.reduce((sum, w) => sum + Math.max(0, w.height), 0);
 
@@ -648,6 +701,7 @@ export class CanyonPath {
       totalLength: this.totalLength,
       bridges: this.bridges,
       forkZone: this.forkZone,
+      forkZones: this.forkZones,
       hasFork: this.hasFork,
       wallSideAt: (at) => this.mainWallSide(at) || this.startSide,
       climbs: this.climbs,
@@ -656,6 +710,18 @@ export class CanyonPath {
       forgivingGaps: this.forgivingGaps,
       extraDropBudget: Math.round(waveGain * 0.65),
     });
+
+    // Register alt-branch cliff-bore shortcut tunnels into layout.tunnels so RockTunnel, RoofDressing & CanyonTerrainKernel build them!
+    for (const fz of this.forkZones) {
+      if (fz.kind === 'tunnel_shortcut' && fz.tunnelZone) {
+        this.layout.tunnels.push({
+          style: 'bore',
+          sStart: fz.tunnelZone.sStart,
+          sEnd: fz.tunnelZone.sEnd,
+          branch: 'alt',
+        });
+      }
+    }
 
     // Pre-collapsed broken-bridge gap jumps on Bridges-Out / Abyss Crossings / Cataclysm / Stunt linear runs!
     if (!this.isCanonicalSeed && !this.isGlider) {
@@ -706,46 +772,515 @@ export class CanyonPath {
     return side;
   }
 
-  /** Long runs (or Abyss Crossings) cross the gorge and back once or twice more to keep both canyon walls active. */
-  private addLateCrossings(rng: SeededRandom, after: number): void {
-    let cursor = after;
-    const otherSide: -1 | 1 = this.startSide === -1 ? 1 : -1;
-    const maxPairs =
-      this.linearArchetype === 'abyss_crossings'
-        ? 2
-        : this.totalLength >= 3800
-          ? 2
-          : 1;
-    for (let pair = 0; pair < maxPairs; pair++) {
-      const remainingPairs = maxPairs - pair;
-      const room = this.totalLength - 300 - cursor;
-      if (room < 720) return;
-      const pairRoom = pair < maxPairs - 1 ? room / remainingPairs : room;
-      const span = () => Math.round(rng.range(78, 98));
-      const [lenA, lenB] = [span(), span()];
-      const maxA = Math.max(240, pairRoom - 440 - lenA - lenB);
-      const sA = Math.round(cursor + rng.range(220, Math.max(230, maxA)));
-      const sB = Math.round(
-        sA + lenA + rng.range(230, Math.max(240, cursor + pairRoom - lenB - (sA + lenA)))
-      );
-      if (sB + lenB > this.totalLength - 300) return;
-      for (const [sStart, len, fromSide] of [[sA, lenA, this.startSide], [sB, lenB, otherSide]] as const) {
-        const style: BridgeStyle = rng.chance(0.5) ? 'rope_suspension' : 'rock_arch';
-        const rope = style === 'rope_suspension';
-        this.bridges.push({
-          id: this.bridges.length,
-          branch: 'main',
-          style,
-          role: 'mandatory_crossing',
-          sStart,
-          sEnd: sStart + len,
-          fromSide,
-          toSide: fromSide === -1 ? 1 : -1,
-          deckHalfWidth: rope ? 2.95 : 3.15,
-          midVerticalOffset: rope ? -2.5 : 2.7,
-        });
+  /**
+   * Pre-integrates the 2D macro canyon river spine along s = 0..totalLength.
+   * Non-canonical seeds integrate a curvature-clamped heading curve θ(s) across 5 macro silhouettes
+   * (`classic_meander`, `dogleg`, `s_gorge`, `horseshoe`, `straight_slot`), guaranteeing inner canyon walls
+   * never fold and horseshoe legs remain widely separated.
+   */
+  private bakeRiverCenterline(rng: SeededRandom): void {
+    const count = Math.floor(this.totalLength / this.sampleStep) + 1;
+    const L = this.totalLength;
+    this.riverSpineXZ.length = 0;
+
+    if (this.isCanonicalSeed) {
+      for (let i = 0; i < count; i++) {
+        const s = i * this.sampleStep;
+        const x =
+          Math.sin(s * this.meanderFreq1 + this.meanderPhase1) * this.meanderAmp1 +
+          Math.sin(s * this.meanderFreq2 + this.meanderPhase2) * this.meanderAmp2 +
+          this.noise.noise2D(s * this.riverNoiseFreq, this.riverNoiseOffset) * this.riverNoiseAmp;
+        const z = -s * 0.90;
+        this.riverSpineXZ.push({ x, z, curv: 0 });
       }
-      cursor = sB + lenB;
+      return;
+    }
+
+    // Strict curvature ceiling derived from max canyon wall retreat so inner bends NEVER fold into cusps!
+    const alcoveMax = 28.0 * (0.78 + 0.24 * this.theme.sideCanyonScale);
+    const maxWallDist = 25.0 + 126.0 * this.theme.canyonWidthScale + alcoveMax + 46.0;
+    const maxCurv = Math.min(0.0021, 0.34 / maxWallDist);
+    // Horseshoe legs stay separated by >= 2 * R >= 5.1 * maxWallDist so opposite canyon arms never collide!
+    const maxHorseshoeCurv = Math.min(maxCurv, 1.0 / Math.max(460, maxWallDist * 2.55));
+    const turnSign: -1 | 1 = rng.chance(0.5) ? 1 : -1;
+
+    // Build macro curvature lobes depending on canyonShape
+    interface CurvLobe {
+      center: number;
+      halfWidth: number;
+      peak: number;
+    }
+    const lobes: CurvLobe[] = [];
+    const addLobe = (uCenter: number, uHalfW: number, targetRad: number, cap: number) => {
+      const hw = Math.max(260, uHalfW * L);
+      // Raised cosine integral over [c - hw, c + hw] is peak * hw
+      const rawPeak = targetRad / hw;
+      const peak = Math.max(-cap, Math.min(cap, rawPeak));
+      lobes.push({ center: uCenter * L, halfWidth: hw, peak });
+    };
+
+    if (this.canyonShape === 'dogleg') {
+      const u0 = rng.range(0.32, 0.68);
+      const uHW = rng.range(0.24, 0.36);
+      const rad = ((rng.range(68, 112) * Math.PI) / 180) * turnSign;
+      addLobe(u0, uHW, rad, maxCurv * 0.82);
+    } else if (this.canyonShape === 's_gorge') {
+      const u1 = rng.range(0.20, 0.34);
+      const u2 = rng.range(0.64, 0.78);
+      const rad1 = ((rng.range(62, 96) * Math.PI) / 180) * turnSign;
+      const rad2 = -((rng.range(105, 152) * Math.PI) / 180) * turnSign;
+      addLobe(u1, rng.range(0.18, 0.25), rad1, maxCurv * 0.82);
+      addLobe(u2, rng.range(0.20, 0.28), rad2, maxCurv * 0.82);
+    } else if (this.canyonShape === 'horseshoe') {
+      const u0 = rng.range(0.38, 0.62);
+      const uHW = rng.range(0.32, 0.44);
+      const rad = ((rng.range(135, 172) * Math.PI) / 180) * turnSign;
+      addLobe(u0, uHW, rad, maxHorseshoeCurv * 0.90);
+    } else if (this.canyonShape === 'straight_slot') {
+      // Very subtle gentle drift so high-speed sightlines stay taut & dramatic
+      const rad = ((rng.range(8, 22) * Math.PI) / 180) * turnSign;
+      addLobe(rng.range(0.35, 0.65), 0.42, rad, maxCurv * 0.25);
+    }
+
+    // Secondary organic meander curvature waves
+    const meanderMult =
+      this.canyonShape === 'straight_slot'
+        ? 0.24
+        : this.canyonShape === 'horseshoe'
+          ? 0.42
+          : this.canyonShape === 'classic_meander'
+            ? 0.88
+            : 0.56;
+    const mCurv1 =
+      Math.min(maxCurv * 0.52, Math.abs(this.meanderAmp1) * this.meanderFreq1 * this.meanderFreq1 * 1.15) *
+      meanderMult *
+      (this.meanderAmp1 >= 0 ? 1 : -1);
+    const mCurv2 =
+      Math.min(maxCurv * 0.28, Math.abs(this.meanderAmp2) * this.meanderFreq2 * this.meanderFreq2 * 1.1) *
+      meanderMult *
+      (this.meanderAmp2 >= 0 ? 1 : -1);
+    const nCurv = maxCurv * 0.22 * meanderMult;
+
+    let x = 0;
+    let z = 0;
+    let theta = 0;
+    const dsStep = 0.90 * this.sampleStep;
+
+    for (let i = 0; i < count; i++) {
+      const s = i * this.sampleStep;
+      let macroK = 0;
+      for (const lb of lobes) {
+        const dx = Math.abs(s - lb.center);
+        if (dx < lb.halfWidth) {
+          macroK += lb.peak * 0.5 * (1 + Math.cos((Math.PI * dx) / lb.halfWidth));
+        }
+      }
+      const organicK =
+        Math.sin(s * this.meanderFreq1 + this.meanderPhase1) * mCurv1 +
+        Math.sin(s * this.meanderFreq2 + this.meanderPhase2) * mCurv2 +
+        this.noise.noise2D(s * this.riverNoiseFreq * 1.4, this.riverNoiseOffset) * nCurv;
+      const startEndEase = smoothstep(0, 75, s) * (1 - smoothstep(L - 75, L, s));
+      const curvLimit = this.canyonShape === 'horseshoe' ? maxHorseshoeCurv : maxCurv;
+      const k = Math.max(-curvLimit, Math.min(curvLimit, (macroK + organicK) * startEndEase));
+
+      this.riverSpineXZ.push({ x, z, curv: k });
+      if (i < count - 1) {
+        // Midpoint integration for smooth C1 river curve
+        const midTheta = theta + k * 0.5 * dsStep;
+        x += Math.sin(midTheta) * dsStep;
+        z -= Math.cos(midTheta) * dsStep;
+        theta += k * dsStep;
+      }
+    }
+  }
+
+  /**
+   * Plans 2–4 asymmetric amphitheater basins & tight slot narrows along linear runs
+   * so canyon width breathes dramatically independent of elevation.
+   */
+  private planWidthWaves(rng: SeededRandom): void {
+    const L = this.totalLength;
+    const waveCount = L >= 3800 ? rng.int(3, 4) : rng.int(2, 3);
+    const usable = L - 520;
+    if (usable < 500) return;
+    const slotW = usable / waveCount;
+    for (let i = 0; i < waveCount; i++) {
+      const center = 260 + (i + 0.5) * slotW + rng.range(-slotW * 0.18, slotW * 0.18);
+      const halfWidth = rng.range(180, Math.min(420, slotW * 0.55));
+      const isBasin = this.canyonShape === 'straight_slot' ? rng.chance(0.32) : rng.chance(0.58);
+      const delta = isBasin
+        ? rng.range(18, 42) * Math.min(1.25, this.theme.canyonWidthScale)
+        : -rng.range(10, 22) * Math.min(1.15, this.theme.canyonWidthScale);
+      const sideRoll = rng.next();
+      const side: -1 | 0 | 1 = sideRoll < 0.45 ? 0 : sideRoll < 0.72 ? -1 : 1;
+      this.widthWaves.push({ center, halfWidth, delta, side });
+    }
+  }
+
+  /** Populates riverCache (x, z, y, hw) using the integrated river spine and bridge narrows pinches. */
+  private bakeRiverProfiles(): void {
+    const count = Math.floor(this.totalLength / this.sampleStep) + 1;
+    this.riverCache.length = 0;
+    for (let i = 0; i < count; i++) {
+      const s = i * this.sampleStep;
+      const sp = this.riverSpineXZ[i];
+      const along = s / this.totalLength;
+      const y = 17.5 - (this.climbs ? 1 - along : along) * 9.0;
+      let pinch = 0;
+      for (const br of this.bridges) {
+        const mid = (br.sStart + br.sEnd) * 0.5;
+        const pScale = br.wideSpan ? 0.52 : 1.0;
+        pinch = Math.max(pinch, Math.exp(-Math.pow((s - mid) / 54.0, 2)) * pScale);
+      }
+      const baseHW =
+        (21.0 + Math.sin(s * 0.007 + this.meanderPhase1) * 4.8 + this.noise.noise2D(s * 0.004, 4.1) * 4.2) *
+        this.theme.riverWidthScale;
+      const hw = Math.max(14.5, Math.min(25.5, baseHW * (1.0 - pinch * 0.24)));
+      this.riverCache.push({ x: sp.x, z: sp.z, y, hw });
+    }
+  }
+
+  /**
+   * Plans the sequence of mandatory gorge crossings and optional Y-fork pairs along a linear run.
+   * Non-canonical seeds vary:
+   * - whether a mandatory bridge or a Y-fork appears first (forks can arrive early, mid-run, or late),
+   * - how many optional Y-forks occur along the run (1, 2, or 3 depending on seed & run length),
+   * - fork topology (`standard_bridge`, `long_duel`, `double_cross`, `tunnel_shortcut`),
+   * - wide high-altitude suspension bridges alongside tight gorge crossings.
+   */
+  private planLinearCrossings(rng: SeededRandom): void {
+    const L = this.totalLength;
+    const isAbyss = this.linearArchetype === 'abyss_crossings';
+
+    type SlotKind = 'mandatory' | 'fork';
+    interface SlotSpec {
+      kind: SlotKind;
+      forkKind?: ForkKind;
+      /** Length of the first bridge (mandatory crossing or fork bridge). */
+      lenA: number;
+      /** Length of the second bridge (merge or return bridge). */
+      lenB: number;
+      /** Distance from sSplitDecision to sMainCross / returnBridge / tunnelEnd. */
+      altSpan: number;
+      /** True for dramatic wide-chasm suspension span. */
+      wideSpan: boolean;
+      /** Total reserved arc-length footprint [slotStart .. slotEnd]. */
+      footprint: number;
+    }
+
+    const pushBridge = (
+      branch: PathBranch,
+      style: BridgeStyle,
+      role: BridgeDef['role'],
+      sStart: number,
+      len: number,
+      fromSide: -1 | 1,
+      toSide: -1 | 1,
+      wideSpan = false
+    ): BridgeDef => {
+      const rope = style === 'rope_suspension';
+      const br: BridgeDef = {
+        id: this.bridges.length,
+        branch,
+        style,
+        role,
+        sStart,
+        sEnd: sStart + len,
+        fromSide,
+        toSide,
+        deckHalfWidth: role === 'optional_fork' ? (rope ? 2.85 : 3.05) : rope ? 2.95 : 3.15,
+        midVerticalOffset:
+          role === 'optional_fork'
+            ? rope
+              ? -2.35
+              : 2.75
+            : role === 'main_merge'
+              ? rope
+                ? -2.45
+                : 2.85
+              : rope
+                ? -2.5
+                : 2.7,
+        wideSpan: rope && wideSpan,
+      };
+      this.bridges.push(br);
+      return br;
+    };
+
+    // Preserve classic KAIBAB-402 early-fork baseline layout
+    if (this.isCanonicalSeed) {
+      const br0Len = Math.round(rng.range(78, 98));
+      const br1Len = Math.round(rng.range(78, 98));
+      const br2Len = Math.round(rng.range(78, 98));
+      const scale = Math.max(0.74, Math.min(1.22, L / 2300));
+      const sForkSplit = Math.round(rng.range(360, 560) * scale);
+      const altSpan = Math.round(rng.range(Math.max(270, br0Len + 185), 290 + 150 * scale));
+      const sMainCross = sForkSplit + altSpan;
+      const mergeEnd = sMainCross + br1Len + 28;
+      const mandMin = mergeEnd + 170;
+      const mandMax = L - 330 - br2Len;
+      const sMandCross = Math.round(rng.range(mandMin, Math.max(mandMin + 12, Math.min(mandMax, mandMin + 420 * scale))));
+      const otherSide: -1 | 1 = this.startSide === -1 ? 1 : -1;
+      const styleA: BridgeStyle = this.rng.chance(0.5) ? 'rope_suspension' : 'rock_arch';
+      const styleB: BridgeStyle = styleA === 'rope_suspension' ? 'rock_arch' : 'rope_suspension';
+      const styleC: BridgeStyle = this.rng.chance(0.55) ? 'rope_suspension' : 'rock_arch';
+      const finalStyleC: BridgeStyle = styleB === styleC ? styleA : styleC;
+
+      const fb = pushBridge('alt', styleA, 'optional_fork', sForkSplit + 2, br0Len, this.startSide, otherSide);
+      const mb = pushBridge('main', styleB, 'main_merge', sMainCross, br1Len, this.startSide, otherSide);
+      pushBridge('main', finalStyleC, 'mandatory_crossing', sMandCross, br2Len, otherSide, this.startSide);
+      this.forkZones.push({
+        sWidenStart: sForkSplit - 42,
+        sSplitDecision: sForkSplit,
+        sMergeEnd: mergeEnd,
+        kind: 'standard_bridge',
+        forkSide: otherSide,
+        fromSide: this.startSide,
+        toSide: otherSide,
+        forkBridge: fb,
+        mergeBridge: mb,
+      });
+      return;
+    }
+
+    const startMin = 300;
+    const endMax = L - 310;
+    const usableSpan = endMax - startMin;
+    const minGap = 175;
+    const scale = Math.max(0.76, Math.min(1.22, L / 2600));
+
+    // Choose total crossing count and fork count based on run length and archetype
+    let numSlots: number;
+    let desiredForks: number;
+    if (L < 2450) {
+      numSlots = rng.chance(isAbyss ? 0.72 : 0.45) ? 3 : 2;
+      desiredForks = L >= 2050 && rng.chance(isAbyss ? 0.42 : 0.28) ? 2 : 1;
+    } else if (L < 3650) {
+      numSlots = rng.int(3, isAbyss ? 5 : 4);
+      desiredForks = rng.chance(isAbyss ? 0.62 : 0.52) ? 2 : 1;
+    } else if (L < 4650) {
+      numSlots = rng.int(4, isAbyss ? 6 : 5);
+      const r = rng.next();
+      desiredForks = r < 0.22 ? 1 : r < 0.72 ? 2 : 3;
+    } else {
+      numSlots = rng.int(5, isAbyss ? 7 : 6);
+      const r = rng.next();
+      desiredForks = r < 0.16 ? 1 : r < 0.62 ? 2 : 3;
+    }
+    desiredForks = Math.min(desiredForks, numSlots);
+
+    const indices = Array.from({ length: numSlots }, (_, i) => i);
+    for (let i = indices.length - 1; i > 0; i--) {
+      const j = rng.int(0, i);
+      const tmp = indices[i];
+      indices[i] = indices[j];
+      indices[j] = tmp;
+    }
+    const forkSet = new Set<number>(indices.slice(0, desiredForks));
+
+    // Pick a varied ForkKind for each fork slot (avoiding duplicate long_duel or back-to-back tunnel_shortcut)
+    let usedLongDuel = false;
+    const pickForkKind = (): ForkKind => {
+      const canLongDuel = !usedLongDuel && L >= 2650;
+      const tunnelBoost =
+        this.canyonShape === 'horseshoe' ||
+        this.canyonShape === 'dogleg' ||
+        this.canyonShape === 's_gorge' ||
+        this.linearArchetype === 'underworld'
+          ? 0.28
+          : 0.18;
+      const r = rng.next();
+      if (canLongDuel && r < 0.24) {
+        usedLongDuel = true;
+        return 'long_duel';
+      }
+      if (r < (canLongDuel ? 0.24 : 0) + tunnelBoost) {
+        return 'tunnel_shortcut';
+      }
+      if (r < (canLongDuel ? 0.24 : 0) + tunnelBoost + 0.24) {
+        return 'double_cross';
+      }
+      return 'standard_bridge';
+    };
+
+    const makeSlot = (kind: SlotKind, compact: boolean, forcedForkKind?: ForkKind): SlotSpec => {
+      if (kind === 'mandatory') {
+        const wideSpan = !compact && rng.chance(0.32);
+        const lenA = Math.round(wideSpan ? rng.range(104, 124) : rng.range(78, compact ? 90 : 98));
+        return { kind, lenA, lenB: 0, altSpan: 0, wideSpan, footprint: lenA };
+      }
+      const fk: ForkKind = forcedForkKind ?? pickForkKind();
+      if (fk === 'tunnel_shortcut') {
+        const span = Math.round(rng.range(compact ? 220 : 250, compact ? 275 : 365));
+        // sWidenStart = sSplit - 36; sMergeEnd = sSplit + span
+        return { kind, forkKind: fk, lenA: 0, lenB: 0, altSpan: span, wideSpan: false, footprint: 36 + span };
+      }
+      const lenA = Math.round(rng.range(78, compact ? 90 : 98));
+      const lenB = Math.round(rng.range(78, compact ? 90 : 98));
+      if (fk === 'long_duel') {
+        const altSpan = Math.round(rng.range(compact ? 480 : 580, compact ? 600 : Math.min(880, L * 0.26)));
+        return { kind, forkKind: fk, lenA, lenB, altSpan, wideSpan: false, footprint: 42 + altSpan + lenB + 28 };
+      }
+      if (fk === 'double_cross') {
+        const minAlt = Math.max(265, lenA + 185);
+        const maxAlt = compact ? minAlt + 45 : Math.round(310 + 130 * scale);
+        const altSpan = Math.round(rng.range(minAlt, Math.max(minAlt + 15, maxAlt)));
+        return { kind, forkKind: fk, lenA, lenB, altSpan, wideSpan: false, footprint: 42 + altSpan + lenB + 28 };
+      }
+      // standard_bridge
+      const minAlt = Math.max(255, lenA + 175);
+      const maxAlt = compact ? minAlt + 45 : Math.round(290 + 140 * scale);
+      const altSpan = Math.round(rng.range(minAlt, Math.max(minAlt + 15, maxAlt)));
+      return { kind, forkKind: fk, lenA, lenB, altSpan, wideSpan: false, footprint: 42 + altSpan + lenB + 28 };
+    };
+
+    let slots: SlotSpec[] = [];
+    for (let i = 0; i < numSlots; i++) {
+      slots.push(makeSlot(forkSet.has(i) ? 'fork' : 'mandatory', false));
+    }
+
+    // Guarantee at least one wall-flipping main gorge bridge so every run crosses the canyon!
+    const hasMainCrossing = (list: SlotSpec[]) =>
+      list.some(
+        (sl) => sl.kind === 'mandatory' || sl.forkKind === 'standard_bridge' || sl.forkKind === 'long_duel'
+      );
+    if (!hasMainCrossing(slots) && slots.length > 0) {
+      slots[slots.length - 1] = makeSlot('fork', false, 'standard_bridge');
+    }
+
+    const requiredSpan = (list: SlotSpec[]) =>
+      list.reduce((sum, sl) => sum + sl.footprint, 0) + Math.max(0, list.length - 1) * minGap;
+
+    // Fit cleanly inside usableSpan while preserving generous open stretches for RunLayout sections & Big Moments
+    if (requiredSpan(slots) > usableSpan - 80) {
+      slots = slots.map((sl) =>
+        makeSlot(sl.kind, true, sl.forkKind === 'long_duel' ? 'standard_bridge' : sl.forkKind)
+      );
+    }
+    while (slots.length > 2 && requiredSpan(slots) > usableSpan - 80) {
+      const mandIdx = slots.findIndex((sl) => sl.kind === 'mandatory');
+      if (mandIdx >= 0 && hasMainCrossing(slots.filter((_, idx) => idx !== mandIdx))) {
+        slots.splice(mandIdx, 1);
+      } else {
+        slots.pop();
+      }
+    }
+    if (requiredSpan(slots) > usableSpan) {
+      for (let i = slots.length - 1; i >= 0 && requiredSpan(slots) > usableSpan; i--) {
+        if (slots[i].kind === 'fork' && slots.filter((sl) => sl.kind === 'fork').length > 1) {
+          slots[i] = makeSlot('mandatory', true);
+        }
+      }
+    }
+
+    const slack = Math.max(0, usableSpan - requiredSpan(slots));
+    const bucketCount = slots.length + 1;
+    const weights: number[] = [];
+    for (let i = 0; i < bucketCount; i++) {
+      const base = i === 0 ? rng.range(0.35, 1.85) : i === bucketCount - 1 ? rng.range(0.55, 1.75) : rng.range(0.45, 2.1);
+      weights.push(base);
+    }
+    const heroBucket = rng.int(0, bucketCount - 1);
+    weights[heroBucket] += 1.4;
+    const weightSum = weights.reduce((a, b) => a + b, 0) || 1;
+
+    let cursor = startMin + Math.round((slack * weights[0]) / weightSum);
+    let side: -1 | 1 = this.startSide;
+    let prevMainStyle: BridgeStyle | null = null;
+
+    for (let i = 0; i < slots.length; i++) {
+      const sl = slots[i];
+      const nextSide: -1 | 1 = side === -1 ? 1 : -1;
+
+      if (sl.kind === 'mandatory') {
+        const style: BridgeStyle = sl.wideSpan
+          ? 'rope_suspension'
+          : prevMainStyle && rng.chance(0.72)
+            ? prevMainStyle === 'rope_suspension'
+              ? 'rock_arch'
+              : 'rope_suspension'
+            : rng.chance(0.52)
+              ? 'rope_suspension'
+              : 'rock_arch';
+        const sStart = Math.round(cursor);
+        pushBridge('main', style, 'mandatory_crossing', sStart, sl.lenA, side, nextSide, sl.wideSpan);
+        prevMainStyle = style;
+        cursor = sStart + sl.lenA;
+        side = nextSide;
+      } else if (sl.forkKind === 'tunnel_shortcut') {
+        const sWidenStart = Math.round(cursor);
+        const sForkSplit = sWidenStart + 36;
+        const sMergeEnd = sForkSplit + sl.altSpan;
+        const sTunnelStart = sForkSplit + 18;
+        const sTunnelEnd = sMergeEnd - 18;
+        this.forkZones.push({
+          sWidenStart,
+          sSplitDecision: sForkSplit,
+          sMergeEnd,
+          kind: 'tunnel_shortcut',
+          // Peels INTO the cliff wall (side = -1 left on Left Wall, +1 right on Right Wall)!
+          forkSide: side,
+          fromSide: side,
+          toSide: side,
+          forkBridge: null,
+          mergeBridge: null,
+          returnBridge: null,
+          tunnelZone: { sStart: sTunnelStart, sEnd: sTunnelEnd },
+        });
+        cursor = sMergeEnd;
+        // Main stays on `side`!
+      } else if (sl.forkKind === 'double_cross') {
+        const sWidenStart = Math.round(cursor);
+        const sForkSplit = sWidenStart + 42;
+        const sReturnStart = sForkSplit + sl.altSpan;
+        const sMergeEnd = sReturnStart + sl.lenB + 28;
+        const styleA: BridgeStyle = rng.chance(0.5) ? 'rope_suspension' : 'rock_arch';
+        const styleB: BridgeStyle = styleA === 'rope_suspension' ? 'rock_arch' : 'rope_suspension';
+        const fb = pushBridge('alt', styleA, 'optional_fork', sForkSplit + 2, sl.lenA, side, nextSide);
+        const rb = pushBridge('alt', styleB, 'optional_fork', sReturnStart, sl.lenB, nextSide, side);
+        this.forkZones.push({
+          sWidenStart,
+          sSplitDecision: sForkSplit,
+          sMergeEnd,
+          kind: 'double_cross',
+          forkSide: nextSide,
+          fromSide: side,
+          toSide: nextSide,
+          forkBridge: fb,
+          mergeBridge: null,
+          returnBridge: rb,
+        });
+        cursor = sMergeEnd;
+        // Main never crossed — stays on `side`!
+      } else {
+        // standard_bridge or long_duel
+        const sWidenStart = Math.round(cursor);
+        const sForkSplit = sWidenStart + 42;
+        const sMainCross = sForkSplit + sl.altSpan;
+        const sMergeEnd = sMainCross + sl.lenB + 28;
+        const styleA: BridgeStyle = rng.chance(0.5) ? 'rope_suspension' : 'rock_arch';
+        const styleB: BridgeStyle = styleA === 'rope_suspension' ? 'rock_arch' : 'rope_suspension';
+        const fb = pushBridge('alt', styleA, 'optional_fork', sForkSplit + 2, sl.lenA, side, nextSide);
+        const mb = pushBridge('main', styleB, 'main_merge', sMainCross, sl.lenB, side, nextSide);
+        this.forkZones.push({
+          sWidenStart,
+          sSplitDecision: sForkSplit,
+          sMergeEnd,
+          kind: sl.forkKind ?? 'standard_bridge',
+          forkSide: nextSide,
+          fromSide: side,
+          toSide: nextSide,
+          forkBridge: fb,
+          mergeBridge: mb,
+        });
+        prevMainStyle = styleB;
+        cursor = sMergeEnd;
+        side = nextSide;
+      }
+
+      if (i < slots.length - 1) {
+        cursor += minGap + Math.round((slack * weights[i + 1]) / weightSum);
+      }
     }
   }
 
@@ -1086,11 +1621,8 @@ export class CanyonPath {
     return depth;
   }
 
-  /** Features that belong to the fork & bridges rather than to a trail section. */
+  /** Features that belong to the fork(s) & bridges rather than to a trail section. */
   private addForkAndBridgeFeatures(): void {
-    const br0 = this.bridges[0];
-    const br1 = this.bridges[1];
-    const altMidS = (br0.sEnd + br1.sStart) * 0.5;
     const add = (branch: PathBranch, sCenter: number, banditCount: number, barrelCount: number, targetCount: number) =>
       this.encounters.push({
         id: this.encounters.length,
@@ -1103,43 +1635,98 @@ export class CanyonPath {
         targetCount,
       });
 
-    // The fork's high line: one big kicker and well-stocked target galleries
-    this.kickers.push({
-      id: this.kickers.length,
-      branch: 'alt',
-      sStart: altMidS - 18,
-      sEnd: altMidS - 8,
-      length: 10.0,
-      height: 2.8,
-      dCenter: 0,
-      halfWidth: 4.1,
-    });
-    for (const s of [br0.sEnd + 36, altMidS + 14, br1.sStart - 34]) add('alt', s, 1, 1, 2);
+    // Every optional Y-fork high line gets kickers and well-stocked target galleries scaled to its length & kind
+    for (const fz of this.forkZones) {
+      if (fz.kind === 'tunnel_shortcut' && fz.tunnelZone) {
+        const midT = (fz.tunnelZone.sStart + fz.tunnelZone.sEnd) * 0.5;
+        this.kickers.push({
+          id: this.kickers.length,
+          branch: 'alt',
+          sStart: midT - 14,
+          sEnd: midT - 5,
+          length: 9.0,
+          height: 1.9,
+          dCenter: 0,
+          halfWidth: 3.6,
+        });
+        add('alt', fz.tunnelZone.sStart + 38, 0, 1, 2);
+        add('alt', fz.tunnelZone.sEnd - 38, 1, 1, 2);
+        continue;
+      }
+      const fb = fz.forkBridge;
+      const endBr = fz.returnBridge ?? fz.mergeBridge;
+      if (!fb || !endBr) continue;
+      const altSpan = endBr.sStart - fb.sEnd;
+      const kickerCount = altSpan >= 650 ? 3 : altSpan >= 430 ? 2 : 1;
+      for (let ki = 0; ki < kickerCount; ki++) {
+        const frac = (ki + 1) / (kickerCount + 1);
+        const ks = fb.sEnd + altSpan * frac;
+        this.kickers.push({
+          id: this.kickers.length,
+          branch: 'alt',
+          sStart: ks - 16,
+          sEnd: ks - 6,
+          length: 10.0,
+          height: 2.8,
+          dCenter: 0,
+          halfWidth: 4.1,
+        });
+      }
+      const encCount = altSpan >= 620 ? 5 : altSpan >= 420 ? 4 : altSpan >= 150 ? 3 : 2;
+      for (let ei = 0; ei < encCount; ei++) {
+        const frac = (ei + 0.5) / encCount;
+        const es = fb.sEnd + 28 + (altSpan - 56) * frac;
+        add('alt', es, 1, 1, 2);
+      }
+    }
     // One aerial bullseye over each bridge, leaving the deck clear
     for (const br of this.bridges) add(br.branch, (br.sStart + br.sEnd) * 0.5, 0, 0, 0);
     this.encounters.sort((x, y) => x.sCenter - y.sCenter);
   }
 
   private computeRiverPoint(s: number): { x: number; z: number; y: number; hw: number } {
-    const x =
-      Math.sin(s * this.meanderFreq1 + this.meanderPhase1) * this.meanderAmp1 +
-      Math.sin(s * this.meanderFreq2 + this.meanderPhase2) * this.meanderAmp2 +
-      this.noise.noise2D(s * this.riverNoiseFreq, this.riverNoiseOffset) * this.riverNoiseAmp;
-    const z = -s * 0.90;
-    // The river always runs downhill, so on the way up the rider follows it upstream
+    const cache = this.riverCache;
+    if (cache.length >= 2) {
+      const lastIdx = cache.length - 1;
+      if (s <= 0) {
+        const p0 = cache[0];
+        const p1 = cache[1];
+        const ds = s / this.sampleStep;
+        return {
+          x: p0.x + (p1.x - p0.x) * ds,
+          z: p0.z + (p1.z - p0.z) * ds,
+          y: p0.y + (p1.y - p0.y) * ds,
+          hw: p0.hw,
+        };
+      }
+      if (s >= this.totalLength) {
+        const pPrev = cache[lastIdx - 1];
+        const pEnd = cache[lastIdx];
+        const ds = (s - this.totalLength) / this.sampleStep;
+        return {
+          x: pEnd.x + (pEnd.x - pPrev.x) * ds,
+          z: pEnd.z + (pEnd.z - pPrev.z) * ds,
+          y: pEnd.y + (pEnd.y - pPrev.y) * ds,
+          hw: pEnd.hw,
+        };
+      }
+      const fIdx = s / this.sampleStep;
+      const i0 = Math.min(lastIdx, Math.floor(fIdx));
+      const i1 = Math.min(lastIdx, i0 + 1);
+      const t = fIdx - i0;
+      if (i0 === i1 || t <= 1e-5) return cache[i0];
+      const a = cache[i0];
+      const b = cache[i1];
+      return {
+        x: a.x + (b.x - a.x) * t,
+        z: a.z + (b.z - a.z) * t,
+        y: a.y + (b.y - a.y) * t,
+        hw: a.hw + (b.hw - a.hw) * t,
+      };
+    }
     const along = s / this.totalLength;
     const y = 17.5 - (this.climbs ? 1 - along : along) * 9.0;
-    // Slight river channel bottleneck in gorge bridge narrows creates fast whitewater rapids beneath bridges
-    let pinch = 0;
-    for (const br of this.bridges) {
-      const mid = (br.sStart + br.sEnd) * 0.5;
-      pinch = Math.max(pinch, Math.exp(-Math.pow((s - mid) / 54.0, 2)));
-    }
-    const baseHW =
-      (21.0 + Math.sin(s * 0.007 + this.meanderPhase1) * 4.8 + this.noise.noise2D(s * 0.004, 4.1) * 4.2) *
-      this.theme.riverWidthScale;
-    const hw = Math.max(14.5, Math.min(25.5, baseHW * (1.0 - pinch * 0.24)));
-    return { x, z, y, hw };
+    return { x: 0, z: -s * 0.90, y, hw: 21.0 * this.theme.riverWidthScale };
   }
 
   private computeMainLedgeY(s: number): number {
@@ -1154,7 +1741,7 @@ export class CanyonPath {
     const valleyFlare = 1.0 - Math.pow(1.0 - u, 1.28);
     let easeU = smoothU * 0.46 + Math.pow(u, biasExp) * 0.30 + valleyFlare * 0.24;
 
-    // 4 macro elevation profiles so two seeds never share the exact same rim-to-river curve!
+    // 6 macro elevation profiles so two seeds never share the exact same rim-to-river curve!
     if (this.elevationProfile === 'rim_hugger') {
       // Stays high on dramatic rim overlooks for the first ~55% of the run, then plunges steeply in the back half
       easeU = easeU * 0.25 + Math.pow(u, 1.82) * 0.75;
@@ -1163,6 +1750,18 @@ export class CanyonPath {
       easeU = easeU * 0.25 + (1.0 - Math.pow(1.0 - u, 2.05)) * 0.75;
     } else if (this.elevationProfile === 'rollercoaster') {
       easeU = easeU * 0.65 + u * 0.35;
+    } else if (this.elevationProfile === 'staircase') {
+      // 3 distinct flat high mesa benches separated by dramatic stepped plunges
+      const steps = 3;
+      const scaled = u * steps;
+      const k = Math.floor(scaled);
+      const f = scaled - k;
+      const stair = (k + smootherstep(0.18, 0.82, f)) / steps;
+      easeU = easeU * 0.28 + stair * 0.72;
+    } else if (this.elevationProfile === 'double_valley') {
+      // Deep mid-run gorge basin plunge followed by a sweeping climb back up over a high ridge, then final river drop
+      const valleyDip = Math.sin(u * Math.PI * 2.0) * 0.14 * Math.sin(u * Math.PI);
+      easeU = Math.max(0, Math.min(1, easeU * 0.55 + u * 0.45 + valleyDip));
     }
 
     // Going up, every ledge dropped off along the way has to be climbed again (while step-ups help lift you!)
@@ -1173,6 +1772,16 @@ export class CanyonPath {
     } else if (this.elevationProfile === 'rim_hugger') {
       // Climbs fast out of the river gorge early, then races along high cliff overlooks
       climbU = climbU * 0.35 + (1.0 - Math.pow(1.0 - u, 1.85)) * 0.65;
+    } else if (this.elevationProfile === 'staircase') {
+      const steps = 3;
+      const scaled = u * steps;
+      const k = Math.floor(scaled);
+      const f = scaled - k;
+      const stair = (k + smootherstep(0.18, 0.82, f)) / steps;
+      climbU = climbU * 0.30 + stair * 0.70;
+    } else if (this.elevationProfile === 'double_valley') {
+      const valleyBump = Math.sin(u * Math.PI * 2.0) * 0.13 * Math.sin(u * Math.PI);
+      climbU = Math.max(0, Math.min(1, climbU * 0.55 + u * 0.45 + valleyBump));
     }
     const climbTotal = Math.max(220, totalVertical + totalDrops - totalStepRises);
     let y = this.climbs
@@ -1260,7 +1869,8 @@ export class CanyonPath {
     // `retreatElevY` is a drop-smoothed elevation reference so canyon width never jerks sideways right at a
     // strata drop lip; the riverbank safety clearance below still uses the TRUE shelf elevation `elevY`.
     const elevNorm = Math.max(0, Math.min(1, (retreatElevY - FINISH_ELEVATION) / (START_ELEVATION - FINISH_ELEVATION)));
-    const baseRetreat = 25.0 + Math.pow(elevNorm, 0.86) * (126.0 * this.theme.canyonWidthScale);
+    const slotScale = this.canyonShape === 'straight_slot' ? 0.80 : 1.0;
+    const baseRetreat = (25.0 + Math.pow(elevNorm, 0.86) * (126.0 * this.theme.canyonWidthScale)) * slotScale;
     const seedPhase = side < 0 ? 77.4 : 141.9;
     const alcovePhase = side < 0 ? this.alcovePhaseL : this.alcovePhaseR;
     const alcoveAmp = 0.78 + 0.24 * this.theme.sideCanyonScale;
@@ -1269,17 +1879,30 @@ export class CanyonPath {
       alcoveAmp *
       Math.min(1, elevNorm * 2.2);
 
-    let dist = baseRetreat + alcoveWave;
+    // Seed-varied amphitheater basins & tight slot narrows
+    let widthMod = 0;
+    if (this.widthWaves.length > 0) {
+      for (const ww of this.widthWaves) {
+        if (ww.side !== 0 && ww.side !== side) continue;
+        const dx = Math.abs(s - ww.center);
+        if (dx >= ww.halfWidth) continue;
+        widthMod += ww.delta * 0.5 * (1 + Math.cos((Math.PI * dx) / ww.halfWidth));
+      }
+      widthMod *= Math.min(1, elevNorm * 1.8 + 0.2);
+    }
 
-    // Dramatic rock headland narrows around each bridge crossing (keeps bridge spans realistic even in wide mountain valleys!)
+    let dist = Math.max(24.0, baseRetreat + alcoveWave + widthMod);
+
+    // Dramatic rock headland narrows around each bridge crossing (wideSpan bridges pinch gently for airy long spans!)
     const narrowsScale = Math.min(1.14, 0.86 + 0.14 * this.theme.canyonWidthScale);
-    const pinchStrength = this.theme.canyonWidthScale > 1.6 ? 0.96 : 0.88;
+    const basePinchStrength = this.theme.canyonWidthScale > 1.6 ? 0.96 : 0.88;
     for (const br of this.bridges) {
       const mid = (br.sStart + br.sEnd) * 0.5;
       const halfSpan = (br.sEnd - br.sStart) * 0.5;
       const dMid = Math.abs(s - mid);
       const pinch = Math.exp(-Math.pow(dMid / (halfSpan + (this.theme.canyonWidthScale > 1.6 ? 48.0 : 24.0)), 2.0));
-      const narrowsTarget = (28.5 + elevNorm * 5.2) * narrowsScale;
+      const pinchStrength = br.wideSpan ? basePinchStrength * 0.60 : basePinchStrength;
+      const narrowsTarget = ((br.wideSpan ? 43.0 : 28.5) + elevNorm * (br.wideSpan ? 9.5 : 5.2)) * narrowsScale;
       dist = dist * (1.0 - pinch * pinchStrength) + narrowsTarget * (pinch * pinchStrength);
     }
 
@@ -1306,32 +1929,40 @@ export class CanyonPath {
   private bakePathSamples(): void {
     const count = Math.floor(this.totalLength / this.sampleStep) + 1;
 
-    const riverPt = (s: number) => {
-      if (s >= 0 && s <= this.totalLength && Number.isInteger(s)) {
-        const idx = Math.round(s);
-        if (this.riverCache[idx]) return this.riverCache[idx];
-      }
-      return this.computeRiverPoint(s);
-    };
+    const riverPt = (s: number) => this.computeRiverPoint(s);
 
-    for (let i = 0; i < count; i++) {
-      this.riverCache.push(this.computeRiverPoint(i * this.sampleStep));
+    // Build rideable shelf intervals for Left Wall (-1) and Right Wall (+1) across arbitrary crossings & fork types!
+    const toTheEnd = this.totalLength + 1000;
+    const mergeToForkBridge = new Map<number, BridgeDef>();
+    for (const fz of this.forkZones) {
+      if (fz.forkBridge && fz.mergeBridge) {
+        mergeToForkBridge.set(fz.mergeBridge.id, fz.forkBridge);
+      }
     }
 
-    const br0 = this.bridges[0]; // alt: startSide -> otherSide (optional fork)
-    const br1 = this.bridges[1]; // main: startSide -> otherSide (merge)
-
-    // Where each wall has a rideable ledge: startSide from the start, otherSide from the fork bridge's landing!
-    const toTheEnd = this.totalLength + 1000;
-    const leftShelves: [number, number][] = this.startSide === -1 ? [[-100, br1.sStart]] : [[br0.sEnd, toTheEnd]];
-    const rightShelves: [number, number][] = this.startSide === 1 ? [[-100, br1.sStart]] : [[br0.sEnd, toTheEnd]];
-    for (const br of this.mainCrossings.slice(1)) {
+    const leftShelves: [number, number][] = this.startSide === -1 ? [[-100, toTheEnd]] : [];
+    const rightShelves: [number, number][] = this.startSide === 1 ? [[-100, toTheEnd]] : [];
+    for (const br of this.mainCrossings) {
       const [leaving, landing] = br.fromSide === 1 ? [rightShelves, leftShelves] : [leftShelves, rightShelves];
-      leaving[leaving.length - 1][1] = br.sStart;
-      landing.push([br.sEnd, toTheEnd]);
+      if (leaving.length > 0) {
+        leaving[leaving.length - 1][1] = br.sStart;
+      }
+      // If this main crossing merges an optional Y-fork, the landing wall's shelf begins early where the fork bridge lands!
+      const fb = mergeToForkBridge.get(br.id);
+      const landStart = fb ? fb.sEnd : br.sEnd;
+      landing.push([landStart, toTheEnd]);
+    }
+    // Double-cross forks add an isolated opposite-wall shelf [forkBridge.sEnd .. returnBridge.sStart] while main stays on its wall!
+    for (const fz of this.forkZones) {
+      if (fz.kind === 'double_cross' && fz.forkBridge && fz.returnBridge) {
+        const altShelves = (fz.toSide ?? fz.forkBridge.toSide) === 1 ? rightShelves : leftShelves;
+        altShelves.push([fz.forkBridge.sEnd, fz.returnBridge.sStart]);
+      }
     }
     const shelfWeight = (shelves: [number, number][], at: number) =>
-      Math.max(...shelves.map(([a, b]) => smoothstep(a - 14, a - 1, at) * (1 - smoothstep(b + 1, b + 14, at))));
+      shelves.length === 0
+        ? 0
+        : Math.max(...shelves.map(([a, b]) => smoothstep(a - 14, a - 1, at) * (1 - smoothstep(b + 1, b + 14, at))));
 
     // 1. Base shelf elevations for Left Wall and Right Wall
     const baseMainY: number[] = new Array(count);
@@ -1347,26 +1978,34 @@ export class CanyonPath {
       dr.yLower = baseMainY[iLo];
     }
 
-    // Smooth 'alt' shelf elevation between br0.sEnd and br1.sStart so 'alt' bypasses any start-wall cliff drop
-    // via a fast smooth slickrock chute on the opposite wall and matches baseMainY identically by br1.sStart - 25!
-    const altBaseY: number[] = new Array(count);
-    const altMainWeight: number[] = new Array(count);
-    const sAltSmoothStart = br0.sStart;
-    const sAltSmoothEnd = br1.sStart - 24;
-    const yAlt0 = baseMainY[Math.max(0, Math.min(count - 1, Math.round(sAltSmoothStart)))];
-    const yAlt1 = baseMainY[Math.max(0, Math.min(count - 1, Math.round(sAltSmoothEnd)))];
+    // Smooth each fork's opposite-wall 'alt' shelf elevation between forkBridge.sStart and mergeBridge.sStart - 24
+    // so every alt high-line bypasses main-wall cliff drops via a fast smooth chute and rejoins mainY seamlessly!
+    const leftWallY: number[] = baseMainY.slice();
+    const rightWallY: number[] = baseMainY.slice();
+    const leftMainW: number[] = new Array(count).fill(1);
+    const rightMainW: number[] = new Array(count).fill(1);
 
-    for (let i = 0; i < count; i++) {
-      const s = i * this.sampleStep;
-      if (s >= sAltSmoothStart && s <= sAltSmoothEnd) {
+    for (const fz of this.forkZones) {
+      const fb = fz.forkBridge;
+      const endBr = fz.returnBridge ?? fz.mergeBridge;
+      if (!fb || !endBr) continue;
+      const sAltSmoothStart = fb.sStart;
+      const sAltSmoothEnd = fz.returnBridge ? endBr.sEnd : endBr.sStart - 24;
+      const iStart = Math.max(0, Math.min(count - 1, Math.floor(sAltSmoothStart / this.sampleStep)));
+      const iEnd = Math.max(0, Math.min(count - 1, Math.ceil(sAltSmoothEnd / this.sampleStep)));
+      const yAlt0 = baseMainY[Math.max(0, Math.min(count - 1, Math.round(sAltSmoothStart)))];
+      const yAlt1 = baseMainY[Math.max(0, Math.min(count - 1, Math.round(sAltSmoothEnd)))];
+      const targetY = fz.toSide === -1 ? leftWallY : rightWallY;
+      const targetW = fz.toSide === -1 ? leftMainW : rightMainW;
+
+      for (let i = iStart; i <= iEnd; i++) {
+        const s = i * this.sampleStep;
+        if (s < sAltSmoothStart || s > sAltSmoothEnd) continue;
         const u = (s - sAltSmoothStart) / Math.max(1, sAltSmoothEnd - sAltSmoothStart);
         const smoothChute = yAlt0 + (yAlt1 - yAlt0) * (u * 0.75 + u * u * (3 - 2 * u) * 0.25);
-        const blendBack = smoothstep(sAltSmoothEnd - 22, sAltSmoothEnd, s);
-        altBaseY[i] = smoothChute * (1 - blendBack) + baseMainY[i] * blendBack;
-        altMainWeight[i] = blendBack;
-      } else {
-        altBaseY[i] = baseMainY[i];
-        altMainWeight[i] = 1;
+        const blendBack = fz.returnBridge ? 0 : smoothstep(sAltSmoothEnd - 22, sAltSmoothEnd, s);
+        targetY[i] = smoothChute * (1 - blendBack) + baseMainY[i] * blendBack;
+        targetW[i] = blendBack;
       }
     }
 
@@ -1394,8 +2033,6 @@ export class CanyonPath {
 
     const leftWallPos: THREE.Vector3[] = new Array(count);
     const rightWallPos: THREE.Vector3[] = new Array(count);
-    const leftWallY: number[] = new Array(count);
-    const rightWallY: number[] = new Array(count);
     const riverRightArr: THREE.Vector3[] = new Array(count);
 
     // Strata-drop retreat smoothing: replaces each drop's sudden 4.2m elevation step with a gentle ~120m ramp
@@ -1426,18 +2063,12 @@ export class CanyonPath {
       riverRightArr[i] = rRight;
 
       const rc = riverPt(s);
-      // Start wall uses mainY; Opposite wall uses altBaseY (which equals mainY from br1.sStart - 24 onward!)
-      const ly = this.startSide === -1 ? baseMainY[i] : altBaseY[i];
-      const ry = this.startSide === 1 ? baseMainY[i] : altBaseY[i];
-      leftWallY[i] = ly;
-      rightWallY[i] = ry;
-
+      const ly = leftWallY[i];
+      const ry = rightWallY[i];
       const bhw = baseHWArr[i];
       const retreatCorr = dropRetreatCorrection(s);
-      const lWeight = this.startSide === -1 ? 1 : altMainWeight[i];
-      const rWeight = this.startSide === 1 ? 1 : altMainWeight[i];
-      distLArr[i] = this.computeWallDistanceFromRiver(s, ly, -1, rc.hw, rc.y, bhw, ly + retreatCorr * lWeight);
-      distRArr[i] = this.computeWallDistanceFromRiver(s, ry, 1, rc.hw, rc.y, bhw, ry + retreatCorr * rWeight);
+      distLArr[i] = this.computeWallDistanceFromRiver(s, ly, -1, rc.hw, rc.y, bhw, ly + retreatCorr * leftMainW[i]);
+      distRArr[i] = this.computeWallDistanceFromRiver(s, ry, 1, rc.hw, rc.y, bhw, ry + retreatCorr * rightMainW[i]);
     }
 
     const maxCurvature = baseMainY.map((_, i) => this.maxCurvatureAt(i * this.sampleStep));
@@ -1455,13 +2086,88 @@ export class CanyonPath {
       toWorld(dists, side, heights).forEach((p, i) => (target[i] = p));
     }
 
-    // 3. Build raw 3D spline positions & bridge metadata for 'main' and 'alt' branches (generalized for startSide!)
-    const startWallPos = this.startSide === -1 ? leftWallPos : rightWallPos;
-    const startWallY = this.startSide === -1 ? leftWallY : rightWallY;
-    const otherWallPos = this.startSide === -1 ? rightWallPos : leftWallPos;
-    const otherWallY = this.startSide === -1 ? rightWallY : leftWallY;
-    const peelSign: -1 | 1 = this.startSide === -1 ? 1 : -1;
+    // Precompute Hermite control data for any cliff-bore tunnel_shortcut forks
+    const tunnelSplineMap = new Map<
+      ForkZoneDef,
+      {
+        pEntry: THREE.Vector3;
+        m0: THREE.Vector3;
+        pExit: THREE.Vector3;
+        m1: THREE.Vector3;
+        yEntry: number;
+        yExit: number;
+        sStart: number;
+        sEnd: number;
+        peelDist: number;
+      }
+    >();
+    const wallTrailRight = (arr: THREE.Vector3[], idx: number): THREE.Vector3 => {
+      const a = arr[Math.max(0, idx - 3)];
+      const b = arr[Math.min(count - 1, idx + 3)];
+      const tx = b.x - a.x;
+      const tz = b.z - a.z;
+      const len = Math.hypot(tx, tz) || 1;
+      return new THREE.Vector3(-tz / len, 0, tx / len);
+    };
+    const wallTrailTang = (arr: THREE.Vector3[], idx: number): THREE.Vector3 => {
+      const a = arr[Math.max(0, idx - 3)];
+      const b = arr[Math.min(count - 1, idx + 3)];
+      const tx = b.x - a.x;
+      const tz = b.z - a.z;
+      const len = Math.hypot(tx, tz) || 1;
+      return new THREE.Vector3(tx / len, 0, tz / len);
+    };
+    const evalHermite3 = (
+      p0: THREE.Vector3,
+      m0: THREE.Vector3,
+      p1: THREE.Vector3,
+      m1: THREE.Vector3,
+      t: number
+    ): THREE.Vector3 => {
+      const t2 = t * t;
+      const t3 = t2 * t;
+      const h00 = 2 * t3 - 3 * t2 + 1;
+      const h10 = t3 - 2 * t2 + t;
+      const h01 = -2 * t3 + 3 * t2;
+      const h11 = t3 - t2;
+      return new THREE.Vector3(
+        h00 * p0.x + h10 * m0.x + h01 * p1.x + h11 * m1.x,
+        h00 * p0.y + h10 * m0.y + h01 * p1.y + h11 * m1.y,
+        h00 * p0.z + h10 * m0.z + h01 * p1.z + h11 * m1.z
+      );
+    };
+    for (const fz of this.forkZones) {
+      if (fz.kind !== 'tunnel_shortcut' || !fz.tunnelZone) continue;
+      const fromSide = fz.fromSide ?? -1;
+      const [fromPos, fromY] = fromSide === 1 ? [rightWallPos, rightWallY] : [leftWallPos, leftWallY];
+      const i0 = Math.max(0, Math.min(count - 1, Math.round(fz.tunnelZone.sStart)));
+      const i1 = Math.max(0, Math.min(count - 1, Math.round(fz.tunnelZone.sEnd)));
+      const peelDist = 13.8;
+      const r0 = wallTrailRight(fromPos, i0);
+      const r1 = wallTrailRight(fromPos, i1);
+      const t0 = wallTrailTang(fromPos, i0);
+      const t1 = wallTrailTang(fromPos, i1);
+      const pEntry = fromPos[i0].clone().addScaledVector(r0, peelDist * fromSide);
+      const pExit = fromPos[i1].clone().addScaledVector(r1, peelDist * fromSide);
+      const chordDist = Math.hypot(pExit.x - pEntry.x, pExit.z - pEntry.z);
+      const mainSpan = Math.max(1, fz.tunnelZone.sEnd - fz.tunnelZone.sStart);
+      fz.arcScale = Math.max(0.56, Math.min(1.0, chordDist / mainSpan));
+      const handle = chordDist * 0.36;
+      tunnelSplineMap.set(fz, {
+        pEntry,
+        m0: t0.multiplyScalar(handle),
+        pExit,
+        m1: t1.multiplyScalar(handle),
+        yEntry: fromY[i0],
+        yExit: fromY[i1],
+        sStart: fz.tunnelZone.sStart,
+        sEnd: fz.tunnelZone.sEnd,
+        peelDist,
+      });
+    }
 
+    // 3. Build raw 3D spline positions & bridge metadata for 'main' and 'alt' branches across all crossings & forks!
+    const mainCrossings = this.mainCrossings;
     const mainPos: THREE.Vector3[] = new Array(count);
     const mainY: number[] = new Array(count);
     const altPos: THREE.Vector3[] = new Array(count);
@@ -1471,77 +2177,117 @@ export class CanyonPath {
       const s = i * this.sampleStep;
       const rRight = riverRightArr[i];
 
-      // --- MAIN BRANCH: Start Wall -> Bridge 1 (br1) -> Opposite Wall -> Bridge 2 (br2) -> ... ---
-      if (s < br1.sStart) {
-        mainPos[i] = startWallPos[i].clone();
-        mainY[i] = startWallY[i];
-      } else if (s <= br1.sEnd) {
-        const u = (s - br1.sStart) / (br1.sEnd - br1.sStart);
-        const su = smoothstep(0, 1, Math.pow(u, 1.44));
-        const p = new THREE.Vector3().lerpVectors(startWallPos[i], otherWallPos[i], su);
-        const i0 = Math.round(br1.sStart);
-        const i1 = Math.round(br1.sEnd);
-        const chordY = startWallY[i0] + (otherWallY[i1] - startWallY[i0]) * u;
-        const landMatch = smoothstep(0.66, 0.86, u);
-        const baseY = chordY * (1.0 - landMatch) + otherWallY[i] * landMatch;
-        const y = baseY + this.bridgeVerticalCurve(br1, u);
-        p.y = y;
-        mainPos[i] = p;
-        mainY[i] = y;
-      } else {
-        const crossing = this.mainCrossings.find((br) => s >= br.sStart && s <= br.sEnd);
-        if (crossing) {
-          const u = (s - crossing.sStart) / (crossing.sEnd - crossing.sStart);
-          const [fromPos, fromY, toPos, toY] =
-            crossing.fromSide === 1
-              ? [rightWallPos, rightWallY, leftWallPos, leftWallY]
-              : [leftWallPos, leftWallY, rightWallPos, rightWallY];
-          const p = new THREE.Vector3().lerpVectors(fromPos[i], toPos[i], smootherstep(0, 1, u));
-          const y0 = fromY[Math.round(crossing.sStart)];
-          const y1 = toY[Math.round(crossing.sEnd)];
-          p.y = y0 + (y1 - y0) * u + this.bridgeVerticalCurve(crossing, u);
+      // --- MAIN BRANCH: follows active wall & crosses every main bridge (mandatory_crossing or main_merge) ---
+      const crossing = mainCrossings.find((br) => s >= br.sStart && s <= br.sEnd);
+      if (crossing) {
+        const u = (s - crossing.sStart) / (crossing.sEnd - crossing.sStart);
+        const [fromPos, fromY, toPos, toY] =
+          crossing.fromSide === 1
+            ? [rightWallPos, rightWallY, leftWallPos, leftWallY]
+            : [leftWallPos, leftWallY, rightWallPos, rightWallY];
+        const i0 = Math.round(crossing.sStart);
+        const i1 = Math.round(crossing.sEnd);
+        if (crossing.role === 'main_merge') {
+          const su = smoothstep(0, 1, Math.pow(u, 1.44));
+          const p = new THREE.Vector3().lerpVectors(fromPos[i], toPos[i], su);
+          const chordY = fromY[i0] + (toY[i1] - fromY[i0]) * u;
+          const landMatch = smoothstep(0.66, 0.86, u);
+          const baseY = chordY * (1.0 - landMatch) + toY[i] * landMatch;
+          p.y = baseY + this.bridgeVerticalCurve(crossing, u);
           mainPos[i] = p;
           mainY[i] = p.y;
-        } else if (this.mainWallSide(s) === 1) {
-          mainPos[i] = rightWallPos[i].clone();
-          mainY[i] = rightWallY[i];
         } else {
-          mainPos[i] = leftWallPos[i].clone();
-          mainY[i] = leftWallY[i];
+          const p = new THREE.Vector3().lerpVectors(fromPos[i], toPos[i], smootherstep(0, 1, u));
+          p.y = fromY[i0] + (toY[i1] - fromY[i0]) * u + this.bridgeVerticalCurve(crossing, u);
+          mainPos[i] = p;
+          mainY[i] = p.y;
         }
+      } else if (this.mainWallSide(s) === 1) {
+        mainPos[i] = rightWallPos[i].clone();
+        mainY[i] = rightWallY[i];
+      } else {
+        mainPos[i] = leftWallPos[i].clone();
+        mainY[i] = leftWallY[i];
       }
 
-      // Compute exact trail-perpendicular vector on Start Wall so alt's Y-fork spur peels cleanly toward the gorge!
-      const iS0 = Math.max(0, i - 3);
-      const iS1 = Math.min(count - 1, i + 3);
-      const stx = startWallPos[iS1].x - startWallPos[iS0].x;
-      const stz = startWallPos[iS1].z - startWallPos[iS0].z;
-      const stLen = Math.hypot(stx, stz) || 1;
-      const startTrailRight = new THREE.Vector3(-stz / stLen, 0, stx / stLen);
-
-      // --- ALT BRANCH: Peels cleanly 7.4m toward the gorge on the widened Y-fork headland -> Bridge 0 -> Opposite Wall ---
-      if (s < this.forkZone.sWidenStart) {
+      // --- ALT BRANCH: handles standard_bridge, long_duel, double_cross, AND tunnel_shortcut seamlessly! ---
+      const activeFork = this.forkZones.find((fz) => s >= fz.sWidenStart && s <= fz.sMergeEnd);
+      if (!activeFork) {
         altPos[i] = mainPos[i].clone();
         altY[i] = mainY[i];
-      } else if (s < br0.sStart) {
-        const peel = smootherstep(this.forkZone.sWidenStart, br0.sStart, s) * 7.4 * peelSign;
-        altPos[i] = startWallPos[i].clone().addScaledVector(startTrailRight, peel);
-        altY[i] = startWallY[i];
-      } else if (s <= br0.sEnd) {
-        const u = (s - br0.sStart) / (br0.sEnd - br0.sStart);
-        const su = smoothstep(0, 1, Math.pow(u, 0.85));
-        const startSpur = startWallPos[i].clone().addScaledVector(startTrailRight, 7.4 * peelSign * (1.0 - su));
-        const p = new THREE.Vector3().lerpVectors(startSpur, otherWallPos[i], su);
-        const i0 = Math.round(br0.sStart);
-        const i1 = Math.round(br0.sEnd);
-        const chordY = startWallY[i0] + (otherWallY[i1] - startWallY[i0]) * u;
-        const y = chordY + this.bridgeVerticalCurve(br0, u);
-        p.y = y;
-        altPos[i] = p;
-        altY[i] = y;
-      } else if (s <= this.forkZone.sMergeEnd) {
-        altPos[i] = otherWallPos[i].clone();
-        altY[i] = otherWallY[i];
+      } else if (activeFork.kind === 'tunnel_shortcut' && tunnelSplineMap.has(activeFork)) {
+        const ts = tunnelSplineMap.get(activeFork)!;
+        const fromSide = activeFork.fromSide ?? -1;
+        const [fromPos, fromY] = fromSide === 1 ? [rightWallPos, rightWallY] : [leftWallPos, leftWallY];
+        const fromRight = wallTrailRight(fromPos, i);
+        if (s < ts.sStart) {
+          const peel = smootherstep(activeFork.sWidenStart, ts.sStart, s) * ts.peelDist * fromSide;
+          altPos[i] = fromPos[i].clone().addScaledVector(fromRight, peel);
+          altY[i] = fromY[i];
+        } else if (s <= ts.sEnd) {
+          const u = (s - ts.sStart) / Math.max(1, ts.sEnd - ts.sStart);
+          const pos = evalHermite3(ts.pEntry, ts.m0, ts.pExit, ts.m1, u);
+          // Guarantee the tunnel bore always stays >= 13.4m inside solid cliff rock even on outer bends!
+          const cliffDepth = ((pos.x - fromPos[i].x) * fromRight.x + (pos.z - fromPos[i].z) * fromRight.z) * fromSide;
+          if (cliffDepth < ts.peelDist - 0.35) {
+            const push = ts.peelDist - 0.35 - cliffDepth;
+            pos.x += fromRight.x * fromSide * push;
+            pos.z += fromRight.z * fromSide * push;
+          }
+          pos.y = ts.yEntry + (ts.yExit - ts.yEntry) * u;
+          altPos[i] = pos;
+          altY[i] = pos.y;
+        } else {
+          const peel = (1.0 - smootherstep(ts.sEnd, activeFork.sMergeEnd, s)) * ts.peelDist * fromSide;
+          altPos[i] = fromPos[i].clone().addScaledVector(fromRight, peel);
+          altY[i] = fromY[i];
+        }
+      } else if (activeFork.forkBridge) {
+        const fb = activeFork.forkBridge;
+        const rb = activeFork.returnBridge ?? null;
+        const fromSide = activeFork.fromSide ?? fb.fromSide;
+        const peelSign: -1 | 1 = activeFork.forkSide ?? (fromSide === -1 ? 1 : -1);
+        const [fromPos, fromY, toPos, toY] =
+          fromSide === 1
+            ? [rightWallPos, rightWallY, leftWallPos, leftWallY]
+            : [leftWallPos, leftWallY, rightWallPos, rightWallY];
+
+        if (s < fb.sStart) {
+          const fromRight = wallTrailRight(fromPos, i);
+          const peel = smootherstep(activeFork.sWidenStart, fb.sStart, s) * 7.4 * peelSign;
+          altPos[i] = fromPos[i].clone().addScaledVector(fromRight, peel);
+          altY[i] = fromY[i];
+        } else if (s <= fb.sEnd) {
+          const fromRight = wallTrailRight(fromPos, i);
+          const u = (s - fb.sStart) / (fb.sEnd - fb.sStart);
+          const su = smoothstep(0, 1, Math.pow(u, 0.85));
+          const startSpur = fromPos[i].clone().addScaledVector(fromRight, 7.4 * peelSign * (1.0 - su));
+          const p = new THREE.Vector3().lerpVectors(startSpur, toPos[i], su);
+          const i0 = Math.round(fb.sStart);
+          const i1 = Math.round(fb.sEnd);
+          const chordY = fromY[i0] + (toY[i1] - fromY[i0]) * u;
+          p.y = chordY + this.bridgeVerticalCurve(fb, u);
+          altPos[i] = p;
+          altY[i] = p.y;
+        } else if (rb && s >= rb.sStart && s <= rb.sEnd) {
+          // Double-cross return bridge bringing alt cleanly back from opposite wall to main's wall!
+          const u = (s - rb.sStart) / (rb.sEnd - rb.sStart);
+          const su = smoothstep(0, 1, Math.pow(u, 1.35));
+          const p = new THREE.Vector3().lerpVectors(toPos[i], fromPos[i], su);
+          const i0 = Math.round(rb.sStart);
+          const i1 = Math.round(rb.sEnd);
+          const chordY = toY[i0] + (fromY[i1] - toY[i0]) * u;
+          const landMatch = smoothstep(0.66, 0.86, u);
+          p.y = chordY * (1.0 - landMatch) + fromY[i] * landMatch + this.bridgeVerticalCurve(rb, u);
+          altPos[i] = p;
+          altY[i] = p.y;
+        } else if (rb && s > rb.sEnd) {
+          altPos[i] = fromPos[i].clone();
+          altY[i] = fromY[i];
+        } else {
+          altPos[i] = toPos[i].clone();
+          altY[i] = toY[i];
+        }
       } else {
         altPos[i] = mainPos[i].clone();
         altY[i] = mainY[i];
@@ -1549,20 +2295,62 @@ export class CanyonPath {
 
       // --- 4. Store Dual-Wall Terrain Row Metadata for CanyonGenerator ---
       const baseHW = baseHWArr[i];
-      const forkFlare =
-        smootherstep(this.forkZone.sWidenStart - 10, br0.sStart - 4, s) *
-        (1.0 - smoothstep(br0.sStart + 1, br0.sStart + 11, s)) *
-        6.3;
       const leftShelfWeight = shelfWeight(leftShelves, s);
       const rightShelfWeight = shelfWeight(rightShelves, s);
-      const mergeFlare =
-        smoothstep(br1.sEnd - 3, br1.sEnd + 5, s) * (1.0 - smoothstep(br1.sEnd + 16, br1.sEnd + 36, s)) * 2.4;
+      let leftHW = baseHW;
+      let rightHW = baseHW;
+      let leftExtraOuterWidth = 0;
+      let rightExtraInnerWidth = 0;
+      let leftExtraCliffWidth = 0;
+      let rightExtraCliffWidth = 0;
 
-      const inAltForkSpan = s >= br0.sEnd - 8 && s <= this.forkZone.sMergeEnd + 8;
-      const leftHW = this.startSide === 1 && inAltForkSpan ? Math.max(baseHW, 4.45) : baseHW;
-      const rightHW = this.startSide === -1 && inAltForkSpan ? Math.max(baseHW, 4.45) : baseHW;
-      const leftExtraOuterWidth = this.startSide === -1 ? forkFlare : mergeFlare;
-      const rightExtraInnerWidth = this.startSide === -1 ? mergeFlare : forkFlare;
+      for (const fz of this.forkZones) {
+        if (fz.kind === 'tunnel_shortcut' && fz.tunnelZone) {
+          const fFrom = fz.fromSide ?? -1;
+          const tz = fz.tunnelZone;
+          const entryFlare =
+            smootherstep(fz.sWidenStart - 6, tz.sStart - 2, s) *
+            (1.0 - smoothstep(tz.sStart + 2, tz.sStart + 10, s)) *
+            14.2;
+          const exitFlare =
+            smoothstep(tz.sEnd - 10, tz.sEnd - 2, s) *
+            (1.0 - smootherstep(tz.sEnd + 2, fz.sMergeEnd + 6, s)) *
+            14.2;
+          const cFlare = Math.max(entryFlare, exitFlare);
+          if (fFrom === -1) leftExtraCliffWidth = Math.max(leftExtraCliffWidth, cFlare);
+          else rightExtraCliffWidth = Math.max(rightExtraCliffWidth, cFlare);
+          continue;
+        }
+        const fb = fz.forkBridge;
+        const endBr = fz.returnBridge ?? fz.mergeBridge;
+        if (!fb || !endBr) continue;
+        const fFrom = fz.fromSide ?? fb.fromSide;
+        const fTo = fz.toSide ?? fb.toSide;
+        const forkFlare =
+          smootherstep(fz.sWidenStart - 10, fb.sStart - 4, s) *
+          (1.0 - smoothstep(fb.sStart + 1, fb.sStart + 11, s)) *
+          6.3;
+        const mergeFlare =
+          smoothstep(endBr.sEnd - 3, endBr.sEnd + 5, s) *
+          (1.0 - smoothstep(endBr.sEnd + 16, endBr.sEnd + 36, s)) *
+          2.4;
+        if (fFrom === -1) {
+          leftExtraOuterWidth = Math.max(leftExtraOuterWidth, forkFlare);
+        } else {
+          rightExtraInnerWidth = Math.max(rightExtraInnerWidth, forkFlare);
+        }
+        const mergeWall = fz.returnBridge ? fFrom : fTo;
+        if (mergeWall === -1) {
+          leftExtraOuterWidth = Math.max(leftExtraOuterWidth, mergeFlare);
+        } else {
+          rightExtraInnerWidth = Math.max(rightExtraInnerWidth, mergeFlare);
+        }
+        const altShelfEnd = fz.returnBridge ? fz.returnBridge.sStart + 8 : fz.sMergeEnd + 8;
+        if (s >= fb.sEnd - 8 && s <= altShelfEnd) {
+          if (fTo === -1) leftHW = Math.max(leftHW, 4.45);
+          else rightHW = Math.max(rightHW, 4.45);
+        }
+      }
 
       const rc = riverPt(s);
       this.dualWallRows.push({
@@ -1575,11 +2363,13 @@ export class CanyonPath {
         leftY: leftWallY[i],
         leftHalfWidth: leftHW,
         leftExtraOuterWidth,
+        leftExtraCliffWidth,
         leftShelfWeight,
         rightPos: rightWallPos[i],
         rightY: rightWallY[i],
         rightHalfWidth: rightHW,
         rightExtraInnerWidth,
+        rightExtraCliffWidth,
         rightShelfWeight,
       });
     }
@@ -1856,7 +2646,6 @@ export class CanyonPath {
   }
 
   private createTrailRelief(): TrailRelief {
-    const [br0, br1] = this.bridges;
     const end = this.totalLength;
     const blockedOn = (branch: PathBranch): [number, number][] => [
       ...this.kickers
@@ -1894,16 +2683,30 @@ export class CanyonPath {
         .filter(() => branch === 'main')
         .map((b): [number, number] => [b.s - 3, b.s + 3]),
     ];
+
+    const mainForkBlocked: [number, number][] = [];
+    const altOutsideBlocked: [number, number][] = [];
+    let altCursor = 0;
+    for (const fz of this.forkZones) {
+      if (fz.kind === 'tunnel_shortcut' && fz.tunnelZone) {
+        mainForkBlocked.push([fz.sWidenStart - 4, fz.tunnelZone.sStart + 8]);
+        mainForkBlocked.push([fz.tunnelZone.sEnd - 8, fz.sMergeEnd + 4]);
+        continue;
+      }
+      const fb = fz.forkBridge;
+      const endBr = fz.returnBridge ?? fz.mergeBridge;
+      if (!fb || !endBr) continue;
+      mainForkBlocked.push([fz.sWidenStart - 4, fb.sEnd + 4]);
+      mainForkBlocked.push([endBr.sStart - 6, fz.sMergeEnd + 4]);
+      altOutsideBlocked.push([altCursor, fb.sEnd + 6]);
+      altCursor = endBr.sStart - 8;
+    }
+    altOutsideBlocked.push([altCursor, end]);
+
     return new TrailRelief(this.noise, end, {
-      main: [
-        ...blockedOn('main'),
-        [0, 24],
-        [this.forkZone.sWidenStart - 4, br0.sEnd + 4],
-        [br1.sStart - 6, this.forkZone.sMergeEnd + 4],
-        [end - 70, end],
-      ],
-      // The alt line only has a ledge of its own between its bridge and the merge
-      alt: [...blockedOn('alt'), [0, br0.sEnd + 6], [br1.sStart - 8, end]],
+      main: [...blockedOn('main'), [0, 24], ...mainForkBlocked, [end - 70, end]],
+      // Each alt line only has a ledge of its own between its fork bridge and its merge bridge
+      alt: [...blockedOn('alt'), ...altOutsideBlocked],
     });
   }
 
@@ -1934,8 +2737,14 @@ export class CanyonPath {
     if (s <= 0 || s >= this.totalLength) return null;
     const ps = this.samplePath(s, 'main');
     if (!ps.onBridge && ps.wallSide === side) return 'main';
-    const altSide: -1 | 1 = this.startSide === -1 ? 1 : -1;
-    return side === altSide && this.bridges.length >= 2 && s > this.bridges[0].sEnd && s < this.bridges[1].sStart ? 'alt' : null;
+    for (const fz of this.forkZones) {
+      const fb = fz.forkBridge;
+      const endBr = fz.returnBridge ?? fz.mergeBridge;
+      if (fb && endBr && side === (fz.toSide ?? fb.toSide) && s > fb.sEnd && s < endBr.sStart) {
+        return 'alt';
+      }
+    }
+    return null;
   }
 
   /**
@@ -2031,8 +2840,7 @@ export class CanyonPath {
     target: PathSample[]
   ): void {
     const count = posArr.length;
-    const br0 = this.bridges[0];
-    const br1 = this.bridges[1];
+    const mainCrossings = this.mainCrossings;
 
     for (let i = 0; i < count; i++) {
       const s = i * this.sampleStep;
@@ -2046,30 +2854,62 @@ export class CanyonPath {
 
       const dw = this.dualWallRows[i];
 
-      // Determine active bridge or canyon wall side for this branch
+      // Determine active bridge, tunnel bore, or canyon wall side for this branch
       let onBridge: BridgeDef | null = null;
       let bridgeU = 0;
       let wallSide: -1 | 0 | 1 = -1;
+      let inAltTunnel = false;
+      let sampleArcScale: number | undefined;
 
-      const ownAlt = branch === 'alt' && s >= br0.sStart && s <= br1.sEnd;
-      const crossing = ownAlt
-        ? s <= br0.sEnd
-          ? br0
-          : null
-        : (this.mainCrossings.find((br) => s >= br.sStart && s <= br.sEnd) ?? null);
-      if (crossing) {
-        onBridge = crossing;
-        bridgeU = (s - crossing.sStart) / (crossing.sEnd - crossing.sStart);
+      const activeTunnelFork =
+        branch === 'alt'
+          ? (this.forkZones.find(
+              (fz) => fz.kind === 'tunnel_shortcut' && fz.tunnelZone && s >= fz.tunnelZone.sStart && s <= fz.tunnelZone.sEnd
+            ) ?? null)
+          : null;
+
+      if (activeTunnelFork) {
+        inAltTunnel = true;
         wallSide = 0;
+        sampleArcScale = activeTunnelFork.arcScale ?? 0.85;
       } else {
-        wallSide = ownAlt ? (this.startSide === -1 ? 1 : -1) : this.mainWallSide(s);
+        const activeBridgeFork =
+          branch === 'alt'
+            ? (this.forkZones.find((fz) => {
+                const fb = fz.forkBridge;
+                const endBr = fz.returnBridge ?? fz.mergeBridge;
+                return Boolean(fb && endBr && s >= fb.sStart && s <= endBr.sEnd);
+              }) ?? null)
+            : null;
+        let crossing: BridgeDef | null = null;
+        if (activeBridgeFork && activeBridgeFork.forkBridge) {
+          const fb = activeBridgeFork.forkBridge;
+          const rb = activeBridgeFork.returnBridge ?? null;
+          if (s <= fb.sEnd) crossing = fb;
+          else if (rb && s >= rb.sStart && s <= rb.sEnd) crossing = rb;
+        } else {
+          crossing = mainCrossings.find((br) => s >= br.sStart && s <= br.sEnd) ?? null;
+        }
+        if (crossing) {
+          onBridge = crossing;
+          bridgeU = (s - crossing.sStart) / (crossing.sEnd - crossing.sStart);
+          wallSide = 0;
+        } else {
+          wallSide = activeBridgeFork
+            ? (activeBridgeFork.toSide ?? activeBridgeFork.forkBridge!.toSide)
+            : this.mainWallSide(s);
+        }
       }
 
       let leftBound: BoundaryType;
       let rightBound: BoundaryType;
       let halfWidth: number;
 
-      if (onBridge) {
+      if (inAltTunnel) {
+        leftBound = 'wall';
+        rightBound = 'wall';
+        halfWidth = 4.5;
+      } else if (onBridge) {
         const bound: BoundaryType = onBridge.style === 'rope_suspension' ? 'railing' : 'drop';
         leftBound = bound;
         rightBound = bound;
@@ -2091,7 +2931,14 @@ export class CanyonPath {
       if (
         branch === 'main' &&
         !onBridge &&
-        this.layout.tunnels.some((t) => t.style !== 'gallery' && t.style !== 'bore_gallery' && s > t.sStart && s < t.sEnd)
+        this.layout.tunnels.some(
+          (t) =>
+            (t.branch ?? 'main') === 'main' &&
+            t.style !== 'gallery' &&
+            t.style !== 'bore_gallery' &&
+            s > t.sStart &&
+            s < t.sEnd
+        )
       ) {
         const hall = this.hallAt(s);
         if (hall && s > hall.chasmStart + 2 && s < hall.chasmEnd - 2) {
@@ -2107,7 +2954,7 @@ export class CanyonPath {
       const yPrev = yArr[Math.max(0, i - 1)];
       const yNext = yArr[Math.min(count - 1, i + 1)];
       const dsSpan = (Math.min(count - 1, i + 1) - Math.max(0, i - 1)) * this.sampleStep || 1;
-      const slopeTan = (yNext - yPrev) / dsSpan;
+      const slopeTan = (yNext - yPrev) / (dsSpan * (sampleArcScale ?? 1));
 
       const curvature = curvatureAt(posArr, i);
 
@@ -2129,6 +2976,7 @@ export class CanyonPath {
         rightBound,
         onBridge,
         bridgeU,
+        arcScale: sampleArcScale,
       });
     }
   }
@@ -2237,11 +3085,13 @@ export class CanyonPath {
       leftY: a.leftY + (b.leftY - a.leftY) * t,
       leftHalfWidth: a.leftHalfWidth + (b.leftHalfWidth - a.leftHalfWidth) * t,
       leftExtraOuterWidth: a.leftExtraOuterWidth + (b.leftExtraOuterWidth - a.leftExtraOuterWidth) * t,
+      leftExtraCliffWidth: (a.leftExtraCliffWidth ?? 0) + ((b.leftExtraCliffWidth ?? 0) - (a.leftExtraCliffWidth ?? 0)) * t,
       leftShelfWeight: a.leftShelfWeight + (b.leftShelfWeight - a.leftShelfWeight) * t,
       rightPos: new THREE.Vector3().lerpVectors(a.rightPos, b.rightPos, t),
       rightY: a.rightY + (b.rightY - a.rightY) * t,
       rightHalfWidth: a.rightHalfWidth + (b.rightHalfWidth - a.rightHalfWidth) * t,
       rightExtraInnerWidth: a.rightExtraInnerWidth + (b.rightExtraInnerWidth - a.rightExtraInnerWidth) * t,
+      rightExtraCliffWidth: (a.rightExtraCliffWidth ?? 0) + ((b.rightExtraCliffWidth ?? 0) - (a.rightExtraCliffWidth ?? 0)) * t,
       rightShelfWeight: a.rightShelfWeight + (b.rightShelfWeight - a.rightShelfWeight) * t,
       leftTrackS: pick.leftTrackS,
       rightTrackS: pick.rightTrackS,
@@ -2372,31 +3222,50 @@ export class CanyonPath {
     let extraRight = 0;
     if (!this.isCircuit) {
       if (ps.wallSide === -1) {
+        const cliffFlare = dw.leftExtraCliffWidth ?? 0;
         if (branch === 'main') {
           extraRight = dw.leftExtraOuterWidth;
+          extraLeft = cliffFlare;
         } else {
-          const peel = Math.hypot(ps.trailPos.x - dw.leftPos.x, ps.trailPos.z - dw.leftPos.z);
-          extraLeft = peel;
-          extraRight = Math.max(0, dw.leftExtraOuterWidth - peel);
+          const peelDot = (ps.trailPos.x - dw.leftPos.x) * ps.right2D.x + (ps.trailPos.z - dw.leftPos.z) * ps.right2D.z;
+          if (peelDot >= 0) {
+            extraLeft = peelDot;
+            extraRight = Math.max(0, dw.leftExtraOuterWidth - peelDot);
+          } else {
+            extraRight = -peelDot;
+            extraLeft = Math.max(0, cliffFlare + peelDot);
+          }
         }
       } else if (ps.wallSide === 1) {
+        const cliffFlare = dw.rightExtraCliffWidth ?? 0;
         if (branch === 'main') {
           extraLeft = dw.rightExtraInnerWidth;
+          extraRight = cliffFlare;
         } else {
-          const peel = Math.hypot(ps.trailPos.x - dw.rightPos.x, ps.trailPos.z - dw.rightPos.z);
-          extraRight = peel;
-          extraLeft = Math.max(0, dw.rightExtraInnerWidth - peel);
+          const peelDot = (ps.trailPos.x - dw.rightPos.x) * ps.right2D.x + (ps.trailPos.z - dw.rightPos.z) * ps.right2D.z;
+          if (peelDot <= 0) {
+            extraRight = -peelDot;
+            extraLeft = Math.max(0, dw.rightExtraInnerWidth + peelDot);
+          } else {
+            extraLeft = peelDot;
+            extraRight = Math.max(0, cliffFlare - peelDot);
+          }
         }
       }
-    } else if (this.hasFork && ws >= this.forkZone.sWidenStart - 6 && ws <= this.forkZone.sSplitDecision + 14) {
-      const fSide = this.forkZone.forkSide ?? 1;
-      const flare = smoothstep(this.forkZone.sWidenStart - 4, this.forkZone.sSplitDecision + 4, ws) * 5.8;
-      if (branch === 'main') {
-        if (fSide > 0) extraRight = flare;
-        else extraLeft = flare;
-      } else {
-        extraLeft = 3.2;
-        extraRight = 3.2;
+    } else if (this.forkZones.length > 0) {
+      const activeCircuitFork = this.forkZones.find(
+        (fz) => ws >= fz.sWidenStart - 6 && ws <= fz.sSplitDecision + 14
+      );
+      if (activeCircuitFork) {
+        const fSide = activeCircuitFork.forkSide ?? 1;
+        const flare = smoothstep(activeCircuitFork.sWidenStart - 4, activeCircuitFork.sSplitDecision + 4, ws) * 5.8;
+        if (branch === 'main') {
+          if (fSide > 0) extraRight = flare;
+          else extraLeft = flare;
+        } else {
+          extraLeft = 3.2;
+          extraRight = 3.2;
+        }
       }
     }
 

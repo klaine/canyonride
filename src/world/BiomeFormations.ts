@@ -1168,7 +1168,7 @@ export function buildBiomeFormations(
     if (path.layout.vents.some((v) => Math.abs(s - v.s) < v.radius + 6)) return true;
     if (path.layout.barricades.some((b) => Math.abs(s - b.s) < 10)) return true;
     if (path.layout.banks.some((b) => s > b.sStart - 6 && s < b.sEnd + 6)) return true;
-    if (path.hasFork && Math.abs(s - path.forkZone.sSplitDecision) < 18) return true;
+    if (path.forkZones.some((fz) => Math.abs(s - fz.sSplitDecision) < 18)) return true;
     return false;
   };
 

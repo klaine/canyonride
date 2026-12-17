@@ -1710,7 +1710,7 @@ function createCanyonPropsBuilder(
         if (path.jumpCrossings.some((jc) => jc.branch === branch && s > jc.sTakeoff - jc.kickerLength - 14 && s < jc.sLand + 18)) {
           return true;
         }
-        if (path.hasFork && (Math.abs(s - path.forkZone.sSplitDecision) < 14 || Math.abs(s - path.forkZone.sMergeEnd) < 12)) {
+        if (path.forkZones.some((fz) => Math.abs(s - fz.sSplitDecision) < 14 || Math.abs(s - fz.sMergeEnd) < 12)) {
           return true;
         }
         // Nothing is left standing where the ledge fell away
@@ -1813,7 +1813,8 @@ function createCanyonPropsBuilder(
 
         // Intermittent outer-gorge framing sandstone parapets (deeply rooted into solid outer lip — NEVER hovering in air!)
         const inForkApproach =
-          branch === 'main' && s > path.forkZone.sWidenStart - 6 && s < path.forkZone.sSplitDecision + 14;
+          branch === 'main' &&
+          path.forkZones.some((fz) => s > fz.sWidenStart - 6 && s < fz.sSplitDecision + 14);
         if (!nearFeature && !inForkApproach && Math.sin(s * 0.032 + 1.1) > 0.42 && propRng.chance(0.50)) {
           const outSX = propRng.range(1.05, 1.85);
           const outSY = propRng.range(1.25, 2.35);
@@ -2107,10 +2108,13 @@ function createCanyonPropsBuilder(
       }
     };
 
-    // Populate entire main route + diverging 'alt' high line (when present)!
+    // Populate entire main route + every diverging 'alt' high line (when present)!
     populateTrailSegment('main', path.isCircuit ? 4 : 12, path.isCircuit ? path.totalLength - 4 : path.totalLength - 22);
-    if (path.hasFork && path.forkBridge) {
-      populateTrailSegment('alt', path.forkBridge.sEnd + 4, path.forkZone.sMergeEnd - 6);
+    for (const fz of path.forkZones) {
+      if (fz.forkBridge) {
+        const altEnd = fz.returnBridge ? fz.returnBridge.sStart - 4 : fz.sMergeEnd - 6;
+        populateTrailSegment('alt', fz.forkBridge.sEnd + 4, altEnd);
+      }
     }
 
     // 6. Grounded Riverbank Boulder Clusters, Half-Submerged Waterline Schist Rocks & Riparian Scrub

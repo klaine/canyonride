@@ -101,7 +101,20 @@ export const LINEAR_ARCHETYPE_LABELS: Record<LinearArchetype, string> = {
   cataclysm: 'CATACLYSM RUN',
 };
 
-export type ElevationProfileId = 'terraced' | 'rim_hugger' | 'early_plunge' | 'rollercoaster';
+export type ElevationProfileId =
+  | 'terraced'
+  | 'rim_hugger'
+  | 'early_plunge'
+  | 'rollercoaster'
+  | 'staircase'
+  | 'double_valley';
+
+export type CanyonShapeId =
+  | 'classic_meander'
+  | 'dogleg'
+  | 's_gorge'
+  | 'horseshoe'
+  | 'straight_slot';
 
 export type RunModifierId = 'none' | 'bridges_out' | 'mega_air' | 'tight_gorge' | 'high_speed';
 
@@ -357,7 +370,7 @@ export function resolveBiomeFromSeed(seed: string): CanyonBiomeId {
   const upper = seed.trim().toUpperCase();
   const prefix = upper.split(/[-_\s]/)[0] || '';
 
-  if (prefix === 'KAIBAB' || prefix === 'BRIGHT') return 'kaibab';
+  if (prefix === 'KAIBAB' || prefix === 'BRIGHT' || prefix === 'COLORADO') return 'kaibab';
   if (prefix === 'VERMILION' || prefix === 'ZION' || prefix === 'NAVAJO') return 'vermilion';
   if (prefix === 'BLACK' || prefix === 'BLACKGORGE' || prefix === 'VISHNU' || prefix === 'GUNNISON') {
     return 'black_gorge';

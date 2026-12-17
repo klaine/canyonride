@@ -143,7 +143,7 @@ export class BikePhysics {
   /** Seconds since leaving water/ford; keeps tyres slick on dry waterfall exit aprons. */
   wetTyreTimer = 0;
   private coyoteTimer = 0;
-  private forkBonusAwarded = false;
+  private readonly forkBonusAwarded = new Set<number>();
   private pendingResumeS: number | null = null;
   private pendingResumeSpeed: number | null = null;
 
@@ -306,7 +306,7 @@ export class BikePhysics {
     this.overdriveTimer = 0;
     this.wetTyreTimer = 0;
     this.coyoteTimer = 0;
-    this.forkBonusAwarded = false;
+    this.forkBonusAwarded.clear();
     this.pendingResumeS = null;
     this.pendingResumeSpeed = null;
     this.lap = 1;
@@ -757,17 +757,19 @@ export class BikePhysics {
       if (sideScrollerMode) {
         // Side-Scroller Smart Lane Assist: keeps bike safely centered on narrow cliff shelves & bridges
         // while still letting A/D or touch joystick gently dodge barrels or steer onto an optional Y-fork!
-        const fz = this.path.forkZone;
-        const forkStartS = this.path.forkBridge?.sStart ?? fz.sSplitDecision + 14;
-        const inForkHeadland =
-          this.path.hasFork &&
-          this.branch === 'main' &&
-          this.s >= fz.sWidenStart - 6 &&
-          this.s <= forkStartS + 2;
-        const fSide = fz.forkSide ?? 1;
+        const activeHeadlandFork =
+          this.branch === 'main'
+            ? this.path.forkZones.find((fz) => {
+                const forkStartS = fz.tunnelZone?.sStart ?? fz.forkBridge?.sStart ?? fz.sSplitDecision + 14;
+                return this.s >= fz.sWidenStart - 6 && this.s <= forkStartS + 2;
+              }) ?? null
+            : null;
+        const inForkHeadland = activeHeadlandFork !== null;
+        const fSide = activeHeadlandFork?.forkSide ?? 1;
+        const forkReach = activeHeadlandFork?.kind === 'tunnel_shortcut' ? 13.8 : 5.8;
         const safeHalf = Math.max(1.0, ps.halfWidth - (ps.onBridge ? 1.15 : 1.35));
-        const minSafeD = inForkHeadland && fSide < 0 ? -(ps.halfWidth + 5.8) : -safeHalf;
-        const maxSafeD = inForkHeadland && fSide > 0 ? ps.halfWidth + 5.8 : safeHalf;
+        const minSafeD = inForkHeadland && fSide < 0 ? -(ps.halfWidth + forkReach) : -safeHalf;
+        const maxSafeD = inForkHeadland && fSide > 0 ? ps.halfWidth + forkReach : safeHalf;
 
         let targetOffset: number;
         if (hasSteer) {
@@ -1015,7 +1017,7 @@ export class BikePhysics {
         this.lapElapsed = 0;
         this.sectorMask = 0;
         this.lapCrashes = 0;
-        this.forkBonusAwarded = false;
+        this.forkBonusAwarded.clear();
         this.seenSections.clear();
         this.spoiledSections.clear();
 
@@ -1049,47 +1051,58 @@ export class BikePhysics {
       }
     }
 
-    if (this.path.hasFork) {
-      const fz = this.path.forkZone;
-      const forkStartS = this.path.forkBridge?.sStart ?? fz.sSplitDecision + 12;
-      if (this.branch === 'main' && this.s >= fz.sSplitDecision - 14 && this.s <= forkStartS + 5) {
-        const psM = this.path.samplePath(this.s, 'main');
-        const psA = this.path.samplePath(this.s, 'alt');
-        const wx = psM.trailPos.x + psM.right2D.x * this.d;
-        const wz = psM.trailPos.z + psM.right2D.z * this.d;
-        const distMainSq = (wx - psM.trailPos.x) ** 2 + (wz - psM.trailPos.z) ** 2;
-        const distAltSq = (wx - psA.trailPos.x) ** 2 + (wz - psA.trailPos.z) ** 2;
-        if (distAltSq < distMainSq) {
-          this.switchBranchSeamless('alt');
-          this.prevD = this.d;
-          if (!this.forkBonusAwarded) {
-            this.forkBonusAwarded = true;
-            const bonusText =
-              this.path.circuitArchetype === 'mesa_ring'
-                ? 'MESA CORE SHORTCUT!'
-                : this.path.circuitArchetype === 'stunt_bowl'
-                  ? 'SKY TERRACE LINE!'
-                  : 'GORGE BRIDGE HIGH LINE!';
-            this.tricks.pushCallout(bonusText, 200, 'bonus', true);
+    if (this.path.forkZones.length > 0) {
+      for (let forkIdx = 0; forkIdx < this.path.forkZones.length; forkIdx++) {
+        const fz = this.path.forkZones[forkIdx];
+        const forkStartS = fz.tunnelZone?.sStart ?? fz.forkBridge?.sStart ?? fz.sSplitDecision + 12;
+        if (this.branch === 'main' && this.s >= fz.sSplitDecision - 14 && this.s <= forkStartS + 5) {
+          const psM = this.path.samplePath(this.s, 'main');
+          const psA = this.path.samplePath(this.s, 'alt');
+          const wx = psM.trailPos.x + psM.right2D.x * this.d;
+          const wz = psM.trailPos.z + psM.right2D.z * this.d;
+          const distMainSq = (wx - psM.trailPos.x) ** 2 + (wz - psM.trailPos.z) ** 2;
+          const distAltSq = (wx - psA.trailPos.x) ** 2 + (wz - psA.trailPos.z) ** 2;
+          if (distAltSq < distMainSq) {
+            this.switchBranchSeamless('alt');
+            this.prevD = this.d;
+            if (!this.forkBonusAwarded.has(forkIdx)) {
+              this.forkBonusAwarded.add(forkIdx);
+              const bonusText =
+                this.path.circuitArchetype === 'mesa_ring'
+                  ? 'MESA CORE SHORTCUT!'
+                  : this.path.circuitArchetype === 'stunt_bowl'
+                    ? 'SKY TERRACE LINE!'
+                    : fz.kind === 'tunnel_shortcut'
+                      ? 'CLIFF TUNNEL SHORTCUT!'
+                      : fz.kind === 'double_cross'
+                        ? 'DOUBLE-CROSS HIGH LINE!'
+                        : fz.kind === 'long_duel'
+                          ? 'SPLIT CANYON HIGH LINE!'
+                          : 'GORGE BRIDGE HIGH LINE!';
+              this.tricks.pushCallout(bonusText, 200, 'bonus', true);
+            }
+            events.switchedBranch = 'alt';
+            break;
           }
-          events.switchedBranch = 'alt';
-        }
-      } else if (this.branch === 'alt' && this.s < forkStartS - 0.5 && this.s >= fz.sSplitDecision - 14) {
-        const psM = this.path.samplePath(this.s, 'main');
-        const psA = this.path.samplePath(this.s, 'alt');
-        const wx = psA.trailPos.x + psA.right2D.x * this.d;
-        const wz = psA.trailPos.z + psA.right2D.z * this.d;
-        const distMainSq = (wx - psM.trailPos.x) ** 2 + (wz - psM.trailPos.z) ** 2;
-        const distAltSq = (wx - psA.trailPos.x) ** 2 + (wz - psA.trailPos.z) ** 2;
-        if (distMainSq + 0.45 < distAltSq) {
+        } else if (this.branch === 'alt' && this.s < forkStartS - 0.5 && this.s >= fz.sSplitDecision - 14) {
+          const psM = this.path.samplePath(this.s, 'main');
+          const psA = this.path.samplePath(this.s, 'alt');
+          const wx = psA.trailPos.x + psA.right2D.x * this.d;
+          const wz = psA.trailPos.z + psA.right2D.z * this.d;
+          const distMainSq = (wx - psM.trailPos.x) ** 2 + (wz - psM.trailPos.z) ** 2;
+          const distAltSq = (wx - psA.trailPos.x) ** 2 + (wz - psA.trailPos.z) ** 2;
+          if (distMainSq + 0.45 < distAltSq) {
+            this.switchBranchSeamless('main');
+            this.prevD = this.d;
+            events.switchedBranch = 'main';
+            break;
+          }
+        } else if (this.branch === 'alt' && prevS < fz.sMergeEnd && this.s >= fz.sMergeEnd) {
           this.switchBranchSeamless('main');
           this.prevD = this.d;
           events.switchedBranch = 'main';
+          break;
         }
-      } else if (this.branch === 'alt' && prevS < fz.sMergeEnd && this.s >= fz.sMergeEnd) {
-        this.switchBranchSeamless('main');
-        this.prevD = this.d;
-        events.switchedBranch = 'main';
       }
     }
 
@@ -1148,12 +1161,14 @@ export class BikePhysics {
         if (br.branch === this.branch && br.style === 'rope_suspension' && this.s >= br.sStart - 8 && this.s < br.sStart) {
           const funnelT = Math.max(0, Math.min(1, (this.s - (br.sStart - 8)) / 8));
           const maxEntranceD = surf.halfWidth * (1 - funnelT) + (br.deckHalfWidth - 0.55) * funnelT;
-          // On the right side of the Y-fork headland (alt), only clamp outer right & inner left once approaching bridge towers
-          if (this.d < -maxEntranceD && (br.id !== 0 || this.s >= br.sStart - 3.5)) {
+          // On a Y-fork headland (alt), give the inner side toward the main trail a brief grace window until near bridge towers
+          const allowInnerLeft = br.role !== 'optional_fork' || br.fromSide === 1 || this.s >= br.sStart - 3.5;
+          const allowInnerRight = br.role !== 'optional_fork' || br.fromSide === -1 || this.s >= br.sStart - 3.5;
+          if (this.d < -maxEntranceD && allowInnerLeft) {
             this.d = -maxEntranceD;
             this.headingOffset = Math.max(0.04, this.headingOffset);
             dClamped = true;
-          } else if (this.d > maxEntranceD) {
+          } else if (this.d > maxEntranceD && allowInnerRight) {
             this.d = maxEntranceD;
             this.headingOffset = Math.min(-0.04, this.headingOffset);
             dClamped = true;

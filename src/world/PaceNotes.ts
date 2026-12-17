@@ -81,17 +81,19 @@ export function buildPaceNotes(path: CanyonPath): PaceNote[] {
       notes.push({ sStart: Math.max(0, rz.sStart - 4), sEnd: rz.sStart + 6, text, priority: 2 });
     }
   }
-  if (path.isCircuit && path.hasFork) {
+  if (path.isCircuit && path.forkZones.length > 0) {
     const forkText =
       path.circuitArchetype === 'mesa_ring'
         ? '◀ MESA TUNNEL SHORTCUT · OUTER RIM ▶'
         : '◀ FAST GROOVE · SKY ARCH ▶';
-    notes.push({
-      sStart: Math.max(0, path.forkZone.sWidenStart - 10),
-      sEnd: path.forkZone.sSplitDecision + 4,
-      text: forkText,
-      priority: 4,
-    });
+    for (const fz of path.forkZones) {
+      notes.push({
+        sStart: Math.max(0, fz.sWidenStart - 10),
+        sEnd: fz.sSplitDecision + 4,
+        text: forkText,
+        priority: 4,
+      });
+    }
   }
   for (const dr of path.drops) {
     const huge = dr.dropHeight > BIG_DROP;

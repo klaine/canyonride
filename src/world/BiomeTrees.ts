@@ -1398,7 +1398,7 @@ export function buildBiomeTrees(
     if (path.layout.vents.some((v) => Math.abs(s - v.s) < v.radius + 5)) return true;
     if (path.layout.barricades.some((b) => Math.abs(s - b.s) < 8)) return true;
     if (path.layout.hazards.some((h) => h.kind === 'washout' && Math.abs(s - h.s) < h.length * 0.5 + 4)) return true;
-    if (path.hasFork && Math.abs(s - path.forkZone.sSplitDecision) < 15) return true;
+    if (path.forkZones.some((fz) => Math.abs(s - fz.sSplitDecision) < 15)) return true;
     return false;
   };
 

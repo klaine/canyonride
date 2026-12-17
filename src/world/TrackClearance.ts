@@ -63,14 +63,18 @@ export class TrackClearanceIndex {
   constructor(path: CanyonPath) {
     this.indexBranch(path, 'main', 0, path.totalLength);
 
-    if (path.hasFork && path.altSamples.length > 0) {
-      const fStart = Math.max(0, Math.floor((path.forkZone.sWidenStart - 16) / SAMPLE_STEP) * SAMPLE_STEP);
-      const fEnd = Math.min(path.totalLength, Math.ceil((path.forkZone.sMergeEnd + 16) / SAMPLE_STEP) * SAMPLE_STEP);
-      this.indexBranch(path, 'alt', fStart, fEnd);
+    if (path.forkZones.length > 0 && path.altSamples.length > 0) {
+      const indexedSpans: Array<[number, number]> = [];
+      for (const fz of path.forkZones) {
+        const fStart = Math.max(0, Math.floor((fz.sWidenStart - 16) / SAMPLE_STEP) * SAMPLE_STEP);
+        const fEnd = Math.min(path.totalLength, Math.ceil((fz.sMergeEnd + 16) / SAMPLE_STEP) * SAMPLE_STEP);
+        this.indexBranch(path, 'alt', fStart, fEnd);
+        indexedSpans.push([fStart, fEnd]);
+      }
 
       // Safety pass: catch any circuit alt samples outside forkZone bounds if they diverge from main
       for (let s = 0; s <= path.totalLength; s += SAMPLE_STEP) {
-        if (s >= fStart && s <= fEnd) continue;
+        if (indexedSpans.some(([a, b]) => s >= a && s <= b)) continue;
         const pm = path.samplePath(s, 'main');
         const pa = path.samplePath(s, 'alt');
         const dx = pa.trailPos.x - pm.trailPos.x;

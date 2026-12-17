@@ -937,20 +937,22 @@ export class HUDController {
       if (y > maxY) maxY = y;
     }
 
-    const altPts: Array<{ x: number; z: number; isBore: boolean }> = [];
-    if (path.hasFork) {
-      for (let s = path.forkZone.sWidenStart; s <= path.forkZone.sMergeEnd; s += step) {
+    const altGroups: Array<Array<{ x: number; z: number; isBore: boolean }>> = [];
+    for (const fz of path.forkZones) {
+      const groupPts: Array<{ x: number; z: number; isBore: boolean }> = [];
+      for (let s = fz.sWidenStart; s <= fz.sMergeEnd; s += step) {
         const ps = path.samplePath(s, 'alt');
         const roof = path.roofAt(s, 'alt');
         const isBore = roof !== null && (roof.style === 'bore' || roof.style === 'bore_gallery');
         const x = ps.trailPos.x;
         const z = ps.trailPos.z;
-        altPts.push({ x, z, isBore });
+        groupPts.push({ x, z, isBore });
         if (x < minX) minX = x;
         if (x > maxX) maxX = x;
         if (z < minZ) minZ = z;
         if (z > maxZ) maxZ = z;
       }
+      if (groupPts.length >= 2) altGroups.push(groupPts);
     }
 
     const spanX = Math.max(40, maxX - minX);
@@ -986,8 +988,8 @@ export class HUDController {
       })
     );
 
-    // Optional alt shortcut / high-line branch
-    if (altPts.length >= 2) {
+    // Optional alt shortcut / high-line branch(es)
+    for (const altPts of altGroups) {
       const altStr = altPts
         .map((p) => {
           const [sx, sy] = toSvg(p.x, p.z);
