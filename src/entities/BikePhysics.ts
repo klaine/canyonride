@@ -3,7 +3,7 @@ import { CanyonPath, JumpCrossingDef, PathBranch, StuntDef, SurfaceQuery } from 
 import type { TerrainSurfaceSample } from '../world/CanyonGenerator';
 import { WALL_RIDE_LENGTH } from '../world/RunLayout';
 import type { HazardDef, SurfaceId, TrailSection } from '../world/RunLayout';
-import { evalStuntFrame, stuntFrameToQuaternion } from '../world/StuntTrack';
+import { evalStuntFrame, projectStuntEntry, stuntFrameToQuaternion } from '../world/StuntTrack';
 import { evalVentState } from '../world/ThermalVents';
 import { TyreGrip } from './TyreGrip';
 import type { PlayerInput } from '../core/InputManager';
@@ -169,6 +169,14 @@ export class BikePhysics {
   private readonly stuntCompletedIds = new Set<number>();
   private readonly boostPadCooldowns = new Map<number, number>();
   readonly activeStuntNormal = new THREE.Vector3(0, 1, 0);
+  // Smooth entry pull-in residual decay (eliminates single-tick lateral/vertical/orientation snaps on latch!)
+  private stuntEntryTimer = 0;
+  private stuntEntryDuration = 0.42;
+  private stuntEntryS = 0;
+  private readonly stuntEntryPosErr = new THREE.Vector3();
+  private readonly stuntEntryQuatErr = new THREE.Quaternion();
+  private readonly stuntTmpErrQuat = new THREE.Quaternion();
+  private readonly stuntTmpTargetQuat = new THREE.Quaternion();
 
   readonly worldPos = new THREE.Vector3();
   readonly worldQuat = new THREE.Quaternion();
@@ -315,6 +323,9 @@ export class BikePhysics {
     this.stuntD = 0;
     this.stuntDetached = false;
     this.stuntDetachTimer = 0;
+    this.stuntEntryTimer = 0;
+    this.stuntEntryPosErr.set(0, 0, 0);
+    this.stuntEntryQuatErr.identity();
     this.stuntCompletedIds.clear();
     this.boostPadCooldowns.clear();
     this.activeStuntNormal.set(0, 1, 0);
@@ -351,6 +362,9 @@ export class BikePhysics {
     this.isRespawning = false;
     this.activeStunt = null;
     this.stuntDetached = false;
+    this.stuntEntryTimer = 0;
+    this.stuntEntryPosErr.set(0, 0, 0);
+    this.stuntEntryQuatErr.identity();
     this.stuntCompletedIds.clear();
     this.resetWallBounce();
     this.syncWorldTransform();
@@ -489,6 +503,11 @@ export class BikePhysics {
 
   get localWetness(): number {
     return THREE.MathUtils.clamp(this.wetTyreTimer / 1.5, 0, 1);
+  }
+
+  /** True when the rider at lateral offset `d` is taking a stunt's optional side bypass lane. */
+  isTakingStuntBypass(st: StuntDef, d = this.d): boolean {
+    return st.hasBypass && Math.sign(d) === st.bypassSide && Math.abs(d) > st.halfWidth + 0.55;
   }
 
   /** Actual horizontal direction of travel relative to the trail tangent (chassis heading + drift slip). */
@@ -863,6 +882,46 @@ export class BikePhysics {
           this.slideVel = nextLat;
         }
       }
+
+      // Gentle pre-entry stunt approach funnel: over the final ~24m runway before a Death Loop or Corkscrew,
+      // softly curve wide riders into the ramp corridor & align entry heading so latching feels silky, never abrupt!
+      if (this.branch === 'main' && !this.offCliff && this.speed > 4 && this.path.stunts.length > 0) {
+        for (const st of this.path.stunts) {
+          if (this.stuntCompletedIds.has(st.id)) continue;
+          const distAhead = st.sStart - this.s;
+          if (distAhead <= 0 || distAhead > 24) continue;
+          const steeringToBypass =
+            st.hasBypass &&
+            ((Math.sign(this.d) === st.bypassSide && Math.abs(this.d) > st.halfWidth - 0.15) ||
+              (steerCmd * st.bypassSide > 0.25 && this.d * st.bypassSide > 0.5));
+          if (steeringToBypass) break;
+
+          const approachT = THREE.MathUtils.smootherstep(24 - distAhead, 0, 24);
+          const deckLimit = Math.max(0.8, st.halfWidth - 0.65);
+          const targetD = THREE.MathUtils.clamp(this.d, -deckLimit * 0.88, deckLimit * 0.88);
+          const errD = targetD - this.d;
+
+          const chordSin = st.forward.x * ps.right2D.x + st.forward.z * ps.right2D.z;
+          const chordCos = st.forward.x * ps.tangent2D.x + st.forward.z * ps.tangent2D.z;
+          const chordHeading = Math.atan2(chordSin, chordCos);
+
+          if (Math.abs(errD) > 0.05) {
+            const rem = Math.max(3.5, distAhead);
+            const desiredAngle = THREE.MathUtils.clamp(Math.atan2(errD, rem * 0.72), -0.34, 0.34);
+            const funnelHeading = THREE.MathUtils.clamp(chordHeading + desiredAngle, -0.42, 0.42);
+            const pullRate = (1.6 + approachT * 4.2) * (1 - Math.min(0.45, Math.abs(steerCmd) * 0.45));
+            this.headingOffset += (funnelHeading - this.headingOffset) * (1 - Math.exp(-pullRate * dt));
+            this.slideVel *= Math.exp(-(1.2 + approachT * 3.5) * dt);
+          } else if (distAhead < 12) {
+            const alignT = THREE.MathUtils.smootherstep(12 - distAhead, 0, 12);
+            const alignRate = alignT * (hasSteer ? 1.0 : 2.8);
+            this.headingOffset += (chordHeading - this.headingOffset) * (1 - Math.exp(-alignRate * dt));
+            this.slideVel *= Math.exp(-alignT * 2.5 * dt);
+          }
+          break;
+        }
+      }
+
       this.steerVisual += (steerCmd - this.steerVisual) * Math.min(1, dt * 10.0);
       this.updateSlide(dt, steerCmd, input.throttle, input.brake, rut, guided, bridgeNear);
       const bendLean = guided
@@ -1569,26 +1628,60 @@ export class BikePhysics {
     if (this.branch === 'main' && !this.activeStunt && !this.offCliff && this.path.stunts.length > 0) {
       for (const st of this.path.stunts) {
         if (this.stuntCompletedIds.has(st.id)) continue;
-        if (this.s >= st.sStart && this.s <= st.sStart + 6.5 && this.y <= st.anchorPos.y + 3.0) {
-          const takingBypass =
-            st.hasBypass &&
-            Math.sign(this.d) === st.bypassSide &&
-            Math.abs(this.d) > st.halfWidth + 0.55;
-          if (!takingBypass) {
+        if (this.s >= st.sStart && this.s <= st.sStart + 6.5 && this.y <= st.anchorPos.y + 3.2) {
+          if (!this.isTakingStuntBypass(st, this.d)) {
+            // Sync current-tick world transform BEFORE latching so the entry residual is 100% C0-continuous
+            this.syncWorldTransform();
+            this.tricks.resetAirState();
+            const proj = projectStuntEntry(st, this.worldPos);
+            const maxD = Math.max(0.6, st.halfWidth - 0.55);
+
             this.activeStunt = st;
-            this.stuntU = THREE.MathUtils.clamp(((this.s - st.sStart) / Math.max(1, st.arcLength)) * 0.9, 0, 0.06);
-            this.stuntD = THREE.MathUtils.clamp(this.d, -(st.halfWidth - 0.55), st.halfWidth - 0.55);
+            this.stuntU = proj.u;
+            this.stuntD = THREE.MathUtils.clamp(proj.d, -maxD, maxD);
+            this.stuntEntryS = this.s;
             this.stuntDetached = false;
             this.stuntDetachTimer = 0;
             this.grounded = true;
             this.airTime = 0;
             this.slideVel = 0;
+            this.slideYaw = 0;
             this.driftAngle = 0;
             this.wheelSpin = 0;
             this.rearLock = 0;
             this.steerRateCur = 0;
             this.headingOffset = 0;
-            this.stepActiveStunt(0, input, events);
+
+            // Compute exact initial 3D position & orientation residuals to ease out smoothly over the entry apron
+            const initFrame = evalStuntFrame(st, this.stuntU, this.stuntD);
+            const initSteerLean = -this.steerVisual * 0.26;
+            stuntFrameToQuaternion(initFrame, initSteerLean, this.stuntTmpTargetQuat);
+
+            this.stuntEntryPosErr.subVectors(this.worldPos, initFrame.pos);
+            this.stuntEntryQuatErr
+              .copy(this.stuntTmpTargetQuat)
+              .invert()
+              .multiply(this.worldQuat)
+              .normalize();
+            if (this.stuntEntryQuatErr.w < 0) {
+              this.stuntEntryQuatErr.set(
+                -this.stuntEntryQuatErr.x,
+                -this.stuntEntryQuatErr.y,
+                -this.stuntEntryQuatErr.z,
+                -this.stuntEntryQuatErr.w
+              );
+            }
+
+            const posErrMag = this.stuntEntryPosErr.length();
+            const baseDur = st.kind === 'death_loop' ? 0.38 : 0.44;
+            const speedScale = THREE.MathUtils.clamp(28 / Math.max(14, this.speed), 0.72, 1.35);
+            this.stuntEntryDuration = THREE.MathUtils.clamp(
+              (baseDur + Math.min(0.18, posErrMag * 0.06)) * speedScale,
+              0.28,
+              0.62
+            );
+            this.stuntEntryTimer = this.stuntEntryDuration;
+            this.activeStuntNormal.copy(initFrame.normal);
             return events;
           }
         }
@@ -1662,8 +1755,15 @@ export class BikePhysics {
       const maxD = Math.max(0.6, st.halfWidth - 0.55);
       this.stuntD = THREE.MathUtils.clamp(this.stuntD, -maxD, maxD);
 
-      // Advance parametric arc coordinate u
-      this.stuntU += (Math.max(0, this.speed) * dt) / Math.max(10, st.arcLength);
+      // Advance parametric arc coordinate u using exact local ds/du for zero entry/mid-stunt speed hitch
+      this.stuntU += (Math.max(0, this.speed) * dt) / Math.max(10, frame.dsDu);
+    }
+
+    let entryW = 0;
+    if (this.stuntEntryTimer > 0) {
+      this.stuntEntryTimer = Math.max(0, this.stuntEntryTimer - dt);
+      const p = 1 - this.stuntEntryTimer / Math.max(0.05, this.stuntEntryDuration);
+      entryW = 1 - THREE.MathUtils.smootherstep(p, 0, 1);
     }
 
     const nextFrame = evalStuntFrame(st, Math.min(1, this.stuntU), this.stuntD);
@@ -1694,37 +1794,60 @@ export class BikePhysics {
     this.rearComp += (compTarget * 1.06 - this.rearComp) * Math.min(1, dt * 16 + (dt === 0 ? 1 : 0));
     this.roughness = THREE.MathUtils.clamp(0.18 + gLoad * 0.14, 0, 0.72);
 
-    // Sync world transform directly from orthonormal Frenet basis (zero gimbal lock!)
+    // Sync world transform directly from orthonormal Frenet basis + smooth C2 entry pull-in blend (zero gimbal lock!)
     this.worldPos.copy(nextFrame.pos);
+    if (entryW > 1e-4) {
+      this.worldPos.addScaledVector(this.stuntEntryPosErr, entryW);
+    }
     const steerLean = -this.steerVisual * 0.26;
     stuntFrameToQuaternion(nextFrame, steerLean, this.worldQuat);
-    this.forwardDir.copy(nextFrame.tangent);
-    this.s = st.sStart + Math.min(1, this.stuntU) * (st.sEnd - st.sStart);
+    if (entryW > 1e-4) {
+      this.stuntTmpErrQuat.identity().slerp(this.stuntEntryQuatErr, entryW);
+      this.worldQuat.multiply(this.stuntTmpErrQuat).normalize();
+    }
+    this.forwardDir.set(0, 0, -1).applyQuaternion(this.worldQuat).normalize();
+    const mappedS = st.sStart + Math.min(1, this.stuntU) * (st.sEnd - st.sStart);
+    this.s = Math.max(this.stuntEntryS, mappedS);
     this.d = this.stuntD;
-    this.y = nextFrame.pos.y;
+    this.y = this.worldPos.y;
     this.grounded = true;
     this.airTime = 0;
     this.tricks.updateGrounded(dt);
 
     // Seamless exit handoff back to 2.5D canyon shelf at u >= 1.0!
     if (this.stuntU >= 1.0) {
+      const exitFrame = evalStuntFrame(st, 1, this.stuntD);
       this.stuntCompletedIds.add(st.id);
       this.activeStunt = null;
       this.stuntDetached = false;
+      this.stuntEntryTimer = 0;
       this.activeStuntNormal.set(0, 1, 0);
-      this.s = st.sEnd + 0.4;
+
+      const psEnd = this.path.samplePath(st.sEnd, this.branch);
+      const dxEnd = exitFrame.pos.x - psEnd.trailPos.x;
+      const dzEnd = exitFrame.pos.z - psEnd.trailPos.z;
+      const alongEnd = dxEnd * psEnd.tangent2D.x + dzEnd * psEnd.tangent2D.z;
+      const latEnd = dxEnd * psEnd.right2D.x + dzEnd * psEnd.right2D.z;
+      const excessArc = Math.max(0, (this.stuntU - 1.0) * exitFrame.dsDu);
+      this.s = st.sEnd + (alongEnd + excessArc) / Math.max(0.45, psEnd.arcScale ?? 1.0);
+
       const psExit = this.path.samplePath(this.s, this.branch);
-      this.d = THREE.MathUtils.clamp(this.stuntD, -(psExit.halfWidth - 1.0), psExit.halfWidth - 1.0);
-      this.y = psExit.ledgeY;
-      this.vy = this.speed * psExit.slopeTan;
-      this.headingOffset = 0;
+      this.d = THREE.MathUtils.clamp(latEnd, -(psExit.halfWidth - 0.8), psExit.halfWidth - 0.8);
+      const surfExit = this.path.getSurfaceInfo(this.s, this.d, exitFrame.pos.y, this.branch);
+      this.y = surfExit.groundY;
+      this.vy = this.speed * surfExit.slopeTan;
+
+      const sinH = exitFrame.tangent.x * psExit.right2D.x + exitFrame.tangent.z * psExit.right2D.z;
+      const cosH = exitFrame.tangent.x * psExit.tangent2D.x + exitFrame.tangent.z * psExit.tangent2D.z;
+      this.headingOffset = THREE.MathUtils.clamp(Math.atan2(sinH, cosH), -0.45, 0.45);
       this.slideVel = 0;
+      this.slideYaw = 0;
       this.driftAngle = 0;
       this.wheelSpin = 0;
       this.rearLock = 0;
       this.steerRateCur = 0;
-      this.pitch = Math.atan(psExit.slopeTan);
-      this.roll = 0;
+      this.pitch = Math.asin(THREE.MathUtils.clamp(exitFrame.tangent.y, -0.95, 0.95));
+      this.roll = -this.steerVisual * 0.26;
       this.grounded = true;
       this.grantOverdrive(3.6, 3.2);
       const pts = st.kind === 'death_loop' ? 600 : 500;
@@ -2137,6 +2260,9 @@ export class BikePhysics {
     this.cliffSlideTime = 0;
     this.activeStunt = null;
     this.stuntDetached = false;
+    this.stuntEntryTimer = 0;
+    this.stuntEntryPosErr.set(0, 0, 0);
+    this.stuntEntryQuatErr.identity();
     this.activeStuntNormal.set(0, 1, 0);
     const resumeSpeed = this.pendingResumeSpeed ?? 15;
     this.pendingResumeSpeed = null;

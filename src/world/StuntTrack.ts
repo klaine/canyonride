@@ -76,6 +76,8 @@ export interface StuntFrame {
   isInverted: boolean;
   /** Normalized loop angle in radians [0..2*PI] during the stunt arc. */
   phaseRad: number;
+  /** Local 3D arc-length rate |dp/du| (m per unit u) for exact constant-speed parametric stepping. */
+  dsDu: number;
 }
 
 function smoothstep(e0: number, e1: number, x: number): number {
@@ -146,10 +148,10 @@ export function evalStuntFrame(stunt: StuntDef, uRaw: number, d = 0): StuntFrame
     if (dist < leadIn) {
       const f = dist / leadIn;
       along = dist;
-      lift = archLift * f * (2 - f);
+      lift = archLift * smootherstep(0, 1, f);
       lat = gorgeBias * smootherstep(0, 1, f);
       dAlongDs = 1;
-      dLiftDs = (archLift * 2 * (1 - f)) / leadIn;
+      dLiftDs = (archLift * smootherstepDeriv(0, 1, f)) / leadIn;
       dLatDs = (gorgeBias * smootherstepDeriv(0, 1, f)) / leadIn;
       curvatureN = 0;
     } else if (dist <= leadIn + loopCirc) {
@@ -173,13 +175,15 @@ export function evalStuntFrame(stunt: StuntDef, uRaw: number, d = 0): StuntFrame
       const f = sExit / leadOut;
       phaseRad = Math.PI * 2;
       along = leadIn + sExit;
-      lift = archLift * (1 - f * f);
+      lift = archLift * (1 - smootherstep(0, 1, f));
       lat = latShift * (1 - smootherstep(0, 1, f));
       dAlongDs = 1;
-      dLiftDs = (-archLift * 2 * f) / leadOut;
+      dLiftDs = (-archLift * smootherstepDeriv(0, 1, f)) / leadOut;
       dLatDs = (-latShift * smootherstepDeriv(0, 1, f)) / leadOut;
       curvatureN = 0;
     }
+
+    const dsDu = totalL * Math.max(0.5, Math.hypot(dAlongDs, dLiftDs, dLatDs));
 
     const tangent = new THREE.Vector3(
       t0x * dAlongDs + n0x * dLiftDs + right.x * dLatDs,
@@ -213,6 +217,7 @@ export function evalStuntFrame(stunt: StuntDef, uRaw: number, d = 0): StuntFrame
       curvatureN,
       isInverted: rawNormal.y < -0.15,
       phaseRad,
+      dsDu,
     };
   }
 
@@ -222,8 +227,11 @@ export function evalStuntFrame(stunt: StuntDef, uRaw: number, d = 0): StuntFrame
   const roll = rollFrac * Math.PI * 2 * twistSign;
   const dRollDu = smootherstepDeriv(0.06, 0.94, u) * Math.PI * 2 * twistSign;
   const archLift = stunt.archLift ?? 2.05;
-  const archEnv = 4 * u * (1 - u);
-  const dArchEnvDu = 4 * (1 - 2 * u);
+  const aUp = smootherstep(0.0, 0.26, u);
+  const aDown = 1 - smootherstep(0.74, 1.0, u);
+  const archEnv = aUp * aDown;
+  const dArchEnvDu =
+    smootherstepDeriv(0.0, 0.26, u) * aDown - aUp * smootherstepDeriv(0.74, 1.0, u);
   const gorgeBias = stunt.gorgeBias ?? twistSign * radius * 0.72;
   const sUp = smootherstep(0.0, 0.24, u);
   const sDown = 1 - smootherstep(0.76, 1.0, u);
@@ -275,6 +283,36 @@ export function evalStuntFrame(stunt: StuntDef, uRaw: number, d = 0): StuntFrame
     curvatureN,
     isInverted: rawNormal.y < -0.15,
     phaseRad: Math.abs(roll),
+    dsDu: speedScale,
+  };
+}
+
+/** Projects a world-space bike entry position onto the stunt's initial parametric coordinates `(u, d)`. */
+export function projectStuntEntry(
+  stunt: StuntDef,
+  worldPos: THREE.Vector3
+): { u: number; d: number } {
+  const { anchorPos, forward, right, deltaY, spanLength, radius } = stunt;
+  const chord3D = Math.max(12, Math.hypot(spanLength, deltaY));
+  const cosT = spanLength / chord3D;
+  const sinT = deltaY / chord3D;
+  const rx = worldPos.x - anchorPos.x;
+  const ry = worldPos.y - anchorPos.y;
+  const rz = worldPos.z - anchorPos.z;
+  const along = Math.max(0, rx * (forward.x * cosT) + ry * sinT + rz * (forward.z * cosT));
+  const d = rx * right.x + rz * right.z;
+  if (stunt.kind === 'death_loop') {
+    const leadIn = Math.min(chord3D * 0.42, Math.max(8, chord3D * 0.32));
+    const leadOut = Math.max(1, chord3D - leadIn);
+    const totalL = leadIn + Math.PI * 2 * radius + leadOut;
+    return {
+      u: Math.max(0, Math.min(0.08, along / Math.max(1, totalL))),
+      d,
+    };
+  }
+  return {
+    u: Math.max(0, Math.min(0.10, along / chord3D)),
+    d,
   };
 }
 
@@ -288,14 +326,12 @@ export function evalStuntArchWeight(stunt: StuntDef, uRaw: number): number {
     const loopCirc = Math.PI * 2 * stunt.radius;
     const dist = u * (leadIn + loopCirc + leadOut);
     if (dist < leadIn) {
-      const f = dist / leadIn;
-      return f * (2 - f);
+      return smootherstep(0, 1, dist / leadIn);
     }
     if (dist <= leadIn + loopCirc) return 1;
-    const f = (dist - leadIn - loopCirc) / leadOut;
-    return 1 - f * f;
+    return 1 - smootherstep(0, 1, (dist - leadIn - loopCirc) / leadOut);
   }
-  return 4 * u * (1 - u);
+  return smootherstep(0.0, 0.26, u) * (1 - smootherstep(0.74, 1.0, u));
 }
 
 /** Computes accurate 3D arc length of a stunt by numeric integration (called once at world build). */

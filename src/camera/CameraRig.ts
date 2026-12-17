@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CanyonPath } from '../world/CanyonPath';
+import { CanyonPath, type StuntDef } from '../world/CanyonPath';
 import { BikePhysics } from '../entities/BikePhysics';
 import { DirtBike } from '../entities/DirtBike';
 import type { GliderPhysics } from '../entities/GliderPhysics';
@@ -36,6 +36,9 @@ export class CameraRig {
   private initialized = false;
   private trauma = 0;
   private shakeTime = 0;
+  // Smooth stunt showcase transition state (anticipates approach, frames loop/corkscrew, eases smoothly out)
+  private stuntBlend = 0;
+  private stuntFocus: StuntDef | null = null;
 
   // Pre-allocated scratch vectors/quaternions (zero per-frame GC churn)
   private readonly tmpCamPos = new THREE.Vector3();
@@ -49,6 +52,10 @@ export class CameraRig {
   private readonly tmpChaseRight = new THREE.Vector3();
   private readonly tmpDesiredPos = new THREE.Vector3();
   private readonly tmpDesiredLook = new THREE.Vector3();
+  private readonly tmpNormalPos = new THREE.Vector3();
+  private readonly tmpNormalLook = new THREE.Vector3();
+  private readonly tmpStuntPos = new THREE.Vector3();
+  private readonly tmpStuntLook = new THREE.Vector3();
   private readonly tmpOffsetDir = new THREE.Vector3();
   private readonly tmpTargetFwd = new THREE.Vector3();
   private readonly tmpVec = new THREE.Vector3();
@@ -146,6 +153,8 @@ export class CameraRig {
   reset(physics: BikePhysics, path: CanyonPath): void {
     this.initialized = false;
     this.trauma = 0;
+    this.stuntBlend = 0;
+    this.stuntFocus = null;
     const ps = path.samplePath(physics.renderS, physics.branch);
     this.smoothShoulder = ps.wallSide === 1 ? -0.62 : 0.62;
     this.sideTheta = ps.wallSide === 1 ? Math.PI - 0.24 : 0.24;
@@ -189,6 +198,69 @@ export class CameraRig {
     return ps.wallSide === 1 ? restRight : restLeft;
   }
 
+  /**
+   * Computes a smooth 0..1 stunt showcase weight that anticipates approaching Death Loops & Corkscrews
+   * ~34m ahead, holds iconic framing through the inverted arc, and begins gliding smoothly back on exit.
+   */
+  private updateStuntBlend(
+    dt: number,
+    physics: BikePhysics,
+    path: CanyonPath
+  ): { blend: number; stunt: StuntDef | null } {
+    let targetBlend = 0;
+    let activeOrApproach: StuntDef | null = null;
+
+    if (physics.activeStunt) {
+      activeOrApproach = physics.activeStunt;
+      this.stuntFocus = activeOrApproach;
+      const u = THREE.MathUtils.clamp(physics.stuntU, 0, 1);
+      if (activeOrApproach.kind === 'death_loop') {
+        const rampIn = 0.45 + 0.55 * smootherstep(0.0, 0.22, u);
+        const rampOut = 1.0 - 0.72 * smootherstep(0.74, 1.0, u);
+        targetBlend = Math.min(rampIn, rampOut);
+      } else {
+        const rampIn = 0.45 + 0.55 * smootherstep(0.0, 0.16, u);
+        const rampOut = 1.0 - 0.72 * smootherstep(0.76, 1.0, u);
+        targetBlend = Math.min(rampIn, rampOut);
+      }
+    } else if (
+      physics.branch === 'main' &&
+      !physics.offCliff &&
+      !physics.isRespawning &&
+      path.stunts.length > 0
+    ) {
+      const sNow = physics.renderS;
+      const anticipateDist = 34;
+      for (const st of path.stunts) {
+        const distAhead = path.isCircuit ? path.wrapDelta(st.sStart, sNow) : st.sStart - sNow;
+        if (distAhead > 0 && distAhead <= anticipateDist) {
+          if (!physics.isTakingStuntBypass(st, physics.renderD)) {
+            const preT = smootherstep(anticipateDist, 0, distAhead);
+            targetBlend = preT * 0.46;
+            activeOrApproach = st;
+            this.stuntFocus = st;
+          }
+          break;
+        }
+      }
+    }
+
+    if (!this.initialized) {
+      this.stuntBlend = targetBlend;
+      if (targetBlend <= 0.001) this.stuntFocus = null;
+    } else {
+      const rising = targetBlend > this.stuntBlend;
+      const rate = physics.activeStunt ? (rising ? 3.8 : 2.8) : rising ? 2.8 : 2.4;
+      this.stuntBlend += (targetBlend - this.stuntBlend) * (1 - Math.exp(-rate * dt));
+      if (!activeOrApproach && this.stuntBlend < 0.002) {
+        this.stuntBlend = 0;
+        this.stuntFocus = null;
+      }
+    }
+
+    return { blend: this.stuntBlend, stunt: this.stuntFocus };
+  }
+
   update(
     dt: number,
     elapsed: number,
@@ -202,6 +274,8 @@ export class CameraRig {
     const shakeAmp = this.trauma * this.trauma;
 
     if (isTitleOrbit) {
+      this.stuntBlend = 0;
+      this.stuntFocus = null;
       const ps = path.samplePath(physics.s, physics.branch);
       if (this.mode === 'side') {
         const sway = Math.sin(elapsed * 0.35) * 1.1;
@@ -280,6 +354,8 @@ export class CameraRig {
 
     if (this.mode === 'first' && bike) {
       this.lastRearSweepW = 0;
+      this.stuntBlend = 0;
+      this.stuntFocus = null;
       bike.getHelmetCameraPose(this.tmpEyePos, this.tmpBikeQuat);
 
       this.camera.position.copy(this.tmpEyePos);
@@ -358,48 +434,79 @@ export class CameraRig {
     const inBore = roofNow !== null && (roofNow.style === 'bore' || roofNow.style === 'bore_gallery');
     const inSlot = roofNow !== null && roofNow.style === 'slot';
     const inHall = roofNow !== null && roofNow.style === 'hall';
-    const activeStunt = physics.activeStunt;
+    const { blend: sb, stunt: stuntFocus } = this.updateStuntBlend(dt, physics, path);
+    const isLoopStunt = stuntFocus?.kind === 'death_loop';
     const dropAhead = Math.max(0, ps.ledgeY - psAhead.ledgeY);
     const dropExtraHeight = inBore ? Math.min(0.8, dropAhead * 0.08) : Math.min(2.6, dropAhead * 0.18);
     const bridgeExtraHeight = ps.onBridge ? 0.38 : 0.0;
-    const backDist3rd = activeStunt
-      ? activeStunt.kind === 'death_loop'
-        ? 10.8
-        : 8.6
-      : inBore
-        ? 4.05
-        : inHall
-          ? 6.45
-          : ps.onBridge
-            ? 5.55
-            : 5.15;
+    const backDistNormal = inBore
+      ? 4.05
+      : inHall
+        ? 6.45
+        : ps.onBridge
+          ? 5.55
+          : 5.15;
+    const stuntBackDist = isLoopStunt ? 11.2 : 8.8;
+    const backDist3rd = backDistNormal + sb * (stuntBackDist - backDistNormal);
 
-    const stuntSideOffset = activeStunt
-      ? Math.sign(activeStunt.latShift || 1) * (activeStunt.kind === 'death_loop' ? 9.5 : 5.2)
-      : 0;
-
-    const desiredPos = this.tmpDesiredPos
+    const normalPos = this.tmpNormalPos
       .copy(bikePos)
-      .addScaledVector(chaseDir, -backDist3rd)
+      .addScaledVector(chaseDir, -backDistNormal)
       .addScaledVector(
         chaseRight,
-        activeStunt
-          ? stuntSideOffset
-          : inBore || inSlot || inHall
-            ? this.smoothShoulder * 0.2
-            : this.smoothShoulder
+        inBore || inSlot || inHall ? this.smoothShoulder * 0.2 : this.smoothShoulder
       );
-    if (activeStunt && activeStunt.kind === 'death_loop') {
-      // Hold camera near the mid-height of the loop ring so watching the bike invert at the top is iconic & gimbal-free!
-      const loopBaseY = activeStunt.anchorPos.y + activeStunt.deltaY * 0.34 + (activeStunt.archLift ?? 0.55);
-      const loopMidY = loopBaseY + activeStunt.radius * 0.92;
-      desiredPos.y = bikePos.y * 0.42 + loopMidY * 0.58 + 2.2;
-    } else {
-      desiredPos.y +=
-        (inBore ? 1.88 : inHall ? 2.55 : 2.22) +
-        dropExtraHeight +
-        bridgeExtraHeight +
-        Math.min(0.7, Math.max(0, psAhead.ledgeY - ps.ledgeY) * 0.1);
+    normalPos.y +=
+      (inBore ? 1.88 : inHall ? 2.55 : 2.22) +
+      dropExtraHeight +
+      bridgeExtraHeight +
+      Math.min(0.7, Math.max(0, psAhead.ledgeY - ps.ledgeY) * 0.1);
+
+    const riseAhead = Math.max(0, psAhead.ledgeY - ps.ledgeY);
+    const normalLook = this.tmpNormalLook
+      .copy(bikePos)
+      .addScaledVector(chaseDir, 14.5)
+      .addScaledVector(chaseRight, this.smoothShoulder * 0.55);
+    normalLook.y +=
+      (inHall ? 2.85 : 1.35) - Math.min(4.8, dropAhead * 0.32) + Math.min(5, riseAhead * 0.62);
+
+    const desiredPos = this.tmpDesiredPos.copy(normalPos);
+    const desiredLook = this.tmpDesiredLook.copy(normalLook);
+
+    if (stuntFocus && sb > 0.001) {
+      const gorgeSign = Math.sign(stuntFocus.latShift || 1);
+      const stuntSideOffset = gorgeSign * (isLoopStunt ? 9.8 : 5.4);
+      const stFwd = stuntFocus.forward;
+      const stRight = stuntFocus.right;
+
+      const stuntPos = this.tmpStuntPos
+        .copy(bikePos)
+        .addScaledVector(stFwd, -stuntBackDist)
+        .addScaledVector(stRight, stuntSideOffset);
+      if (isLoopStunt) {
+        // Hold camera near the mid-height of the loop ring so watching the bike invert at the top is iconic & gimbal-free!
+        const loopBaseY =
+          stuntFocus.anchorPos.y + stuntFocus.deltaY * 0.34 + (stuntFocus.archLift ?? 0.55);
+        const loopMidY = loopBaseY + stuntFocus.radius * 0.90;
+        stuntPos.y = bikePos.y * 0.44 + loopMidY * 0.56 + 2.1;
+      } else {
+        stuntPos.y = bikePos.y + 2.75;
+      }
+
+      const stuntLook = this.tmpStuntLook
+        .copy(bikePos)
+        .addScaledVector(stFwd, isLoopStunt ? 4.2 : 6.2);
+      if (isLoopStunt) {
+        const loopBaseY =
+          stuntFocus.anchorPos.y + stuntFocus.deltaY * 0.34 + (stuntFocus.archLift ?? 0.55);
+        const loopCenterY = loopBaseY + stuntFocus.radius * 0.94;
+        stuntLook.y = bikePos.y * 0.65 + loopCenterY * 0.35;
+      } else {
+        stuntLook.y = bikePos.y + 1.4;
+      }
+
+      desiredPos.lerp(stuntPos, sb);
+      desiredLook.lerp(stuntLook, sb);
     }
 
     // Check inner cliff clearance at both the bike's sNow AND the camera's actual sBehind (prevents inner-bend clipping!)
@@ -421,28 +528,16 @@ export class CameraRig {
       }
     }
 
-    const desiredLook = this.tmpDesiredLook
-      .copy(bikePos)
-      .addScaledVector(chaseDir, activeStunt ? 4.5 : 14.5)
-      .addScaledVector(chaseRight, activeStunt ? 0 : this.smoothShoulder * 0.55);
-    // Look up the hill on a climb (and lift gaze inside colossal Moria halls to frame the 42m vaults & chandeliers!)
-    const riseAhead = Math.max(0, psAhead.ledgeY - ps.ledgeY);
-    if (activeStunt && activeStunt.kind === 'death_loop') {
-      const loopBaseY = activeStunt.anchorPos.y + activeStunt.deltaY * 0.34 + (activeStunt.archLift ?? 0.55);
-      const loopCenterY = loopBaseY + activeStunt.radius * 0.95;
-      desiredLook.y = bikePos.y * 0.65 + loopCenterY * 0.35;
-    } else {
-      desiredLook.y += (inHall ? 2.85 : 1.35) - Math.min(4.8, dropAhead * 0.32) + Math.min(5, riseAhead * 0.62);
-    }
-
     if (!this.initialized) {
       this.smoothRelPos.subVectors(desiredPos, bikePos);
       this.smoothRelLook.subVectors(desiredLook, bikePos);
       this.smoothShoulder = targetShoulder;
       this.initialized = true;
     } else {
-      const posLerp = 1 - Math.exp(-12.0 * dt);
-      const lookLerp = 1 - Math.exp(-15.0 * dt);
+      const posRate = 12.0 - sb * 5.6;
+      const lookRate = 15.0 - sb * 6.2;
+      const posLerp = 1 - Math.exp(-posRate * dt);
+      const lookLerp = 1 - Math.exp(-lookRate * dt);
       this.tmpVec.subVectors(desiredPos, bikePos);
       this.smoothRelPos.lerp(this.tmpVec, posLerp);
       this.tmpVec.subVectors(desiredLook, bikePos);
@@ -460,8 +555,9 @@ export class CameraRig {
     if (shakeAmp > 0.001) this.camera.rotateZ(this.shakeNoise(4) * shakeAmp * 0.03);
 
     const speedNorm = Math.min(1, physics.speed / 35);
-    const targetFov = 62 + speedNorm * 14 + (physics.airTime > 0.25 ? 3 : 0);
-    const nextFov = this.camera.fov + (targetFov - this.camera.fov) * Math.min(1, dt * 6);
+    const stuntFovBoost = stuntFocus ? sb * (isLoopStunt ? 5.5 : 3.5) : 0;
+    const targetFov = 62 + speedNorm * 14 + (physics.airTime > 0.25 ? 3 : 0) + stuntFovBoost;
+    const nextFov = this.camera.fov + (targetFov - this.camera.fov) * Math.min(1, dt * 5.5);
     this.setCameraLens(0.25, nextFov);
   }
 
@@ -518,7 +614,9 @@ export class CameraRig {
     const rearSweepW = Math.pow(Math.max(0, Math.sin(this.sideTheta)), 2.2);
     this.lastRearSweepW = rearSweepW;
 
-    const stuntZoom = physics.activeStunt ? (physics.activeStunt.kind === 'death_loop' ? 11.5 : 5.5) : 0;
+    const { blend: sb, stunt: stuntFocus } = this.updateStuntBlend(dt, physics, path);
+    const isLoopStunt = stuntFocus?.kind === 'death_loop';
+    const stuntZoom = sb * (isLoopStunt ? 11.5 : 5.5);
     const sideBaseDist = Math.min(
       Math.max(safeMaxSideDist, 16.2 + stuntZoom),
       16.2 + stuntZoom + speedNorm * 4.4 + airBoost * 4.2 + Math.min(3.8, dropAhead * 0.24)
@@ -532,9 +630,12 @@ export class CameraRig {
       .addScaledVector(fwd, -Math.sin(this.sideTheta))
       .normalize();
 
-    // Rider-locked longitudinal anchor (1:1 locked to interpolated renderS so variable frame dt NEVER causes horizontal bike jitter!)
-    const anchorX = ps.trailPos.x + ps.right2D.x * this.smoothSideD;
-    const anchorZ = ps.trailPos.z + ps.right2D.z * this.smoothSideD;
+    // Rider-locked longitudinal anchor (blends gently toward bike X/Z around vertical loops so rider stays framed!)
+    const trailAnchorX = ps.trailPos.x + ps.right2D.x * this.smoothSideD;
+    const trailAnchorZ = ps.trailPos.z + ps.right2D.z * this.smoothSideD;
+    const bikeAnchorW = isLoopStunt ? sb * 0.55 : 0;
+    const anchorX = trailAnchorX + (bikePos.x - trailAnchorX) * bikeAnchorW;
+    const anchorZ = trailAnchorZ + (bikePos.z - trailAnchorZ) * bikeAnchorW;
 
     const camHeight =
       3.1 +
@@ -542,7 +643,8 @@ export class CameraRig {
       airBoost * 1.8 +
       Math.min(2.6, dropAhead * 0.16) +
       Math.min(1.6, riseAhead * 0.12) +
-      rearSweepW * 1.1;
+      rearSweepW * 1.1 +
+      sb * (isLoopStunt ? 2.4 : 0.8);
 
     const trailBackBias = (1.15 + speedNorm * 1.65) * (1 - rearSweepW);
     const desiredRelPos = this.tmpDesiredPos.set(
@@ -638,7 +740,9 @@ export class CameraRig {
     const dropAhead = Math.max(0, ps.ledgeY - psFar.ledgeY);
     const riseAhead = Math.max(0, psFar.ledgeY - ps.ledgeY);
 
-    const stuntTopBoost = physics.activeStunt ? (physics.activeStunt.kind === 'death_loop' ? 11.0 : 5.0) : 0;
+    const { blend: sb, stunt: stuntFocus } = this.updateStuntBlend(dt, physics, path);
+    const isLoopStunt = stuntFocus?.kind === 'death_loop';
+    const stuntTopBoost = sb * (isLoopStunt ? 11.0 : 5.0);
     const effDist =
       this.topSmoothDist + stuntTopBoost + airBoost * 2.4 + Math.min(3.4, dropAhead * 0.16);
     const backDist = effDist * 0.46;
@@ -650,7 +754,7 @@ export class CameraRig {
     const gorgeSpan = dwBehind.leftPos.distanceTo(dwBehind.rightPos);
     const gorgeOffset =
       this.topGorgeBias *
-      Math.min(effDist * (physics.activeStunt ? 0.38 : 0.22), Math.max(4.0, gorgeSpan * 0.48));
+      Math.min(effDist * (0.22 + sb * 0.16), Math.max(4.0, gorgeSpan * 0.48));
 
     // Blend anchor slightly toward trail centerline when zoomed high up so quick ledge carves don't whip the vista
     const highZoomT = THREE.MathUtils.clamp(
@@ -748,6 +852,8 @@ export class CameraRig {
   resetGlider(physics: GliderPhysics, glider: HangGlider | null): void {
     this.initialized = false;
     this.trauma = 0;
+    this.stuntBlend = 0;
+    this.stuntFocus = null;
     this.topSmoothDist = this.topTargetDist;
     this.smoothFwd.copy(physics.renderForwardDir).normalize();
     this.updateGlider(0.016, 0, physics, glider, false);
