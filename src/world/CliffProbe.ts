@@ -10,10 +10,14 @@ export function createCliffProbe(path: CanyonPath, terrain: readonly TerrainChun
     const ps = path.samplePath(s, 'main');
     const wall = ps.wallSide || -1;
     const fallback = ps.halfWidth + 1.5;
-    const chunk = terrain.find((c) => s >= c.sStart && s <= c.sEnd);
+    const uRow = path.isCircuit ? (ps.canyonU ?? s) : s;
+    const chunk = terrain.find((c) => uRow >= c.sStart && uRow <= c.sEnd);
     if (!chunk) return fallback;
     const { positions, totalCols, numRows } = chunk;
-    const row = Math.round(((s - chunk.sStart) / (chunk.sEnd - chunk.sStart)) * (numRows - 1));
+    const row = Math.max(
+      0,
+      Math.min(numRows - 1, Math.round(((uRow - chunk.sStart) / Math.max(1e-4, chunk.sEnd - chunk.sStart)) * (numRows - 1)))
+    );
     let nearest = Infinity;
     let highestD = fallback;
     let highestY = -Infinity;

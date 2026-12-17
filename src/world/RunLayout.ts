@@ -1,5 +1,5 @@
 import type { SeededRandom } from '../core/SeededRandom';
-import type { BridgeDef, DropDef, EncounterDef, ForkZoneDef, KickerDef } from './CanyonPath';
+import type { BridgeDef, DropDef, EncounterDef, ForkZoneDef, KickerDef, PathBranch } from './CanyonPath';
 import type { CanyonBiomeId, CanyonTheme } from './CanyonTheme';
 
 /**
@@ -80,6 +80,8 @@ export interface HazardDef {
   /** Extent along the trail (m); only washouts & spines are longer than they are thick. */
   length: number;
   height: number;
+  /** Optional lap gate for circuit mutations (default 1 = active from Lap 1). */
+  minLap?: number;
 }
 
 export interface Stretch {
@@ -87,11 +89,12 @@ export interface Stretch {
   sEnd: number;
 }
 
-/** How a stretch is roofed: a bored-through tunnel, a big cavern, or an overhang on pillars open to the gorge. */
-export type RoofStyle = 'tunnel' | 'cave' | 'gallery';
+/** How a stretch is roofed: bored tunnel, cavern, pillar gallery, or self-contained 360-deg cliff bore. */
+export type RoofStyle = 'tunnel' | 'cave' | 'gallery' | 'bore' | 'bore_gallery';
 
 export interface RoofZone extends Stretch {
   style: RoofStyle;
+  branch?: PathBranch;
 }
 
 /** Gallery pillars: from the start to the first opening, from opening to opening, and how wide each is (m). */

@@ -30,10 +30,14 @@ import {
 import { IS_MOBILE_LITE } from '../core/DeviceProfile';
 import { createCliffProbe } from './CliffProbe';
 import { buildSectionLandmarks } from './SectionLandmarks';
+import { createWarningBoardTexture } from './TurnSigns';
 
 interface CanyonChunk {
   sStart: number;
   sEnd: number;
+  cx: number;
+  cz: number;
+  radius: number;
   mesh: THREE.Mesh;
   /** Same vertices, a tenth of the triangles, for when it's a long way off. */
   farMesh: THREE.Mesh;
@@ -99,7 +103,9 @@ export interface CanyonWorldGeometry {
     wz: number
   ) => RiverEnvSample;
   sampleMacroLighting: (wx: number, wy: number, wz: number) => { shadowDeficit: number; skyDeficit: number };
-  updateVisibility: (playerS: number) => void;
+  updateVisibility: (playerS: number, playerPos?: THREE.Vector3) => void;
+  /** Toggles Lap 2/3 dynamic circuit mutation visuals (fresh rockfall boulders, broken-bridge ramp & sign). */
+  setLapMutationState: (lap: number) => void;
   /** Tunnel roofs get in the way of cameras that look from above or from across the gorge. */
   setRoofsVisible: (visible: boolean) => void;
   dispose: () => void;
@@ -153,6 +159,9 @@ export function assembleCanyonWorldFromPayload(
   const featureVis: {
     sStart: number;
     sEnd: number;
+    cx: number;
+    cz: number;
+    radius: number;
     object: THREE.Object3D;
     shadowCasters: THREE.Object3D[];
     inShadow: boolean;
@@ -215,13 +224,20 @@ export function assembleCanyonWorldFromPayload(
     farMesh.visible = false;
     farMesh.userData.skipFarCascade = true;
     group.add(farMesh);
-    chunks.push({ sStart: ch.sStart, sEnd: ch.sEnd, mesh, farMesh });
-    if (ch.sStart <= path.totalLength + 40) {
+    const cx = (ch.minX + ch.maxX) * 0.5;
+    const cz = (ch.minZ + ch.maxZ) * 0.5;
+    const cRad = Math.hypot(ch.maxX - ch.minX, ch.maxZ - ch.minZ) * 0.5 + 16;
+    chunks.push({ sStart: ch.sStart, sEnd: ch.sEnd, cx, cz, radius: cRad, mesh, farMesh });
+    if (ch.sStart <= path.canyonLength + 40) {
       terrainColliders.push({
         sStart: ch.sStart,
         sEnd: ch.sEnd,
         numRows: ch.numRows,
         totalCols: ch.totalCols,
+        minX: ch.minX,
+        maxX: ch.maxX,
+        minZ: ch.minZ,
+        maxZ: ch.maxZ,
         positions: ch.positions,
       });
     }
@@ -244,20 +260,42 @@ export function assembleCanyonWorldFromPayload(
     campLanternPositions,
     disposables
   );
+  if (path.isCircuit) {
+    buildJumpCrossingLandmarks(
+      path,
+      rockMaterial,
+      uniforms,
+      group,
+      solidStructures,
+      campLanternPositions,
+      disposables
+    );
+    buildCircuitMonoliths(path, rockMaterial, group, solidStructures, strataCol, disposables);
+  }
+  const lapMutationRig = buildLapMutationProps(path, rockMaterial, uniforms, group, disposables);
   const landmarks = buildSectionLandmarks(path, rockMaterial, uniforms, createCliffProbe(path, terrainColliders));
   disposables.push(landmarks);
   campLanternPositions.push(...landmarks.lanternPositions);
   for (const st of landmarks.structures) group.add(st.object);
   solidStructures.push(...landmarks.structures);
+  const tmpBox = new THREE.Box3();
+  const tmpCenter = new THREE.Vector3();
+  const tmpSize = new THREE.Vector3();
   for (let i = prevStructCount; i < solidStructures.length; i++) {
     const st = solidStructures[i];
     const shadowCasters: THREE.Object3D[] = [];
     st.object.traverse((ch) => {
       if (ch.castShadow) shadowCasters.push(ch);
     });
+    tmpBox.setFromObject(st.object);
+    tmpBox.getCenter(tmpCenter);
+    tmpBox.getSize(tmpSize);
     featureVis.push({
       sStart: st.sStart,
       sEnd: st.sEnd,
+      cx: tmpCenter.x,
+      cz: tmpCenter.z,
+      radius: Math.hypot(tmpSize.x, tmpSize.z) * 0.5 + 14,
       object: st.object,
       shadowCasters,
       inShadow: true,
@@ -328,76 +366,138 @@ export function assembleCanyonWorldFromPayload(
       };
     },
     sampleMacroLighting,
-    // O(1) cross-section grid interpolation over terrainColliders (replaces 30-60M triangle Raycaster sweeps!)
+    // O(1) cross-section grid interpolation over terrainColliders (spatial 2D AABB lookup on circuits!)
     sampleTerrainY(s: number, wx: number, wy: number, wz: number): number | null {
-      let chunk: TerrainChunkColliderData | null = null;
-      for (let i = 0; i < terrainColliders.length; i++) {
-        const tc = terrainColliders[i];
-        if (s >= tc.sStart - 1 && s <= tc.sEnd + 1) {
-          chunk = tc;
-          break;
+      const sampleChunk = (chunk: TerrainChunkColliderData, useS: number | null): { y: number; distSq: number } | null => {
+        const { positions, numRows, totalCols } = chunk;
+        const sampleRow = (row: number): { y: number; distSq: number } | null => {
+          const base = row * totalCols;
+          let bestY: number | null = null;
+          let bestDistSq = path.isCircuit ? 4.0 : 100;
+          for (let c = 0; c < totalCols - 1; c++) {
+            const i0 = (base + c) * 3;
+            const i1 = (base + c + 1) * 3;
+            const ax = positions[i0];
+            const az = positions[i0 + 2];
+            const bx = positions[i1];
+            const bz = positions[i1 + 2];
+            const dx = bx - ax;
+            const dz = bz - az;
+            const lenSq = dx * dx + dz * dz;
+            const u = lenSq > 1e-6 ? THREE.MathUtils.clamp(((wx - ax) * dx + (wz - az) * dz) / lenSq, 0, 1) : 0;
+            const px = ax + dx * u;
+            const pz = az + dz * u;
+            const distSq = (wx - px) * (wx - px) + (wz - pz) * (wz - pz);
+            if (distSq < bestDistSq) {
+              const y = positions[i0 + 1] + (positions[i1 + 1] - positions[i0 + 1]) * u;
+              if (y <= wy + 3.5 && y >= wy - 12.5) {
+                bestDistSq = distSq;
+                bestY = y;
+              }
+            }
+          }
+          return bestY !== null ? { y: bestY, distSq: bestDistSq } : null;
+        };
+
+        if (useS !== null) {
+          const rowF = THREE.MathUtils.clamp(
+            ((useS - chunk.sStart) / Math.max(1e-4, chunk.sEnd - chunk.sStart)) * (numRows - 1),
+            0,
+            numRows - 1
+          );
+          const r0 = Math.floor(rowF);
+          const r1 = Math.min(numRows - 1, r0 + 1);
+          const rt = rowF - r0;
+          const h0 = sampleRow(r0);
+          if (r0 === r1) return h0;
+          const h1 = sampleRow(r1);
+          if (h0 && h1) return { y: h0.y + (h1.y - h0.y) * rt, distSq: Math.min(h0.distSq, h1.distSq) };
+          return h0 ?? h1;
         }
-      }
-      if (!chunk) return null;
-      const { positions, numRows, totalCols } = chunk;
-      const rowF = THREE.MathUtils.clamp(
-        ((s - chunk.sStart) / Math.max(1e-4, chunk.sEnd - chunk.sStart)) * (numRows - 1),
-        0,
-        numRows - 1
-      );
-      const r0 = Math.floor(rowF);
-      const r1 = Math.min(numRows - 1, r0 + 1);
-      const rt = rowF - r0;
-      const sampleRow = (row: number): number | null => {
-        const base = row * totalCols;
-        // Project (wx, wz) onto row cross-section chord and find the closest bracketing column segment
-        let bestY: number | null = null;
-        let bestDistSq = 100; // <= 10m horizontal tolerance
-        for (let c = 0; c < totalCols - 1; c++) {
-          const i0 = (base + c) * 3;
-          const i1 = (base + c + 1) * 3;
-          const ax = positions[i0];
-          const az = positions[i0 + 2];
-          const bx = positions[i1];
-          const bz = positions[i1 + 2];
-          const dx = bx - ax;
-          const dz = bz - az;
-          const lenSq = dx * dx + dz * dz;
-          const u = lenSq > 1e-6 ? THREE.MathUtils.clamp(((wx - ax) * dx + (wz - az) * dz) / lenSq, 0, 1) : 0;
-          const px = ax + dx * u;
-          const pz = az + dz * u;
-          const distSq = (wx - px) * (wx - px) + (wz - pz) * (wz - pz);
-          if (distSq < bestDistSq) {
-            const y = positions[i0 + 1] + (positions[i1 + 1] - positions[i0 + 1]) * u;
-            if (y <= wy + 3.5 && y >= wy - 12.5) {
-              bestDistSq = distSq;
-              bestY = y;
+        // Spatial search across rows using 3 lateral anchors (left wall, river, right wall) so bends never pick a wrong row!
+        let bestRow = 0;
+        let bestRowD2 = Infinity;
+        const probeCols = [Math.min(totalCols - 1, 18), totalCols >> 1, Math.max(0, totalCols - 19)];
+        for (let r = 0; r < numRows; r += 2) {
+          for (let pi = 0; pi < 3; pi++) {
+            const idx = (r * totalCols + probeCols[pi]) * 3;
+            const d2 = (wx - positions[idx]) ** 2 + (wz - positions[idx + 2]) ** 2;
+            if (d2 < bestRowD2) {
+              bestRowD2 = d2;
+              bestRow = r;
             }
           }
         }
-        return bestY;
+        let best: { y: number; distSq: number } | null = null;
+        for (let r = Math.max(0, bestRow - 8); r <= Math.min(numRows - 1, bestRow + 8); r++) {
+          const h = sampleRow(r);
+          if (h && (!best || h.distSq < best.distSq)) best = h;
+        }
+        return best;
       };
-      const y0 = sampleRow(r0);
-      if (r0 === r1) return y0;
-      const y1 = sampleRow(r1);
-      if (y0 !== null && y1 !== null) return y0 + (y1 - y0) * rt;
-      return y0 ?? y1;
+
+      if (!path.isCircuit) {
+        let chunk: TerrainChunkColliderData | null = null;
+        for (let i = 0; i < terrainColliders.length; i++) {
+          const tc = terrainColliders[i];
+          if (s >= tc.sStart - 1 && s <= tc.sEnd + 1) {
+            chunk = tc;
+            break;
+          }
+        }
+        if (!chunk) return null;
+        return sampleChunk(chunk, s)?.y ?? null;
+      }
+
+      // Circuits: filter chunks by 2D AABB containing (wx, wz) and pick the nearest surface vertically!
+      let bestHit: { y: number; distSq: number } | null = null;
+      for (let i = 0; i < terrainColliders.length; i++) {
+        const tc = terrainColliders[i];
+        if (
+          tc.minX !== undefined &&
+          tc.maxX !== undefined &&
+          tc.minZ !== undefined &&
+          tc.maxZ !== undefined &&
+          (wx < tc.minX - 12 || wx > tc.maxX + 12 || wz < tc.minZ - 12 || wz > tc.maxZ + 12)
+        ) {
+          continue;
+        }
+        const hit = sampleChunk(tc, null);
+        if (hit && (!bestHit || hit.distSq < bestHit.distSq)) bestHit = hit;
+      }
+      return bestHit?.y ?? null;
     },
-    updateVisibility(playerS: number) {
+    updateVisibility(playerS: number, playerPos?: THREE.Vector3) {
+      const spatial = path.isCircuit && playerPos !== undefined;
       for (const chunk of chunks) {
-        // No part of the canyon is ever switched off. Straight stretches show all of it ahead, bends show the far
-        // wall a long way back, and behind it there's nothing but sky.
-        const near = chunk.sEnd >= playerS - FULL_DETAIL_BEHIND && chunk.sStart <= playerS + FULL_DETAIL_AHEAD;
+        let near: boolean;
+        let wantShadow: boolean;
+        if (spatial) {
+          const dist = Math.hypot(chunk.cx - playerPos.x, chunk.cz - playerPos.z) - chunk.radius;
+          near = dist < (IS_MOBILE_LITE ? 540 : 820);
+          wantShadow = near && dist < 95;
+        } else {
+          near = chunk.sEnd >= playerS - FULL_DETAIL_BEHIND && chunk.sStart <= playerS + FULL_DETAIL_AHEAD;
+          wantShadow = near && chunk.sEnd >= playerS - 75 && chunk.sStart <= playerS + 75;
+        }
         chunk.mesh.visible = near;
         chunk.farMesh.visible = !near;
-        chunk.mesh.castShadow = near && chunk.sEnd >= playerS - 75 && chunk.sStart <= playerS + 75;
+        chunk.mesh.castShadow = wantShadow;
       }
-      bridges.updateVisibility(playerS);
+      bridges.updateVisibility(playerS, playerPos);
       for (let i = 0; i < featureVis.length; i++) {
         const fv = featureVis[i];
-        const vis = fv.sEnd >= playerS - 180 && fv.sStart <= playerS + 860;
+        let vis: boolean;
+        let wantShadow: boolean;
+        if (spatial) {
+          const dist = Math.hypot(fv.cx - playerPos.x, fv.cz - playerPos.z) - fv.radius;
+          vis = dist < 860;
+          wantShadow = vis && dist < 100;
+        } else {
+          vis = fv.sEnd >= playerS - 180 && fv.sStart <= playerS + 860;
+          wantShadow = vis && fv.sEnd >= playerS - 75 && fv.sStart <= playerS + 85;
+        }
         fv.object.visible = vis;
-        const wantShadow = vis && fv.sEnd >= playerS - 75 && fv.sStart <= playerS + 85;
         if (wantShadow !== fv.inShadow) {
           fv.inShadow = wantShadow;
           for (let j = 0; j < fv.shadowCasters.length; j++) {
@@ -405,6 +505,9 @@ export function assembleCanyonWorldFromPayload(
           }
         }
       }
+    },
+    setLapMutationState(lap: number) {
+      lapMutationRig.setLap(lap);
     },
     setRoofsVisible(visible: boolean) {
       for (const roof of landmarks.roofs) roof.visible = visible;
@@ -1049,8 +1152,261 @@ function buildStartAndFinishLandmarks(
     solidStructures.push({ sStart: s - 8, sEnd: s + 8, object: archGroup });
   };
 
-  placeArch(24, false);
-  placeArch(path.totalLength - 42, true);
+  if (path.isCircuit) {
+    // Single iconic Start / Finish Circuit Gantry right at s = 24m
+    placeArch(24, true);
+  } else {
+    placeArch(24, false);
+    placeArch(path.totalLength - 42, true);
+  }
+}
+
+/**
+ * Builds visual launch beacons, overhead warning banners, and flared landing catch aprons
+ * for multi-level Jump Crossings (gorge_gap, tier_drop, step_up) so riders spot landings from 150m away!
+ */
+function buildJumpCrossingLandmarks(
+  path: CanyonPath,
+  rockMaterial: THREE.MeshStandardMaterial,
+  uniforms: CanyonShaderUniforms,
+  group: THREE.Group,
+  solidStructures: SolidStructureColliderData[],
+  campLanternPositions: THREE.Vector3[],
+  disposables: { dispose: () => void }[]
+): void {
+  if (path.jumpCrossings.length === 0) return;
+  const timberMat = new THREE.MeshStandardMaterial({
+    map: uniforms.planks.map,
+    normalMap: uniforms.planks.normalMap,
+    color: 0x6f4a2e,
+    roughness: 0.9,
+  });
+  applyCanyonAerialHaze(timberMat, uniforms, 'jump-timber');
+  const flameMat = new THREE.MeshStandardMaterial({
+    color: 0xffd27a,
+    emissive: 0xff6e1a,
+    emissiveIntensity: 3.8,
+    roughness: 0.2,
+  });
+  const jumpBoardTex = createWarningBoardTexture('JUMP!', '#d9481c');
+  const jumpBoardMat = new THREE.MeshStandardMaterial({ map: jumpBoardTex, roughness: 0.72 });
+  applyCanyonAerialHaze(jumpBoardMat, uniforms, 'jump-board');
+  const landBoardTex = createWarningBoardTexture('LANDING', '#3f9b4c');
+  const landBoardMat = new THREE.MeshStandardMaterial({ map: landBoardTex, roughness: 0.72 });
+  applyCanyonAerialHaze(landBoardMat, uniforms, 'land-board');
+
+  const postGeo = new THREE.CylinderGeometry(0.16, 0.22, 4.4, 7);
+  const boardGeo = new THREE.BoxGeometry(1.75, 0.72, 0.12);
+  const lanternGeo = new THREE.SphereGeometry(0.22, 8, 6);
+  disposables.push(timberMat, flameMat, jumpBoardTex, jumpBoardMat, landBoardTex, landBoardMat, postGeo, boardGeo, lanternGeo);
+
+  for (const jc of path.jumpCrossings) {
+    const psTake = path.samplePath(jc.sTakeoff, jc.branch);
+    const psLand = path.samplePath(jc.sLand, jc.branch);
+
+    // Takeoff flank pylons + crimson JUMP warning boards
+    const takeGrp = new THREE.Group();
+    takeGrp.position.copy(psTake.trailPos);
+    takeGrp.rotation.y = Math.atan2(-psTake.tangent2D.x, -psTake.tangent2D.z);
+    const takeW = psTake.halfWidth + 0.5;
+    for (const side of [-1, 1]) {
+      const post = new THREE.Mesh(postGeo, timberMat);
+      post.position.set(side * takeW, jc.kickerHeight + 1.8, 0);
+      post.castShadow = true;
+      const brd = new THREE.Mesh(boardGeo, jumpBoardMat);
+      brd.position.set(side * takeW, jc.kickerHeight + 3.2, 0.16);
+      const bulb = new THREE.Mesh(lanternGeo, flameMat);
+      bulb.position.set(side * takeW, jc.kickerHeight + 4.1, 0);
+      takeGrp.add(post, brd, bulb);
+      const wl = bulb.position.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), takeGrp.rotation.y).add(takeGrp.position);
+      campLanternPositions.push(wl);
+    }
+    group.add(takeGrp);
+    solidStructures.push({ sStart: jc.sTakeoff - 6, sEnd: jc.sTakeoff + 6, object: takeGrp });
+
+    // Landing catch deck slab + deep anchored cliff buttress (never floats as a thin hovering block!)
+    const landGrp = new THREE.Group();
+    landGrp.position.copy(psLand.trailPos);
+    landGrp.rotation.y = Math.atan2(-psLand.tangent2D.x, -psLand.tangent2D.z);
+    const buttressH = 18.0;
+    const deckGeo = new THREE.BoxGeometry(jc.landingHalfWidth * 2.05, buttressH, 14.0);
+    // Taper bottom of buttress gently inward so it seats naturally into the cliff face below
+    const dPos = deckGeo.attributes.position as THREE.BufferAttribute;
+    for (let vi = 0; vi < dPos.count; vi++) {
+      if (dPos.getY(vi) < 0) {
+        dPos.setX(vi, dPos.getX(vi) * 0.65);
+        dPos.setZ(vi, dPos.getZ(vi) * 0.72 - 1.8);
+      }
+    }
+    deckGeo.computeVertexNormals();
+    const cnt = dPos.count;
+    deckGeo.setAttribute('aTrailInfo', new THREE.BufferAttribute(new Float32Array(cnt * 2).fill(0.5), 2));
+    deckGeo.setAttribute('aGeoMeta', new THREE.BufferAttribute(new Float32Array(cnt * 3), 3));
+    disposables.push(deckGeo);
+    const deck = new THREE.Mesh(deckGeo, rockMaterial);
+    deck.position.set(0, -buttressH * 0.5 - 0.04, -5.5);
+    deck.receiveShadow = true;
+    deck.castShadow = true;
+    landGrp.add(deck);
+
+    const landW = jc.landingHalfWidth - 0.1;
+    for (const side of [-1, 1]) {
+      const post = new THREE.Mesh(postGeo, timberMat);
+      post.position.set(side * landW, 1.8, -1.5);
+      post.castShadow = true;
+      const brd = new THREE.Mesh(boardGeo, landBoardMat);
+      brd.position.set(side * landW, 3.3, -1.3);
+      const bulb = new THREE.Mesh(lanternGeo, flameMat);
+      bulb.position.set(side * landW, 4.15, -1.5);
+      landGrp.add(post, brd, bulb);
+      const wl = bulb.position.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), landGrp.rotation.y).add(landGrp.position);
+      campLanternPositions.push(wl);
+    }
+    group.add(landGrp);
+    solidStructures.push({ sStart: jc.sLand - 6, sEnd: jc.sLand + 16, object: landGrp });
+  }
+}
+
+/** Builds towering stratified sandstone river monolith spires inside 180-deg canyon horseshoe turns. */
+function buildCircuitMonoliths(
+  path: CanyonPath,
+  rockMaterial: THREE.MeshStandardMaterial,
+  group: THREE.Group,
+  solidStructures: SolidStructureColliderData[],
+  strataCol: StrataColumn,
+  disposables: { dispose: () => void }[]
+): void {
+  if (path.monoliths.length === 0) return;
+  for (let i = 0; i < path.monoliths.length; i++) {
+    const m = path.monoliths[i];
+    const geo = new THREE.CylinderGeometry(m.radius * 0.42, m.radius * 1.15, m.height, 22, 16, false);
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    for (let v = 0; v < pos.count; v++) {
+      const vx = pos.getX(v);
+      const vy = pos.getY(v);
+      const vz = pos.getZ(v);
+      const hNorm = (vy + m.height * 0.5) / m.height;
+      const r = Math.hypot(vx, vz);
+      if (r > 0.05) {
+        const ang = Math.atan2(vz, vx);
+        const st = computeStrataCoord(m.pos.x + vx, m.baseY + vy + m.height * 0.5, m.pos.z + vz);
+        const retreat = strataCol.strataWallProfile(hNorm, path.noise.noise2D(Math.cos(ang) * 2 + i * 5, hNorm * 3), st);
+        const targetR = m.radius * (1.15 - retreat * 0.72) * (0.88 + path.noise.ridgeNoise2D(Math.cos(ang) * 2.8, Math.sin(ang) * 2.8 + i) * 0.30);
+        pos.setX(v, (vx / r) * targetR);
+        pos.setZ(v, (vz / r) * targetR);
+      }
+    }
+    const cnt = pos.count;
+    geo.setAttribute('aTrailInfo', new THREE.BufferAttribute(new Float32Array(cnt * 2).fill(-1.2), 2));
+    geo.setAttribute('aGeoMeta', new THREE.BufferAttribute(new Float32Array(cnt * 3), 3));
+    geo.computeVertexNormals();
+    geo.computeBoundingBox();
+    geo.computeBoundingSphere();
+    disposables.push(geo);
+
+    const mesh = new THREE.Mesh(geo, rockMaterial);
+    mesh.position.set(m.pos.x, m.baseY + m.height * 0.5, m.pos.z);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+    solidStructures.push({ sStart: 0, sEnd: path.totalLength, object: mesh });
+  }
+}
+
+/**
+ * Dynamic Lap 2 / Lap 3 Circuit Mutation visuals:
+ * - Lap 2+: Fresh rockfall boulders appear visibly on the track at minLap === 2 hazard spots
+ * - Lap 3 (when mutating bridge collapsed): Emergency timber launch ramp + flashing BRIDGE OUT sign at the broken abutment!
+ */
+function buildLapMutationProps(
+  path: CanyonPath,
+  rockMaterial: THREE.MeshStandardMaterial,
+  uniforms: CanyonShaderUniforms,
+  group: THREE.Group,
+  disposables: { dispose: () => void }[]
+): { setLap: (lap: number) => void } {
+  const lap2Group = new THREE.Group();
+  lap2Group.visible = false;
+  const lap3Group = new THREE.Group();
+  lap3Group.visible = false;
+
+  const lap2Boulders = path.layout.hazards.filter((h) => h.kind === 'boulder' && (h.minLap ?? 1) >= 2);
+  if (lap2Boulders.length > 0) {
+    const baseRock = new THREE.DodecahedronGeometry(1.0, 1);
+    const cnt = baseRock.attributes.position.count;
+    baseRock.setAttribute('aTrailInfo', new THREE.BufferAttribute(new Float32Array(cnt * 2).fill(-1.1), 2));
+    baseRock.setAttribute('aGeoMeta', new THREE.BufferAttribute(new Float32Array(cnt * 3), 3));
+    disposables.push(baseRock);
+    for (const h of lap2Boulders) {
+      const ps = path.samplePath(h.s, 'main');
+      const mesh = new THREE.Mesh(baseRock, rockMaterial);
+      mesh.position.set(ps.trailPos.x + ps.right2D.x * h.d, ps.ledgeY + h.height * 0.36, ps.trailPos.z + ps.right2D.z * h.d);
+      mesh.scale.set(h.halfSpan * 1.1, h.height * 0.65, h.halfSpan * 1.05);
+      mesh.rotation.set(h.id * 0.7, h.id * 1.3, h.id * 0.4);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      lap2Group.add(mesh);
+    }
+    group.add(lap2Group);
+  }
+
+  if (path.isCircuit && path.mutatingBridgeId !== null) {
+    const br = path.bridges.find((b) => b.id === path.mutatingBridgeId);
+    if (br) {
+      const timberMat = new THREE.MeshStandardMaterial({
+        map: uniforms.planks.map,
+        normalMap: uniforms.planks.normalMap,
+        color: 0xb8865c,
+        roughness: 0.9,
+      });
+      applyCanyonAerialHaze(timberMat, uniforms, 'mut-ramp-timber');
+      const warnTex = createWarningBoardTexture('BRIDGE OUT!', '#c92a1e');
+      const warnMat = new THREE.MeshStandardMaterial({ map: warnTex, roughness: 0.72 });
+      applyCanyonAerialHaze(warnMat, uniforms, 'mut-warn');
+
+      const { sRampStart, sGapStart, sGapEnd } = path.getCollapsedBridgeGap(br);
+      const rampLen = Math.max(6, sGapStart - sRampStart);
+      const psRamp = path.samplePath((sRampStart + sGapStart) * 0.5, br.branch);
+      const rampGeo = new THREE.BoxGeometry(br.deckHalfWidth * 1.9, 0.35, rampLen);
+      const signGeo = new THREE.BoxGeometry(2.6, 0.95, 0.12);
+      disposables.push(timberMat, warnTex, warnMat, rampGeo, signGeo);
+
+      if (!path.forgivingGaps) {
+        const ramp = new THREE.Mesh(rampGeo, timberMat);
+        ramp.position.set(psRamp.trailPos.x, psRamp.ledgeY + 1.25, psRamp.trailPos.z);
+        ramp.rotation.set(0.28, Math.atan2(-psRamp.tangent2D.x, -psRamp.tangent2D.z), 0, 'YXZ');
+        ramp.castShadow = true;
+        ramp.receiveShadow = true;
+        lap3Group.add(ramp);
+      } else {
+        // Forgiving mode: narrow 2.6m center timber catwalk spanning the 20m blown-out center hole
+        const catLen = Math.max(4, sGapEnd - sGapStart + 1.2);
+        const psMid = path.samplePath((sGapStart + sGapEnd) * 0.5, br.branch);
+        const catGeo = new THREE.BoxGeometry(2.6, 0.24, catLen);
+        disposables.push(catGeo);
+        const catwalk = new THREE.Mesh(catGeo, timberMat);
+        catwalk.position.set(psMid.trailPos.x, psMid.ledgeY - 0.12, psMid.trailPos.z);
+        catwalk.rotation.set(Math.atan(psMid.slopeTan), Math.atan2(-psMid.tangent2D.x, -psMid.tangent2D.z), 0, 'YXZ');
+        catwalk.castShadow = true;
+        catwalk.receiveShadow = true;
+        lap3Group.add(catwalk);
+      }
+
+      const psWarn = path.samplePath(path.advanceS(sRampStart, -10), br.branch);
+      const sign = new THREE.Mesh(signGeo, warnMat);
+      sign.position.set(psWarn.trailPos.x, psWarn.ledgeY + 3.4, psWarn.trailPos.z);
+      sign.rotation.y = Math.atan2(-psWarn.tangent2D.x, -psWarn.tangent2D.z);
+      lap3Group.add(sign);
+      group.add(lap3Group);
+    }
+  }
+
+  return {
+    setLap(lap: number) {
+      lap2Group.visible = lap >= 2;
+      lap3Group.visible = lap >= 3 && path.collapsedBridgeIds.size > 0;
+    },
+  };
 }
 
 /**
@@ -1222,14 +1578,17 @@ function buildHorizonMesas(
 
     const flankCount = mesaRng.int(3, 4);
     const startSide = mesaRng.chance(0.5) ? -1 : 1;
+    const spanLen = Math.max(400, path.canyonLength);
     for (let i = 0; i < flankCount; i++) {
-      const sPos = 540 + (i + 0.5) * ((path.totalLength - 720) / flankCount) + mesaRng.range(-130, 130);
-      const side = (i % 2 === 0 ? startSide : -startSide);
-      const rc = path.samplePath(Math.max(200, Math.min(path.totalLength - 80, sPos)), 'main').riverCenter;
+      const sPos = path.isRingCanyon
+        ? ((i + 0.5) / flankCount) * spanLen
+        : Math.min(spanLen - 60, Math.max(80, (i + 0.5) * (spanLen / flankCount) + mesaRng.range(-90, 90)));
+      const side = path.isRingCanyon ? 1 : i % 2 === 0 ? startSide : -startSide;
+      const dwM = path.sampleExtendedDualWall(sPos);
       const dims = pickStyleDims(false);
       rawButteSpecs.push({
-        wx: rc.x + side * mesaRng.range(980, 1260),
-        wz: rc.z + mesaRng.range(-120, 120),
+        wx: dwM.riverCenter.x + dwM.riverRight2D.x * side * mesaRng.range(980, 1260),
+        wz: dwM.riverCenter.z + dwM.riverRight2D.z * side * mesaRng.range(980, 1260),
         ...dims,
         yaw: mesaRng.range(-Math.PI, Math.PI),
       });
@@ -1254,7 +1613,7 @@ function buildHorizonMesas(
     const minClear = clusterMaxR + 360;
     let cx = wx;
     let cz = wz;
-    const sMaxClear = path.totalLength + path.downstreamLength;
+    const sMaxClear = path.canyonLength + path.downstreamLength;
     for (let iter = 0; iter < 5; iter++) {
       let worstDist = Infinity;
       let nearX = 0;
@@ -1327,11 +1686,11 @@ function buildHorizonMesas(
 
   // Stepped far horizon escarpment, all the way round: bends, jumps & the view back over the start can face any way
   const firstS = -path.upstreamLength;
-  const lastS = path.totalLength + path.downstreamLength;
+  const lastS = path.canyonLength + path.downstreamLength;
   const first = path.sampleExtendedDualWall(firstS).riverCenter;
   const last = path.sampleExtendedDualWall(lastS).riverCenter;
-  const centerX = (first.x + last.x) / 2;
-  const centerZ = (first.z + last.z) / 2;
+  const centerX = path.isRingCanyon && path.mesaCenter ? path.mesaCenter.x : (first.x + last.x) / 2;
+  const centerZ = path.isRingCanyon && path.mesaCenter ? path.mesaCenter.z : (first.z + last.z) / 2;
   let canyonRadius = 0;
   for (let s = firstS; s <= lastS; s += 60) {
     const { riverCenter } = path.sampleExtendedDualWall(s);

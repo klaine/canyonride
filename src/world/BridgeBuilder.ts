@@ -17,7 +17,7 @@ export interface CanyonBridgesRig {
   lanternPositions: THREE.Vector3[];
   /** Rope bridge decks by bridge id. */
   decks: Map<number, BridgeDeck>;
-  updateVisibility: (playerS: number) => void;
+  updateVisibility: (playerS: number, playerPos?: THREE.Vector3) => void;
   dispose: () => void;
 }
 
@@ -308,6 +308,9 @@ export function buildCanyonBridges(
   const visEntries: {
     sStart: number;
     sEnd: number;
+    cx: number;
+    cz: number;
+    radius: number;
     object: THREE.Object3D;
     shadowCasters: THREE.Object3D[];
     inShadow: boolean;
@@ -318,7 +321,13 @@ export function buildCanyonBridges(
     object.traverse((ch) => {
       if (ch.castShadow) shadowCasters.push(ch);
     });
-    visEntries.push({ sStart, sEnd, object, shadowCasters, inShadow: true });
+    const box = new THREE.Box3().setFromObject(object);
+    const center = new THREE.Vector3();
+    box.getCenter(center);
+    const size = new THREE.Vector3();
+    box.getSize(size);
+    const radius = Math.hypot(size.x, size.z) * 0.5 + 12;
+    visEntries.push({ sStart, sEnd, cx: center.x, cz: center.z, radius, object, shadowCasters, inShadow: true });
   };
 
   for (const br of path.bridges) {
@@ -347,25 +356,35 @@ export function buildCanyonBridges(
     }
   }
 
-  const forkObj = buildForkJunctionSignpost(path, rockMaterial, heavyTimberMat, uniforms, group, disposables);
-  solidObjects.push({
-    sStart: path.forkZone.sSplitDecision - 18,
-    sEnd: path.forkZone.sSplitDecision + 4,
-    object: forkObj,
-  });
-  registerVisEntry(path.forkZone.sSplitDecision - 18, path.forkZone.sSplitDecision + 4, forkObj);
+  if (path.hasFork) {
+    const forkObj = buildForkJunctionSignpost(path, rockMaterial, heavyTimberMat, uniforms, group, disposables);
+    solidObjects.push({
+      sStart: path.forkZone.sSplitDecision - 18,
+      sEnd: path.forkZone.sSplitDecision + 4,
+      object: forkObj,
+    });
+    registerVisEntry(path.forkZone.sSplitDecision - 18, path.forkZone.sSplitDecision + 4, forkObj);
+  }
 
   return {
     group,
     solidObjects,
     lanternPositions,
     decks,
-    updateVisibility(playerS: number) {
+    updateVisibility(playerS: number, playerPos?: THREE.Vector3) {
       for (let i = 0; i < visEntries.length; i++) {
         const e = visEntries[i];
-        const visible = e.sEnd >= playerS - 190 && e.sStart <= playerS + 920;
+        let visible: boolean;
+        let wantShadow: boolean;
+        if (path.isCircuit && playerPos) {
+          const dist = Math.hypot(e.cx - playerPos.x, e.cz - playerPos.z) - e.radius;
+          visible = dist < 960;
+          wantShadow = visible && dist < 115;
+        } else {
+          visible = e.sEnd >= playerS - 190 && e.sStart <= playerS + 920;
+          wantShadow = visible && e.sEnd >= playerS - 80 && e.sStart <= playerS + 85;
+        }
         e.object.visible = visible;
-        const wantShadow = visible && e.sEnd >= playerS - 80 && e.sStart <= playerS + 85;
         if (wantShadow !== e.inShadow) {
           e.inShadow = wantShadow;
           for (let j = 0; j < e.shadowCasters.length; j++) {
@@ -1095,9 +1114,10 @@ function buildForkJunctionSignpost(
 ): THREE.Group {
   const sSign = path.forkZone.sSplitDecision - 10.0;
   const psMain = path.samplePath(sSign, 'main');
+  const fSide = path.forkZone.forkSide ?? 1;
 
-  // Anchor the Y-junction cairn & signpost squarely on the left cliff-wall apron (outside BOTH main & alt lanes)
-  const shoulderD = -(psMain.halfWidth + 0.68);
+  // Anchor the Y-junction cairn & signpost cleanly on the opposite shoulder of the fork peel
+  const shoulderD = -fSide * (psMain.halfWidth + 0.68);
   const midX = psMain.trailPos.x + psMain.right2D.x * shoulderD;
   const midZ = psMain.trailPos.z + psMain.right2D.z * shoulderD;
   const baseY = psMain.ledgeY;
@@ -1107,8 +1127,15 @@ function buildForkJunctionSignpost(
   forkGroup.position.set(midX, baseY, midZ);
   forkGroup.rotation.y = yaw;
 
-  const mainBoardTex = createArrowBoardTexture('LEDGE', '#b47824', -1);
-  const altBoardTex = createArrowBoardTexture('HIGH LINE', '#b83c1c', 1);
+  const altLabel =
+    path.circuitArchetype === 'mesa_ring'
+      ? 'MESA TUNNEL'
+      : path.circuitArchetype === 'stunt_bowl'
+        ? 'SKY LINE'
+        : 'HIGH LINE';
+  const mainLabel = path.circuitArchetype === 'stunt_bowl' ? 'GROOVE' : 'LEDGE';
+  const mainBoardTex = createArrowBoardTexture(mainLabel, '#b47824', -fSide as -1 | 1);
+  const altBoardTex = createArrowBoardTexture(altLabel, '#b83c1c', fSide);
   const boardMainMat = new THREE.MeshStandardMaterial({ map: mainBoardTex, roughness: 0.72 });
   const boardAltMat = new THREE.MeshStandardMaterial({ map: altBoardTex, roughness: 0.72 });
   applyCanyonAerialHaze(boardMainMat, uniforms, 'fork-sign-main');

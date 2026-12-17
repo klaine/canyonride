@@ -174,8 +174,10 @@ export class CameraRig {
 
     // Proactive anticipation 22m before entering a bridge on the active branch so crane sweep starts smoothly
     for (const br of path.bridges) {
-      if (br.branch === branch && sNow >= br.sStart - 22 && sNow < br.sStart) {
-        const preU = smootherstep(br.sStart - 22, br.sStart, sNow) * 0.16;
+      if (br.branch !== branch) continue;
+      const distToStart = path.wrapDelta(br.sStart, sNow);
+      if (distToStart > 0 && distToStart <= 22) {
+        const preU = smootherstep(22, 0, distToStart) * 0.16;
         const fromTheta = br.fromSide === -1 ? restLeft : restRight;
         const toTheta = br.toSide === -1 ? restLeft : restRight;
         return fromTheta + (toTheta - fromTheta) * preU;
@@ -252,7 +254,7 @@ export class CameraRig {
       }
 
       const orbitAngle = Math.sin(elapsed * 0.22) * 0.22;
-      const psAheadTitle = path.samplePath(Math.min(path.totalLength, physics.s + 26), physics.branch);
+      const psAheadTitle = path.samplePath(path.advanceS(physics.s, 26), physics.branch);
       const titleRise = Math.max(0, psAheadTitle.ledgeY - ps.ledgeY);
       const camPos = this.tmpCamPos
         .copy(physics.worldPos)
@@ -282,7 +284,7 @@ export class CameraRig {
       // Stabilize horizon softly during extreme mid-air flips/spins so Helmet Cam stays readable & shootable
       if (!physics.grounded) {
         const psFirst = path.samplePath(physics.renderS, physics.branch);
-        const psFirstAhead = path.samplePath(Math.min(path.totalLength, physics.renderS + 16), physics.branch);
+        const psFirstAhead = path.samplePath(path.advanceS(physics.renderS, 16), physics.branch);
         this.tmpLookTarget
           .copy(this.tmpEyePos)
           .addScaledVector(psFirst.tangent2D, 16);
@@ -330,7 +332,7 @@ export class CameraRig {
     const sNow = physics.renderS;
     const bikePos = physics.renderPos;
     const ps = path.samplePath(sNow, physics.branch);
-    const aheadS = Math.min(path.totalLength, sNow + 18);
+    const aheadS = path.advanceS(sNow, 18);
     const psAhead = path.samplePath(aheadS, physics.branch);
 
     // Derive horizontal heading from trail tangent + headingOffset so mid-air flips/spins never hit +-90deg gimbal jumps
@@ -349,19 +351,30 @@ export class CameraRig {
     const targetShoulder = ps.wallSide === -1 ? 0.62 : ps.wallSide === 1 ? -0.62 : 0.0;
     this.smoothShoulder += (targetShoulder - this.smoothShoulder) * (1 - Math.exp(-3.0 * dt));
 
+    const roofNow = path.roofAt(sNow, physics.branch);
+    const inBore = roofNow !== null && (roofNow.style === 'bore' || roofNow.style === 'bore_gallery');
     const dropAhead = Math.max(0, ps.ledgeY - psAhead.ledgeY);
-    const dropExtraHeight = Math.min(2.6, dropAhead * 0.18);
+    const dropExtraHeight = inBore ? Math.min(0.8, dropAhead * 0.08) : Math.min(2.6, dropAhead * 0.18);
     const bridgeExtraHeight = ps.onBridge ? 0.38 : 0.0;
-    const backDist3rd = ps.onBridge ? 5.55 : 5.15;
+    const backDist3rd = inBore ? 4.05 : ps.onBridge ? 5.55 : 5.15;
 
     const desiredPos = this.tmpDesiredPos
       .copy(bikePos)
       .addScaledVector(chaseDir, -backDist3rd)
-      .addScaledVector(chaseRight, this.smoothShoulder);
-    desiredPos.y += 2.22 + dropExtraHeight + bridgeExtraHeight + Math.min(0.7, Math.max(0, psAhead.ledgeY - ps.ledgeY) * 0.1);
+      .addScaledVector(chaseRight, inBore ? this.smoothShoulder * 0.35 : this.smoothShoulder);
+    desiredPos.y +=
+      (inBore ? 1.88 : 2.22) +
+      dropExtraHeight +
+      bridgeExtraHeight +
+      Math.min(0.7, Math.max(0, psAhead.ledgeY - ps.ledgeY) * 0.1);
 
     // Check inner cliff clearance at both the bike's sNow AND the camera's actual sBehind (prevents inner-bend clipping!)
-    const psBehind3rd = path.samplePath(Math.max(0, sNow - backDist3rd), physics.branch);
+    const sBehind3rd = path.advanceS(sNow, -backDist3rd);
+    const psBehind3rd = path.samplePath(sBehind3rd, physics.branch);
+    const roofBehind = path.roofAt(sBehind3rd, physics.branch);
+    if (inBore || (roofBehind !== null && (roofBehind.style === 'bore' || roofBehind.style === 'bore_gallery'))) {
+      desiredPos.y = Math.min(desiredPos.y, Math.min(ps.ledgeY, psBehind3rd.ledgeY) + 4.45);
+    }
     for (const refPs of [ps, psBehind3rd]) {
       const lat = this.tmpVec.subVectors(desiredPos, refPs.trailPos).dot(refPs.right2D);
       if (refPs.leftBound === 'wall' && lat < -refPs.halfWidth + 1.05) {
@@ -426,9 +439,9 @@ export class CameraRig {
     const sNow = physics.renderS;
     const bikePos = physics.renderPos;
     const ps = path.samplePath(sNow, physics.branch);
-    const psMid = path.samplePath(Math.min(path.totalLength, sNow + 14), physics.branch);
-    const psFar = path.samplePath(Math.min(path.totalLength, sNow + 30), physics.branch);
-    const dw = path.sampleDualWall(sNow);
+    const psMid = path.samplePath(path.advanceS(sNow, 14), physics.branch);
+    const psFar = path.samplePath(path.advanceS(sNow, 30), physics.branch);
+    const dw = path.sampleDualWall(ps.canyonU ?? sNow);
 
     const targetTheta = this.computeTargetSideTheta(sNow, physics.branch, path);
     const targetFwd = this.tmpTargetFwd.copy(ps.tangent2D).lerp(psMid.tangent2D, 0.45).normalize();
@@ -552,8 +565,8 @@ export class CameraRig {
     const sNow = physics.renderS;
     const bikePos = physics.renderPos;
     const ps = path.samplePath(sNow, physics.branch);
-    const psMid = path.samplePath(Math.min(path.totalLength, sNow + 16), physics.branch);
-    const psFar = path.samplePath(Math.min(path.totalLength, sNow + 32), physics.branch);
+    const psMid = path.samplePath(path.advanceS(sNow, 16), physics.branch);
+    const psFar = path.samplePath(path.advanceS(sNow, 32), physics.branch);
 
     const targetFwd = this.tmpTargetFwd.copy(ps.tangent2D).lerp(psMid.tangent2D, 0.42).normalize();
     const targetGorgeBias = ps.onBridge ? 0.0 : ps.wallSide === 1 ? -1.0 : 1.0;
@@ -586,9 +599,9 @@ export class CameraRig {
     const backDist = effDist * 0.46;
     const camHeight = effDist * 0.87 + Math.min(2.2, dropAhead * 0.12) + Math.min(2.6, riseAhead * 0.18);
 
-    const sBehind = Math.max(0, sNow - backDist);
+    const sBehind = path.advanceS(sNow, -backDist);
     const psBehind = path.samplePath(sBehind, physics.branch);
-    const dwBehind = path.sampleDualWall(sBehind);
+    const dwBehind = path.sampleDualWall(psBehind.canyonU ?? sBehind);
     const gorgeSpan = dwBehind.leftPos.distanceTo(dwBehind.rightPos);
     const gorgeOffset =
       this.topGorgeBias * Math.min(effDist * 0.22, Math.max(4.0, gorgeSpan * 0.42));

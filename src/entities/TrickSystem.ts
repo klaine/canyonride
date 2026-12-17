@@ -32,6 +32,20 @@ const LANDING_MARGIN = 0.1;
 const FLIP_COMPLETE_RAD = Math.PI * 1.76;
 const SPIN_COMPLETE_RAD = Math.PI * 1.76;
 
+interface AutoTrickPlan {
+  leadIn: number;
+  duration: number;
+  pitchTurns: number; // +1 backflip, -1 frontflip, +2 double backflip, -2 double frontflip
+  spinTurns: number;  // ±1 360, ±2 720
+  hasWhip: boolean;
+  whipSign: -1 | 1;
+  pose: RiderStuntPose;
+}
+
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
 function wrapAngle(a: number): number {
   let x = (a + Math.PI) % (Math.PI * 2);
   if (x < 0) x += Math.PI * 2;
@@ -51,10 +65,20 @@ export class TrickSystem {
   /** What tricks are worth where the bike took off (the trick bowl pays double). */
   trickValue = 1;
 
+  /**
+   * When ON (default), automatically selects & executes a landable trick sized to the jump's hangtime,
+   * leaving W/S/A/D free for pure throttle, braking, and steering without accidental flips or spins.
+   */
+  autoTricks = true;
+
   // Per-jump accumulators
   spinYaw = 0;
   whipYaw = 0;
   airRoll = 0;
+
+  private autoPlan: AutoTrickPlan | null = null;
+  private autoPitchApplied = 0;
+  private autoTrickSeq = 0;
 
   private flipSpeed = FLIP_SPEED;
   private expectedAirTime = 0;
@@ -136,6 +160,8 @@ export class TrickSystem {
     this.jumpRawPoints = 0;
     this.jumpLabels = [];
     this.currentStuntPose = 'none';
+    this.autoPlan = null;
+    this.autoPitchApplied = 0;
   }
 
   updateGrounded(dt: number): void {
@@ -160,6 +186,78 @@ export class TrickSystem {
     this.steerCarried = Math.abs(input.steerAxis) > 0.12;
     this.flipRate = 0;
     this.poseHoldTime = 0;
+    this.autoPlan = null;
+    this.autoPitchApplied = 0;
+
+    if (this.autoTricks && expectedAirTime >= 0.56) {
+      this.autoPlan = this.planAutoTrick(expectedAirTime);
+    }
+  }
+
+  /** Picks a varied, guaranteed-landable trick combo sized strictly to the jump's predicted hangtime. */
+  private planAutoTrick(expectedAirTime: number): AutoTrickPlan {
+    const seq = this.autoTrickSeq++;
+    const sign: -1 | 1 = seq % 2 === 0 ? 1 : -1;
+    const leadIn = 0.08;
+    const duration = Math.max(0.32, expectedAirTime - 0.24);
+
+    if (expectedAirTime < 0.88) {
+      // Short hop / lip pop: crisp whip or one-handed pose that finishes well before touchdown
+      const pick = seq % 3;
+      return {
+        leadIn,
+        duration,
+        pitchTurns: 0,
+        spinTurns: 0,
+        hasWhip: pick === 0,
+        whipSign: sign,
+        pose: pick === 1 ? 'nacnac' : pick === 2 ? 'superman' : 'none',
+      };
+    }
+
+    if (expectedAirTime < 1.48) {
+      // Medium kicker / step-up: single rotation or whip + grab combo
+      const pick = seq % 4;
+      if (pick === 0) return { leadIn, duration, pitchTurns: 1, spinTurns: 0, hasWhip: false, whipSign: sign, pose: 'none' };
+      if (pick === 1) return { leadIn, duration, pitchTurns: 0, spinTurns: sign, hasWhip: false, whipSign: sign, pose: 'none' };
+      if (pick === 2) return { leadIn, duration, pitchTurns: -1, spinTurns: 0, hasWhip: false, whipSign: sign, pose: 'none' };
+      return { leadIn, duration, pitchTurns: 0, spinTurns: 0, hasWhip: true, whipSign: sign, pose: 'superman' };
+    }
+
+    if (expectedAirTime < 2.2) {
+      // Big air / strata drop / chasm jump: rotation + pose or clean double rotation when hangtime >= 1.72s
+      const canDouble = expectedAirTime >= 1.72;
+      const pick = seq % 5;
+      if (pick === 0) return { leadIn, duration, pitchTurns: 1, spinTurns: 0, hasWhip: false, whipSign: sign, pose: 'superman' };
+      if (pick === 1) return { leadIn, duration, pitchTurns: 0, spinTurns: sign, hasWhip: true, whipSign: sign, pose: 'none' };
+      if (pick === 2) {
+        return {
+          leadIn,
+          duration,
+          pitchTurns: canDouble ? 2 : 1,
+          spinTurns: 0,
+          hasWhip: false,
+          whipSign: sign,
+          pose: canDouble ? 'none' : 'nacnac',
+        };
+      }
+      if (pick === 3) return { leadIn, duration, pitchTurns: -1, spinTurns: 0, hasWhip: false, whipSign: sign, pose: 'nacnac' };
+      return {
+        leadIn,
+        duration,
+        pitchTurns: 0,
+        spinTurns: canDouble ? sign * 2 : sign,
+        hasWhip: false,
+        whipSign: sign,
+        pose: canDouble ? 'none' : 'superman',
+      };
+    }
+
+    // Massive multi-level tier drop (>= 2.2s hangtime): showstopper double rotation + pose / whip!
+    const pick = seq % 3;
+    if (pick === 0) return { leadIn, duration, pitchTurns: 2, spinTurns: 0, hasWhip: false, whipSign: sign, pose: 'superman' };
+    if (pick === 1) return { leadIn, duration, pitchTurns: 0, spinTurns: sign * 2, hasWhip: true, whipSign: sign, pose: 'none' };
+    return { leadIn, duration, pitchTurns: -2, spinTurns: 0, hasWhip: false, whipSign: sign, pose: 'nacnac' };
   }
 
   /** Just fast enough to get all the way round in the air that's left. */
@@ -183,6 +281,120 @@ export class TrickSystem {
     if (this.comboTimer > 0) {
       // Slow combo decay while airborne so big air rewards chain cleanly
       this.comboTimer = Math.max(0.15, this.comboTimer - dt * 0.25);
+    }
+
+    // Auto Tricks mode (ON by default): smoothly executes the airtime-fitted trick plan while leaving
+    // W/S/A/D completely free for throttle, braking, and steering (zero accidental flips/spins!).
+    if (this.autoTricks) {
+      let dPitch = 0;
+      const plan = this.autoPlan;
+      if (plan) {
+        const u = clamp01((airTime - plan.leadIn) / plan.duration);
+        const eased = u * u * (3 - 2 * u);
+
+        // 1. Eased flip pitch rotation (completes cleanly before landing, then tracks landing slope)
+        if (plan.pitchTurns !== 0) {
+          const desiredPitch = plan.pitchTurns * Math.PI * 2 * eased;
+          dPitch = desiredPitch - this.autoPitchApplied;
+          this.autoPitchApplied = desiredPitch;
+          this.airPitchAccum += dPitch;
+        }
+        if ((plan.pitchTurns === 0 || u >= 0.88) && (isDescending || u >= 0.92)) {
+          const err = wrapAngle(targetSlopePitch - (currentPitch + dPitch));
+          dPitch += err * Math.min(1, dt * 10.5);
+        }
+
+        // 2. Eased 360 / 720 yaw spin
+        if (plan.spinTurns !== 0) {
+          const desiredSpin = plan.spinTurns * Math.PI * 2 * eased;
+          this.spinYaw = desiredSpin;
+          this.airSpinAccum = desiredSpin;
+        } else {
+          this.spinYaw *= Math.exp(-10 * dt);
+        }
+
+        // 3. Smooth whip envelope (peaks mid-jump, returns flat to 0 before touchdown)
+        if (plan.hasWhip) {
+          const whipEnv = Math.sin(Math.PI * u);
+          this.whipYaw = plan.whipSign * 1.05 * whipEnv;
+          this.airRoll = plan.whipSign * 0.72 * whipEnv;
+          if (!this.whipAwarded && u >= 0.42) {
+            this.whipAwarded = true;
+            this.jumpRawPoints += 200;
+            this.jumpLabels.push('TAILWHIP');
+            this.pushCallout('MOTOCROSS WHIP', 200, 'trick', false);
+          }
+        } else {
+          this.whipYaw *= Math.exp(-10 * dt);
+          this.airRoll *= Math.exp(-10 * dt);
+        }
+
+        // 4. Rider stunt pose (cleanly releases before touchdown)
+        if (plan.pose !== 'none' && u >= 0.14 && u <= 0.78) {
+          this.currentStuntPose = plan.pose;
+          if (plan.pose === 'superman' && !this.superAwarded && u >= 0.36) {
+            this.superAwarded = true;
+            this.jumpRawPoints += 225;
+            this.jumpLabels.push('SUPERMAN GRAB');
+            this.pushCallout('SUPERMAN PISTOL-GRAB', 225, 'trick', false);
+          } else if (plan.pose === 'nacnac' && !this.nacAwarded && u >= 0.36) {
+            this.nacAwarded = true;
+            this.jumpRawPoints += 175;
+            this.jumpLabels.push('NAC-NAC');
+            this.pushCallout('ONE-HANDED NAC-NAC', 175, 'trick', false);
+          }
+        } else {
+          this.currentStuntPose = 'none';
+        }
+
+        // Award completed rotation milestones as the auto-trick completes them
+        if (this.airPitchAccum > FLIP_COMPLETE_RAD * (this.backflipsDone + 1)) {
+          this.backflipsDone++;
+          const label =
+            this.backflipsDone >= 3
+              ? 'TRIPLE BACKFLIP'
+              : this.backflipsDone === 2
+                ? 'DOUBLE BACKFLIP'
+                : 'BACKFLIP';
+          const pts = this.backflipsDone >= 3 ? 650 : this.backflipsDone === 2 ? 450 : 250;
+          this.jumpRawPoints += pts;
+          this.jumpLabels.push(label);
+          this.pushCallout(`${label} (AIR)`, pts, 'trick', false);
+        }
+        if (-this.airPitchAccum > FLIP_COMPLETE_RAD * (this.frontflipsDone + 1)) {
+          this.frontflipsDone++;
+          const label =
+            this.frontflipsDone >= 3
+              ? 'TRIPLE FRONTFLIP'
+              : this.frontflipsDone === 2
+                ? 'DOUBLE FRONTFLIP'
+                : 'FRONTFLIP';
+          const pts = this.frontflipsDone >= 3 ? 675 : this.frontflipsDone === 2 ? 475 : 275;
+          this.jumpRawPoints += pts;
+          this.jumpLabels.push(label);
+          this.pushCallout(`${label} (AIR)`, pts, 'trick', false);
+        }
+        if (Math.abs(this.airSpinAccum) > SPIN_COMPLETE_RAD * (this.spinsDone + 1)) {
+          this.spinsDone++;
+          const label =
+            this.spinsDone >= 3 ? '1080 SPIN' : this.spinsDone === 2 ? '720 SPIN' : '360 SPIN';
+          const pts = this.spinsDone >= 3 ? 720 : this.spinsDone === 2 ? 500 : 280;
+          this.jumpRawPoints += pts;
+          this.jumpLabels.push(label);
+          this.pushCallout(`${label} (AIR)`, pts, 'trick', false);
+        }
+      } else {
+        // Tiny hop / unplanned air: stay level and settle smoothly onto landing slope
+        if (isDescending && airTime > 0.14) {
+          const err = wrapAngle(targetSlopePitch - currentPitch);
+          dPitch = err * Math.min(1, dt * 8.0);
+        }
+        this.spinYaw *= Math.exp(-10 * dt);
+        this.whipYaw *= Math.exp(-10 * dt);
+        this.airRoll *= Math.exp(-10 * dt);
+        this.currentStuntPose = 'none';
+      }
+      return dPitch;
     }
 
     let dPitch = 0;
@@ -338,7 +550,11 @@ export class TrickSystem {
     const pitchErr = Math.abs(wrapAngle(bikePitch - groundSlopePitch));
     const yawErr = Math.abs(wrapAngle(this.spinYaw));
     const whipErr = Math.abs(this.whipYaw);
-    const totalErr = Math.max(pitchErr, yawErr * 0.85, whipErr * 0.55);
+    // Auto Tricks guarantees a cleanly landable attitude even if an unexpected ridge/bump shortens airtime
+    const totalErr =
+      this.autoTricks && this.autoPlan !== null
+        ? 0
+        : Math.max(pitchErr, yawErr * 0.85, whipErr * 0.55);
 
     const hadTricks = this.jumpRawPoints > 0;
     const bigAirPts = airTime > 0.9 ? Math.round(airTime * 75) : 0;

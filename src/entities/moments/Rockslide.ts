@@ -140,7 +140,9 @@ export class Rockslide implements Moment {
     // Where the rider will be by the time this rock has bounded across to their line
     const here = path.samplePath(rider.s, 'main');
     const crossing = (here.halfWidth + START_INSIDE_CLIFF - this.wallAt(rider.s) * rider.d) / bounding;
-    const s = Math.min(this.stretch.sEnd + 10, rider.s + rider.speed * crossing + miss);
+    const s = path.isCircuit
+      ? path.wrapS(rider.s + rider.speed * crossing + miss)
+      : Math.min(this.stretch.sEnd + 10, rider.s + rider.speed * crossing + miss);
     const ps = path.samplePath(s, 'main');
     const wall = this.wallAt(s);
     rock.alive = true;
@@ -168,7 +170,7 @@ export class Rockslide implements Moment {
     if (rock.y < floor && Math.abs(rock.d) < ps.halfWidth + 0.3) {
       rock.y = floor;
       rock.vy = Math.max(2.6, -rock.vy * 0.36);
-      const away = Math.abs(rock.s - rider.s);
+      const away = Math.abs(path.wrapDelta(rock.s, rider.s));
       if (away < 70) {
         hooks.dust(path.toWorld(rock.s, rock.d, ps.ledgeY), rock.bounced ? 0.5 : 1 + rock.radius);
         if (!rock.bounced && away < 40) {
@@ -184,7 +186,7 @@ export class Rockslide implements Moment {
       !rock.hit &&
       !rider.isRespawning &&
       rider.branch === 'main' &&
-      Math.abs(rock.s - rider.s) < rock.radius + 0.8 &&
+      Math.abs(path.wrapDelta(rock.s, rider.s)) < rock.radius + 0.8 &&
       Math.abs(rock.d - rider.d) < rock.radius + 0.4 &&
       rock.y - rock.radius < rider.y + 1.6 &&
       rock.y + rock.radius > rider.y

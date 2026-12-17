@@ -134,7 +134,10 @@ export class OutlawRiders implements Moment {
     const puff = this.dustIn <= 0;
     if (puff) this.dustIn = 0.16;
 
-    const leaving = rider.s > sEnd + PURSUIT || rider.branch !== 'main';
+    const { path } = this.stage;
+    const leaving =
+      (path.isCircuit ? path.wrapDelta(rider.s, sEnd) > PURSUIT : rider.s > sEnd + PURSUIT) ||
+      rider.branch !== 'main';
     for (const o of this.outlaws) {
       if (o.state === 'riding') this.ride(o, dt, rider, leaving, puff);
       else if (o.state === 'down') this.crash(o, dt);
@@ -154,7 +157,7 @@ export class OutlawRiders implements Moment {
     const { path } = this.stage;
     o.state = 'riding';
     o.hp = 2;
-    o.s = Math.max(4, rider.s - behind);
+    o.s = path.isCircuit ? path.wrapS(rider.s - behind) : Math.max(4, rider.s - behind);
     o.d = path.safeLine(o.s);
     o.y = path.getSurfaceInfo(o.s, o.d, undefined, 'main').groundY;
     o.vy = 0;
@@ -210,7 +213,7 @@ export class OutlawRiders implements Moment {
 
   private ride(o: Outlaw, dt: number, rider: BikePhysics, leaving: boolean, puff: boolean): void {
     const { path, hooks } = this.stage;
-    const gap = o.s - rider.s;
+    const gap = path.wrapDelta(o.s, rider.s);
     const passing = gap < 7;
     const wantGap = leaving ? 160 : o.hold + Math.sin(this.clock * 0.8 + o.side) * 4;
     // Sweep past briskly, then match the rider's pace from up ahead
@@ -219,8 +222,8 @@ export class OutlawRiders implements Moment {
     o.speed = THREE.MathUtils.clamp(o.speed, 8, MAX_SPEED);
 
     const ps = path.samplePath(o.s, 'main');
-    const hazardNear = path.layout.hazards.some((h) => Math.abs(h.s - o.s) < h.length / 2 + 16);
-    let lane = path.safeLine(o.s + o.speed * 0.25) + o.side * (hazardNear ? 0 : 1.6);
+    const hazardNear = path.layout.hazards.some((h) => Math.abs(path.wrapDelta(h.s, o.s)) < h.length / 2 + 16);
+    let lane = path.safeLine(path.advanceS(o.s, o.speed * 0.25)) + o.side * (hazardNear ? 0 : 1.6);
     if (passing && gap > -9) {
       // Alongside: hold a bike's width away, then swing in for a shove
       o.ramIn -= dt;
@@ -232,7 +235,7 @@ export class OutlawRiders implements Moment {
     lane = THREE.MathUtils.clamp(lane, -reach, reach);
     const sideways = THREE.MathUtils.clamp((lane - o.d) * 4, -6.5, 6.5);
     o.d += sideways * dt;
-    o.s = Math.min(path.totalLength - 4, o.s + o.speed * dt);
+    o.s = path.isCircuit ? path.wrapS(o.s + o.speed * dt) : Math.min(path.totalLength - 4, o.s + o.speed * dt);
     o.heading += (Math.atan2(sideways, o.speed) - o.heading) * Math.min(1, dt * 9);
 
     const surf = path.getSurfaceInfo(o.s, o.d, o.y, 'main');
@@ -286,7 +289,7 @@ export class OutlawRiders implements Moment {
     const { path } = this.stage;
     o.tumble += dt;
     o.speed *= Math.exp(-0.9 * dt);
-    o.s = Math.min(path.totalLength - 4, o.s + o.speed * dt);
+    o.s = path.isCircuit ? path.wrapS(o.s + o.speed * dt) : Math.min(path.totalLength - 4, o.s + o.speed * dt);
     o.d -= (path.samplePath(o.s, 'main').wallSide || o.side) * 6.5 * dt;
     o.vy -= GRAVITY * dt;
     o.y += o.vy * dt;
@@ -301,9 +304,9 @@ export class OutlawRiders implements Moment {
 
   private throwDynamite(o: Outlaw, rider: BikePhysics): void {
     const { path } = this.stage;
-    const s = rider.s + rider.speed * FUSE + this.rng.range(-1, 5);
+    const s = path.advanceS(rider.s, rider.speed * FUSE + this.rng.range(-1, 5));
     const ps = path.samplePath(s, 'main');
-    if (ps.onBridge || s > path.totalLength - 60) return;
+    if (ps.onBridge || (!path.isCircuit && s > path.totalLength - 60)) return;
     const reach = ps.halfWidth - 0.8;
     // Assist holds its own line, so never aim at it
     const line = path.safeLine(s);
@@ -378,7 +381,7 @@ export class OutlawRiders implements Moment {
         rider.branch === 'main' &&
         !rider.assist &&
         !rider.isRespawning &&
-        Math.hypot(rider.s - stick.s, side) < BLAST_RADIUS &&
+        Math.hypot(this.stage.path.wrapDelta(rider.s, stick.s), side) < BLAST_RADIUS &&
         rider.y < stick.to.y + 2.5
       ) {
         rider.knock(12, (Math.sign(side) || 1) * 5, 0.72);

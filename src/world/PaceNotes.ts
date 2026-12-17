@@ -36,6 +36,38 @@ const BIG_DROP = 18;
 
 export function buildPaceNotes(path: CanyonPath): PaceNote[] {
   const notes: PaceNote[] = [];
+  for (const jc of path.jumpCrossings) {
+    const suffix = path.forgivingGaps
+      ? ' · BAILOUT AVAILABLE'
+      : jc.kind === 'step_up'
+        ? ' · CARRY SPEED!'
+        : ' · FULL GAS!';
+    notes.push({
+      sStart: Math.max(0, jc.sTakeoff - 8),
+      sEnd: jc.sTakeoff + 2,
+      text: `${jc.label.toUpperCase()}${suffix}`,
+      priority: 5,
+    });
+  }
+  for (const rz of path.layout.tunnels) {
+    if ((rz.branch ?? 'main') !== 'main') continue;
+    if (rz.style === 'bore' || rz.style === 'bore_gallery') {
+      const text = rz.style === 'bore_gallery' ? 'CLIFF GALLERY TUNNEL' : 'BORE TUNNEL AHEAD';
+      notes.push({ sStart: Math.max(0, rz.sStart - 4), sEnd: rz.sStart + 6, text, priority: 2 });
+    }
+  }
+  if (path.isCircuit && path.hasFork) {
+    const forkText =
+      path.circuitArchetype === 'mesa_ring'
+        ? '◀ MESA TUNNEL SHORTCUT · OUTER RIM ▶'
+        : '◀ FAST GROOVE · SKY ARCH ▶';
+    notes.push({
+      sStart: Math.max(0, path.forkZone.sWidenStart - 10),
+      sEnd: path.forkZone.sSplitDecision + 4,
+      text: forkText,
+      priority: 4,
+    });
+  }
   for (const dr of path.drops) {
     const huge = dr.dropHeight > BIG_DROP;
     const text = huge ? 'HUGE DROP · HIT IT STRAIGHT' : 'LEDGE DROP AHEAD';
@@ -83,11 +115,49 @@ export function currentPaceNote(
   notes: readonly PaceNote[],
   s: number,
   speed: number,
-  isOverspeedTurn?: (note: PaceNote) => boolean
+  isOverspeedTurn?: (note: PaceNote) => boolean,
+  path?: CanyonPath
 ): PaceNote | null {
   const lead = Math.max(24, Math.min(66, speed * 2));
   let best: PaceNote | null = null;
   let bestScore = -Infinity;
+
+  // Dynamic Lap-3 warning when approaching a bridge collapsed on an earlier lap
+  if (path && path.collapsedBridgeIds.size > 0) {
+    for (const br of path.bridges) {
+      if (!path.collapsedBridgeIds.has(br.id)) continue;
+      const ds = path.wrapDelta(br.sStart, s);
+      if (ds > -4 && ds <= lead + 22) {
+        best = {
+          sStart: br.sStart,
+          sEnd: br.sEnd,
+          text: path.forgivingGaps
+            ? 'BRIDGE OUT · TAKE CENTER CATWALK!'
+            : 'BRIDGE OUT · FULL GAS OVER THE GAP!',
+          priority: 6,
+        };
+        bestScore = 6;
+      }
+    }
+  }
+
+  if (path?.isCircuit) {
+    for (const note of notes) {
+      const dEnd = path.wrapDelta(note.sEnd, s);
+      if (dEnd < 0) continue;
+      const dStart = path.wrapDelta(note.sStart, s);
+      if (dStart > lead) continue;
+      // Guard against notes nearly a full lap behind wrapping into positive dEnd
+      if (dStart < -120 && dEnd > lead + 120) continue;
+      const urgency = note.priority + (isOverspeedTurn && isOverspeedTurn(note) ? 4 : 0);
+      if (urgency > bestScore) {
+        bestScore = urgency;
+        best = note;
+      }
+    }
+    return best;
+  }
+
   for (const note of notes) {
     if (note.sEnd < s) continue;
     if (note.sStart - lead > s) break;

@@ -8,10 +8,15 @@ import {
   CanyonBiomeId,
   CanyonCustomOptions,
   CanyonTheme,
+  CIRCUIT_ARCHETYPES,
+  CIRCUIT_ARCHETYPE_LABELS,
+  CircuitArchetype,
+  CircuitMode,
   Route,
   TimeOfDayId,
   WeatherId,
   createCanyonTheme,
+  resolveCircuitArchetype,
 } from './world/CanyonTheme';
 import { CanyonPath } from './world/CanyonPath';
 import { buildPaceNotes, currentPaceNote, PaceNote } from './world/PaceNotes';
@@ -50,15 +55,26 @@ import { EncounterManager } from './entities/EncounterManager';
 import { CameraMode, CameraRig } from './camera/CameraRig';
 import { formatTime, HUDController, GamePhase } from './ui/HUDController';
 import { TouchControls } from './ui/TouchControls';
+import { DebugModal } from './ui/DebugModal';
+import {
+  buildDebugSnapshot,
+  captureCanvasPng,
+  installDebugErrorRecorder,
+  type DebugSnapshotContext,
+} from './debug/DebugSnapshot';
 import { IS_MOBILE_LITE } from './core/DeviceProfile';
 import { DynamicResolution } from './core/DynamicResolution';
 
 const ASSIST_KEY = 'canyonride_assist_v1';
 const AUTO_AIM_KEY = 'canyonride_autoaim_v1';
-const AUTO_GAS_KEY = 'canyonride_autogas_v1';
+const AUTO_GAS_KEY = 'canyonride_autothrottle_v2';
+const AUTO_TRICKS_KEY = 'canyonride_autotricks_v1';
+const FORGIVING_GAPS_KEY = 'canyonride_forgiving_gaps_v1';
+const CIRCUIT_MODE_KEY = 'canyonride_circuit_mode_v1';
 /** Average speed (m/s) of a clean, quick run; sets the time bonus & ranks. */
 const PAR_SPEED = 27;
 const CLIMB_PAR_SPEED = 24.5;
+const CIRCUIT_PAR_SPEED = 24.5;
 
 interface WorldBundle {
   path: CanyonPath;
@@ -80,6 +96,8 @@ class CanyonRideApp {
   private readonly audio = new AudioEngine();
   private readonly hud = new HUDController();
   private readonly touchControls: TouchControls;
+  private readonly debugModal: DebugModal;
+  private phaseBeforeDebug: GamePhase = 'playing';
 
   private readonly isSoftware: boolean;
   private readonly isMobileLite = IS_MOBILE_LITE;
@@ -109,17 +127,27 @@ class CanyonRideApp {
   private motionBlurPct = 100;
   private depthBlurPct = 100;
   private runTime = 0;
-  /** Easy riding: holds corners and steers around hazards. */
+  /** Auto Steering (off by default): holds corners and steers around hazards. */
   private assist = false;
-  /** Assist (or Side-Scroller guided cornering) was active in this run. */
+  /** Auto Steering (or Side-Scroller guided cornering) was active in this run. */
   private runAssisted = false;
-  /** Touch-mode auto-throttle preference (keeps gas on automatically; pull down to brake). */
-  private autoThrottlePref = true;
+  /** Auto Throttle (off by default): holds gas automatically on desktop & touch (hold Brake to slow/stop). */
+  private autoThrottlePref = false;
+  /** Auto Tricks (on by default): fits a landable trick automatically to each jump so W/S/A/D stay focused on riding. */
+  private autoTricks = true;
   private prevAutoAimLocked = false;
   private prevGoalDone: boolean[] = [];
   private goalsDueIn = 0;
   private paceNotes: PaceNote[] = [];
   private route: Route = 'descent';
+  private circuitArchetype: CircuitArchetype | 'auto' = 'auto';
+  private circuitMode: CircuitMode = 'race';
+  /** Default false (STRICT): multi-level chasm & step-up jumps have no bailout bridges unless toggled ON. */
+  private forgivingGaps = false;
+  private bestLapGhostSamples: Int16Array | null = null;
+  private bestLapGhostEncoded: string | null = null;
+  private lapBestTime = Infinity;
+  private lapMutationBadge: string | null = null;
   private goals: Goal[] = [];
   private tally = createTally();
   private readonly recorder = new GhostRecorder();
@@ -146,6 +174,18 @@ class CanyonRideApp {
   private readonly tmpSidePlane = { point: new THREE.Vector3(), normal: new THREE.Vector3() };
 
   constructor() {
+    installDebugErrorRecorder();
+    this.debugModal = new DebugModal({
+      onClose: (goToPauseMenu) => {
+        if (goToPauseMenu) {
+          this.setPhase('paused');
+        } else if (this.phaseBeforeDebug === 'playing') {
+          this.startPlaying();
+        } else {
+          this.setPhase(this.phaseBeforeDebug);
+        }
+      },
+    });
     // Allow sharing canyon seeds & custom biome/time/weather via URL query parameters
     const params = new URLSearchParams(window.location.search);
     const urlSeed = params.get('seed');
@@ -168,13 +208,15 @@ class CanyonRideApp {
     if (urlBiome && validBiomes.includes(urlBiome)) this.customOptions.biome = urlBiome as CanyonBiomeId;
     if (urlTime && validTimes.includes(urlTime)) this.customOptions.timeOfDay = urlTime as TimeOfDayId;
     if (urlWeather && validWeathers.includes(urlWeather)) this.customOptions.weather = urlWeather as WeatherId;
-    this.assist = this.loadSwitch(ASSIST_KEY, params.get('assist'), false);
+    this.assist = this.loadSwitch(ASSIST_KEY, params.get('autosteering') ?? params.get('assist'), false);
     // Dragging a sight around with a thumb at 100 km/h is no fun, so touch screens start with help
     const urlAutoAim = params.get('autoaim');
     this.autoAim.enabled = this.loadSwitch(AUTO_AIM_KEY, urlAutoAim, this.input.isTouchActive);
-    const urlAutoGas = params.get('autogas');
-    this.autoThrottlePref = this.loadSwitch(AUTO_GAS_KEY, urlAutoGas, true);
-    this.input.autoThrottle = this.input.isTouchActive && this.autoThrottlePref;
+    const urlAutoGas = params.get('autothrottle') ?? params.get('autogas');
+    this.autoThrottlePref = this.loadSwitch(AUTO_GAS_KEY, urlAutoGas, false);
+    this.input.autoThrottle = this.autoThrottlePref;
+    this.autoTricks = this.loadSwitch(AUTO_TRICKS_KEY, params.get('autotricks'), true);
+    this.tricks.autoTricks = this.autoTricks;
     if (urlEnemies === 'off' || urlEnemies === 'false' || urlEnemies === '0') {
       this.enemiesEnabled = false;
     }
@@ -211,11 +253,43 @@ class CanyonRideApp {
 
     this.hud.setCustomOptions(this.customOptions);
     this.hud.setEnemiesUI(this.enemiesEnabled);
-    if (params.get('route')?.toLowerCase() === 'climb') this.route = 'climb';
+    const urlRoute = params.get('route')?.toLowerCase();
+    if (urlRoute === 'climb') this.route = 'climb';
+    else if (urlRoute === 'circuit') this.route = 'circuit';
+    const urlCircuit = params.get('circuit')?.toLowerCase();
+    if (urlCircuit === 'auto') {
+      this.circuitArchetype = 'auto';
+    } else if (urlCircuit && (CIRCUIT_ARCHETYPES as readonly string[]).includes(urlCircuit)) {
+      this.circuitArchetype = urlCircuit as CircuitArchetype;
+    }
+    const urlGapsRaw = params.get('forgivingGaps') ?? params.get('gaps');
+    const urlGapsNorm =
+      urlGapsRaw?.toLowerCase() === 'forgiving'
+        ? 'on'
+        : urlGapsRaw?.toLowerCase() === 'strict'
+          ? 'off'
+          : urlGapsRaw;
+    this.forgivingGaps = this.loadSwitch(FORGIVING_GAPS_KEY, urlGapsNorm, false);
+    const urlCircuitMode = params.get('circuitMode')?.toLowerCase();
+    const urlHotLap = params.get('hotlap')?.toLowerCase();
+    const hotLapFlag =
+      urlCircuitMode === 'hotlap'
+        ? 'on'
+        : urlCircuitMode === 'race'
+          ? 'off'
+          : urlHotLap ?? null;
+    this.circuitMode = this.loadSwitch(CIRCUIT_MODE_KEY, hotLapFlag, false) ? 'hotlap' : 'race';
+    if (urlHotLap && ['on', 'true', '1'].includes(urlHotLap) && !urlRoute) {
+      this.route = 'circuit';
+    }
+    this.hud.setCircuitModeUI(this.circuitMode);
     this.hud.setRouteUI(this.route);
+    this.hud.setCircuitArchetypeUI(this.circuitArchetype);
+    this.hud.setForgivingGapsUI(this.forgivingGaps);
     this.hud.setAssistUI(this.assist);
     this.hud.setAutoAimUI(this.autoAim.enabled);
     this.hud.setAutoGasUI(this.autoThrottlePref);
+    this.hud.setAutoTricksUI(this.autoTricks);
     this.hud.setMutedUI(this.audio.isMuted);
     this.hud.setBlurSettingsUI(this.motionBlurPct, this.depthBlurPct);
     this.touchControls = new TouchControls(this.input, this.canvas);
@@ -297,11 +371,7 @@ class CanyonRideApp {
     this.currentTheme = createCanyonTheme(this.seed, this.customOptions);
     this.renderer.toneMappingExposure = this.currentTheme.exposure;
     this.skyRig.applyTheme(this.currentTheme, this.renderer, this.scene);
-    this.hud.setBiomePreview(
-      this.currentTheme.displayName,
-      this.currentTheme.timeLabel,
-      this.currentTheme.weatherLabel
-    );
+    this.updateBiomePreviewTag(this.currentTheme, this.seed);
 
     this.initTerrainWorker();
     this.bindUI();
@@ -381,8 +451,8 @@ class CanyonRideApp {
           this.physics.teleportTo(sVal, brParam, dVal);
           this.bike.root.position.copy(this.physics.worldPos);
           this.bike.root.quaternion.copy(this.physics.worldQuat);
-          this.world.worldGeo.updateVisibility(this.physics.s);
-          this.world.props.updateVisibility(this.physics.s);
+          this.world.worldGeo.updateVisibility(this.physics.s, this.physics.renderPos);
+          this.world.props.updateVisibility(this.physics.s, this.physics.renderPos);
           this.cameraRig.reset(this.physics, this.world.path);
         }
       }
@@ -391,8 +461,28 @@ class CanyonRideApp {
     }
   }
 
+  private updateBiomePreviewTag(theme: CanyonTheme, seedStr: string, sculpting = false): void {
+    const baseName = sculpting ? `${theme.displayName} · SCULPTING...` : theme.displayName;
+    if (this.route === 'circuit') {
+      const arch = resolveCircuitArchetype(seedStr, theme.biomeId, this.circuitArchetype);
+      const fmt = this.circuitMode === 'hotlap' ? 'HOT LAP ∞' : '3 LAPS';
+      this.hud.setBiomePreview(
+        baseName,
+        `${CIRCUIT_ARCHETYPE_LABELS[arch]} (${fmt})`,
+        `${theme.timeLabel} · ${theme.weatherLabel}`
+      );
+    } else {
+      this.hud.setBiomePreview(baseName, theme.timeLabel, theme.weatherLabel);
+    }
+  }
+
   private computeWorldKey(cleanSeed: string): string {
-    const way = this.route === 'climb' ? '|climb' : '';
+    const way =
+      this.route === 'climb'
+        ? '|climb'
+        : this.route === 'circuit'
+          ? `|circuit${this.circuitMode === 'hotlap' ? '|hotlap' : ''}|${this.circuitArchetype}|${this.forgivingGaps ? 'forgiving' : 'strict'}`
+          : '';
     return `${cleanSeed}${way}|${this.customOptions.biome ?? 'auto'}|${this.customOptions.timeOfDay ?? 'auto'}|${this.customOptions.weather ?? 'auto'}`;
   }
 
@@ -452,18 +542,20 @@ class CanyonRideApp {
     }
 
     const preview = createCanyonTheme(cleanSeed, this.customOptions);
-    this.hud.setBiomePreview(
-      `${preview.displayName} · SCULPTING...`,
-      preview.timeLabel,
-      preview.weatherLabel
-    );
+    this.updateBiomePreviewTag(preview, cleanSeed, true);
     const reqId = ++this.terrainReqCounter;
     this.activeTerrainReqId = reqId;
     this.pendingTerrainDoneCb = onComplete ?? null;
     const msg: TerrainWorkerRequest = {
       reqId,
       seed: cleanSeed,
-      customOptions: { ...this.customOptions, route: this.route },
+      customOptions: {
+        ...this.customOptions,
+        route: this.route,
+        circuitArchetype: this.circuitArchetype,
+        circuitMode: this.circuitMode,
+        forgivingGaps: this.forgivingGaps,
+      },
       mobileLite: this.isMobileLite,
     };
     this.terrainWorker.postMessage(msg);
@@ -527,9 +619,13 @@ class CanyonRideApp {
 
     this.skyRig.applyTheme(theme, this.renderer, this.scene);
     this.post.setLighting(theme.sunDir, theme.sunShaftColor, theme.sunShaftScale, heatShimmer);
-    this.hud.setBiomePreview(theme.displayName, theme.timeLabel, theme.weatherLabel);
+    this.updateBiomePreviewTag(theme, cleanSeed);
 
-    const path = new CanyonPath(cleanSeed, theme, this.route);
+    const path = new CanyonPath(cleanSeed, theme, this.route, {
+      archetype: this.circuitArchetype,
+      forgivingGaps: this.forgivingGaps,
+      infiniteLaps: this.circuitMode === 'hotlap',
+    });
     const worldGeo = workerPayload
       ? assembleCanyonWorldFromPayload(workerPayload, path, this.shaderUniforms, theme, strataColumn)
       : buildCanyonWorld(path, this.shaderUniforms, theme, strataColumn, this.isMobileLite);
@@ -564,12 +660,21 @@ class CanyonRideApp {
       worldGeo.terrainColliders,
       props.rockVariantGeos,
       props.boulderChunks,
-      [...worldGeo.solidStructures, ...props.solidSigns]
+      [...worldGeo.solidStructures, ...props.solidSigns],
+      path.isCircuit
     );
     this.world = { path, worldGeo, riverMesh, props, atmosphere, encounters, moments, ghost, obstacles };
+    this.hud.setCircuitMap(path);
+    worldGeo.setLapMutationState(1);
+    this.lapMutationBadge = null;
+    this.lapBestTime = Infinity;
+    this.bestLapGhostSamples = null;
+    this.bestLapGhostEncoded = null;
 
     this.physics = new BikePhysics(path, this.tricks, worldGeo.sampleTerrainY);
     this.physics.assist = this.assist;
+    this.physics.autoThrottle = this.autoThrottlePref;
+    this.physics.resetToStart();
     this.paceNotes = buildPaceNotes(path);
     this.refreshChallenge();
     this.applyDevStartOffset();
@@ -582,8 +687,8 @@ class CanyonRideApp {
 
     this.bike.root.position.copy(this.physics.renderPos);
     this.bike.root.quaternion.copy(this.physics.renderQuat);
-    this.world.worldGeo.updateVisibility(this.physics.s);
-    this.world.props.updateVisibility(this.physics.s);
+    this.world.worldGeo.updateVisibility(this.physics.s, this.physics.renderPos);
+    this.world.props.updateVisibility(this.physics.s, this.physics.renderPos);
     this.skyRig.setLanternPositions(
       [
         ...worldGeo.campLanternPositions,
@@ -663,7 +768,7 @@ class CanyonRideApp {
       const typed = this.hud.seedInput.value.trim().toUpperCase();
       if (typed.length > 0) {
         const preview = createCanyonTheme(typed, this.customOptions);
-        this.hud.setBiomePreview(preview.displayName, preview.timeLabel, preview.weatherLabel);
+        this.updateBiomePreviewTag(preview, typed);
       }
     });
     this.hud.seedInput.addEventListener('keydown', (e) => {
@@ -720,14 +825,42 @@ class CanyonRideApp {
     for (const pill of this.hud.routePills) {
       pill.addEventListener('click', () => {
         pill.blur();
-        const route: Route = pill.dataset.route === 'climb' ? 'climb' : 'descent';
+        const raw = pill.dataset.route;
+        const route: Route = raw === 'climb' ? 'climb' : raw === 'circuit' ? 'circuit' : 'descent';
         if (route !== this.route) this.changeRoute(route);
+      });
+    }
+
+    this.hud.circuitSelect?.addEventListener('change', () => {
+      const val = (this.hud.circuitSelect?.value || 'auto') as CircuitArchetype | 'auto';
+      if (val !== this.circuitArchetype) {
+        this.circuitArchetype = val;
+        this.hud.setCircuitArchetypeUI(val);
+        const targetSeed = this.hud.seedInput.value.trim().toUpperCase() || this.seed;
+        if (this.route === 'circuit') this.requestSeedWorldAsync(targetSeed);
+      }
+    });
+
+    for (const pill of this.hud.circuitModePills) {
+      pill.addEventListener('click', () => {
+        pill.blur();
+        const mode: CircuitMode = pill.dataset.circuitMode === 'hotlap' ? 'hotlap' : 'race';
+        this.setCircuitMode(mode);
+      });
+    }
+
+    for (const pill of this.hud.gapPills) {
+      pill.addEventListener('click', () => {
+        pill.blur();
+        this.setForgivingGaps(pill.dataset.gaps === 'forgiving');
       });
     }
 
     this.hud.otherWayBtn.addEventListener('click', () => {
       this.audio.unlock();
-      this.changeRoute(this.route === 'climb' ? 'descent' : 'climb', () => this.startPlaying());
+      const nextRoute: Route =
+        this.route === 'descent' ? 'climb' : this.route === 'climb' ? 'circuit' : 'descent';
+      this.changeRoute(nextRoute, () => this.startPlaying());
     });
 
     for (const pill of this.hud.autoAimPills) {
@@ -744,11 +877,23 @@ class CanyonRideApp {
       });
     }
 
+    for (const pill of this.hud.autoTricksPills) {
+      pill.addEventListener('click', () => {
+        pill.blur();
+        this.setAutoTricks(pill.dataset.autotricks === 'on');
+      });
+    }
+
     this.hud.pauseMuteBtn?.addEventListener('click', () => {
       this.audio.unlock();
       this.hud.pauseMuteBtn?.blur();
       const muted = this.audio.toggleMute();
       this.hud.setMutedUI(muted);
+    });
+
+    this.hud.pauseDebugBtn?.addEventListener('click', () => {
+      this.hud.pauseDebugBtn?.blur();
+      this.openDebugSnapshot();
     });
 
     this.hud.finishMenuBtn?.addEventListener('click', () => {
@@ -813,6 +958,19 @@ class CanyonRideApp {
       this.startPlaying();
     });
 
+    this.hud.pauseFinishHotlapBtn?.addEventListener('click', () => {
+      this.audio.unlock();
+      this.hud.pauseFinishHotlapBtn?.blur();
+      if (this.worldReady && this.world.path.infiniteLaps) {
+        if (this.physics.lapTimes.length > 0) {
+          this.finishRun(true);
+        } else {
+          this.setPhase('title');
+          this.hud.showToast('HOT LAP SESSION ENDED (0 COMPLETED LAPS)');
+        }
+      }
+    });
+
     this.hud.pauseMenuBtn.addEventListener('click', () => {
       this.audio.unlock();
       this.setPhase('title');
@@ -856,6 +1014,12 @@ class CanyonRideApp {
   }
 
   private parTime(): number {
+    if (this.world.path.isCircuit) {
+      if (this.world.path.infiniteLaps) {
+        return this.world.path.totalLength / CIRCUIT_PAR_SPEED;
+      }
+      return (this.world.path.totalLength * this.world.path.totalLaps) / CIRCUIT_PAR_SPEED;
+    }
     return this.world.path.totalLength / (this.route === 'climb' ? CLIMB_PAR_SPEED : PAR_SPEED);
   }
 
@@ -874,6 +1038,9 @@ class CanyonRideApp {
     const parts: string[] = [];
     if (record && record.medal !== 'none') parts.push(`${record.medal.toUpperCase()} MEDAL`);
     if (record?.bestTime != null) parts.push(`BEST ${formatTime(record.bestTime)}`);
+    if (this.world.path.isCircuit && record?.bestLap != null) {
+      parts.push(`BEST LAP ${formatTime(record.bestLap)}`);
+    }
     if (record && record.bestScore > 0) parts.push(`${record.bestScore.toLocaleString()} PTS`);
     this.hud.setRecordLine(parts.join(' · '));
     const { streak, doneToday } = getDaily(new Date());
@@ -961,6 +1128,29 @@ class CanyonRideApp {
     this.requestSeedWorldAsync(this.seed, onReady);
   }
 
+  private setCircuitMode(mode: CircuitMode): void {
+    if (this.circuitMode === mode) return;
+    this.circuitMode = mode;
+    this.hud.setCircuitModeUI(mode);
+    this.saveSwitch(CIRCUIT_MODE_KEY, mode === 'hotlap');
+    if (this.route === 'circuit') {
+      const targetSeed = this.hud.seedInput.value.trim().toUpperCase() || this.seed;
+      this.requestSeedWorldAsync(targetSeed);
+    }
+  }
+
+  private setForgivingGaps(enabled: boolean): void {
+    if (this.forgivingGaps === enabled) return;
+    this.forgivingGaps = enabled;
+    this.hud.setForgivingGapsUI(enabled);
+    this.saveSwitch(FORGIVING_GAPS_KEY, enabled);
+    if (this.route === 'circuit') {
+      const targetSeed = this.hud.seedInput.value.trim().toUpperCase() || this.seed;
+      const wasPaused = this.phase === 'paused';
+      this.requestSeedWorldAsync(targetSeed, wasPaused ? () => this.startPlaying() : undefined);
+    }
+  }
+
   private setAutoAim(enabled: boolean): void {
     this.autoAim.enabled = enabled;
     this.autoAim.reset();
@@ -971,9 +1161,17 @@ class CanyonRideApp {
 
   private setAutoGas(enabled: boolean): void {
     this.autoThrottlePref = enabled;
-    this.input.autoThrottle = this.input.isTouchActive && enabled;
+    this.input.autoThrottle = enabled;
+    if (this.physics) this.physics.autoThrottle = enabled;
     this.hud.setAutoGasUI(enabled);
     this.saveSwitch(AUTO_GAS_KEY, enabled);
+  }
+
+  private setAutoTricks(enabled: boolean): void {
+    this.autoTricks = enabled;
+    this.tricks.autoTricks = enabled;
+    this.hud.setAutoTricksUI(enabled);
+    this.saveSwitch(AUTO_TRICKS_KEY, enabled);
   }
 
   private setAssist(enabled: boolean): void {
@@ -1008,6 +1206,13 @@ class CanyonRideApp {
       return;
     }
     // Fast (<3ms) run reset: static terrain, DEM shadows, bridges, river, props & obstacle BVH are immutable!
+    this.world.path.collapsedBridgeIds.clear();
+    this.world.worldGeo.setLapMutationState(1);
+    this.shaderUniforms.uHazeDensity.value = this.currentTheme.hazeDensity;
+    this.lapMutationBadge = null;
+    this.lapBestTime = Infinity;
+    this.bestLapGhostSamples = null;
+    this.bestLapGhostEncoded = null;
     this.reloadEncounters();
     this.physics.resetToStart();
     this.applyDevStartOffset();
@@ -1022,8 +1227,8 @@ class CanyonRideApp {
 
     this.bike.root.position.copy(this.physics.renderPos);
     this.bike.root.quaternion.copy(this.physics.renderQuat);
-    this.world.worldGeo.updateVisibility(this.physics.s);
-    this.world.props.updateVisibility(this.physics.s);
+    this.world.worldGeo.updateVisibility(this.physics.s, this.physics.renderPos);
+    this.world.props.updateVisibility(this.physics.s, this.physics.renderPos);
     this.cameraRig.reset(this.physics, this.world.path);
     this.world.encounters.prewarm(this.renderer, this.cameraRig.camera, this.scene);
   }
@@ -1031,6 +1236,20 @@ class CanyonRideApp {
   private applyDevStartOffset(): void {
     if (!import.meta.env.DEV || !this.world || !this.physics) return;
     const params = new URLSearchParams(window.location.search);
+    const lapParam = params.get('lap');
+    if (lapParam !== null && this.world.path.isCircuit) {
+      const maxLap = this.world.path.infiniteLaps ? 999 : this.world.path.totalLaps;
+      const lapVal = THREE.MathUtils.clamp(parseInt(lapParam, 10) || 1, 1, maxLap);
+      this.physics.lap = lapVal;
+      this.world.worldGeo.setLapMutationState(lapVal);
+      if (lapVal >= 2) this.lapMutationBadge = 'LAP 2 · ROCKFALL & GHOST';
+      if (lapVal >= 3) {
+        this.lapMutationBadge = this.world.path.infiniteLaps
+          ? 'BRIDGE OUT · ENDLESS'
+          : 'FINAL LAP · BRIDGE OUT!';
+        this.world.moments.ensureBridgeCollapsedForFinalLap();
+      }
+    }
     const startS = params.get('startS');
     if (startS === null) return;
     const sVal = parseFloat(startS);
@@ -1117,46 +1336,60 @@ class CanyonRideApp {
     const instFps = 1 / rawDt;
     this.fpsAvg = this.fpsAvg * 0.94 + instFps * 0.06;
 
-    // Poll standard HTML5 Gamepad API (if connected) & keep auto-throttle gated strictly to touch mode
+    // Poll standard HTML5 Gamepad API (if connected) & keep auto-throttle synced across desktop & touch
     this.input.pollGamepad(rawDt);
-    this.input.autoThrottle = this.input.isTouchActive && this.autoThrottlePref;
+    this.input.autoThrottle = this.autoThrottlePref;
+    if (this.physics) this.physics.autoThrottle = this.autoThrottlePref;
 
-    // Global hotkeys (gated by active phase)
-    if (this.input.wasPressed('KeyT') && (this.phase === 'playing' || this.phase === 'title')) {
-      this.setAutoAim(!this.autoAim.enabled);
-      this.hud.showToast(this.autoAim.enabled ? 'AUTO-AIM ON · [T]' : 'AUTO-AIM OFF · [T]');
-    }
-    if (this.input.wasPressed('KeyM')) {
-      this.audio.unlock();
-      const muted = this.audio.toggleMute();
-      this.hud.setMutedUI(muted);
-    }
-    if (
-      (this.input.wasPressed('KeyV') || this.input.wasPressed('KeyC') || this.input.cameraToggleJustPressed) &&
-      (this.phase === 'playing' || this.phase === 'title' || this.phase === 'paused')
-    ) {
-      this.toggleCameraMode();
-    }
-    if (this.input.pauseJustPressed) {
-      if (this.phase === 'playing') this.setPhase('paused');
-      else if (this.phase === 'paused') this.setPhase('playing');
-      else if (this.phase === 'finished' || this.phase === 'gameover') this.setPhase('title');
-    }
-    if (
-      this.input.quickRestartJustPressed &&
-      this.worldReady &&
-      (this.phase === 'playing' || this.phase === 'paused' || this.phase === 'finished' || this.phase === 'gameover')
-    ) {
-      this.audio.unlock();
-      this.restartCurrentSeed();
-      this.startPlaying();
-    }
-    if (
-      this.phase === 'title' &&
-      this.input.wasPressed('Enter') &&
-      document.activeElement === document.body
-    ) {
-      this.hud.startBtn.click();
+    // Debug Bug Snapshot modal hotkey (F9 or ` Backtick): pauses game & captures clean frame + full AI context
+    if (this.input.debugSnapshotJustPressed) {
+      if (this.phase === 'debug') {
+        this.debugModal.close(false);
+      } else {
+        this.openDebugSnapshot();
+      }
+    } else if (this.phase === 'debug') {
+      if (this.input.wasPressed('Escape')) {
+        this.debugModal.close(false);
+      }
+    } else {
+      // Global hotkeys (gated by active phase)
+      if (this.input.wasPressed('KeyT') && (this.phase === 'playing' || this.phase === 'title')) {
+        this.setAutoAim(!this.autoAim.enabled);
+        this.hud.showToast(this.autoAim.enabled ? 'AUTO-AIM ON · [T]' : 'AUTO-AIM OFF · [T]');
+      }
+      if (this.input.wasPressed('KeyM')) {
+        this.audio.unlock();
+        const muted = this.audio.toggleMute();
+        this.hud.setMutedUI(muted);
+      }
+      if (
+        (this.input.wasPressed('KeyV') || this.input.wasPressed('KeyC') || this.input.cameraToggleJustPressed) &&
+        (this.phase === 'playing' || this.phase === 'title' || this.phase === 'paused')
+      ) {
+        this.toggleCameraMode();
+      }
+      if (this.input.pauseJustPressed) {
+        if (this.phase === 'playing') this.setPhase('paused');
+        else if (this.phase === 'paused') this.setPhase('playing');
+        else if (this.phase === 'finished' || this.phase === 'gameover') this.setPhase('title');
+      }
+      if (
+        this.input.quickRestartJustPressed &&
+        this.worldReady &&
+        (this.phase === 'playing' || this.phase === 'paused' || this.phase === 'finished' || this.phase === 'gameover')
+      ) {
+        this.audio.unlock();
+        this.restartCurrentSeed();
+        this.startPlaying();
+      }
+      if (
+        this.phase === 'title' &&
+        this.input.wasPressed('Enter') &&
+        document.activeElement === document.body
+      ) {
+        this.hud.startBtn.click();
+      }
     }
 
     let zoomSteps = this.input.consumeWheelDelta();
@@ -1319,6 +1552,82 @@ class CanyonRideApp {
         this.audio.playHitDamage();
       }
 
+      if (pEvents.completedLap) {
+        const ev = pEvents.completedLap;
+        const isInfinite = this.world.path.infiniteLaps;
+        this.tally.lapTimes = [...this.physics.lapTimes];
+        this.tally.lapsCompleted = this.physics.lapTimes.length;
+        this.tally.cleanLaps = this.physics.cleanLaps;
+        this.tally.bestLap = this.physics.bestLapTime;
+
+        const lapSamples = this.recorder.captureSamples();
+        if (lapSamples && ev.lapTime < this.lapBestTime) {
+          this.lapBestTime = ev.lapTime;
+          this.bestLapGhostSamples = lapSamples;
+          this.bestLapGhostEncoded = this.recorder.encode();
+        }
+        this.recorder.reset();
+
+        // In Infinite Hot Lap, persist new Best Lap records & ghost immediately so PBs are never lost!
+        if (isInfinite && !(import.meta.env.DEV && new URLSearchParams(window.location.search).has('startS'))) {
+          const key = this.recordKey();
+          const saved = saveRun(
+            key,
+            { time: null, bestLap: this.physics.bestLapTime, score: this.tricks.score, medal: 'none' },
+            Date.now()
+          );
+          if (saved.newBestLap && this.bestLapGhostEncoded) {
+            saveGhost(key, this.bestLapGhostEncoded);
+          }
+        }
+
+        if (!pEvents.finished) {
+          if (this.bestLapGhostSamples && (ev.newBestLap || !this.world.ghost.hasRecording)) {
+            this.world.ghost.loadSamples(this.bestLapGhostSamples);
+          }
+          this.world.encounters.resetForNextLap();
+          this.world.worldGeo.setLapMutationState(ev.nextLap);
+          if (ev.nextLap === 3) {
+            this.world.moments.ensureBridgeCollapsedForFinalLap();
+            this.shaderUniforms.uHazeDensity.value = this.currentTheme.hazeDensity * 1.18;
+          } else if (isInfinite && ev.nextLap >= 5 && (ev.nextLap - 2) % 3 === 0) {
+            // Periodically re-arm dynamic canyon moments on long endless hot-lap sessions
+            this.world.moments.resetNonBridgeMoments();
+          }
+          if (this.tricks.multiplier > 1) {
+            this.tricks.pushCallout('LAP CHAIN BONUS', 250 * this.tricks.multiplier, 'bonus', false);
+          }
+          this.lapMutationBadge = isInfinite
+            ? ev.nextLap >= 3
+              ? 'BRIDGE OUT · ENDLESS'
+              : 'LAP 2 · ROCKFALL & GHOST'
+            : ev.nextLap >= 3
+              ? 'FINAL LAP · BRIDGE OUT!'
+              : 'LAP 2 · ROCKFALL & GHOST';
+
+          const bannerTitle = isInfinite
+            ? `LAP ${ev.nextLap} · HOT LAP ∞`
+            : ev.nextLap >= 3
+              ? 'FINAL LAP!'
+              : `LAP ${ev.nextLap} OF ${this.world.path.totalLaps}`;
+          const splitNote =
+            ev.newBestLap || this.physics.bestLapTime === null
+              ? '★ NEW BEST LAP!'
+              : `+${(ev.lapTime - this.physics.bestLapTime).toFixed(1)}S VS BEST`;
+          const lapNote = `LAP ${ev.completedLap}: ${formatTime(ev.lapTime)} · ${splitNote}`;
+          const mutNote =
+            ev.nextLap === 3
+              ? this.forgivingGaps
+                ? 'BRIDGE OUT · CATWALK OPEN'
+                : 'BRIDGE OUT · SEND THE GAP!'
+              : ev.nextLap === 2
+                ? 'FRESH ROCKFALL · LIVE GHOST ACTIVE'
+                : `+${ev.clean ? 45 : 25} GRIT · CHASE YOUR GHOST`;
+          this.hud.showSection(bannerTitle, `${lapNote} · ${mutNote}`);
+          this.audio.playGoalDone();
+        }
+      }
+
       if (pEvents.finished) {
         this.finishRun(true);
         return;
@@ -1330,8 +1639,9 @@ class CanyonRideApp {
       }
     }
 
+    const ghostClock = this.world.path.isCircuit ? this.physics.lapElapsed : this.runTime;
     this.world.moments.update(dt, this.elapsed, this.physics);
-    this.recorder.update(this.runTime, this.physics);
+    this.recorder.update(ghostClock, this.physics);
     this.tally.bestMultiplier = this.tricks.bestMultiplier;
     if (!this.physics.offCliff) this.tally.longestAir = Math.max(this.tally.longestAir, this.physics.airTime);
     this.goalsDueIn -= dt;
@@ -1352,7 +1662,7 @@ class CanyonRideApp {
     const onWoodBridge = curSample.onBridge?.style === 'rope_suspension';
     this.bike.root.position.copy(this.physics.renderPos);
     this.bike.root.quaternion.copy(this.physics.renderQuat);
-    this.world.ghost.update(this.runTime, this.physics);
+    this.world.ghost.update(ghostClock, this.physics);
     this.bike.setFirstPersonView(this.cameraRig.mode === 'first');
     this.bike.updateVisuals(
       dt,
@@ -1502,10 +1812,10 @@ class CanyonRideApp {
 
     // Update World Chunks, Props, Atmosphere, Sky Shadows, Audio & Post
     const speedNorm = Math.min(1, this.physics.speed / 31);
-    const tunnelCover = this.world.path.tunnelCover(this.physics.s);
-    this.world.worldGeo.updateVisibility(this.physics.s);
+    const tunnelCover = this.world.path.tunnelCover(this.physics.s, this.physics.branch);
+    this.world.worldGeo.updateVisibility(this.physics.s, this.physics.renderPos);
     this.world.worldGeo.setRoofsVisible(this.cameraRig.mode === 'third' || this.cameraRig.mode === 'first');
-    this.world.props.updateVisibility(this.physics.s);
+    this.world.props.updateVisibility(this.physics.s, this.physics.renderPos);
     this.world.atmosphere.update(this.cameraRig.camera.position, this.elapsed, speedNorm, tunnelCover);
     this.skyRig.update(this.physics.renderPos, this.physics.renderForwardDir, this.elapsed);
     this.skyRig.renderFarCascade(
@@ -1542,7 +1852,12 @@ class CanyonRideApp {
       radialStreak
     );
 
-    const progress = (this.physics.s - 16) / (this.world.path.totalLength - 58);
+    const isCircuit = this.world.path.isCircuit;
+    const progress = isCircuit
+      ? ((((this.physics.s - 24) % this.world.path.totalLength) + this.world.path.totalLength) %
+          this.world.path.totalLength) /
+        this.world.path.totalLength
+      : (this.physics.s - 16) / (this.world.path.totalLength - 58);
     this.touchControls.update(
       this.physics.grounded,
       this.physics.preload,
@@ -1555,7 +1870,10 @@ class CanyonRideApp {
       progress,
       runTime: this.runTime,
       seed: this.seed,
-      biomeLabel: this.currentTheme.displayName,
+      biomeLabel:
+        isCircuit && this.world.path.circuitArchetype
+          ? CIRCUIT_ARCHETYPE_LABELS[this.world.path.circuitArchetype]
+          : this.currentTheme.displayName,
       score: this.tricks.score,
       multiplier: this.tricks.multiplier,
       comboRatio: this.tricks.comboTimer / this.tricks.comboMaxDuration,
@@ -1573,7 +1891,7 @@ class CanyonRideApp {
       cameraMode: this.cameraRig.mode,
       muted: this.audio.isMuted,
       trailNote: this.currentTrailNote(),
-      ghostDelta: this.world.ghost.delta(this.runTime, this.physics.s),
+      ghostDelta: this.world.ghost.delta(ghostClock, this.physics.s),
       isRespawning: this.physics.isRespawning,
       damageFlash: this.damageFlash,
       aimLocked: this.autoAim.locked,
@@ -1583,7 +1901,20 @@ class CanyonRideApp {
       autoAimOn: this.autoAim.enabled,
       assistOn: this.assist,
       autoThrottleOn: this.autoThrottlePref,
+      autoTricksOn: this.autoTricks,
       isTouch: this.input.isTouchActive,
+      isCircuit,
+      infiniteLaps: this.world.path.infiniteLaps,
+      lap: this.physics.lap,
+      totalLaps: this.world.path.totalLaps,
+      lapTime: this.physics.lapElapsed,
+      bestLapTime: this.physics.bestLapTime,
+      forgivingGaps: this.forgivingGaps,
+      mutationBadge: this.lapMutationBadge,
+      playerPos: this.physics.renderPos,
+      playerFwd: this.physics.renderForwardDir,
+      ghostPos: this.world.ghost.mapPos,
+      ghostVisible: this.world.ghost.mapVisible,
     });
   }
 
@@ -1600,7 +1931,7 @@ class CanyonRideApp {
           note.turnRadius,
           wetTyreTimer > 0 ? Math.min(1, wetTyreTimer / 2.2) : 0
         );
-    const note = currentPaceNote(this.paceNotes, s, speed, isOverspeedTurn);
+    const note = currentPaceNote(this.paceNotes, s, speed, isOverspeedTurn, this.world.path);
     if (!note) return null;
     return { text: note.text, warning: isOverspeedTurn(note) };
   }
@@ -1622,20 +1953,36 @@ class CanyonRideApp {
   }
 
   private finishRun(won: boolean): void {
-    const { totalLength } = this.world.path;
+    const { totalLength, isCircuit, infiniteLaps, totalLaps, circuitArchetype } = this.world.path;
     const parTime = this.parTime();
-    const timeBonus = won ? Math.max(0, Math.round((parTime * 1.4 - this.runTime) * 45)) : 0;
+    const timeBonus = won
+      ? infiniteLaps
+        ? this.physics.bestLapTime != null
+          ? Math.max(0, Math.round((parTime * 1.4 - this.physics.bestLapTime) * 65))
+          : 0
+        : Math.max(0, Math.round((parTime * 1.4 - this.runTime) * 45))
+      : 0;
     const finalScore = this.tricks.score + timeBonus;
     const acc =
       this.combat.shotsFired > 0
         ? Math.round((this.combat.shotsHit / this.combat.shotsFired) * 100)
         : 0;
 
-    this.tally.finishTime = won ? this.runTime : null;
+    this.tally.finishTime = won ? (infiniteLaps ? (this.physics.bestLapTime ?? this.runTime) : this.runTime) : null;
+    this.tally.lapTimes = [...this.physics.lapTimes];
+    this.tally.lapsCompleted = this.physics.lapTimes.length;
+    this.tally.cleanLaps = this.physics.cleanLaps;
+    this.tally.bestLap = this.physics.bestLapTime;
     this.showGoals();
     const goalsDone = this.goals.filter((g) => goalState(g, this.tally) === 'done').length;
     const medal = medalFor(goalsDone, won);
-    const { newBestTime, newBestScore } = this.recordRun(won, finalScore, medal);
+    const { newBestTime, newBestLap, newBestScore } = this.recordRun(won, finalScore, medal);
+
+    const lengthScale = isCircuit
+      ? infiniteLaps
+        ? Math.max(1, (totalLength * Math.max(1, this.physics.lapTimes.length) * 0.72) / 2300)
+        : (totalLength * totalLaps * 0.72) / 2300
+      : totalLength / 2300;
 
     this.setPhase(won ? 'finished' : 'gameover');
     this.hud.showSummary({
@@ -1647,22 +1994,50 @@ class CanyonRideApp {
       eliminations: this.world.encounters.banditsEliminated + this.world.encounters.targetsHit,
       accuracyPct: acc,
       parTime,
-      lengthScale: totalLength / 2300,
+      lengthScale,
       medal,
       newBestTime,
       newBestScore,
+      isCircuit,
+      infiniteLaps,
+      archetypeLabel:
+        isCircuit && circuitArchetype ? CIRCUIT_ARCHETYPE_LABELS[circuitArchetype] : undefined,
+      lapTimes: isCircuit ? [...this.physics.lapTimes] : undefined,
+      bestLap: isCircuit ? this.physics.bestLapTime : undefined,
+      newBestLap,
     });
   }
 
-  private recordRun(won: boolean, score: number, medal: Medal): { newBestTime: boolean; newBestScore: boolean } {
+  private recordRun(
+    won: boolean,
+    score: number,
+    medal: Medal
+  ): { newBestTime: boolean; newBestLap: boolean; newBestScore: boolean } {
     // Test runs dropped in part-way down the canyon don't count
     if (import.meta.env.DEV && new URLSearchParams(window.location.search).has('startS')) {
-      return { newBestTime: false, newBestScore: false };
+      return { newBestTime: false, newBestLap: false, newBestScore: false };
     }
     const now = new Date();
     const key = this.recordKey();
-    const result = saveRun(key, { time: won ? this.runTime : null, score, medal }, now.getTime());
-    if (result.newBestTime) saveGhost(key, this.recorder.encode());
+    const isCircuit = this.world.path.isCircuit;
+    const isInfinite = this.world.path.infiniteLaps;
+    const result = saveRun(
+      key,
+      {
+        time: won && !isInfinite ? this.runTime : null,
+        bestLap: isCircuit ? this.physics.bestLapTime : null,
+        score,
+        medal,
+      },
+      now.getTime()
+    );
+    if (isCircuit) {
+      if ((result.newBestLap || result.newBestTime) && this.bestLapGhostEncoded) {
+        saveGhost(key, this.bestLapGhostEncoded);
+      }
+    } else if (result.newBestTime) {
+      saveGhost(key, this.recorder.encode());
+    }
     const defaultDailyEnv =
       (!this.customOptions.biome || this.customOptions.biome === 'auto') &&
       (!this.customOptions.timeOfDay || this.customOptions.timeOfDay === 'auto') &&
@@ -1681,6 +2056,24 @@ class CanyonRideApp {
         worldReady: this.worldReady,
         mobileLite: this.isMobileLite,
         seed: this.seed,
+        route: this.route,
+        circuitArchetype: this.worldReady ? this.world.path.circuitArchetype : this.circuitArchetype,
+        circuitMode: this.circuitMode,
+        infiniteLaps: this.worldReady ? this.world.path.infiniteLaps : this.circuitMode === 'hotlap',
+        forgivingGaps: this.forgivingGaps,
+        lap: this.worldReady ? this.physics.lap : 1,
+        totalLaps: this.worldReady ? this.world.path.totalLaps : 1,
+        lapTimes: this.worldReady ? [...this.physics.lapTimes] : [],
+        bestLapTime: this.worldReady ? this.physics.bestLapTime : null,
+        jumpCrossings: this.worldReady
+          ? this.world.path.jumpCrossings.map((jc) => ({
+              kind: jc.kind,
+              sTakeoff: jc.sTakeoff,
+              sLand: jc.sLand,
+              label: jc.label,
+            }))
+          : [],
+        collapsedBridgeIds: this.worldReady ? Array.from(this.world.path.collapsedBridgeIds) : [],
         biome: this.currentTheme.biomeId,
         biomeName: this.currentTheme.displayName,
         timeOfDay: this.currentTheme.timeOfDayId,
@@ -1688,6 +2081,9 @@ class CanyonRideApp {
         weather: this.currentTheme.weatherId,
         weatherLabel: this.currentTheme.weatherLabel,
         enemiesEnabled: this.enemiesEnabled,
+        autoThrottle: this.autoThrottlePref,
+        autoSteering: this.assist,
+        autoTricks: this.autoTricks,
         s: this.worldReady ? Math.round(this.physics.s * 10) / 10 : 0,
         d: this.worldReady ? Math.round(this.physics.d * 100) / 100 : 0,
         y: this.worldReady ? Math.round(this.physics.y * 10) / 10 : 535,
@@ -1754,7 +2150,60 @@ class CanyonRideApp {
         this.hud.setPhase(this.phase);
         this.touchControls.setPhase(this.phase);
       },
+      openDebugSnapshot: () => {
+        this.openDebugSnapshot();
+      },
+      closeDebugSnapshot: () => {
+        this.debugModal.close(false);
+      },
     };
+  }
+
+  private openDebugSnapshot(): void {
+    if (this.phase === 'debug') return;
+    this.phaseBeforeDebug = this.phase;
+    // Render one clean frame synchronously right before reading the WebGL framebuffer (never blank!)
+    if (this.world?.riverMesh) {
+      syncRiverSceneDepth(this.world.riverMesh, this.post.getSceneDepthState());
+    }
+    this.post.render();
+    const screenshot = captureCanvasPng(this.canvas);
+
+    const ctx: DebugSnapshotContext = {
+      scene: this.scene,
+      camera: this.cameraRig.camera,
+      cameraMode: this.cameraRig.mode,
+      bikeRoot: this.bike.root,
+      path: this.worldReady ? this.world.path : null,
+      worldGeo: this.worldReady ? this.world.worldGeo : null,
+      props: this.worldReady ? this.world.props : null,
+      riverMesh: this.worldReady ? this.world.riverMesh : null,
+      encountersGroup: this.worldReady ? this.world.encounters.group : null,
+      physics: this.worldReady ? this.physics : null,
+      theme: this.currentTheme,
+      seed: this.seed,
+      route: this.route,
+      circuitArchetypeSetting: this.circuitArchetype,
+      circuitMode: this.circuitMode,
+      forgivingGaps: this.forgivingGaps,
+      customOptions: this.customOptions,
+      assist: this.assist,
+      autoThrottle: this.autoThrottlePref,
+      autoTricks: this.autoTricks,
+      autoAim: this.autoAim.enabled,
+      enemiesEnabled: this.enemiesEnabled,
+      phaseBeforeDebug: this.phaseBeforeDebug,
+      runTime: this.runTime,
+      fps: this.fpsAvg,
+      isSoftware: this.isSoftware,
+      isMobileLite: this.isMobileLite,
+      renderScale: this.dynamicResolution?.scale ?? 1,
+      currentSectionName: null,
+      paceNoteText: this.worldReady ? this.currentTrailNote()?.text ?? null : null,
+    };
+    const snapshot = buildDebugSnapshot(ctx);
+    this.setPhase('debug');
+    this.debugModal.open(screenshot, snapshot, ctx, this.phaseBeforeDebug);
   }
 }
 

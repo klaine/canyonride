@@ -4,7 +4,7 @@ import { createCampBuilder } from './BanditCamp';
 import { createArrowBoardTexture } from './TurnSigns';
 import type { CanyonPath } from './CanyonPath';
 import type { CliffProbe } from './CliffProbe';
-import { buildRoofGeometry } from './RockTunnel';
+import { buildBoreFloorGeometry, buildRoofGeometry } from './RockTunnel';
 import { createRoofDresser } from './RoofDressing';
 import { buildWaterfall, createWaterMaterials } from './Waterfall';
 import type { SolidStructureColliderData } from './WorldObstacles';
@@ -45,6 +45,12 @@ export function buildSectionLandmarks(
       roof.castShadow = true;
       roof.receiveShadow = true;
       roofGroup.add(roof);
+      if (zone.style === 'bore' || zone.style === 'bore_gallery') {
+        const floor = new THREE.Mesh(track(buildBoreFloorGeometry(path, zone)), rockMaterial);
+        floor.receiveShadow = true;
+        floor.castShadow = false;
+        group.add(floor);
+      }
       group.add(roofGroup);
       roofs.push(roofGroup);
       dresser.dress(zone, group, roofGroup);

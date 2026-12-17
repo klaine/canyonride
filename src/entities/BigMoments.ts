@@ -30,10 +30,13 @@ export interface BigMomentsInput {
 export class BigMoments {
   readonly group = new THREE.Group();
   private readonly moments: Moment[] = [];
+  private readonly path: CanyonPath;
+  private bridgeCollapse: BridgeCollapse | null = null;
   private readonly rockMat: THREE.MeshStandardMaterial;
   private readonly hooks: MomentHooks;
 
   constructor({ path, uniforms, hooks, bike, decks, boulder, cliffAt, encounters, enemiesEnabled }: BigMomentsInput) {
+    this.path = path;
     this.hooks = hooks;
     const stage: MomentStage = { path, hooks };
     this.rockMat = new THREE.MeshStandardMaterial({
@@ -72,12 +75,31 @@ export class BigMoments {
     }
     const bridge = path.layout.collapsingBridge;
     const deck = bridge && decks.get(bridge.id);
-    if (bridge && deck) this.moments.push(new BridgeCollapse(bridge, deck, stage));
+    if (bridge && deck) {
+      this.bridgeCollapse = new BridgeCollapse(bridge, deck, stage);
+      this.moments.push(this.bridgeCollapse);
+    }
     for (const m of this.moments) this.group.add(m.group);
   }
 
   update(dt: number, time: number, rider: BikePhysics): void {
+    // On circuit runs, Lap 1 is a clean sighting lap; Big Moments & bridge collapse fire starting Lap 2!
+    if (this.path.isCircuit && rider.lap < 2) return;
     for (const m of this.moments) m.update(dt, time, rider);
+  }
+
+  /** Ensures the mutating circuit bridge is collapsed when entering Lap 3 (even if skipped via dev tools). */
+  ensureBridgeCollapsedForFinalLap(): void {
+    this.bridgeCollapse?.forceCollapsed();
+  }
+
+  /** Re-arms non-bridge moments (rockslide, flood, storm, outlaws) for periodic action in Infinite Hot Lap. */
+  resetNonBridgeMoments(): void {
+    for (const m of this.moments) {
+      if (m !== this.bridgeCollapse) m.reset();
+    }
+    this.hooks.rumble(0);
+    this.hooks.dustVolume(null);
   }
 
   reset(): void {

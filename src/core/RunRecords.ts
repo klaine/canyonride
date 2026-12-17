@@ -9,6 +9,7 @@ const MAX_GHOSTS = 8;
 
 export interface RunRecord {
   bestTime: number | null;
+  bestLap?: number | null;
   bestScore: number;
   medal: Medal;
   /** When this canyon was last finished or improved (ms since epoch). */
@@ -53,18 +54,26 @@ export function getRecord(key: string): RunRecord | null {
 export interface RecordUpdate {
   record: RunRecord;
   newBestTime: boolean;
+  newBestLap: boolean;
   newBestScore: boolean;
 }
 
 /** Folds a finished run into the canyon's record. `time` is null when the rider didn't make it. */
-export function saveRun(key: string, run: { time: number | null; score: number; medal: Medal }, now: number): RecordUpdate {
+export function saveRun(
+  key: string,
+  run: { time: number | null; bestLap?: number | null; score: number; medal: Medal },
+  now: number
+): RecordUpdate {
   const records = allRecords();
   const before = records[key] ?? null;
   const newBestTime = run.time !== null && (before?.bestTime == null || run.time < before.bestTime);
+  const newBestLap =
+    run.bestLap != null && (before?.bestLap == null || run.bestLap < before.bestLap);
   const newBestScore = run.score > (before?.bestScore ?? 0);
   const oldMedal = before?.medal ?? 'none';
   const record: RunRecord = {
     bestTime: newBestTime ? run.time : (before?.bestTime ?? null),
+    bestLap: newBestLap ? (run.bestLap ?? null) : (before?.bestLap ?? null),
     bestScore: Math.max(run.score, before?.bestScore ?? 0),
     medal: MEDAL_ORDER.indexOf(run.medal) > MEDAL_ORDER.indexOf(oldMedal) ? run.medal : oldMedal,
     updated: now,
@@ -72,7 +81,7 @@ export function saveRun(key: string, run: { time: number | null; score: number; 
   records[key] = record;
   const newest = Object.entries(records).sort(([, a], [, b]) => b.updated - a.updated);
   write(RECORDS_KEY, JSON.stringify(Object.fromEntries(newest.slice(0, MAX_RECORDS))));
-  return { record, newBestTime, newBestScore };
+  return { record, newBestTime, newBestLap, newBestScore };
 }
 
 export function loadGhost(key: string): string | null {

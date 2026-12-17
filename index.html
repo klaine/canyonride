@@ -53,25 +53,40 @@
 
     <!-- Active Ride HUD -->
     <header id="hud-top" class="hud-top hidden">
-      <div class="hud-panel descent-panel">
-        <div class="descent-labels">
-          <span class="tag-label">ALT <strong id="hud-elev">535m</strong></span>
-          <span class="timer-block">
-            <span class="timer-readout" id="hud-timer">00:00.0</span>
-            <span id="hud-ghost-delta" class="ghost-delta" title="Against your best run"></span>
-          </span>
-          <span class="tag-label"><span id="hud-to">RIVER</span> <strong id="hud-to-elev">10m</strong></span>
+      <div class="hud-top-left">
+        <div class="hud-panel descent-panel">
+          <div class="descent-labels">
+            <span class="tag-label">ALT <strong id="hud-elev">535m</strong></span>
+            <span class="timer-block">
+              <span class="timer-readout" id="hud-timer">00:00.0</span>
+              <span id="hud-ghost-delta" class="ghost-delta" title="Against your best run"></span>
+            </span>
+            <span class="tag-label"><span id="hud-to">RIVER</span> <strong id="hud-to-elev">10m</strong></span>
+          </div>
+          <div class="descent-track">
+            <div id="descent-fill" class="descent-fill"></div>
+            <div id="descent-marker" class="descent-marker"></div>
+          </div>
+          <div class="descent-sub">
+            <span id="hud-seed-badge">SEED: KAIBAB-402</span>
+            <span id="hud-progress-pct">0% TO RIVER</span>
+          </div>
+          <div id="hud-mode-badges" class="hud-mode-badges" aria-live="polite"></div>
+          <ul id="hud-goals" class="goal-list goal-list-hud"></ul>
         </div>
-        <div class="descent-track">
-          <div id="descent-fill" class="descent-fill"></div>
-          <div id="descent-marker" class="descent-marker"></div>
+        <div id="circuit-minimap" class="hud-panel circuit-minimap hidden" aria-label="Circuit elevation map">
+          <div class="minimap-header">
+            <span id="minimap-lap-label" class="minimap-lap">LAP 1/3</span>
+            <span id="minimap-best-lap" class="minimap-best"></span>
+          </div>
+          <svg id="minimap-svg" class="minimap-svg" viewBox="0 0 120 120" aria-hidden="true">
+            <g id="minimap-track-layer"></g>
+            <circle id="minimap-ghost" class="minimap-ghost hidden" r="3.4" cx="60" cy="60" />
+            <g id="minimap-player" class="minimap-player" transform="translate(60,60)">
+              <polygon points="0,-5.5 4.2,4.5 0,2.2 -4.2,4.5" />
+            </g>
+          </svg>
         </div>
-        <div class="descent-sub">
-          <span id="hud-seed-badge">SEED: KAIBAB-402</span>
-          <span id="hud-progress-pct">0% TO RIVER</span>
-        </div>
-        <div id="hud-mode-badges" class="hud-mode-badges" aria-live="polite"></div>
-        <ul id="hud-goals" class="goal-list goal-list-hud"></ul>
       </div>
 
       <div class="hud-panel score-panel">
@@ -287,9 +302,43 @@
           </div>
           <div class="route-row">
             <span class="param-label">ROUTE</span>
-            <div class="enemies-pills" role="group" aria-label="Route">
+            <div class="route-pills" role="group" aria-label="Route">
               <button type="button" class="enemy-pill route-pill active" data-route="descent">RIM TO RIVER</button>
-              <button type="button" class="enemy-pill route-pill" data-route="climb">CLIMB BACK TO THE RIM</button>
+              <button type="button" class="enemy-pill route-pill" data-route="climb">CLIMB TO RIM</button>
+              <button type="button" class="enemy-pill route-pill" data-route="circuit">CIRCUIT</button>
+            </div>
+          </div>
+          <div id="circuit-options-row" class="circuit-options-row hidden">
+            <label class="param-field circuit-arch-field" for="circuit-select">
+              <span class="param-label">CIRCUIT ARCHETYPE</span>
+              <select id="circuit-select" class="param-select">
+                <option value="auto">Auto (Biome)</option>
+                <option value="stacked_gorge">Stacked Gorge</option>
+                <option value="figure_eight">Over-Under Figure-8</option>
+                <option value="mesa_ring">Mesa Ring</option>
+                <option value="corkscrew_mine">Corkscrew Mine</option>
+                <option value="stunt_bowl">Stunt Bowl</option>
+              </select>
+            </label>
+            <div
+              class="enemies-toggle-row"
+              title="3-Lap Race with finish ranking, or endless Infinite Hot Lap chasing your live best-lap ghost."
+            >
+              <span class="param-label">CIRCUIT FORMAT</span>
+              <div class="enemies-pills" role="group" aria-label="Circuit format">
+                <button type="button" class="enemy-pill circuit-mode-pill active" data-circuit-mode="race">3 LAPS</button>
+                <button type="button" class="enemy-pill circuit-mode-pill" data-circuit-mode="hotlap">HOT LAP ∞</button>
+              </div>
+            </div>
+            <div
+              class="enemies-toggle-row"
+              title="Strict (default): chasm &amp; step-up jumps require speed and commitment. Forgiving: adds bailout bridges &amp; catwalks."
+            >
+              <span class="param-label">MULTI-LEVEL GAPS</span>
+              <div class="enemies-pills" role="group" aria-label="Toggle forgiving multi-level gap jumps">
+                <button type="button" class="enemy-pill gap-pill active" data-gaps="strict">STRICT</button>
+                <button type="button" class="enemy-pill gap-pill" data-gaps="forgiving">FORGIVING</button>
+              </div>
             </div>
           </div>
           <div class="toggle-params-row">
@@ -302,11 +351,25 @@
                 <button type="button" class="cam-pill" data-cam="first">HELMET CAM</button>
               </div>
             </div>
-            <div class="enemies-toggle-row" title="Holds corners and steers around hazards for you">
-              <span class="param-label">ASSIST</span>
-              <div class="enemies-pills" role="group" aria-label="Toggle riding assist">
+            <div class="enemies-toggle-row" title="Automatically holds throttle for you (hold Brake / S to slow or stop)">
+              <span class="param-label">AUTO THROTTLE</span>
+              <div class="enemies-pills" role="group" aria-label="Toggle auto-throttle">
+                <button type="button" class="enemy-pill autogas-pill" data-autogas="on">ON</button>
+                <button type="button" class="enemy-pill autogas-pill active" data-autogas="off">OFF</button>
+              </div>
+            </div>
+            <div class="enemies-toggle-row" title="Holds canyon corners and steers around hazards automatically">
+              <span class="param-label">AUTO STEERING</span>
+              <div class="enemies-pills" role="group" aria-label="Toggle auto-steering">
                 <button type="button" class="enemy-pill assist-pill" data-assist="on">ON</button>
                 <button type="button" class="enemy-pill assist-pill active" data-assist="off">OFF</button>
+              </div>
+            </div>
+            <div class="enemies-toggle-row" title="Fits a landable trick automatically to each jump so W/S/A/D stay focused on riding">
+              <span class="param-label">AUTO TRICKS</span>
+              <div class="enemies-pills" role="group" aria-label="Toggle auto-tricks">
+                <button type="button" class="enemy-pill autotricks-pill active" data-autotricks="on">ON</button>
+                <button type="button" class="enemy-pill autotricks-pill" data-autotricks="off">OFF</button>
               </div>
             </div>
             <div class="enemies-toggle-row" title="Swings the sight onto targets for you. Firing is still up to you">
@@ -321,13 +384,6 @@
               <div class="enemies-pills" role="group" aria-label="Toggle enemies">
                 <button type="button" class="enemy-pill active" data-enemies="on">ON</button>
                 <button type="button" class="enemy-pill" data-enemies="off">OFF</button>
-              </div>
-            </div>
-            <div class="enemies-toggle-row touch-only-toggle" title="Automatically holds throttle on touch screens (pull stick down to brake)">
-              <span class="param-label">AUTO-GAS</span>
-              <div class="enemies-pills" role="group" aria-label="Toggle auto-throttle">
-                <button type="button" class="enemy-pill autogas-pill active" data-autogas="on">ON</button>
-                <button type="button" class="enemy-pill autogas-pill" data-autogas="off">OFF</button>
               </div>
             </div>
           </div>
@@ -376,12 +432,12 @@
         </div>
 
         <div class="controls-grid controls-grid-desktop">
-          <div class="ctrl-item"><strong>W / S</strong><span>Gas / Brake (Fresh Press in Air: Front &amp; Backflip)</span></div>
-          <div class="ctrl-item"><strong>A / D</strong><span>Steer · Brake to Slide (360 Spin in Air)</span></div>
-          <div class="ctrl-item"><strong>SHIFT / Q / E</strong><span>Tailwhip · Hold Q Nac-Nac · Hold E Superman</span></div>
+          <div class="ctrl-item"><strong>W / S</strong><span>Gas / Brake (Manual Flips When Auto Tricks Off)</span></div>
+          <div class="ctrl-item"><strong>A / D</strong><span>Steer · Brake Slide (Air Line Trim / 360 If Manual)</span></div>
+          <div class="ctrl-item"><strong>SHIFT / Q / E</strong><span>Manual Stunts (Whip · Nac-Nac · Superman)</span></div>
           <div class="ctrl-item"><strong>SPACE</strong><span>Hold Preload · Release Over Lip to Pop</span></div>
           <div class="ctrl-item"><strong>MOUSE</strong><span>LMB Shoot · RMB or R Reload (Fast in Air) · Scroll Zoom</span></div>
-          <div class="ctrl-item"><strong>SHORTCUTS</strong><span>T Auto-Aim · V Cam · M Mute · Backspace Restart · Gamepad</span></div>
+          <div class="ctrl-item"><strong>SHORTCUTS</strong><span>T Auto-Aim · V Cam · M Mute · F9 / ` Bug Snapshot · Backspace Retry</span></div>
         </div>
 
         <div class="controls-grid controls-grid-touch">
@@ -447,24 +503,38 @@
           </div>
         </div>
         <div class="assist-inline">
+          <span class="param-label">AUTO THROTTLE · HOLDS GAS FOR YOU</span>
+          <div class="enemies-pills" role="group" aria-label="Toggle auto-throttle">
+            <button type="button" class="enemy-pill autogas-pill" data-autogas="on">ON</button>
+            <button type="button" class="enemy-pill autogas-pill active" data-autogas="off">OFF</button>
+          </div>
+        </div>
+        <div class="assist-inline">
+          <span class="param-label">AUTO STEERING · HOLDS CORNERS &amp; LINES</span>
+          <div class="enemies-pills" role="group" aria-label="Toggle auto-steering">
+            <button type="button" class="enemy-pill assist-pill" data-assist="on">ON</button>
+            <button type="button" class="enemy-pill assist-pill active" data-assist="off">OFF</button>
+          </div>
+        </div>
+        <div class="assist-inline">
+          <span class="param-label">AUTO TRICKS · LANDS JUMPS AUTOMATICALLY</span>
+          <div class="enemies-pills" role="group" aria-label="Toggle auto-tricks">
+            <button type="button" class="enemy-pill autotricks-pill active" data-autotricks="on">ON</button>
+            <button type="button" class="enemy-pill autotricks-pill" data-autotricks="off">OFF</button>
+          </div>
+        </div>
+        <div class="assist-inline">
           <span class="param-label">AUTO-AIM · SWINGS THE SIGHT ONTO TARGETS</span>
           <div class="enemies-pills" role="group" aria-label="Toggle auto-aim">
             <button type="button" class="enemy-pill autoaim-pill" data-autoaim="on">ON</button>
             <button type="button" class="enemy-pill autoaim-pill active" data-autoaim="off">OFF</button>
           </div>
         </div>
-        <div class="assist-inline">
-          <span class="param-label">ASSIST · HOLDS CORNERS, DODGES HAZARDS</span>
-          <div class="enemies-pills" role="group" aria-label="Toggle riding assist">
-            <button type="button" class="enemy-pill assist-pill" data-assist="on">ON</button>
-            <button type="button" class="enemy-pill assist-pill active" data-assist="off">OFF</button>
-          </div>
-        </div>
-        <div class="assist-inline touch-only-toggle">
-          <span class="param-label">AUTO-GAS · HOLDS THROTTLE ON TOUCH</span>
-          <div class="enemies-pills" role="group" aria-label="Toggle auto-throttle">
-            <button type="button" class="enemy-pill autogas-pill active" data-autogas="on">ON</button>
-            <button type="button" class="enemy-pill autogas-pill" data-autogas="off">OFF</button>
+        <div id="pause-gaps-row" class="assist-inline hidden">
+          <span class="param-label">MULTI-LEVEL GAPS · STRICT VS BAILOUT</span>
+          <div class="enemies-pills" role="group" aria-label="Toggle forgiving multi-level gap jumps">
+            <button type="button" class="enemy-pill gap-pill active" data-gaps="strict">STRICT</button>
+            <button type="button" class="enemy-pill gap-pill" data-gaps="forgiving">FORGIVING</button>
           </div>
         </div>
         <div class="assist-inline">
@@ -479,7 +549,7 @@
             <div class="ctrl-item"><strong>SPACE</strong><span>Hold Preload · Pop</span></div>
             <div class="ctrl-item"><strong>SHIFT / Q / E</strong><span>Whip · Nac · Superman</span></div>
             <div class="ctrl-item"><strong>LMB / RMB / R</strong><span>Shoot · Reload (Air Fast)</span></div>
-            <div class="ctrl-item"><strong>T / V / M / BKSP</strong><span>Auto-Aim · Cam · Mute · Retry</span></div>
+            <div class="ctrl-item"><strong>T / V / M / F9</strong><span>Auto-Aim · Cam · Mute · Bug Snapshot (`)</span></div>
           </div>
           <div class="controls-grid controls-grid-touch pause-controls-grid">
             <div class="ctrl-item"><strong>STICK</strong><span>Carve · Brake · Air Tricks</span></div>
@@ -492,6 +562,12 @@
           <button type="button" id="resume-btn" class="primary-btn">RESUME RIDE</button>
           <button type="button" id="pause-restart-btn" class="secondary-btn">RESTART SEED</button>
         </div>
+        <button type="button" id="pause-finish-hotlap-btn" class="secondary-btn pause-menu-btn pause-hotlap-btn hidden">
+          END HOT LAP SESSION
+        </button>
+        <button type="button" id="pause-debug-btn" class="secondary-btn pause-menu-btn">
+          BUG SNAPSHOT &amp; CONTEXT [F9 / `]
+        </button>
         <button type="button" id="pause-menu-btn" class="secondary-btn pause-menu-btn">
           CANYON SETUP &amp; SEED
         </button>
@@ -526,11 +602,34 @@
           <div class="stat-box"><span>ACCURACY</span><strong id="stat-acc">0%</strong></div>
         </div>
 
+        <div id="finish-laps-row" class="finish-laps-row hidden"></div>
+
         <div class="assist-inline">
-          <span class="param-label">ASSIST · HOLDS CORNERS, DODGES HAZARDS</span>
-          <div class="enemies-pills" role="group" aria-label="Toggle riding assist">
+          <span class="param-label">AUTO THROTTLE · HOLDS GAS FOR YOU</span>
+          <div class="enemies-pills" role="group" aria-label="Toggle auto-throttle">
+            <button type="button" class="enemy-pill autogas-pill" data-autogas="on">ON</button>
+            <button type="button" class="enemy-pill autogas-pill active" data-autogas="off">OFF</button>
+          </div>
+        </div>
+        <div class="assist-inline">
+          <span class="param-label">AUTO STEERING · HOLDS CORNERS &amp; LINES</span>
+          <div class="enemies-pills" role="group" aria-label="Toggle auto-steering">
             <button type="button" class="enemy-pill assist-pill" data-assist="on">ON</button>
             <button type="button" class="enemy-pill assist-pill active" data-assist="off">OFF</button>
+          </div>
+        </div>
+        <div class="assist-inline">
+          <span class="param-label">AUTO TRICKS · LANDS JUMPS AUTOMATICALLY</span>
+          <div class="enemies-pills" role="group" aria-label="Toggle auto-tricks">
+            <button type="button" class="enemy-pill autotricks-pill active" data-autotricks="on">ON</button>
+            <button type="button" class="enemy-pill autotricks-pill" data-autotricks="off">OFF</button>
+          </div>
+        </div>
+        <div id="finish-gaps-row" class="assist-inline hidden">
+          <span class="param-label">MULTI-LEVEL GAPS · STRICT VS BAILOUT</span>
+          <div class="enemies-pills" role="group" aria-label="Toggle forgiving multi-level gap jumps">
+            <button type="button" class="enemy-pill gap-pill active" data-gaps="strict">STRICT</button>
+            <button type="button" class="enemy-pill gap-pill" data-gaps="forgiving">FORGIVING</button>
           </div>
         </div>
         <div class="modal-buttons">
@@ -539,6 +638,90 @@
         </div>
         <button type="button" id="other-way-btn" class="secondary-btn pause-menu-btn">CLIMB BACK TO THE RIM</button>
         <button type="button" id="finish-menu-btn" class="secondary-btn pause-menu-btn">CANYON SETUP &amp; SEED</button>
+      </div>
+    </section>
+
+    <!-- Debug Bug Snapshot & AI Context Modal (Hotkey: F9 or ` Backtick) -->
+    <section
+      id="debug-overlay"
+      class="overlay-screen hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="debug-modal-title"
+    >
+      <div class="overlay-card debug-card">
+        <div class="debug-header">
+          <div>
+            <div class="eyebrow">AI BUG REPORT CAPTURE · GAME PAUSED</div>
+            <h2 id="debug-modal-title" class="modal-heading debug-heading">DEBUG SNAPSHOT</h2>
+          </div>
+          <div class="debug-header-right">
+            <span id="debug-summary-pill" class="debug-summary-pill">KAIBAB-402</span>
+            <span class="debug-kbd-pill">F9 / `</span>
+            <button type="button" id="debug-close-x" class="debug-close-btn" aria-label="Close debug snapshot">
+              ×
+            </button>
+          </div>
+        </div>
+
+        <div class="debug-grid">
+          <div class="debug-shot-col">
+            <div class="debug-section-label">
+              <span>CAPTURED FRAME</span>
+              <span id="debug-shot-dims" class="debug-muted-tag">—</span>
+            </div>
+            <div id="debug-shot-wrap" class="debug-shot-wrap" title="Click anywhere on the screenshot to raycast & pin that 3D point in the report">
+              <img id="debug-shot-img" class="debug-shot-img" alt="Captured game frame" />
+              <div id="debug-pin-marker" class="debug-pin-marker hidden" aria-hidden="true"></div>
+            </div>
+            <div id="debug-pin-hint" class="debug-pin-hint">
+              Click anywhere on the frame to raycast &amp; pin a specific rock/gap in 3D · Right-click image to copy directly.
+            </div>
+            <div class="debug-btn-row">
+              <button type="button" id="debug-copy-img-btn" class="primary-btn debug-btn">COPY SCREENSHOT</button>
+              <button type="button" id="debug-save-img-btn" class="secondary-btn debug-btn">SAVE PNG</button>
+              <button type="button" id="debug-clear-pin-btn" class="secondary-btn debug-btn hidden">CLEAR PIN</button>
+            </div>
+          </div>
+
+          <div class="debug-text-col">
+            <label class="debug-field" for="debug-note-input">
+              <span class="debug-section-label">
+                <span>WHAT'S WRONG? (OPTIONAL NOTE)</span>
+                <span class="debug-muted-tag">Prepended to report</span>
+              </span>
+              <textarea
+                id="debug-note-input"
+                class="debug-note-input"
+                rows="2"
+                placeholder="e.g. Floating rock on right cliff, riding through stone at tunnel mouth, sky gap in wall..."
+              ></textarea>
+            </label>
+
+            <label class="debug-field debug-report-field" for="debug-report-text">
+              <span class="debug-section-label">
+                <span>CONTEXT REPORT (SEED, POSITION, CAMERA, RAYCAST &amp; FEATURES)</span>
+                <span id="debug-copy-status" class="debug-copy-status" aria-live="polite"></span>
+              </span>
+              <textarea
+                id="debug-report-text"
+                class="debug-report-text"
+                readonly
+                spellcheck="false"
+              ></textarea>
+            </label>
+
+            <div class="debug-btn-row">
+              <button type="button" id="debug-copy-text-btn" class="primary-btn debug-btn">COPY TEXT REPORT</button>
+              <button type="button" id="debug-copy-url-btn" class="secondary-btn debug-btn">COPY REPRO URL</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="debug-footer">
+          <button type="button" id="debug-resume-btn" class="primary-btn">RESUME RIDE</button>
+          <button type="button" id="debug-pause-menu-btn" class="secondary-btn">PAUSE MENU</button>
+        </div>
       </div>
     </section>
 

@@ -12,7 +12,7 @@ export class InputManager {
   forceThrottle = false;
   /** True while actively riding (gates preventDefault, RMB reload, context menu). */
   isPlaying = false;
-  /** Optional hands-free gas on touch screens (brake still overrides). */
+  /** Hands-free gas toggle (OFF by default; brake still overrides). Works on both desktop and touch. */
   autoThrottle = false;
 
   /** True when playing on a phone/tablet coarse pointer, ?touch=1, or after any touch event. */
@@ -117,6 +117,9 @@ export class InputManager {
         this.setTouchMode(false);
       }
       if (this.isPlaying && ['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(code)) {
+        e.preventDefault();
+      }
+      if (code === 'F9' || code === 'Backquote') {
         e.preventDefault();
       }
     };
@@ -448,7 +451,7 @@ export class InputManager {
     if (!(target instanceof HTMLElement)) return false;
     return Boolean(
       target.closest(
-        'button, input, select, .overlay-card, .hud-action-btn, .touch-controls, .weapon-panel'
+        'button, input, textarea, select, .overlay-card, .hud-action-btn, .touch-controls, .weapon-panel'
       )
     );
   }
@@ -469,7 +472,7 @@ export class InputManager {
     return (
       this.forceThrottle ||
       this.touchThrottle ||
-      (this.isTouchActive && this.autoThrottle && !this.brake) ||
+      (this.autoThrottle && !this.brake) ||
       this.gpThrottle ||
       this.isDown('KeyW') ||
       this.isDown('ArrowUp')
@@ -593,6 +596,10 @@ export class InputManager {
 
   get quickRestartJustPressed(): boolean {
     return this.wasPressed('Backspace');
+  }
+
+  get debugSnapshotJustPressed(): boolean {
+    return this.wasPressed('F9') || this.wasPressed('Backquote');
   }
 
   get pauseJustPressed(): boolean {

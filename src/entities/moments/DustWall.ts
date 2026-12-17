@@ -36,7 +36,7 @@ export class DustWall implements Moment {
     if (!this.active) {
       if (this.done || rider.branch !== 'main' || rider.s < this.stretch.sStart || rider.s > this.stretch.sEnd) return;
       this.active = true;
-      const ahead = path.samplePath(Math.min(path.totalLength, rider.s + 120), 'main').trailPos;
+      const ahead = path.samplePath(path.advanceS(rider.s, 120), 'main').trailPos;
       axis.copy(ahead).sub(path.samplePath(rider.s, 'main').trailPos).setY(0).normalize();
       this.volume.front = rider.worldPos.dot(axis) + FIRST_SEEN;
     }

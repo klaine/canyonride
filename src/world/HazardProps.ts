@@ -28,6 +28,7 @@ export function placeHazards(path: CanyonPath, sStart: number, sEnd: number, pla
   };
 
   for (const h of path.layout.hazards) {
+    if ((h.minLap ?? 1) > 1) continue;
     if (h.s < sStart || h.s >= sEnd) continue;
     const rng = new SeededRandom(`${path.seed}-hazard-${h.id}`);
     const ps = path.samplePath(h.s, 'main');

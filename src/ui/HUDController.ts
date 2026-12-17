@@ -1,9 +1,18 @@
 import { CalloutItem } from '../entities/TrickSystem';
 import { CameraMode } from '../camera/CameraRig';
 import type { GoalState, Medal } from '../core/Goals';
-import type { CanyonBiomeId, CanyonCustomOptions, Route, TimeOfDayId, WeatherId } from '../world/CanyonTheme';
+import type { CanyonPath } from '../world/CanyonPath';
+import type {
+  CanyonBiomeId,
+  CanyonCustomOptions,
+  CircuitArchetype,
+  CircuitMode,
+  Route,
+  TimeOfDayId,
+  WeatherId,
+} from '../world/CanyonTheme';
 
-export type GamePhase = 'title' | 'playing' | 'paused' | 'finished' | 'gameover';
+export type GamePhase = 'title' | 'playing' | 'paused' | 'debug' | 'finished' | 'gameover';
 
 export interface HudSnapshot {
   elevation: number;
@@ -41,7 +50,20 @@ export interface HudSnapshot {
   autoAimOn?: boolean;
   assistOn?: boolean;
   autoThrottleOn?: boolean;
+  autoTricksOn?: boolean;
   isTouch?: boolean;
+  isCircuit?: boolean;
+  infiniteLaps?: boolean;
+  lap?: number;
+  totalLaps?: number;
+  lapTime?: number;
+  bestLapTime?: number | null;
+  forgivingGaps?: boolean;
+  mutationBadge?: string | null;
+  playerPos?: { x: number; z: number };
+  playerFwd?: { x: number; z: number };
+  ghostPos?: { x: number; z: number };
+  ghostVisible?: boolean;
 }
 
 export interface GoalView {
@@ -65,6 +87,12 @@ export interface FinishSummary {
   medal: Medal;
   newBestTime: boolean;
   newBestScore: boolean;
+  isCircuit?: boolean;
+  infiniteLaps?: boolean;
+  archetypeLabel?: string;
+  lapTimes?: number[];
+  bestLap?: number | null;
+  newBestLap?: boolean;
 }
 
 export class HUDController {
@@ -136,14 +164,43 @@ export class HUDController {
   readonly camPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.cam-pill'));
   readonly enemyPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.enemy-pill[data-enemies]'));
   readonly routePills = Array.from(document.querySelectorAll<HTMLButtonElement>('.route-pill'));
+  readonly circuitOptionsRow = document.getElementById('circuit-options-row');
+  readonly pauseGapsRow = document.getElementById('pause-gaps-row');
+  readonly circuitSelect = document.getElementById('circuit-select') as HTMLSelectElement | null;
+  readonly circuitModePills = Array.from(document.querySelectorAll<HTMLButtonElement>('.circuit-mode-pill'));
+  readonly gapPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.gap-pill'));
+  readonly pauseFinishHotlapBtn = document.getElementById('pause-finish-hotlap-btn') as HTMLButtonElement | null;
+  readonly pauseDebugBtn = document.getElementById('pause-debug-btn') as HTMLButtonElement | null;
   readonly otherWayBtn = document.getElementById('other-way-btn') as HTMLButtonElement;
   private readonly hudTo = document.getElementById('hud-to')!;
   private readonly hudToElev = document.getElementById('hud-to-elev')!;
+  private readonly circuitMinimap = document.getElementById('circuit-minimap');
+  private readonly minimapTrackLayer = document.getElementById('minimap-track-layer') as SVGGElement | null;
+  private readonly minimapPlayer = document.getElementById('minimap-player') as SVGGElement | null;
+  private readonly minimapGhost = document.getElementById('minimap-ghost') as SVGCircleElement | null;
+  private readonly minimapLapLabel = document.getElementById('minimap-lap-label');
+  private readonly minimapBestLap = document.getElementById('minimap-best-lap');
+  private readonly finishLapsRow = document.getElementById('finish-laps-row');
+  private route: Route = 'descent';
+  private circuitMode: CircuitMode = 'race';
   private climbing = false;
   private startLoading = false;
+  private minimapTransform: {
+    minX: number;
+    minZ: number;
+    scale: number;
+    ox: number;
+    oz: number;
+  } | null = null;
+  private prevMinimapPlayerTransform = '';
+  private prevMinimapGhostKey = '';
+  private prevMinimapLapStr = '';
+  private prevMinimapBestStr = '';
+  private prevToElevStr = '';
   readonly autoAimPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.autoaim-pill'));
   readonly assistPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.assist-pill'));
   readonly autoGasPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.autogas-pill'));
+  readonly autoTricksPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.autotricks-pill'));
   readonly pauseMuteBtn = document.getElementById('pause-mute-btn') as HTMLButtonElement | null;
   readonly finishMenuBtn = document.getElementById('finish-menu-btn') as HTMLButtonElement | null;
   readonly touchZoomInBtn = document.getElementById('touch-zoom-in') as HTMLButtonElement | null;
@@ -280,14 +337,263 @@ export class HUDController {
   }
 
   setRouteUI(route: Route): void {
+    this.route = route;
     this.climbing = route === 'climb';
+    const isCircuit = route === 'circuit';
+    const isHotLap = isCircuit && this.circuitMode === 'hotlap';
     for (const btn of this.routePills) btn.classList.toggle('active', btn.dataset.route === route);
-    this.hudTo.textContent = this.climbing ? 'RIM' : 'RIVER';
-    this.hudToElev.textContent = this.climbing ? '535m' : '10m';
-    this.otherWayBtn.textContent = this.climbing ? 'RIDE BACK DOWN TO THE RIVER' : 'CLIMB BACK TO THE RIM';
+    this.circuitOptionsRow?.classList.toggle('hidden', !isCircuit);
+    this.pauseGapsRow?.classList.toggle('hidden', !isCircuit);
+    this.pauseFinishHotlapBtn?.classList.toggle('hidden', !isHotLap);
+    this.circuitMinimap?.classList.toggle('hidden', !isCircuit);
+    this.hudTo.textContent = isCircuit ? 'LAP' : this.climbing ? 'RIM' : 'RIVER';
+    this.hudToElev.textContent = isCircuit ? (isHotLap ? '1 · ∞' : '1 / 3') : this.climbing ? '535m' : '10m';
+    this.prevToElevStr = this.hudToElev.textContent;
+    this.otherWayBtn.textContent = isCircuit
+      ? 'RIDE RIM TO RIVER'
+      : this.climbing
+        ? 'RACE A CANYON CIRCUIT'
+        : 'CLIMB BACK TO THE RIM';
     if (!this.startLoading) {
-      this.startBtn.textContent = this.climbing ? 'CLIMB THE CANYON' : 'DROP INTO CANYON';
+      this.startBtn.textContent = isCircuit
+        ? isHotLap
+          ? 'START HOT LAP ∞'
+          : 'RACE THE CIRCUIT'
+        : this.climbing
+          ? 'CLIMB THE CANYON'
+          : 'DROP INTO CANYON';
     }
+  }
+
+  setCircuitModeUI(mode: CircuitMode): void {
+    this.circuitMode = mode;
+    for (const btn of this.circuitModePills) {
+      btn.classList.toggle('active', btn.dataset.circuitMode === mode);
+    }
+    this.setRouteUI(this.route);
+  }
+
+  setCircuitArchetypeUI(archetype: CircuitArchetype | 'auto'): void {
+    if (!this.circuitSelect) return;
+    this.circuitSelect.value = archetype;
+    this.circuitSelect.classList.toggle('is-custom', archetype !== 'auto');
+  }
+
+  setForgivingGapsUI(forgiving: boolean): void {
+    const val = forgiving ? 'forgiving' : 'strict';
+    for (const btn of this.gapPills) {
+      btn.classList.toggle('active', btn.dataset.gaps === val);
+    }
+  }
+
+  /** Renders a clean 2D elevation-coded SVG mini-map for circuit tracks (zero per-frame path rebuilds). */
+  setCircuitMap(path: CanyonPath): void {
+    if (!this.circuitMinimap || !this.minimapTrackLayer) return;
+    if (!path.isCircuit) {
+      this.circuitMinimap.classList.add('hidden');
+      this.minimapTransform = null;
+      return;
+    }
+    this.circuitMinimap.classList.remove('hidden');
+
+    const ns = 'http://www.w3.org/2000/svg';
+    const mk = (tag: string, attrs: Record<string, string>) => {
+      const el = document.createElementNS(ns, tag);
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+      return el;
+    };
+
+    // Gather 2D world bounds across main & optional alt branch
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+
+    const step = Math.max(6, Math.round(path.totalLength / 180));
+    const pts: Array<{
+      s: number;
+      x: number;
+      z: number;
+      y: number;
+      isBore: boolean;
+      isBridge: boolean;
+    }> = [];
+    for (let s = 0; s < path.totalLength; s += step) {
+      const ps = path.samplePath(s, 'main');
+      const roof = path.roofAt(s, 'main');
+      const isBore = roof !== null && (roof.style === 'bore' || roof.style === 'bore_gallery');
+      const isBridge = ps.onBridge !== null;
+      const x = ps.trailPos.x;
+      const z = ps.trailPos.z;
+      const y = ps.ledgeY;
+      pts.push({ s, x, z, y, isBore, isBridge });
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+
+    const altPts: Array<{ x: number; z: number; isBore: boolean }> = [];
+    if (path.hasFork) {
+      for (let s = path.forkZone.sWidenStart; s <= path.forkZone.sMergeEnd; s += step) {
+        const ps = path.samplePath(s, 'alt');
+        const roof = path.roofAt(s, 'alt');
+        const isBore = roof !== null && (roof.style === 'bore' || roof.style === 'bore_gallery');
+        const x = ps.trailPos.x;
+        const z = ps.trailPos.z;
+        altPts.push({ x, z, isBore });
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+      }
+    }
+
+    const spanX = Math.max(40, maxX - minX);
+    const spanZ = Math.max(40, maxZ - minZ);
+    const pad = 12;
+    const drawSize = 120 - pad * 2;
+    const scale = drawSize / Math.max(spanX, spanZ);
+    const ox = pad + (drawSize - spanX * scale) * 0.5;
+    const oz = pad + (drawSize - spanZ * scale) * 0.5;
+    this.minimapTransform = { minX, minZ, scale, ox, oz };
+    const toSvg = (wx: number, wz: number): [number, number] => [
+      ox + (wx - minX) * scale,
+      oz + (wz - minZ) * scale,
+    ];
+
+    const layer = this.minimapTrackLayer;
+    layer.replaceChildren();
+
+    // Soft background outline of closed loop for instant figure-ground readability
+    const fullPoints = pts
+      .map((p) => {
+        const [sx, sy] = toSvg(p.x, p.z);
+        return `${sx.toFixed(1)},${sy.toFixed(1)}`;
+      })
+      .join(' ');
+    layer.appendChild(
+      mk('polygon', {
+        points: fullPoints,
+        fill: 'none',
+        stroke: 'rgba(10, 6, 4, 0.85)',
+        'stroke-width': '5.8',
+        'stroke-linejoin': 'round',
+      })
+    );
+
+    // Optional alt shortcut / high-line branch
+    if (altPts.length >= 2) {
+      const altStr = altPts
+        .map((p) => {
+          const [sx, sy] = toSvg(p.x, p.z);
+          return `${sx.toFixed(1)},${sy.toFixed(1)}`;
+        })
+        .join(' ');
+      const isTunnelShortcut = altPts.some((p) => p.isBore);
+      layer.appendChild(
+        mk('polyline', {
+          points: altStr,
+          fill: 'none',
+          stroke: isTunnelShortcut ? '#7ad4dc' : '#f4b942',
+          'stroke-width': '2.4',
+          'stroke-dasharray': '3.5 2.5',
+          'stroke-linecap': 'round',
+          opacity: '0.85',
+        })
+      );
+    }
+
+    // Elevation-sorted segments so upper tiers cleanly draw OVER lower tiers (crucial on Figure-8 & Stacked Gorge!)
+    const ySpan = Math.max(1, maxY - minY);
+    interface Seg {
+      x0: number;
+      y0: number;
+      x1: number;
+      y1: number;
+      elev: number;
+      isBore: boolean;
+      isBridge: boolean;
+    }
+    const segs: Seg[] = [];
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      const [x0, y0] = toSvg(a.x, a.z);
+      const [x1, y1] = toSvg(b.x, b.z);
+      segs.push({
+        x0,
+        y0,
+        x1,
+        y1,
+        elev: ((a.y + b.y) * 0.5 - minY) / ySpan,
+        isBore: a.isBore || b.isBore,
+        isBridge: a.isBridge || b.isBridge,
+      });
+    }
+    segs.sort((a, b) => a.elev - b.elev);
+    for (const seg of segs) {
+      const color = seg.isBore
+        ? '#78cbd4'
+        : seg.isBridge
+          ? '#fff2c9'
+          : seg.elev > 0.66
+            ? '#ffe092'
+            : seg.elev > 0.33
+              ? '#e8953a'
+              : '#b84c24';
+      const attrs: Record<string, string> = {
+        x1: seg.x0.toFixed(1),
+        y1: seg.y0.toFixed(1),
+        x2: seg.x1.toFixed(1),
+        y2: seg.y1.toFixed(1),
+        stroke: color,
+        'stroke-width': seg.isBridge ? '3.4' : '2.8',
+        'stroke-linecap': 'round',
+      };
+      if (seg.isBore) attrs['stroke-dasharray'] = '3 2.4';
+      layer.appendChild(mk('line', attrs));
+    }
+
+    // Jump crossing dots
+    for (const jc of path.jumpCrossings) {
+      const jp = path.samplePath(jc.sTakeoff, 'main');
+      const [jx, jy] = toSvg(jp.trailPos.x, jp.trailPos.z);
+      layer.appendChild(
+        mk('circle', {
+          cx: jx.toFixed(1),
+          cy: jy.toFixed(1),
+          r: '2.7',
+          fill: '#ff6b2b',
+          stroke: '#1a110d',
+          'stroke-width': '0.9',
+        })
+      );
+    }
+
+    // Start / Finish line tick at s = 24
+    const sf = path.samplePath(24, 'main');
+    const [sx, sy] = toSvg(sf.trailPos.x, sf.trailPos.z);
+    const rx = sf.right2D.x * 5.2;
+    const rz = sf.right2D.z * 5.2;
+    layer.appendChild(
+      mk('line', {
+        x1: (sx - rx).toFixed(1),
+        y1: (sy - rz).toFixed(1),
+        x2: (sx + rx).toFixed(1),
+        y2: (sy + rz).toFixed(1),
+        stroke: '#ffffff',
+        'stroke-width': '2.6',
+        'stroke-linecap': 'round',
+      })
+    );
+
+    this.prevMinimapPlayerTransform = '';
+    this.prevMinimapGhostKey = '';
   }
 
   setAutoAimUI(enabled: boolean): void {
@@ -301,6 +607,13 @@ export class HUDController {
     const val = enabled ? 'on' : 'off';
     for (const btn of this.autoGasPills) {
       btn.classList.toggle('active', btn.dataset.autogas === val);
+    }
+  }
+
+  setAutoTricksUI(enabled: boolean): void {
+    const val = enabled ? 'on' : 'off';
+    for (const btn of this.autoTricksPills) {
+      btn.classList.toggle('active', btn.dataset.autotricks === val);
     }
   }
 
@@ -348,9 +661,13 @@ export class HUDController {
     this.startLoading = loading;
     this.startBtn.textContent = loading
       ? 'PREPARING CANYON...'
-      : this.climbing
-        ? 'CLIMB THE CANYON'
-        : 'DROP INTO CANYON';
+      : this.route === 'circuit'
+        ? this.circuitMode === 'hotlap'
+          ? 'START HOT LAP ∞'
+          : 'RACE THE CIRCUIT'
+        : this.climbing
+          ? 'CLIMB THE CANYON'
+          : 'DROP INTO CANYON';
   }
 
   setPhase(phase: GamePhase): void {
@@ -491,7 +808,7 @@ export class HUDController {
       this.hudElev.textContent = elevStr;
     }
 
-    const timerStr = formatTime(snap.runTime);
+    const timerStr = formatTime(snap.isCircuit && snap.infiniteLaps ? (snap.lapTime ?? 0) : snap.runTime);
     if (timerStr !== this.prevTimer) {
       this.prevTimer = timerStr;
       this.hudTimer.textContent = timerStr;
@@ -511,10 +828,71 @@ export class HUDController {
       this.hudSeedBadge.textContent = seedBadge;
     }
 
-    const progressPct = `${Math.round(pct)}% TO ${this.climbing ? 'RIM' : 'RIVER'}`;
+    const progressPct = snap.isCircuit
+      ? snap.infiniteLaps
+        ? snap.bestLapTime != null
+          ? `BEST ${formatTime(snap.bestLapTime)} · ${Math.round(pct)}%`
+          : `LAP ${snap.lap ?? 1} · ${Math.round(pct)}%`
+        : `LAP ${snap.lap ?? 1}/${snap.totalLaps ?? 3} · ${Math.round(pct)}%`
+      : `${Math.round(pct)}% TO ${this.climbing ? 'RIM' : 'RIVER'}`;
     if (progressPct !== this.prevProgressPct) {
       this.prevProgressPct = progressPct;
       this.hudProgressPct.textContent = progressPct;
+    }
+    if (snap.isCircuit) {
+      const toElevStr = snap.infiniteLaps
+        ? `${snap.lap ?? 1} · ∞`
+        : `${snap.lap ?? 1} / ${snap.totalLaps ?? 3}`;
+      if (toElevStr !== this.prevToElevStr) {
+        this.prevToElevStr = toElevStr;
+        this.hudToElev.textContent = toElevStr;
+      }
+      if (this.minimapLapLabel) {
+        const ml = snap.infiniteLaps
+          ? `LAP ${snap.lap ?? 1} ∞`
+          : `LAP ${snap.lap ?? 1}/${snap.totalLaps ?? 3}`;
+        if (ml !== this.prevMinimapLapStr) {
+          this.prevMinimapLapStr = ml;
+          this.minimapLapLabel.textContent = ml;
+        }
+      }
+      if (this.minimapBestLap) {
+        const mb = snap.bestLapTime != null ? `★ ${formatTime(snap.bestLapTime)}` : '';
+        if (mb !== this.prevMinimapBestStr) {
+          this.prevMinimapBestStr = mb;
+          this.minimapBestLap.textContent = mb;
+        }
+      }
+      if (this.minimapTransform && snap.playerPos && this.minimapPlayer) {
+        const { minX, minZ, scale, ox, oz } = this.minimapTransform;
+        const px = ox + (snap.playerPos.x - minX) * scale;
+        const py = oz + (snap.playerPos.z - minZ) * scale;
+        const deg = snap.playerFwd
+          ? (Math.atan2(snap.playerFwd.x, -snap.playerFwd.z) * 180) / Math.PI
+          : 0;
+        const tf = `translate(${px.toFixed(1)},${py.toFixed(1)}) rotate(${deg.toFixed(0)})`;
+        if (tf !== this.prevMinimapPlayerTransform) {
+          this.prevMinimapPlayerTransform = tf;
+          this.minimapPlayer.setAttribute('transform', tf);
+        }
+      }
+      if (this.minimapTransform && this.minimapGhost) {
+        if (snap.ghostVisible && snap.ghostPos) {
+          const { minX, minZ, scale, ox, oz } = this.minimapTransform;
+          const gx = (ox + (snap.ghostPos.x - minX) * scale).toFixed(1);
+          const gy = (oz + (snap.ghostPos.z - minZ) * scale).toFixed(1);
+          const gKey = `${gx},${gy}`;
+          if (gKey !== this.prevMinimapGhostKey) {
+            this.prevMinimapGhostKey = gKey;
+            this.minimapGhost.setAttribute('cx', gx);
+            this.minimapGhost.setAttribute('cy', gy);
+            this.minimapGhost.classList.remove('hidden');
+          }
+        } else if (this.prevMinimapGhostKey !== 'hidden') {
+          this.prevMinimapGhostKey = 'hidden';
+          this.minimapGhost.classList.add('hidden');
+        }
+      }
     }
 
     const scoreRound = Math.round(snap.score);
@@ -605,19 +983,29 @@ export class HUDController {
     }
 
     if (this.hudModeBadges) {
-      const badges: string[] = [];
-      if (snap.overdrive) badges.push('OVERDRIVE');
-      if (snap.autoAimOn) badges.push('AUTO-AIM');
-      if (snap.assistOn) badges.push('ASSIST');
-      if (snap.isTouch && snap.autoThrottleOn) badges.push('AUTO-GAS');
-      const badgeKey = badges.join('|');
+      const badges: Array<{ text: string; cls: string }> = [];
+      if (snap.isCircuit && snap.infiniteLaps) {
+        badges.push({ text: 'HOT LAP ∞', cls: 'mode-badge hotlap' });
+      }
+      if (snap.isCircuit && snap.mutationBadge) {
+        badges.push({ text: snap.mutationBadge, cls: 'mode-badge mutation' });
+      }
+      if (snap.isCircuit && snap.forgivingGaps) {
+        badges.push({ text: 'FORGIVING GAPS', cls: 'mode-badge forgiving' });
+      }
+      if (snap.overdrive) badges.push({ text: 'OVERDRIVE', cls: 'mode-badge overdrive' });
+      if (snap.autoAimOn) badges.push({ text: 'AUTO-AIM', cls: 'mode-badge' });
+      if (snap.assistOn) badges.push({ text: 'AUTO-STEER', cls: 'mode-badge' });
+      if (snap.autoThrottleOn) badges.push({ text: 'AUTO-THROTTLE', cls: 'mode-badge' });
+      if (snap.autoTricksOn === false) badges.push({ text: 'MANUAL TRICKS', cls: 'mode-badge' });
+      const badgeKey = badges.map((b) => `${b.text}:${b.cls}`).join('|');
       if (badgeKey !== this.prevModeBadges) {
         this.prevModeBadges = badgeKey;
         this.hudModeBadges.replaceChildren(
           ...badges.map((b) => {
             const span = document.createElement('span');
-            span.className = b === 'OVERDRIVE' ? 'mode-badge overdrive' : 'mode-badge';
-            span.textContent = b;
+            span.className = b.cls;
+            span.textContent = b.text;
             return span;
           })
         );
@@ -706,17 +1094,74 @@ export class HUDController {
 
   showSummary(summary: FinishSummary): void {
     this.setPhase(summary.won ? 'finished' : 'gameover');
+    const lapCount = summary.lapTimes?.length ?? 0;
     this.finishEyebrow.textContent = summary.won
-      ? this.climbing
-        ? 'BACK ON THE RIM'
-        : 'CANYON RIVER REACHED'
+      ? summary.isCircuit
+        ? summary.infiniteLaps
+          ? `${(summary.archetypeLabel ?? 'CANYON CIRCUIT').toUpperCase()} · HOT LAP ∞ · ${lapCount} LAP${lapCount === 1 ? '' : 'S'}`
+          : `${(summary.archetypeLabel ?? 'CANYON CIRCUIT').toUpperCase()} · ${lapCount || 3} LAPS`
+        : this.climbing
+          ? 'BACK ON THE RIM'
+          : 'CANYON RIVER REACHED'
       : 'OUT OF GRIT ON THE LEDGE';
-    this.finishTitle.textContent = !summary.won ? 'WIPED OUT' : this.climbing ? 'CLIMB COMPLETE' : 'DESCENT COMPLETE';
+    this.finishTitle.textContent = !summary.won
+      ? 'WIPED OUT'
+      : summary.isCircuit
+        ? summary.infiniteLaps
+          ? 'HOT LAP COMPLETE'
+          : 'CIRCUIT COMPLETE'
+        : this.climbing
+          ? 'CLIMB COMPLETE'
+          : 'DESCENT COMPLETE';
     this.otherWayBtn.classList.toggle('hidden', !summary.won);
+
+    if (this.finishLapsRow) {
+      if (summary.isCircuit && summary.lapTimes && summary.lapTimes.length > 0) {
+        const best = summary.bestLap ?? Math.min(...summary.lapTimes);
+        const pills: HTMLElement[] = [];
+        if (summary.lapTimes.length > 5) {
+          const bestPill = document.createElement('span');
+          bestPill.className = 'finish-lap-pill best-lap';
+          bestPill.textContent = `BEST LAP: ${formatTime(best)} ★`;
+          pills.push(bestPill);
+          const startIdx = summary.lapTimes.length - 4;
+          for (let idx = startIdx; idx < summary.lapTimes.length; idx++) {
+            const lt = summary.lapTimes[idx];
+            const span = document.createElement('span');
+            const isBest = Math.abs(lt - best) < 0.005;
+            span.className = isBest ? 'finish-lap-pill best-lap' : 'finish-lap-pill';
+            span.textContent = `LAP ${idx + 1}: ${formatTime(lt)}${isBest ? ' ★' : ''}`;
+            pills.push(span);
+          }
+        } else {
+          for (let idx = 0; idx < summary.lapTimes.length; idx++) {
+            const lt = summary.lapTimes[idx];
+            const span = document.createElement('span');
+            const isBest = Math.abs(lt - best) < 0.005;
+            span.className = isBest ? 'finish-lap-pill best-lap' : 'finish-lap-pill';
+            span.textContent = `LAP ${idx + 1}: ${formatTime(lt)}${isBest ? ' ★' : ''}`;
+            pills.push(span);
+          }
+        }
+        this.finishLapsRow.replaceChildren(...pills);
+        this.finishLapsRow.classList.remove('hidden');
+      } else {
+        this.finishLapsRow.classList.add('hidden');
+      }
+    }
+
+    const timeBoxLabel = this.statTime.parentElement?.querySelector('span');
+    if (timeBoxLabel) {
+      timeBoxLabel.textContent =
+        summary.isCircuit && summary.infiniteLaps && summary.bestLap != null ? 'BEST LAP' : 'RUN TIME';
+    }
+
+    const effectiveTime =
+      summary.isCircuit && summary.infiniteLaps && summary.bestLap != null ? summary.bestLap : summary.runTime;
 
     let rank = 'C';
     if (!summary.won) rank = 'D';
-    else if (summary.score >= 16000 * summary.lengthScale && summary.runTime <= summary.parTime * 1.2) rank = 'S';
+    else if (summary.score >= 16000 * summary.lengthScale && effectiveTime <= summary.parTime * 1.2) rank = 'S';
     else if (summary.score >= 10000 * summary.lengthScale) rank = 'A';
     else if (summary.score >= 5000 * summary.lengthScale) rank = 'B';
 
@@ -724,9 +1169,12 @@ export class HUDController {
     this.finishMedal.className = `medal-badge ${summary.medal}`;
     this.finishMedalName.textContent = summary.medal === 'none' ? '' : summary.medal.toUpperCase();
     this.statScore.parentElement?.classList.toggle('new-best', summary.newBestScore);
-    this.statTime.parentElement?.classList.toggle('new-best', summary.newBestTime);
+    this.statTime.parentElement?.classList.toggle(
+      'new-best',
+      Boolean(summary.isCircuit && summary.infiniteLaps ? summary.newBestLap : summary.newBestTime)
+    );
     this.statScore.textContent = Math.round(summary.score).toLocaleString();
-    this.statTime.textContent = formatTime(summary.runTime);
+    this.statTime.textContent = formatTime(effectiveTime);
     this.statCombo.textContent = `x${summary.bestMultiplier}`;
     this.statTricks.textContent = `${summary.tricksLanded}`;
     this.statKills.textContent = `${summary.eliminations}`;

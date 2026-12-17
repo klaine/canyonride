@@ -76,20 +76,55 @@ export class BridgeCollapse implements Moment {
       attr.needsUpdate = true;
       for (const p of this.planks) p.falling = -1;
     }
+    if (this.stage.path.isCircuit) {
+      this.stage.path.collapsedBridgeIds.delete(this.bridge.id);
+    }
     this.started = false;
     this.done = false;
     this.settled = false;
     this.elapsed = 0;
   }
 
+  /** Sets Lap 3 collapsed-bridge plank geometry: restores approach & exit ends while keeping the exact 20m middle gap blown out! */
+  forceCollapsed(): void {
+    const { path } = this.stage;
+    if (path.isCircuit) {
+      path.collapsedBridgeIds.add(this.bridge.id);
+    }
+    this.started = true;
+    this.settled = true;
+    this.done = true;
+    this.front = this.bridge.sEnd + 10;
+    const { sGapStart, sGapEnd } = path.getCollapsedBridgeGap(this.bridge);
+    const attr = this.deck.mesh.geometry.attributes.position as THREE.BufferAttribute;
+    const arr = attr.array as Float32Array;
+    for (const plank of this.planks) {
+      if (plank.s >= sGapStart && plank.s <= sGapEnd) {
+        plank.falling = FALL_TIME + 1;
+        this.dropPlank(plank, attr);
+      } else {
+        plank.falling = -1;
+        for (let v = plank.start; v < plank.start + plank.count; v++) {
+          arr[v * 3] = this.original[v * 3];
+          arr[v * 3 + 1] = this.original[v * 3 + 1];
+          arr[v * 3 + 2] = this.original[v * 3 + 2];
+        }
+      }
+    }
+    attr.needsUpdate = true;
+  }
+
   update(dt: number, _time: number, rider: BikePhysics): void {
-    const { hooks } = this.stage;
+    const { hooks, path } = this.stage;
     const { sStart, sEnd } = this.bridge;
     if (this.done) return;
     const on = rider.branch === 'main' && rider.s > sStart + 2 && rider.s < sEnd;
     if (!this.started) {
       if (!on) return;
       this.started = true;
+      if (path.isCircuit) {
+        path.collapsedBridgeIds.add(this.bridge.id);
+      }
       this.front = sStart - 8;
       hooks.announce('BRIDGE COLLAPSING!', "DON'T SLOW DOWN");
       hooks.shake(0.7);
@@ -104,7 +139,7 @@ export class BridgeCollapse implements Moment {
       // If the rider crashed mid-bridge during a collapse, place them safely past the bridge instead of onto vanished planks
       this.settled = true;
       hooks.rumble(0);
-      rider.overrideRespawnAt(sEnd + 10);
+      rider.overrideRespawnAt(path.advanceS(sEnd, 10));
     }
 
     if (!this.settled && on && !rider.isRespawning) {
@@ -119,9 +154,9 @@ export class BridgeCollapse implements Moment {
         this.settled = true;
         hooks.rumble(0);
         hooks.hurt();
-        rider.wipeOut('WENT DOWN WITH THE BRIDGE', 22, sEnd + 10);
+        rider.wipeOut('WENT DOWN WITH THE BRIDGE', 22, path.advanceS(sEnd, 10));
       }
-    } else if (!this.settled && rider.s >= sEnd) {
+    } else if (!this.settled && path.wrapDelta(rider.s, sEnd) >= 0 && path.wrapDelta(rider.s, sEnd) < 120) {
       this.settled = true;
       hooks.rumble(0);
       hooks.bonus('BRIDGE OUT BEHIND YOU', 400);

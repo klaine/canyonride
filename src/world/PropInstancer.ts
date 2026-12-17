@@ -22,7 +22,7 @@ export interface PropInstancerRig {
   boulderChunks: BoulderChunkColliderData[];
   solidSigns: SolidStructureColliderData[];
   signLanternPositions: THREE.Vector3[];
-  updateVisibility: (playerS: number) => void;
+  updateVisibility: (playerS: number, playerPos?: THREE.Vector3) => void;
   dispose: () => void;
 }
 
@@ -1241,6 +1241,9 @@ function createGnarledDriftwoodGeometry(): THREE.BufferGeometry {
 interface PropChunk {
   sStart: number;
   sEnd: number;
+  cx: number;
+  cz: number;
+  radius: number;
   group: THREE.Group;
   nearMeshes: THREE.InstancedMesh[];
   farMeshes: THREE.InstancedMesh[];
@@ -1527,8 +1530,8 @@ export function buildCanyonProps(
     { normalUpBlend: 0.58, useInstLit: true, tintVariance: 0.16 }
   );
 
-  const propMaxS = path.totalLength + 260;
-  const chunkCount = Math.round(propMaxS / 150);
+  const propMaxS = path.isCircuit ? path.totalLength : path.totalLength + 260;
+  const chunkCount = Math.max(4, Math.round(propMaxS / 150));
   const chunkSpan = propMaxS / chunkCount;
   const propChunks: PropChunk[] = [];
   const boulderChunks: BoulderChunkColliderData[] = [];
@@ -1552,9 +1555,23 @@ export function buildCanyonProps(
     const chunkShadowCasters: THREE.InstancedMesh[] = [];
     const chunkNearMeshes: THREE.InstancedMesh[] = [];
     const chunkFarMeshes: THREE.InstancedMesh[] = [];
+    const psA = path.samplePath(Math.min(path.totalLength, sStart), 'main').trailPos;
+    const psM = path.samplePath(Math.min(path.totalLength, (sStart + sEnd) * 0.5), 'main').trailPos;
+    const psB = path.samplePath(Math.min(path.totalLength, sEnd), 'main').trailPos;
+    const chCx = (psA.x + psM.x + psB.x) / 3;
+    const chCz = (psA.z + psM.z + psB.z) / 3;
+    const chRad =
+      Math.max(
+        Math.hypot(psA.x - chCx, psA.z - chCz),
+        Math.hypot(psB.x - chCx, psB.z - chCz),
+        Math.hypot(psM.x - chCx, psM.z - chCz)
+      ) + 90;
     propChunks.push({
       sStart: chunkMinS,
       sEnd: chunkMaxS,
+      cx: chCx,
+      cz: chCz,
+      radius: chRad,
       group: chunkGroup,
       nearMeshes: chunkNearMeshes,
       farMeshes: chunkFarMeshes,
@@ -1604,20 +1621,36 @@ export function buildCanyonProps(
 
       const isBlockedBridgeOrFork = (s: number) => {
         const ps = path.samplePath(s, branch);
-        if (ps.onBridge) return true;
+        if (ps.onBridge || ps.wallSide === 0) return true;
         // Keep bridge approaches & landings clear on BOTH branches so cliff-toe rocks never block a bridge portal
-        if (path.bridges.some((br) => s > br.sStart - 14 && s < br.sEnd + 14)) {
+        const brPad = path.isCircuit ? 18 : 14;
+        if (path.bridges.some((br) => br.branch === branch && (Math.abs(path.wrapDelta(s, br.sStart)) < brPad || Math.abs(path.wrapDelta(s, br.sEnd)) < brPad || (s > br.sStart - brPad && s < br.sEnd + brPad)))) {
           return true;
         }
-        if (Math.abs(s - path.forkZone.sSplitDecision) < 14) return true;
-        if (Math.abs(s - path.forkZone.sMergeEnd) < 12) return true;
+        if (path.jumpCrossings.some((jc) => jc.branch === branch && s > jc.sTakeoff - jc.kickerLength - 14 && s < jc.sLand + 18)) {
+          return true;
+        }
+        if (path.hasFork && (Math.abs(s - path.forkZone.sSplitDecision) < 14 || Math.abs(s - path.forkZone.sMergeEnd) < 12)) {
+          return true;
+        }
         // Nothing is left standing where the ledge fell away
         if (branch !== 'main') return false;
         if (path.layout.hazards.some((h) => h.kind === 'washout' && Math.abs(s - h.s) < h.length / 2 + 2)) return true;
         if (path.layout.fords.some((f) => Math.abs(s - f.s) < f.halfLength + 3)) return true;
         if (path.layout.banks.some((b) => s > b.sStart + 4 && s < b.sEnd - 4)) return true;
-        // Nothing grows in the dark
-        if (path.layout.tunnels.some((t) => s > t.sStart && s < t.sEnd)) return true;
+        // Nothing grows in the dark or across bore tunnel mouths
+        const tunPad = path.isCircuit ? 14 : 4;
+        if (
+          path.layout.tunnels.some(
+            (t) =>
+              (t.branch ?? 'main') === branch &&
+              (Math.abs(path.wrapDelta(s, t.sStart)) < tunPad ||
+                Math.abs(path.wrapDelta(s, t.sEnd)) < tunPad ||
+                (s > t.sStart - tunPad && s < t.sEnd + tunPad))
+          )
+        ) {
+          return true;
+        }
         return false;
       };
 
@@ -1632,28 +1665,43 @@ export function buildCanyonProps(
           path.drops.some((dr) => dr.branch === branch && s > dr.sLipStart - 12 && s < dr.sSlopeEnd + 10) ||
           path.kickers.some((k) => k.branch === branch && s > k.sStart - 6 && s < k.sEnd + 8);
 
-        // Inner cliff-toe stratified outcrops (offset by true rock radius so they NEVER intrude onto the riding lane!)
+        // Inner cliff-toe stratified outcrops (grounded against real terrain on circuits so they NEVER float!)
         const inSX = propRng.range(1.4, 2.8);
         const inSY = propRng.range(1.0, 2.3);
         const inSZ = propRng.range(1.4, 3.0);
         const inRad = Math.max(inSX, inSZ) * 1.28;
-        const innerD = -wallSign * (ps.halfWidth + 0.65 + inRad * 0.92 + propRng.range(0.0, 1.2));
+        const innerD = path.isCircuit
+          ? -wallSign * (ps.halfWidth + 0.45 + inRad * 0.55 + propRng.range(0.0, 0.5))
+          : -wallSign * (ps.halfWidth + 0.65 + inRad * 0.92 + propRng.range(0.0, 1.2));
         const inX = ps.trailPos.x + ps.right2D.x * innerD;
         const inZ = ps.trailPos.z + ps.right2D.z * innerD;
-        const inY = Math.min(ps.ledgeY + propRng.range(0.0, 0.7), ps.ledgeY + inSY * 0.18);
-        dummy.position.set(inX, inY, inZ);
-        dummy.rotation.set(
-          propRng.range(-0.16, 0.16),
-          propRng.range(0, Math.PI * 2),
-          propRng.range(-0.16, 0.16)
-        );
-        dummy.scale.set(inSX, inSY, inSZ);
-        dummy.updateMatrix();
-        const inLit = sampleRockLit(inX, ps.ledgeY + 0.6, inZ);
-        pushRock(propRng.int(0, 2), inLit.shadowDeficit, inLit.skyDeficit, -999, ps.ledgeY);
+        let placeInner = true;
+        let inY = Math.min(ps.ledgeY + propRng.range(0.0, 0.7), ps.ledgeY + inSY * 0.18);
+        if (path.isCircuit && worldGeo) {
+          const groundCheck = worldGeo.sampleTerrainY(s, inX, ps.ledgeY + 3.2, inZ);
+          if (groundCheck === null || groundCheck < ps.ledgeY - 0.8 || groundCheck > ps.ledgeY + 2.8) {
+            placeInner = false;
+          } else {
+            inY = Math.min(groundCheck - inSY * 0.45, ps.ledgeY + inSY * 0.05);
+          }
+        }
+        if (placeInner) {
+          dummy.position.set(inX, inY, inZ);
+          dummy.rotation.set(
+            propRng.range(-0.16, 0.16),
+            propRng.range(0, Math.PI * 2),
+            propRng.range(-0.16, 0.16)
+          );
+          dummy.scale.set(inSX, inSY, inSZ);
+          dummy.updateMatrix();
+          const inLit = sampleRockLit(inX, ps.ledgeY + 0.6, inZ);
+          // Broad-based canyon_block variants (0 or 1) on circuits so outcrops never cantilever into thin air
+          pushRock(path.isCircuit ? propRng.int(0, 1) : propRng.int(0, 2), inLit.shadowDeficit, inLit.skyDeficit, -999, ps.ledgeY);
+        }
 
-        // Protruding 3D sandstone cliff-face ledges high up (8..18m) & deeply embedded so they NEVER block path or camera
-        if (propRng.chance(0.50)) {
+        // Protruding 3D sandstone cliff-face ledges high up (8..18m) & deeply embedded so they NEVER block path or camera.
+        // Skip on circuits where stepped multi-tier cliff geometry & monoliths already frame vertical walls (prevents floating crags!).
+        if (propRng.chance(0.50) && !path.isCircuit) {
           const cliffH = propRng.range(8.0, 18.0);
           const retreatEst = Math.pow(cliffH / 38.0, 1.12) * 12.5;
           const crSX = propRng.range(3.0, 5.2);
@@ -1664,16 +1712,23 @@ export function buildCanyonProps(
           const crX = ps.trailPos.x + ps.right2D.x * cragD;
           const crZ = ps.trailPos.z + ps.right2D.z * cragD;
           const crY = ps.ledgeY + cliffH;
-          dummy.position.set(crX, crY, crZ);
-          dummy.rotation.set(
-            propRng.range(-0.08, 0.08),
-            propRng.range(0, Math.PI * 2),
-            propRng.range(-0.08, 0.08)
-          );
-          dummy.scale.set(crSX, crSY, crSZ);
-          dummy.updateMatrix();
-          const crLit = sampleRockLit(crX, crY, crZ);
-          pushRock(propRng.int(0, 2), crLit.shadowDeficit, crLit.skyDeficit, -999, -999);
+          let cragGrounded = true;
+          if (path.isCircuit && worldGeo) {
+            const rockCheck = worldGeo.sampleTerrainY(s, crX, crY + 6.0, crZ);
+            if (rockCheck === null || rockCheck < crY - 1.5) cragGrounded = false;
+          }
+          if (cragGrounded) {
+            dummy.position.set(crX, crY, crZ);
+            dummy.rotation.set(
+              propRng.range(-0.08, 0.08),
+              propRng.range(0, Math.PI * 2),
+              propRng.range(-0.08, 0.08)
+            );
+            dummy.scale.set(crSX, crSY, crSZ);
+            dummy.updateMatrix();
+            const crLit = sampleRockLit(crX, crY, crZ);
+            pushRock(propRng.int(0, 2), crLit.shadowDeficit, crLit.skyDeficit, -999, -999);
+          }
         }
 
         // Intermittent outer-gorge framing sandstone parapets (deeply rooted into solid outer lip — NEVER hovering in air!)
@@ -1697,7 +1752,9 @@ export function buildCanyonProps(
             sampledCenterY !== null &&
             sampledShoulderY !== null &&
             sampledCenterY >= ps.ledgeY - 1.35 &&
-            sampledShoulderY >= ps.ledgeY - 0.55
+            sampledCenterY <= ps.ledgeY + 1.2 &&
+            sampledShoulderY >= ps.ledgeY - 0.55 &&
+            sampledShoulderY <= ps.ledgeY + 1.2
           ) {
             const baseAnchorY = Math.min(sampledShoulderY, Math.max(sampledCenterY, ps.ledgeY - 0.45));
             const outY = baseAnchorY - outSY * propRng.range(0.42, 0.54);
@@ -1748,11 +1805,15 @@ export function buildCanyonProps(
           const d = Math.max(minAllowedD, Math.min(maxAllowedD, baseD + propRng.range(-0.55, 0.55)));
           const sc = propRng.range(0.09, 0.27) * (c === 0 ? 1.15 : 0.78);
           const sy = sc * propRng.range(0.32, 0.56);
-          dummy.position.set(
-            psC.trailPos.x + psC.right2D.x * d,
-            psC.ledgeY + path.relief.height(psC.s, d, psC.halfWidth, branch) - sy * 0.22,
-            psC.trailPos.z + psC.right2D.z * d
-          );
+          const cx = psC.trailPos.x + psC.right2D.x * d;
+          const cz = psC.trailPos.z + psC.right2D.z * d;
+          let cy = psC.ledgeY + path.relief.height(psC.s, d, psC.halfWidth, branch) - sy * 0.22;
+          if (path.isCircuit && worldGeo && !onWallShoulder) {
+            const gY = worldGeo.sampleTerrainY(psC.s, cx, psC.ledgeY + 1.0, cz);
+            if (gY === null || gY < psC.ledgeY - 0.55) continue;
+            cy = gY - sy * 0.25;
+          }
+          dummy.position.set(cx, cy, cz);
           dummy.rotation.set(
             propRng.range(-0.20, 0.20),
             propRng.range(0, Math.PI * 2),
@@ -1846,8 +1907,13 @@ export function buildCanyonProps(
             ? side * ps.halfWidth * propRng.range(0.84, 1.06)
             : side * Math.min(ps.halfWidth - 0.18, ps.halfWidth * propRng.range(0.78, 0.94));
           const gx = ps.trailPos.x + ps.right2D.x * d;
-          const gy = ps.ledgeY + (onWallSide ? 0.04 : -0.02);
           const gz = ps.trailPos.z + ps.right2D.z * d;
+          let gy = ps.ledgeY + (onWallSide ? 0.04 : -0.02);
+          if (path.isCircuit && worldGeo) {
+            const gY = worldGeo.sampleTerrainY(s, gx, ps.ledgeY + 1.2, gz);
+            if (gY === null || gY < ps.ledgeY - 0.50 || gY > ps.ledgeY + 1.5) continue;
+            gy = gY - 0.03;
+          }
           dummy.position.set(gx, gy, gz);
           dummy.rotation.set(
             propRng.range(-0.08, 0.08),
@@ -1872,8 +1938,13 @@ export function buildCanyonProps(
           ? side * ps.halfWidth * propRng.range(0.90, 1.06)
           : side * Math.min(ps.halfWidth - 0.22, ps.halfWidth * propRng.range(0.82, 0.93));
         const ax = ps.trailPos.x + ps.right2D.x * d;
-        const ay = ps.ledgeY - 0.01;
         const az = ps.trailPos.z + ps.right2D.z * d;
+        let ay = ps.ledgeY - 0.01;
+        if (path.isCircuit && worldGeo) {
+          const gY = worldGeo.sampleTerrainY(s, ax, ps.ledgeY + 1.2, az);
+          if (gY === null || gY < ps.ledgeY - 0.50 || gY > ps.ledgeY + 1.5) continue;
+          ay = gY - 0.03;
+        }
         dummy.position.set(ax, ay, az);
         dummy.rotation.set(propRng.range(-0.08, 0.08), propRng.range(0, Math.PI * 2), propRng.range(-0.08, 0.08));
         dummy.scale.setScalar(propRng.range(0.85, 1.40));
@@ -1893,6 +1964,7 @@ export function buildCanyonProps(
         const cx = ps.trailPos.x + ps.right2D.x * d;
         const cz = ps.trailPos.z + ps.right2D.z * d;
         const sampledY = worldGeo ? worldGeo.sampleTerrainY(s, cx, ps.ledgeY + 1.2, cz) : null;
+        if (worldGeo && path.isCircuit && sampledY === null) continue;
         if (sampledY !== null && sampledY < ps.ledgeY - 0.65) continue;
         const cy = (sampledY !== null ? sampledY : ps.ledgeY) - 0.03;
         dummy.position.set(cx, cy, cz);
@@ -1914,6 +1986,7 @@ export function buildCanyonProps(
         const jx = ps.trailPos.x + ps.right2D.x * d;
         const jz = ps.trailPos.z + ps.right2D.z * d;
         const sampledY = worldGeo ? worldGeo.sampleTerrainY(s, jx, ps.ledgeY + 1.5, jz) : null;
+        if (worldGeo && path.isCircuit && sampledY === null) continue;
         if (sampledY !== null && sampledY < ps.ledgeY - 0.85) continue;
         const jy = (sampledY !== null ? sampledY : ps.ledgeY) - 0.04;
         dummy.position.set(jx, jy, jz);
@@ -1937,6 +2010,7 @@ export function buildCanyonProps(
         const dx = ps.trailPos.x + ps.right2D.x * d;
         const dz = ps.trailPos.z + ps.right2D.z * d;
         const sampledY = worldGeo ? worldGeo.sampleTerrainY(s, dx, ps.ledgeY + 1.5, dz) : null;
+        if (worldGeo && path.isCircuit && sampledY === null) continue;
         if (sampledY !== null && sampledY < ps.ledgeY - 0.75) continue;
         const dy = (sampledY !== null ? sampledY : ps.ledgeY) - 0.03;
         dummy.position.set(dx, dy, dz);
@@ -1947,9 +2021,11 @@ export function buildCanyonProps(
       }
     };
 
-    // Populate entire main route + diverging 'alt' Right-Wall high line!
-    populateTrailSegment('main', 12, path.totalLength - 22);
-    populateTrailSegment('alt', path.bridges[0].sEnd + 4, path.forkZone.sMergeEnd - 6);
+    // Populate entire main route + diverging 'alt' high line (when present)!
+    populateTrailSegment('main', path.isCircuit ? 4 : 12, path.isCircuit ? path.totalLength - 4 : path.totalLength - 22);
+    if (path.hasFork && path.forkBridge) {
+      populateTrailSegment('alt', path.forkBridge.sEnd + 4, path.forkZone.sMergeEnd - 6);
+    }
 
     // 6. Grounded Riverbank Boulder Clusters, Half-Submerged Waterline Schist Rocks & Riparian Scrub
     placeHazards(path, sStart, sEnd, {
@@ -1990,7 +2066,15 @@ export function buildCanyonProps(
       const bx = dwR.riverCenter.x + dwR.riverRight2D.x * signedDist;
       const bz = dwR.riverCenter.z + dwR.riverRight2D.z * signedDist;
       const bRad = Math.max(scX, scZ) * 1.24;
-      if (sClamped <= path.totalLength + 12) {
+      if (path.isCircuit) {
+        // Keep river boulders strictly clear of ANY low circuit shelf, horseshoe bridge, or jump landing!
+        for (let ts = 0; ts < path.totalLength; ts += 10) {
+          const psR = path.samples[ts];
+          if (Math.abs(psR.ledgeY - dwR.riverY) < 24.0) {
+            if (Math.hypot(bx - psR.trailPos.x, bz - psR.trailPos.z) < psR.halfWidth + bRad + 5.0) return;
+          }
+        }
+      } else if (sClamped <= path.totalLength + 12) {
         const psR = path.samplePath(Math.min(path.totalLength, sClamped), 'main');
         const distToTrail = Math.hypot(bx - psR.trailPos.x, bz - psR.trailPos.z);
         // Strictly keep clear of the low finish-line bike trail!
@@ -2011,6 +2095,9 @@ export function buildCanyonProps(
             // Reject steep gorge-wall hits so riverbank boulders never perch high up vertical cliffs
             if (meshY > dwR.riverY + 6.5) return;
             bedY = meshY;
+          } else if (path.isCircuit) {
+            // Never float a riverbank boulder when terrain sample misses!
+            return;
           }
         }
       }
@@ -2028,14 +2115,28 @@ export function buildCanyonProps(
       pushRock(variantIdx, shadowDeficit, skyDeficit, dwR.riverY, bedY);
     };
 
-    for (let s = Math.max(18, sStart); s < Math.min(propMaxS, sEnd); s += propRng.range(10, 19)) {
+    const riverMaxS = path.isCircuit ? path.canyonLength : propMaxS;
+    for (let s = Math.max(18, sStart); s < Math.min(riverMaxS, sEnd); s += propRng.range(10, 19)) {
       const dw = path.sampleExtendedDualWall(s);
       for (const side of [-1, 1]) {
         if (propRng.chance(willowChance)) {
           const bankDist = dw.riverHalfWidth + propRng.range(2.6, 8.8);
           const bx = dw.riverCenter.x + dw.riverRight2D.x * side * bankDist;
           const bz = dw.riverCenter.z + dw.riverRight2D.z * side * bankDist;
-          if (s <= path.totalLength + 12) {
+          if (path.isCircuit) {
+            let hitsTrack = false;
+            for (let ts = 0; ts < path.totalLength; ts += 10) {
+              const psCheck = path.samples[ts];
+              if (
+                Math.abs(psCheck.ledgeY - dw.riverY) < 22.0 &&
+                Math.hypot(bx - psCheck.trailPos.x, bz - psCheck.trailPos.z) < psCheck.halfWidth + 5.0
+              ) {
+                hitsTrack = true;
+                break;
+              }
+            }
+            if (hitsTrack) continue;
+          } else if (s <= path.totalLength + 12) {
             const psCheck = path.samplePath(Math.min(path.totalLength, s), 'main');
             if (
               Math.hypot(bx - psCheck.trailPos.x, bz - psCheck.trailPos.z) < psCheck.halfWidth + 3.4 &&
@@ -2054,6 +2155,8 @@ export function buildCanyonProps(
             if (meshY !== null) {
               if (meshY > dw.riverY + 5.5) continue;
               if (meshY >= dw.riverY - 0.15) bushY = meshY - 0.05;
+            } else if (path.isCircuit) {
+              continue;
             }
             shadowD = env.shadowDeficit;
             skyD = env.skyDeficit;
@@ -2325,8 +2428,17 @@ export function buildCanyonProps(
   // Bridge approach marker posts on mandatory & main-merge crossings
   for (const br of path.bridges) {
     if (br.role === 'optional_fork') continue;
-    const sWarn = br.sStart - 16;
+    const sWarn = path.isCircuit ? path.advanceS(br.sStart, -16) : br.sStart - 16;
     const ps = path.samplePath(sWarn, br.branch);
+    // Never float bridge warning posts in mid-air over a jump chasm, on another bridge, or inside a bore tunnel!
+    if (
+      ps.onBridge ||
+      ps.wallSide === 0 ||
+      path.jumpCrossings.some((jc) => jc.branch === br.branch && sWarn >= jc.sTakeoff - 4 && sWarn <= jc.sLand + 6) ||
+      path.layout.tunnels.some((t) => (t.branch ?? 'main') === br.branch && sWarn > t.sStart - 4 && sWarn < t.sEnd + 4)
+    ) {
+      continue;
+    }
     const yaw = Math.atan2(-ps.tangent2D.x, -ps.tangent2D.z);
     const wallSign = ps.wallSide === 1 ? -1 : 1;
     for (const side of [-1, 1]) {
@@ -2370,20 +2482,31 @@ export function buildCanyonProps(
     boulderChunks,
     solidSigns,
     signLanternPositions,
-    updateVisibility(playerS: number) {
+    updateVisibility(playerS: number, playerPos?: THREE.Vector3) {
+      const spatial = path.isCircuit && playerPos !== undefined;
       for (let i = 0; i < propChunks.length; i++) {
         const pc = propChunks[i];
-        const visible = pc.sEnd >= playerS - 160 && pc.sStart <= playerS + 680;
+        let visible: boolean;
+        let wantNear: boolean;
+        let wantShadow: boolean;
+        if (spatial) {
+          const dist = Math.hypot(pc.cx - playerPos.x, pc.cz - playerPos.z) - pc.radius;
+          visible = dist < 760;
+          wantNear = dist < 310;
+          wantShadow = visible && dist < 110;
+        } else {
+          visible = pc.sEnd >= playerS - 160 && pc.sStart <= playerS + 680;
+          wantNear = pc.sEnd >= playerS - 110 && pc.sStart <= playerS + 285;
+          wantShadow = visible && pc.sEnd >= playerS - 75 && pc.sStart <= playerS + 90;
+        }
         pc.group.visible = visible;
         if (visible) {
-          const wantNear = pc.sEnd >= playerS - 110 && pc.sStart <= playerS + 285;
           if (wantNear !== pc.isNearLod) {
             pc.isNearLod = wantNear;
             for (let j = 0; j < pc.nearMeshes.length; j++) pc.nearMeshes[j].visible = wantNear;
             for (let j = 0; j < pc.farMeshes.length; j++) pc.farMeshes[j].visible = !wantNear;
           }
         }
-        const wantShadow = visible && pc.sEnd >= playerS - 75 && pc.sStart <= playerS + 90;
         if (wantShadow !== pc.inShadow) {
           pc.inShadow = wantShadow;
           for (let j = 0; j < pc.shadowCasters.length; j++) {
@@ -2393,9 +2516,18 @@ export function buildCanyonProps(
       }
       for (let i = 0; i < solidSigns.length; i++) {
         const sg = solidSigns[i];
-        const vis = sg.sEnd >= playerS - 120 && sg.sStart <= playerS + 520;
+        let vis: boolean;
+        let castSh: boolean;
+        if (spatial) {
+          const d = Math.hypot(sg.object.position.x - playerPos.x, sg.object.position.z - playerPos.z);
+          vis = d < 540;
+          castSh = vis && d < 95;
+        } else {
+          vis = sg.sEnd >= playerS - 120 && sg.sStart <= playerS + 520;
+          castSh = vis && sg.sEnd >= playerS - 65 && sg.sStart <= playerS + 85;
+        }
         sg.object.visible = vis;
-        sg.object.castShadow = vis && sg.sEnd >= playerS - 65 && sg.sStart <= playerS + 85;
+        sg.object.castShadow = castSh;
       }
     },
     dispose() {

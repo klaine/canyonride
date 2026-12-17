@@ -11,6 +11,10 @@ export interface SerializedChunkPayload {
   sEnd: number;
   numRows: number;
   totalCols: number;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
   positions: Float32Array;
   normals: Float32Array;
   trailInfos: Float32Array;
@@ -76,27 +80,61 @@ export function heroCliffSlabDisplacement(
   const toeFade = smoothstep(0.0, 1.35, heightAboveTrail);
   if (toeFade <= 0.001) return { protrusion: 0, yJitter: 0 };
 
-  const sOff = s + sideSeed * 137.4;
-  const bedWarp = path.noise.fbm2D(sOff * 0.014, heightAboveTrail * 0.024, 2) * 3.4;
-  const hBed = heightAboveTrail + bedWarp;
-  const bedPeriod = 5.8;
-  const bedIndex = Math.floor(hBed / bedPeriod);
-  const bedPhase = fract(hBed / bedPeriod);
+  let bedWarp: number;
+  let bs: number;
+  let buttress: number;
+  let bedIndex: number;
+  let bedPhase: number;
+  if (path.isRingCanyon) {
+    const L = Math.max(1, path.canyonLength);
+    const ringR = L / (Math.PI * 2);
+    const ang = ((((s % L) + L) % L) / L) * Math.PI * 2;
+    const ca = Math.cos(ang);
+    const sa = Math.sin(ang);
+    bedWarp =
+      path.noise.fbm2D(
+        ca * 0.014 * ringR + sideSeed * 7.1 + heightAboveTrail * 0.024,
+        sa * 0.014 * ringR - heightAboveTrail * 0.018,
+        2
+      ) * 3.4;
+    const hBed = heightAboveTrail + bedWarp;
+    const bedPeriod = 5.8;
+    bedIndex = Math.floor(hBed / bedPeriod);
+    bedPhase = fract(hBed / bedPeriod);
+    const rawFreq = 0.072 + (Math.abs(bedIndex) % 3) * 0.024;
+    // Integer cycle count around the 360-deg ring guarantees zero seam discontinuity at u = 0 == canyonLength!
+    const cycles = Math.max(12, Math.round(L * rawFreq));
+    bs = ((((s % L) + L) % L) / L) * cycles + bedIndex * 4.37;
+    buttress =
+      Math.pow(
+        path.noise.ridgeNoise2D(
+          ca * 0.028 * ringR + bedIndex * 0.55 + sideSeed * 3.7,
+          sa * 0.028 * ringR - bedIndex * 0.41
+        ),
+        1.45
+      ) * 2.6;
+  } else {
+    const sOff = s + sideSeed * 137.4;
+    bedWarp = path.noise.fbm2D(sOff * 0.014, heightAboveTrail * 0.024, 2) * 3.4;
+    const hBed = heightAboveTrail + bedWarp;
+    const bedPeriod = 5.8;
+    bedIndex = Math.floor(hBed / bedPeriod);
+    bedPhase = fract(hBed / bedPeriod);
+    const blockFreq = 0.072 + (Math.abs(bedIndex) % 3) * 0.024;
+    bs = sOff * blockFreq + bedIndex * 4.37;
+    buttress =
+      Math.pow(path.noise.ridgeNoise2D(sOff * 0.028, bedIndex * 0.55 + sideSeed), 1.45) * 2.6;
+  }
 
   const slabShelf =
     smoothstep(0.08, 0.24, bedPhase) * (1.0 - smoothstep(0.84, 0.99, bedPhase) * 0.45);
   const undercut = (1.0 - smoothstep(0.0, 0.20, bedPhase)) * -1.45;
 
-  const blockFreq = 0.072 + (Math.abs(bedIndex) % 3) * 0.024;
-  const bs = sOff * blockFreq + bedIndex * 4.37;
   const bIdx = Math.floor(bs);
   const bFrac = fract(bs);
   const jointNotch = smoothstep(0.0, 0.14, bFrac) * smoothstep(1.0, 0.86, bFrac);
   const blockTone = hash11(bIdx + bedIndex * 19.1 + sideSeed * 7.3);
   const blockProtrude = 1.15 + blockTone * 2.15;
-
-  const buttress =
-    Math.pow(path.noise.ridgeNoise2D(sOff * 0.028, bedIndex * 0.55 + sideSeed), 1.45) * 2.6;
 
   const rawProtrusion =
     (slabShelf * blockProtrude * jointNotch + undercut + buttress * 0.58) * toeFade;
@@ -296,55 +334,80 @@ export function computeCanyonTerrainPayload(
 ): CanyonTerrainPayload {
   const effTheme = existing?.theme ?? createCanyonTheme(seed, customOptions);
   const strataCol = existing?.strataCol ?? createStrataColumn(effTheme.formations, seed);
-  const path = existing?.path ?? new CanyonPath(seed, effTheme, customOptions.route);
+  const path =
+    existing?.path ??
+    new CanyonPath(seed, effTheme, customOptions.route, {
+      archetype: customOptions.circuitArchetype,
+      forgivingGaps: customOptions.forgivingGaps,
+    });
 
-  const totalGenStart = -56;
-  const playableGenEnd = path.totalLength + 64;
-  const vistaGenEnd = path.totalLength + path.downstreamLength;
-  const playableChunkCount = Math.round((playableGenEnd - totalGenStart) / CHUNK_LENGTH);
-  const vistaChunkCount = Math.round((vistaGenEnd - playableGenEnd) / 220);
-  const playableSpan = (playableGenEnd - totalGenStart) / playableChunkCount;
-  const vistaSpan = (vistaGenEnd - playableGenEnd) / vistaChunkCount;
   const playableStep = mobileLite ? 3.1 : 2.1;
   const vistaStep = mobileLite ? 8.8 : 6.2;
   const chunkSpecs: { sStart: number; sEnd: number; step: number }[] = [];
-  // Behind the start, only ever seen over the rider's shoulder or by a camera out to the side
-  const behindStart = -path.upstreamLength;
-  const behindMiddle = (behindStart + totalGenStart) / 2;
-  chunkSpecs.push(
-    { sStart: behindStart, sEnd: behindMiddle, step: vistaStep },
-    { sStart: behindMiddle, sEnd: totalGenStart, step: vistaStep }
-  );
-  for (let ci = 0; ci < playableChunkCount; ci++) {
-    chunkSpecs.push({
-      sStart: totalGenStart + ci * playableSpan,
-      sEnd: totalGenStart + (ci + 1) * playableSpan,
-      step: playableStep,
-    });
-  }
-  for (let vi = 0; vi < vistaChunkCount; vi++) {
-    chunkSpecs.push({
-      sStart: playableGenEnd + vi * vistaSpan,
-      sEnd: playableGenEnd + (vi + 1) * vistaSpan,
-      step: vistaStep,
-    });
+
+  if (path.isRingCanyon) {
+    // Closed 360-deg ring canyon: partition [0, canyonLength] cleanly with periodic wrap at the seam!
+    const ringChunkCount = Math.max(8, Math.round(path.canyonLength / CHUNK_LENGTH));
+    const ringSpan = path.canyonLength / ringChunkCount;
+    for (let ci = 0; ci < ringChunkCount; ci++) {
+      chunkSpecs.push({
+        sStart: ci * ringSpan,
+        sEnd: (ci + 1) * ringSpan,
+        step: playableStep,
+      });
+    }
+  } else {
+    const totalGenStart = -56;
+    const playableGenEnd = path.canyonLength + 64;
+    const vistaGenEnd = path.canyonLength + path.downstreamLength;
+    const playableChunkCount = Math.max(4, Math.round((playableGenEnd - totalGenStart) / CHUNK_LENGTH));
+    const vistaChunkCount = Math.max(2, Math.round((vistaGenEnd - playableGenEnd) / 220));
+    const playableSpan = (playableGenEnd - totalGenStart) / playableChunkCount;
+    const vistaSpan = (vistaGenEnd - playableGenEnd) / vistaChunkCount;
+    // Behind the start, only ever seen over the rider's shoulder or by a camera out to the side
+    const behindStart = -path.upstreamLength;
+    const behindMiddle = (behindStart + totalGenStart) / 2;
+    chunkSpecs.push(
+      { sStart: behindStart, sEnd: behindMiddle, step: vistaStep },
+      { sStart: behindMiddle, sEnd: totalGenStart, step: vistaStep }
+    );
+    for (let ci = 0; ci < playableChunkCount; ci++) {
+      chunkSpecs.push({
+        sStart: totalGenStart + ci * playableSpan,
+        sEnd: totalGenStart + (ci + 1) * playableSpan,
+        step: playableStep,
+      });
+    }
+    for (let vi = 0; vi < vistaChunkCount; vi++) {
+      chunkSpecs.push({
+        sStart: playableGenEnd + vi * vistaSpan,
+        sEnd: playableGenEnd + (vi + 1) * vistaSpan,
+        step: vistaStep,
+      });
+    }
   }
 
+  const hasUpper = path.hasUpperTiers;
   const leftPlateauCols = 3;
-  const leftUpperCols = mobileLite ? 15 : 24;
-  const leftHeroCols = mobileLite ? 12 : 18;
-  // Inner edge, berm foot & mid + rut cluster + mid, rim foot & outer edge
+  const leftUpperCols = hasUpper ? (mobileLite ? 11 : 16) : mobileLite ? 15 : 24;
   const leftTrailCols = RUT_COLUMN_OFFSETS.length + 6;
+  const leftHighTrailCols = hasUpper ? leftTrailCols : 0;
+  const leftMidCliffCols = hasUpper ? (mobileLite ? 11 : 16) : 0;
+  const leftHeroCols = hasUpper ? (mobileLite ? 10 : 14) : mobileLite ? 12 : 18;
   const leftDropCols = mobileLite ? 16 : 25;
   const riverCols = 3;
   const rightDropCols = mobileLite ? 16 : 25;
   const rightTrailCols = leftTrailCols;
-  const rightHeroCols = mobileLite ? 12 : 18;
-  const rightUpperCols = mobileLite ? 15 : 24;
+  const rightHeroCols = leftHeroCols;
+  const rightMidCliffCols = leftMidCliffCols;
+  const rightHighTrailCols = leftHighTrailCols;
+  const rightUpperCols = leftUpperCols;
   const rightPlateauCols = 3;
   const totalCols =
     leftPlateauCols +
     leftUpperCols +
+    leftHighTrailCols +
+    leftMidCliffCols +
     leftHeroCols +
     leftTrailCols +
     leftDropCols +
@@ -352,8 +415,143 @@ export function computeCanyonTerrainPayload(
     rightDropCols +
     rightTrailCols +
     rightHeroCols +
+    rightMidCliffCols +
+    rightHighTrailCols +
     rightUpperCols +
     rightPlateauCols;
+
+  const leftHighTrailStartCol = leftPlateauCols + leftUpperCols;
+  const leftLowTrailStartCol = leftHighTrailStartCol + leftHighTrailCols + leftMidCliffCols + leftHeroCols;
+  const rightLowTrailStartCol = leftLowTrailStartCol + leftTrailCols + leftDropCols + riverCols + rightDropCols;
+  const rightHighTrailStartCol = rightLowTrailStartCol + rightTrailCols + rightHeroCols + rightMidCliffCols;
+
+  // Spatial 2D hash grid of 3D riding corridor envelopes on circuits:
+  // 1) openCorridorSlices: bridges (including abutments & 180-deg hairpins!) + multi-level jump crossings
+  //    -> smoothly depresses non-trail terrain below the riding deck with ZERO cliff tearing or abutment clipping!
+  // 2) boreCorridorSlices: 360-deg bored cliff tunnels ('bore' / 'bore_gallery') on main & alt branches
+  //    -> cleanly cuts ONLY non-trail cliff wall quads strictly inside the tunnel aperture (sealed by thick RockTunnel collars)
+  //       so road floors NEVER get deleted and terrain NEVER slices through tunnel interiors!
+  interface CircuitCorridorSlice {
+    posX: number;
+    posZ: number;
+    tangX: number;
+    tangZ: number;
+    rightX: number;
+    rightZ: number;
+    deckY: number;
+    clearHW: number;
+    halfLen: number;
+    depressDepth: number;
+  }
+  interface BoreApertureSlice {
+    posX: number;
+    posZ: number;
+    tangX: number;
+    tangZ: number;
+    rightX: number;
+    rightZ: number;
+    floorY: number;
+    halfW: number;
+    ceilH: number;
+  }
+  const CORR_CELL = 16;
+  const openGrid = new Map<string, CircuitCorridorSlice[]>();
+  const boreGrid = new Map<string, BoreApertureSlice[]>();
+  const addToGrid = <T extends { posX: number; posZ: number }>(
+    grid: Map<string, T[]>,
+    item: T,
+    rad: number
+  ) => {
+    const x0 = Math.floor((item.posX - rad) / CORR_CELL);
+    const x1 = Math.floor((item.posX + rad) / CORR_CELL);
+    const z0 = Math.floor((item.posZ - rad) / CORR_CELL);
+    const z1 = Math.floor((item.posZ + rad) / CORR_CELL);
+    for (let gx = x0; gx <= x1; gx++) {
+      for (let gz = z0; gz <= z1; gz++) {
+        const k = `${gx},${gz}`;
+        let arr = grid.get(k);
+        if (!arr) {
+          arr = [];
+          grid.set(k, arr);
+        }
+        arr.push(item);
+      }
+    }
+  };
+
+  if (path.isCircuit) {
+    // 1a. All bridges (full abutment coverage for cliff walls; active shelves protected in writeVert!)
+    for (const br of path.bridges) {
+      const sLo = br.sStart;
+      const sHi = br.sEnd;
+      for (let ts = sLo; ts <= sHi + 0.01; ts += 1.2) {
+        const sSample = Math.min(ts, sHi);
+        const bps = path.samplePath(sSample, br.branch);
+        const sl: CircuitCorridorSlice = {
+          posX: bps.trailPos.x,
+          posZ: bps.trailPos.z,
+          tangX: bps.tangent2D.x,
+          tangZ: bps.tangent2D.z,
+          rightX: bps.right2D.x,
+          rightZ: bps.right2D.z,
+          deckY: bps.ledgeY,
+          clearHW: Math.max(br.deckHalfWidth, bps.halfWidth) + 3.0,
+          halfLen: 1.0,
+          depressDepth: 2.6,
+        };
+        addToGrid(openGrid, sl, sl.clearHW + 7);
+        if (ts >= sHi) break;
+      }
+    }
+    // 1b. All multi-level jump crossings (strictly across open flight gap; never depresses takeoff/landing shelves!)
+    for (const jc of path.jumpCrossings) {
+      const sLo = Math.min(jc.sTakeoff + 1.9, (jc.sTakeoff + jc.sLand) * 0.5);
+      const sHi = Math.max(jc.sLand - 1.1, sLo);
+      for (let ts = sLo; ts <= sHi + 0.01; ts += 1.3) {
+        const sSample = Math.min(ts, sHi);
+        const bps = path.samplePath(sSample, jc.branch);
+        const u = Math.max(0, Math.min(1, (sSample - jc.sTakeoff) / Math.max(1, jc.sLand - jc.sTakeoff)));
+        const chordY = jc.yTakeoff + (jc.yLand - jc.yTakeoff) * u;
+        const sl: CircuitCorridorSlice = {
+          posX: bps.trailPos.x,
+          posZ: bps.trailPos.z,
+          tangX: bps.tangent2D.x,
+          tangZ: bps.tangent2D.z,
+          rightX: bps.right2D.x,
+          rightZ: bps.right2D.z,
+          deckY: Math.min(bps.ledgeY, chordY),
+          clearHW: Math.max(bps.halfWidth, jc.landingHalfWidth) + 2.5,
+          halfLen: 1.1,
+          depressDepth: jc.kind === 'step_up' ? 2.2 : 4.2,
+        };
+        addToGrid(openGrid, sl, sl.clearHW + 7);
+        if (ts >= sHi) break;
+      }
+    }
+    // 1c. All 360-deg bored cliff tunnels ('bore' & 'bore_gallery' on main and alt branches)
+    for (const rz of path.layout.tunnels) {
+      if (rz.style !== 'bore' && rz.style !== 'bore_gallery') continue;
+      const branch = rz.branch ?? 'main';
+      const isAltBore = branch === 'alt';
+      const sPad = isAltBore ? 2.5 : 5.0;
+      for (let ts = rz.sStart - sPad; ts <= rz.sEnd + sPad; ts += 1.6) {
+        const bps = path.samplePath(ts, branch);
+        const sl: BoreApertureSlice = {
+          posX: bps.trailPos.x,
+          posZ: bps.trailPos.z,
+          tangX: bps.tangent2D.x,
+          tangZ: bps.tangent2D.z,
+          rightX: bps.right2D.x,
+          rightZ: bps.right2D.z,
+          floorY: bps.ledgeY,
+          // Keep alt-branch cliff portals tight so their carved opening stays 100% enclosed by the tunnel rock collar!
+          halfW: bps.halfWidth + (isAltBore ? 0.8 : 2.6),
+          ceilH: isAltBore ? 6.6 : 8.0,
+        };
+        addToGrid(boreGrid, sl, sl.halfW + 4.5);
+      }
+    }
+  }
 
   const sampleDualClamped = (s: number): DualWallRowSample => path.sampleExtendedDualWall(s);
 
@@ -366,14 +564,61 @@ export function computeCanyonTerrainPayload(
     geoMetas: Float32Array;
     uvs: Float32Array;
     indices: number[];
-    /** Per row: how roofed-over the main trail is, and the columns that lie under that roof. */
+    /** Per row: how roofed-over a trail tier is, and the columns that lie under that roof. */
     rowCover: { cover: number; from: number; to: number }[];
   }
   const pendingChunks: PendingChunkData[] = [];
   const riverProfiles: { s: number; pts: { d: number; y: number }[] }[] = [];
-  const riverProfileColStart =
-    leftPlateauCols + leftUpperCols + leftHeroCols + leftTrailCols + leftDropCols - 5;
+  const riverProfileColStart = leftLowTrailStartCol + leftTrailCols + leftDropCols - 5;
   const riverProfileColCount = 5 + riverCols + 5;
+
+  // Cuts ONLY vertical/sloped cliff-wall quads that slice through a bore tunnel interior (NEVER deletes flat road floors!)
+  const isQuadInBoreAperture = (
+    pos: Float32Array,
+    tInfo: Float32Array,
+    a: number,
+    b: number,
+    d: number,
+    e: number
+  ): boolean => {
+    if (boreGrid.size === 0) return false;
+    const ax = pos[a * 3], ay = pos[a * 3 + 1], az = pos[a * 3 + 2];
+    const bx = pos[b * 3], by = pos[b * 3 + 1], bz = pos[b * 3 + 2];
+    const dx = pos[d * 3], dy = pos[d * 3 + 1], dz = pos[d * 3 + 2];
+    const ex = pos[e * 3], ey = pos[e * 3 + 1], ez = pos[e * 3 + 2];
+    const minY = Math.min(ay, by, dy, ey);
+    const maxY = Math.max(ay, by, dy, ey);
+    const avgTMask = (tInfo[a * 4 + 1] + tInfo[b * 4 + 1] + tInfo[d * 4 + 1] + tInfo[e * 4 + 1]) * 0.25;
+    const isFlatShelf = avgTMask >= 0.35 && maxY - minY < 2.2;
+
+    const cx = (ax + bx + dx + ex) * 0.25;
+    const cz = (az + bz + dz + ez) * 0.25;
+
+    const testPt = (px: number, pz: number): boolean => {
+      const list = boreGrid.get(`${Math.floor(px / CORR_CELL)},${Math.floor(pz / CORR_CELL)}`);
+      if (!list) return false;
+      for (let i = 0; i < list.length; i++) {
+        const sl = list[i];
+        // Protect genuine flat road floor quads at tunnel floor elevation; cut anything rising across the bore opening!
+        if (isFlatShelf && maxY <= sl.floorY + 1.15) continue;
+        if (maxY < sl.floorY + 0.45 || minY > sl.floorY + sl.ceilH) continue;
+        const rx = px - sl.posX;
+        const rz = pz - sl.posZ;
+        const along = Math.abs(rx * sl.tangX + rz * sl.tangZ);
+        if (along > 4.4) continue;
+        const lat = Math.abs(rx * sl.rightX + rz * sl.rightZ);
+        if (lat < sl.halfW) return true;
+      }
+      return false;
+    };
+
+    if (testPt(cx, cz)) return true;
+    // Also test quad corners so large cliff quads whose centroid sits outside the mouth can't poke an edge across the tunnel!
+    if (!isFlatShelf) {
+      if (testPt(ax, az) || testPt(bx, bz) || testPt(dx, dz) || testPt(ex, ez)) return true;
+    }
+    return false;
+  };
 
   for (let ci = 0; ci < chunkSpecs.length; ci++) {
     const { sStart, sEnd, step: sStep } = chunkSpecs[ci];
@@ -383,7 +628,9 @@ export function computeCanyonTerrainPayload(
 
     const positions = new Float32Array(numRowsExt * totalCols * 3);
     const trailInfos = new Float32Array(numRowsExt * totalCols * 4);
-    const rowS = chunkRowPositions(path, sStart, actualStep, numRowsExt);
+    const rowS = path.isCircuit
+      ? new Float64Array(numRowsExt).map((_, r) => sStart + (r - 1) * actualStep)
+      : chunkRowPositions(path, sStart, actualStep, numRowsExt);
     const rowCover: PendingChunkData['rowCover'] = [];
     const geoMetas = new Float32Array(numRowsExt * totalCols * 3);
     const uvs = new Float32Array(numRowsExt * totalCols * 2);
@@ -391,32 +638,81 @@ export function computeCanyonTerrainPayload(
 
     for (let r = 0; r < numRowsExt; r++) {
       const s = rowS[r];
-      const cover = path.tunnelCover(s);
-      if (cover > 0) {
-        // Darken the trail plus the first 5 hero-cliff columns ONLY (never spill into exposed sunlit outer drop columns!)
-        const onRightWall = path.samplePath(s, 'main').wallSide === 1;
-        if (onRightWall) {
-          const trailFrom =
-            leftPlateauCols + leftUpperCols + leftHeroCols + leftTrailCols + leftDropCols + riverCols + rightDropCols;
-          rowCover.push({
-            cover,
-            from: r * totalCols + trailFrom,
-            to: r * totalCols + trailFrom + rightTrailCols + 5,
-          });
-        } else {
-          const trailFrom = leftPlateauCols + leftUpperCols + leftHeroCols;
-          rowCover.push({
-            cover,
-            from: r * totalCols + trailFrom - 5,
-            to: r * totalCols + trailFrom + leftTrailCols,
-          });
-        }
-      }
       const dw = sampleDualClamped(s);
       const rRight = dw.riverRight2D;
 
-      const leftRimY = Math.max(562, 588 + effTheme.rimHeightOffset + path.noise.noise2D(s * 0.0035, 1.7) * 24);
-      const rightRimY = Math.max(560, 584 + effTheme.rimHeightOffset + path.noise.noise2D(s * 0.0032, 44.2) * 28);
+      if (!path.isCircuit) {
+        const cover = path.tunnelCover(s);
+        if (cover > 0) {
+          const onRightWall = path.samplePath(s, 'main').wallSide === 1;
+          if (onRightWall) {
+            rowCover.push({
+              cover,
+              from: r * totalCols + rightLowTrailStartCol,
+              to: r * totalCols + rightLowTrailStartCol + rightTrailCols + 5,
+            });
+          } else {
+            rowCover.push({
+              cover,
+              from: r * totalCols + leftLowTrailStartCol - 5,
+              to: r * totalCols + leftLowTrailStartCol + leftTrailCols,
+            });
+          }
+        }
+      } else {
+        // Multi-tier circuit tunnel darkening: look up each active shelf's exact trackS!
+        const checkCover = (trackS: number | undefined, colStart: number, colLen: number, padL: number, padR: number) => {
+          if (trackS === undefined || trackS < 0) return;
+          const cov = path.tunnelCover(trackS, 'main');
+          if (cov > 0) {
+            rowCover.push({
+              cover: cov,
+              from: r * totalCols + colStart - padL,
+              to: r * totalCols + colStart + colLen + padR,
+            });
+          }
+        };
+        checkCover(dw.leftTrackS, leftLowTrailStartCol, leftTrailCols, 5, 0);
+        checkCover(dw.rightTrackS, rightLowTrailStartCol, rightTrailCols, 0, 5);
+        if (hasUpper) {
+          checkCover(dw.leftHighTrackS, leftHighTrailStartCol, leftHighTrailCols, 5, 0);
+          checkCover(dw.rightHighTrackS, rightHighTrailStartCol, rightHighTrailCols, 0, 5);
+        }
+      }
+
+      // Periodic noise coordinates on Mesa Ring guarantee 0.000m watertight seam between u = 0 and u = canyonLength!
+      const ringL = Math.max(1, path.canyonLength);
+      const ringR = ringL / (Math.PI * 2);
+      const ringAngle = path.isRingCanyon ? ((((s % ringL) + ringL) % ringL) / ringL) * Math.PI * 2 : 0;
+      const ringCos = Math.cos(ringAngle);
+      const ringSin = Math.sin(ringAngle);
+      const sNoise2D = (freqS: number, y: number, sAdd = 0): number =>
+        path.isRingCanyon
+          ? path.noise.noise2D(ringCos * freqS * ringR + sAdd * 0.71 + y * 1.13, ringSin * freqS * ringR - y * 0.79)
+          : path.noise.noise2D(s * freqS + sAdd, y);
+      const sFbm2D = (freqS: number, y: number, octaves: number, sAdd = 0): number =>
+        path.isRingCanyon
+          ? path.noise.fbm2D(ringCos * freqS * ringR + sAdd * 0.71 + y * 1.13, ringSin * freqS * ringR - y * 0.79, octaves)
+          : path.noise.fbm2D(s * freqS + sAdd, y, octaves);
+      const sRidge2D = (freqS: number, y: number, sAdd = 0): number =>
+        path.isRingCanyon
+          ? path.noise.ridgeNoise2D(ringCos * freqS * ringR + sAdd * 0.71 + y * 1.13, ringSin * freqS * ringR - y * 0.79)
+          : path.noise.ridgeNoise2D(s * freqS + sAdd, y);
+
+      const nCoordA = path.isRingCanyon ? ringCos * 1.4 : s * 0.0035;
+      const nCoordB = path.isRingCanyon ? ringSin * 1.4 : 1.7;
+      const leftRimY = path.isRingCanyon
+        ? path.mesaCapY + path.noise.noise2D(nCoordA * 1.6, nCoordB * 1.6) * 8
+        : Math.max(
+            (dw.leftHighY ?? dw.leftY) + 90,
+            (path.isCircuit ? 380 : 588) + effTheme.rimHeightOffset + path.noise.noise2D(nCoordA, nCoordB) * 24
+          );
+      const rightRimY = Math.max(
+        (dw.rightHighY ?? dw.rightY) + 90,
+        (path.isCircuit ? 375 : 584) +
+          effTheme.rimHeightOffset +
+          path.noise.noise2D(path.isRingCanyon ? nCoordA + 19 : s * 0.0032, path.isRingCanyon ? nCoordB + 19 : 44.2) * 28
+      );
 
       const dwPrev = sampleDualClamped(s - 3);
       const dwNext = sampleDualClamped(s + 3);
@@ -473,8 +769,8 @@ export function computeCanyonTerrainPayload(
         -(leftOuterX - dw.riverCenter.x) * rRight.x - (leftOuterZ - dw.riverCenter.z) * rRight.z;
       const rightInnerDistFromRiver =
         (rightInnerX - dw.riverCenter.x) * rRight.x + (rightInnerZ - dw.riverCenter.z) * rRight.z;
-      const rawLeftBarW = 9.5 + Math.max(0, path.noise.noise2D(s * 0.012, 8.2)) * 11.0;
-      const rawRightBarW = 10.0 + Math.max(0, path.noise.noise2D(s * 0.011, 29.5)) * 12.0;
+      const rawLeftBarW = 9.5 + Math.max(0, sNoise2D(0.012, 8.2)) * 11.0;
+      const rawRightBarW = 10.0 + Math.max(0, sNoise2D(0.011, 29.5)) * 12.0;
       const leftBarWidth = Math.min(
         rawLeftBarW,
         Math.max(1.4, (leftOuterDistFromRiver - dw.riverHalfWidth) * 0.62)
@@ -498,44 +794,59 @@ export function computeCanyonTerrainPayload(
         spanMask: number;
         protectParallelTrail: boolean;
       }[] = [];
-      for (const br of path.bridges) {
-        if (s >= br.sStart - 4 && s <= br.sEnd + 4) {
-          const uBr = (s - br.sStart) / Math.max(1, br.sEnd - br.sStart);
-          const spanMask = smoothstep(0.01, 0.08, uBr) * (1.0 - smoothstep(0.92, 0.99, uBr));
-          if (spanMask > 0.005) {
-            const bps = path.samplePath(Math.max(0, Math.min(path.totalLength, s)), br.branch);
-            const protectParallelTrail = (br.id === 0 && uBr < 0.45) || (br.id === 1 && uBr > 0.55);
-            rowBridgeGuards.push({
-              posX: bps.trailPos.x,
-              posZ: bps.trailPos.z,
-              rightX: bps.right2D.x,
-              rightZ: bps.right2D.z,
-              deckY: bps.ledgeY,
-              deckHW: br.deckHalfWidth,
-              spanMask,
-              protectParallelTrail,
-            });
+      if (!path.isCircuit) {
+        for (const br of path.bridges) {
+          if (s >= br.sStart - 4 && s <= br.sEnd + 4) {
+            const uBr = (s - br.sStart) / Math.max(1, br.sEnd - br.sStart);
+            const spanMask = smoothstep(0.01, 0.08, uBr) * (1.0 - smoothstep(0.92, 0.99, uBr));
+            if (spanMask > 0.005) {
+              const bps = path.samplePath(Math.max(0, Math.min(path.totalLength, s)), br.branch);
+              const protectParallelTrail = (br.id === 0 && uBr < 0.45) || (br.id === 1 && uBr > 0.55);
+              rowBridgeGuards.push({
+                posX: bps.trailPos.x,
+                posZ: bps.trailPos.z,
+                rightX: bps.right2D.x,
+                rightZ: bps.right2D.z,
+                deckY: bps.ledgeY,
+                deckHW: br.deckHalfWidth,
+                spanMask,
+                protectParallelTrail,
+              });
+            }
           }
         }
       }
 
-      const leftSideDrain = Math.max(0, path.noise.fbm2D(s * 0.0036, 61.7, 3) + 0.06);
-      const leftSideCut = Math.pow(leftSideDrain, 1.45) * (95.0 + (1.0 - wL) * 125.0) * effTheme.sideCanyonScale;
+      const leftSideDrain = Math.max(0, sFbm2D(0.0036, 61.7, 3) + 0.06);
+      const leftSideCut = (path.isRingCanyon ? 0.18 : 1.0) * Math.pow(leftSideDrain, 1.45) * (95.0 + (1.0 - wL) * 125.0) * effTheme.sideCanyonScale;
       const leftTalusTop = Math.max(0.28, Math.min(0.58, 0.38 + leftSideDrain * 0.22));
 
-      const rightSideDrain = Math.max(0, path.noise.fbm2D(s * 0.0034, 17.3, 3) + 0.08);
+      const rightSideDrain = Math.max(0, sFbm2D(0.0034, 17.3, 3) + 0.08);
       const rightSideCut = Math.pow(rightSideDrain, 1.45) * (105.0 + (1.0 - wR) * 135.0) * effTheme.sideCanyonScale;
       const rightTalusTop = Math.max(0.28, Math.min(0.60, 0.40 + rightSideDrain * 0.24));
 
       const upperSpanScale = 0.72 + 0.28 * effTheme.canyonWidthScale;
-      const totalLeftWallH = Math.max(38, leftRimY - dw.leftY);
-      const leftHeroTopH = Math.min(totalLeftWallH * 0.78, 38.0);
+      const wLH = hasUpper ? (dw.leftHighShelfWeight ?? 0) : 0;
+      const wRH = hasUpper ? (dw.rightHighShelfWeight ?? 0) : 0;
+      const leftHighYVal = dw.leftHighY ?? dw.leftY + 80;
+      const rightHighYVal = dw.rightHighY ?? dw.rightY + 80;
+      const totalLeftWallH = Math.max(38, leftRimY - (hasUpper ? leftHighYVal : dw.leftY));
+      const leftHeroTopH = hasUpper
+        ? Math.min(22, Math.max(9, (leftHighYVal - dw.leftY) * 0.36))
+        : Math.min(totalLeftWallH * 0.78, 38.0);
       const heroBaseRetreat = 12.5 * (0.82 + 0.18 * effTheme.canyonWidthScale);
-      const leftUpperSpan = Math.max(38, (totalLeftWallH - leftHeroTopH) * 0.38 * upperSpanScale) + leftSideCut;
+      const leftInnerDistFromRiver =
+        -(leftInnerX - dw.riverCenter.x) * rRight.x - (leftInnerZ - dw.riverCenter.z) * rRight.z;
+      const rawLeftUpperSpan = Math.max(34, (totalLeftWallH - (hasUpper ? 0 : leftHeroTopH)) * 0.38 * upperSpanScale) + leftSideCut;
+      const leftUpperSpan = path.isRingCanyon
+        ? Math.max(18, Math.min(rawLeftUpperSpan, Math.max(22, (dw.innerMaxDist ?? 260) - leftInnerDistFromRiver - heroBaseRetreat - 16)))
+        : rawLeftUpperSpan;
 
-      const totalRightWallH = Math.max(38, rightRimY - dw.rightY);
-      const rightHeroTopH = Math.min(totalRightWallH * 0.78, 38.0);
-      const rightUpperSpan = Math.max(40, (totalRightWallH - rightHeroTopH) * 0.40 * upperSpanScale) + rightSideCut;
+      const totalRightWallH = Math.max(38, rightRimY - (hasUpper ? rightHighYVal : dw.rightY));
+      const rightHeroTopH = hasUpper
+        ? Math.min(22, Math.max(9, (rightHighYVal - dw.rightY) * 0.36))
+        : Math.min(totalRightWallH * 0.78, 38.0);
+      const rightUpperSpan = Math.max(36, (totalRightWallH - (hasUpper ? 0 : rightHeroTopH)) * 0.40 * upperSpanScale) + rightSideCut;
 
       const angularButtress = (nVal: number) => {
         const q = Math.round(nVal * 3.5) / 3.5;
@@ -555,7 +866,7 @@ export function computeCanyonTerrainPayload(
         rut = 0,
         surface = 0
       ) => {
-        if (rowBridgeGuards.length > 0) {
+        if (!path.isCircuit && rowBridgeGuards.length > 0) {
           for (let g = 0; g < rowBridgeGuards.length; g++) {
             const bg = rowBridgeGuards[g];
             if (bg.protectParallelTrail && tMask >= 0.25) continue;
@@ -573,6 +884,33 @@ export function computeCanyonTerrainPayload(
               } else if (absLat < bg.deckHW + 1.4) {
                 const maxUnderY = bg.deckY - 0.35 - bg.spanMask * 2.6;
                 if (wy > maxUnderY) wy = maxUnderY;
+              }
+            }
+          }
+        } else if (path.isCircuit && openGrid.size > 0) {
+          // Exact 3D spatial corridor clearance for bridges, abutments, hairpins & jump crossings:
+          // smoothly depresses protruding cliff/drop rock vertically below the deck (zero horizontal tears!)
+          const list = openGrid.get(`${Math.floor(wx / CORR_CELL)},${Math.floor(wz / CORR_CELL)}`);
+          if (list) {
+            for (let g = 0; g < list.length; g++) {
+              const sl = list[g];
+              // Protect active road shelves on other tiers OR flush with the deck; clear shelf overshoots >0.65m above!
+              if (tMask >= 0.55 && (Math.abs(wy - sl.deckY) > 10.0 || wy <= sl.deckY + 0.65)) continue;
+              const rx = wx - sl.posX;
+              const rz = wz - sl.posZ;
+              const along = Math.abs(rx * sl.tangX + rz * sl.tangZ);
+              if (along > sl.halfLen + 0.6) continue;
+              const lat = Math.abs(rx * sl.rightX + rz * sl.rightZ);
+              const featherOut = sl.clearHW + 6.5;
+              if (lat >= featherOut) continue;
+              const targetY = sl.deckY - sl.depressDepth;
+              if (wy <= targetY) continue;
+              const fLat = 1.0 - smoothstep(sl.clearHW, featherOut, lat);
+              const fAlong = 1.0 - smoothstep(sl.halfLen, sl.halfLen + 0.6, along);
+              const f = fLat * fAlong;
+              if (f > 0.001) {
+                const clampedY = wy + (targetY - wy) * f;
+                if (clampedY < wy) wy = clampedY;
               }
             }
           }
@@ -630,7 +968,7 @@ export function computeCanyonTerrainPayload(
 
         const baseProf = strataCol.canyonCliffAndTalusProfile(
           hNorm,
-          path.noise.noise2D(s * 0.017 + seedOff, hNorm * 3.0),
+          sNoise2D(0.017, hNorm * 3.0, seedOff),
           talusTop,
           st
         );
@@ -643,16 +981,16 @@ export function computeCanyonTerrainPayload(
         const env = botEnv * topCut * depthScale;
 
         const tierBand = Math.floor(st * 7.5);
-        const macroAlcoveRaw = path.noise.fbm2D(s * 0.0085 + seedOff * 1.7, hNorm * 1.35 + seedOff, 3);
+        const macroAlcoveRaw = sFbm2D(0.0085, hNorm * 1.35 + seedOff, 3, seedOff * 1.7);
         const alcoveCarve = Math.max(0, macroAlcoveRaw + 0.12) * 26.0;
-        const spurRaw = path.noise.fbm2D(s * 0.018 + tierBand * 4.3 + seedOff, hNorm * 2.1 + 2.7, 2);
+        const spurRaw = sFbm2D(0.018, hNorm * 2.1 + 2.7, 2, tierBand * 4.3 + seedOff);
         const angularProw = angularButtress(spurRaw);
 
-        const vGully1 = 1.0 - Math.abs(path.noise.noise2D(s * 0.042 + seedOff * 3.1, hNorm * 0.55 + 1.4)) * 2.0;
-        const vGully2 = 1.0 - Math.abs(path.noise.noise2D(s * 0.095 + seedOff * 5.7, hNorm * 0.85 + 6.2)) * 2.0;
+        const vGully1 = 1.0 - Math.abs(sNoise2D(0.042, hNorm * 0.55 + 1.4, seedOff * 3.1)) * 2.0;
+        const vGully2 = 1.0 - Math.abs(sNoise2D(0.095, hNorm * 0.85 + 6.2, seedOff * 5.7)) * 2.0;
         const chimneyNotch = Math.max(0, vGully1) * 11.5 + Math.max(0, vGully2) * 5.2;
 
-        const cragRib = (path.noise.ridgeNoise2D(s * 0.036 + seedOff, st * 5.5 + 2.1) - 0.48) * 14.0;
+        const cragRib = (sRidge2D(0.036, st * 5.5 + 2.1, seedOff) - 0.48) * 14.0;
         const tontoShelf =
           smoothstep(0.16, 0.22, st) * (1.0 - smoothstep(0.28, 0.34, st)) * 9.5;
 
@@ -667,50 +1005,158 @@ export function computeCanyonTerrainPayload(
         return { horizFrac, reliefTowardWall, benchTalus };
       };
 
-      for (let i = 0; i < leftPlateauCols; i++) {
-        const distOut = bandHalfXL + effHeroRetreatL + leftUpperSpan + plateauSteps[i];
-        const wx = leftInnerX - rRight.x * distOut;
-        const wz = leftInnerZ - rRight.z * distOut;
-        const relief = path.noise.fbm2D(wx * 0.0055, wz * 0.0055, 3) * 16.0;
-        const wy = leftRimY + relief * (1.0 - i / leftPlateauCols);
-        writeVert(wx, wy, wz, -1.2, 0.0, 0.0);
+      // Upper-tier (Tier 1) geometry anchors when multi-level walls are active
+      const leftHighHW = dw.leftHighHalfWidth ?? 4.8;
+      const effLeftHighHW = leftHighHW * wLH;
+      const leftHighPadIn = 1.15 * wLH;
+      const leftHighPadOut = 0.18 * wLH;
+      const leftHighPosX = dw.leftHighPos?.x ?? leftInnerX - rRight.x * 42;
+      const leftHighPosZ = dw.leftHighPos?.z ?? leftInnerZ - rRight.z * 42;
+      const leftHighInnerX = leftHighPosX - rRight.x * (effLeftHighHW + leftHighPadIn);
+      const leftHighInnerZ = leftHighPosZ - rRight.z * (effLeftHighHW + leftHighPadIn);
+      const leftHighOuterX = leftHighPosX + rRight.x * (effLeftHighHW + leftHighPadOut);
+      const leftHighOuterZ = leftHighPosZ + rRight.z * (effLeftHighHW + leftHighPadOut);
+
+      const leftAnchorX = hasUpper ? leftHighInnerX : leftInnerX;
+      const leftAnchorZ = hasUpper ? leftHighInnerZ : leftInnerZ;
+      const leftBaseRetreat = hasUpper ? 4.0 * wLH + 1.0 : bandHalfXL + effHeroRetreatL;
+      const leftUpperBaseY = hasUpper ? leftHighYVal : dw.leftY + leftHeroTopH;
+      const leftUpperH = Math.max(24, leftRimY - leftUpperBaseY);
+
+      if (path.isRingCanyon && path.mesaCenter) {
+        // Watertight flat-topped stepped Central Cathedral Mesa summit cap (converges cleanly at mesaCenter!)
+        const edgeDist = leftBaseRetreat + leftUpperSpan;
+        const edgeX = leftAnchorX - rRight.x * edgeDist;
+        const edgeZ = leftAnchorZ - rRight.z * edgeDist;
+        const capFracs = [0.0, 0.55, 0.92];
+        for (let i = 0; i < leftPlateauCols; i++) {
+          const cf = capFracs[i];
+          const wx = path.mesaCenter.x + (edgeX - path.mesaCenter.x) * cf;
+          const wz = path.mesaCenter.z + (edgeZ - path.mesaCenter.z) * cf;
+          const relief = path.noise.fbm2D(wx * 0.012, wz * 0.012, 2) * 5.0 * (1 - cf * 0.4);
+          // Converge strictly to a single watertight summit height at cf = 0 (mesaCenter)!
+          const wy = path.mesaCapY + (leftRimY - path.mesaCapY) * cf + relief;
+          writeVert(wx, wy, wz, -1.2, 0.0, 0.0);
+        }
+      } else {
+        for (let i = 0; i < leftPlateauCols; i++) {
+          const distOut = leftBaseRetreat + leftUpperSpan + plateauSteps[i];
+          const wx = leftAnchorX - rRight.x * distOut;
+          const wz = leftAnchorZ - rRight.z * distOut;
+          const relief = path.noise.fbm2D(wx * 0.0055, wz * 0.0055, 3) * 16.0;
+          const wy = leftRimY + relief * (1.0 - i / leftPlateauCols);
+          writeVert(wx, wy, wz, -1.2, 0.0, 0.0);
+        }
       }
 
       for (let i = 0; i < leftUpperCols; i++) {
         const rawU = 1.0 - i / leftUpperCols;
         const u = Math.pow(rawU, 1.22);
-        const wy = dw.leftY + leftHeroTopH + u * (totalLeftWallH - leftHeroTopH);
-        const approxX = leftInnerX - rRight.x * (bandHalfXL + effHeroRetreatL + u * leftUpperSpan);
-        const approxZ = leftInnerZ - rRight.z * (bandHalfXL + effHeroRetreatL + u * leftUpperSpan);
+        const wy = leftUpperBaseY + u * leftUpperH;
+        const approxX = leftAnchorX - rRight.x * (leftBaseRetreat + u * leftUpperSpan);
+        const approxZ = leftAnchorZ - rRight.z * (leftBaseRetreat + u * leftUpperSpan);
         const st = computeStrataCoord(approxX, wy, approxZ);
-        const upperTalusTop = inactiveL * leftTalusTop * 0.55;
+        const upperTalusTop = (hasUpper ? 1 - wLH : inactiveL) * leftTalusTop * 0.55;
         const stepped = strataCol.canyonCliffAndTalusProfile(
           u,
-          path.noise.noise2D(s * 0.015, u * 3.2),
+          sNoise2D(0.015, u * 3.2),
           upperTalusTop,
           st
         );
         const tierPhase = Math.floor(st * 6.0);
-        const rawSpur = path.noise.fbm2D(s * 0.014 + tierPhase * 9.7, u * 2.6 + 3.1, 2);
-        const cragRib = (path.noise.ridgeNoise2D(s * 0.042, st * 4.0 + 1.7) - 0.45) * 9.5;
-        const spurs = (angularButtress(rawSpur) * 24.0 + cragRib) * smoothstep(0.04, 0.28, u) * (1.0 - smoothstep(0.88, 1.0, u) * 0.6);
-        const joinFade = 1.0 - smoothstep(0.0, 14.0, u * (totalLeftWallH - leftHeroTopH));
+        const rawSpur = sFbm2D(0.014, u * 2.6 + 3.1, 2, tierPhase * 9.7);
+        const cragRib = (sRidge2D(0.042, st * 4.0 + 1.7) - 0.45) * 9.5;
+        const spurScale = path.isRingCanyon ? 0.35 : 1.0;
+        const spurs =
+          (angularButtress(rawSpur) * 24.0 + cragRib) *
+          spurScale *
+          smoothstep(0.04, 0.28, u) *
+          (1.0 - smoothstep(0.88, 1.0, u) * 0.6);
+        const joinFade = hasUpper ? 0 : 1.0 - smoothstep(0.0, 14.0, u * leftUpperH);
         const joinSlab = joinFade > 0.01 ? heroCliffSlabDisplacement(s, leftHeroTopH + u * 14.0, path, 0).protrusion * joinFade : 0;
-        const distFromToe =
-          bandHalfXL +
+        let distFromToe =
+          (hasUpper ? 0 : bandHalfXL) +
           Math.max(
-            effHeroRetreatL * 0.75,
-            effHeroRetreatL + stepped * leftUpperSpan + spurs - joinSlab
+            (hasUpper ? leftBaseRetreat * 0.4 : effHeroRetreatL * 0.75),
+            leftBaseRetreat + stepped * leftUpperSpan + spurs - joinSlab
           );
-        const wx = leftInnerX - rRight.x * distFromToe;
-        const wz = leftInnerZ - rRight.z * distFromToe;
-        const talus = inactiveL * smoothstep(0.0, 0.08, u) * (1.0 - smoothstep(0.14, 0.28, u)) * 0.42;
+        if (path.isRingCanyon && dw.innerMaxDist !== undefined) {
+          distFromToe = Math.min(distFromToe, Math.max(8, dw.innerMaxDist - leftInnerDistFromRiver - 4));
+        }
+        const wx = leftAnchorX - rRight.x * distFromToe;
+        const wz = leftAnchorZ - rRight.z * distFromToe;
+        const talus = (hasUpper ? 1 - wLH : inactiveL) * smoothstep(0.0, 0.08, u) * (1.0 - smoothstep(0.14, 0.28, u)) * 0.42;
         writeVert(wx, wy, wz, -1.2, 0.0, talus);
       }
 
-      const leftBranch = wL > 0.5 ? path.branchOnWall(s, -1) : null;
+      if (hasUpper) {
+        // Tier 1 (Left High Shelf) rideable trail columns
+        const leftHighS = dw.leftHighTrackS ?? -1;
+        const leftHighDir = dw.leftHighDir ?? 1;
+        const leftHighBranch: PathBranch | null = wLH > 0.45 && leftHighS >= 0 ? 'main' : null;
+        const lhLats = trailColumnLaterals(
+          -(effLeftHighHW + leftHighPadIn),
+          effLeftHighHW + leftHighPadOut,
+          leftHighBranch ? trailFocus(path, leftHighS, leftHighHW, leftHighBranch) * leftHighDir : 0,
+          wLH
+        );
+        const lhSurface = leftHighBranch ? path.surfaceBlend(leftHighS, leftHighBranch) * wLH : 0;
+        for (let i = 0; i < leftHighTrailCols; i++) {
+          const frac = lhLats.fracs[i];
+          const lat = lhLats.lats[i];
+          const trackD = lat * leftHighDir;
+          const latNorm = frac * 2.0 - 1.0;
+          const wx = leftHighInnerX + (leftHighOuterX - leftHighInnerX) * frac;
+          const wz = leftHighInnerZ + (leftHighOuterZ - leftHighInnerZ) * frac;
+          const innerBerm = evalInnerBerm(lat, leftHighHW, -1) * wLH;
+          const outerLipCrag =
+            i === leftHighTrailCols - 1
+              ? path.noise.noise2D(s * 0.38, 18.4) * 0.16 * wLH
+              : path.noise.noise2D(s * 0.32, frac * 3.0) * 0.03 * wLH;
+          const relief = leftHighBranch ? path.relief.height(leftHighS, trackD, leftHighHW, leftHighBranch) * wLH : 0;
+          const rut = leftHighBranch ? path.relief.rutAmount(leftHighS, trackD, leftHighHW, leftHighBranch) * wLH : 0;
+          const pit = leftHighBranch ? path.pitDepth(leftHighS, trackD) * wLH : 0;
+          const shape = leftHighBranch ? path.trailShape(leftHighS, trackD) * wLH : 0;
+          const wy = leftHighYVal + innerBerm + outerLipCrag + relief + shape - pit;
+          writeVert(wx, wy, wz, latNorm, wLH, 0.0, rut, lhSurface);
+        }
+
+        // Stepped sandstone mid-cliff connecting Left High Outer Lip down & inward to Left Low Hero Top!
+        const heroTopX = leftInnerX - rRight.x * (bandHalfXL + effHeroRetreatL);
+        const heroTopZ = leftInnerZ - rRight.z * (bandHalfXL + effHeroRetreatL);
+        const heroTopY = dw.leftY + leftHeroTopH;
+        const midCliffH = Math.max(8, leftHighYVal - heroTopY);
+        for (let i = 0; i < leftMidCliffCols; i++) {
+          const frac = (i + 1) / (leftMidCliffCols + 1); // 0 = high outer lip, 1 = low hero top
+          const hNorm = 1.0 - frac;
+          const wy = heroTopY + hNorm * midCliffH;
+          const approxX = heroTopX + (leftHighOuterX - heroTopX) * hNorm;
+          const approxZ = heroTopZ + (leftHighOuterZ - heroTopZ) * hNorm;
+          const st = computeStrataCoord(approxX, wy, approxZ);
+          const stepped = strataCol.canyonCliffAndTalusProfile(
+            hNorm,
+            path.noise.noise2D(s * 0.019 + 3.1, hNorm * 3.0),
+            0.22 * (1 - wLH),
+            st
+          );
+          const wx = heroTopX + (leftHighOuterX - heroTopX) * stepped;
+          const wz = heroTopZ + (leftHighOuterZ - heroTopZ) * stepped;
+          const talus = (1 - smoothstep(0.05, 0.3, hNorm)) * 0.25;
+          writeVert(wx, wy, wz, -1.2, 0.0, talus);
+        }
+      }
+
+      const leftTrackS = path.isCircuit ? (dw.leftTrackS ?? -1) : s;
+      const leftDir = path.isCircuit ? (dw.leftDir ?? 1) : 1;
+      const leftBranch = path.isCircuit
+        ? wL > 0.45 && leftTrackS >= 0
+          ? 'main'
+          : null
+        : wL > 0.5
+          ? path.branchOnWall(s, -1)
+          : null;
       const leftWallShapeLift =
-        leftBranch === 'main' ? Math.max(0, path.trailShape(s, -(effLeftHW + leftPadIn)) * wL) : 0;
+        leftBranch === 'main' ? Math.max(0, path.trailShape(leftTrackS, -(effLeftHW + leftPadIn) * leftDir) * wL) : 0;
 
       for (let i = 0; i < leftHeroCols; i++) {
         const u = 1.0 - i / leftHeroCols;
@@ -741,14 +1187,15 @@ export function computeCanyonTerrainPayload(
       const leftLats = trailColumnLaterals(
         -(effLeftHW + leftPadIn),
         effLeftHW + effLeftFlare + leftPadOut,
-        trailFocus(path, s, leftHW, leftBranch),
+        leftBranch ? trailFocus(path, leftTrackS, leftHW, leftBranch) * leftDir : 0,
         wL
       );
-      const leftSurface = leftBranch ? path.surfaceBlend(s, leftBranch) * wL : 0;
-      const leftPit = (lat: number) => (leftBranch === 'main' ? path.pitDepth(s, lat) * wL : 0);
+      const leftSurface = leftBranch ? path.surfaceBlend(leftTrackS, leftBranch) * wL : 0;
+      const leftPit = (lat: number) => (leftBranch === 'main' ? path.pitDepth(leftTrackS, lat * leftDir) * wL : 0);
       for (let i = 0; i < leftTrailCols; i++) {
         const frac = leftLats.fracs[i];
         const lat = leftLats.lats[i];
+        const trackD = lat * leftDir;
         const latNorm = frac * 2.0 - 1.0;
         const slopeOffX = (frac - 0.5) * 2.0 * bandHalfXL;
         const slopeOffY = (0.5 - frac) * 2.0 * bandHalfYL;
@@ -757,19 +1204,19 @@ export function computeCanyonTerrainPayload(
         const innerBerm = evalInnerBerm(lat, leftHW, -1) * wL;
         const outerLipCrag =
           i === leftTrailCols - 1
-            ? path.noise.noise2D(s * 0.38, 12.4) * 0.16 * wL
-            : path.noise.noise2D(s * 0.32, frac * 3.0) * 0.03 * wL;
-        const relief = leftBranch ? path.relief.height(s, lat, leftHW, leftBranch) * wL : 0;
-        const rut = leftBranch ? path.relief.rutAmount(s, lat, leftHW, leftBranch) * wL : 0;
+            ? sNoise2D(0.38, 12.4) * 0.16 * wL
+            : sNoise2D(0.32, frac * 3.0) * 0.03 * wL;
+        const relief = leftBranch ? path.relief.height(leftTrackS, trackD, leftHW, leftBranch) * wL : 0;
+        const rut = leftBranch ? path.relief.rutAmount(leftTrackS, trackD, leftHW, leftBranch) * wL : 0;
         const pit = leftPit(lat);
-        const rubble = pit * 0.13 * path.noise.noise2D(s * 0.55, lat * 0.6);
-        const shape = leftBranch === 'main' ? path.trailShape(s, lat) * wL : 0;
+        const rubble = pit * 0.13 * sNoise2D(0.55, lat * 0.6);
+        const shape = leftBranch === 'main' ? path.trailShape(leftTrackS, trackD) * wL : 0;
         const wy = dw.leftY + innerBerm + outerLipCrag + slopeOffY + relief + shape - pit + rubble;
         writeVert(wx, wy, wz, latNorm, wL, 0.0, rut, leftSurface);
       }
 
       const leftOuterLat = leftLats.lats[leftTrailCols - 1];
-      const leftOuterShape = leftBranch === 'main' ? path.trailShape(s, leftOuterLat) * wL : 0;
+      const leftOuterShape = leftBranch === 'main' ? path.trailShape(leftTrackS, leftOuterLat * leftDir) * wL : 0;
       const leftDropTopY = dw.leftY - bandHalfYL + leftOuterShape - leftPit(leftOuterLat);
       const leftDropStartX = leftOuterX + lRightX * bandHalfXL;
       const leftDropStartZ = leftOuterZ + lRightZ * bandHalfXL;
@@ -828,10 +1275,18 @@ export function computeCanyonTerrainPayload(
         writeVert(wx, wy, wz, 2.0, 0.88, 0.45);
       }
 
-      const rightBranch = wR > 0.5 ? path.branchOnWall(s, 1) : null;
-      const rightPit = (lat: number) => (rightBranch === 'main' ? path.pitDepth(s, lat) * wR : 0);
+      const rightTrackS = path.isCircuit ? (dw.rightTrackS ?? -1) : s;
+      const rightDir = path.isCircuit ? (dw.rightDir ?? 1) : 1;
+      const rightBranch = path.isCircuit
+        ? wR > 0.45 && rightTrackS >= 0
+          ? 'main'
+          : null
+        : wR > 0.5
+          ? path.branchOnWall(s, 1)
+          : null;
+      const rightPit = (lat: number) => (rightBranch === 'main' ? path.pitDepth(rightTrackS, lat * rightDir) * wR : 0);
       const rightOuterLat = -(effRightHW + effRightFlare + rightPadIn);
-      const rightOuterShape = rightBranch === 'main' ? path.trailShape(s, rightOuterLat) * wR : 0;
+      const rightOuterShape = rightBranch === 'main' ? path.trailShape(rightTrackS, rightOuterLat * rightDir) * wR : 0;
       const rightDropTopY = dw.rightY - bandHalfYR + rightOuterShape - rightPit(rightOuterLat);
       const rightDropEndX = rightInnerX - rAxisX * bandHalfXR;
       const rightDropEndZ = rightInnerZ - rAxisZ * bandHalfXR;
@@ -877,16 +1332,17 @@ export function computeCanyonTerrainPayload(
       }
 
       const rightHW = dw.rightHalfWidth;
-      const rightSurface = rightBranch ? path.surfaceBlend(s, rightBranch) * wR : 0;
+      const rightSurface = rightBranch ? path.surfaceBlend(rightTrackS, rightBranch) * wR : 0;
       const rightLats = trailColumnLaterals(
         -(effRightHW + effRightFlare + rightPadIn),
         effRightHW + rightPadOut,
-        trailFocus(path, s, rightHW, rightBranch),
+        rightBranch ? trailFocus(path, rightTrackS, rightHW, rightBranch) * rightDir : 0,
         wR
       );
       for (let i = 0; i < rightTrailCols; i++) {
         const frac = rightLats.fracs[i];
         const lat = rightLats.lats[i];
+        const trackD = lat * rightDir;
         const latNorm = frac * 2.0 - 1.0;
         const slopeOffX = (frac - 0.5) * 2.0 * bandHalfXR;
         const slopeOffY = (frac - 0.5) * 2.0 * bandHalfYR;
@@ -895,19 +1351,19 @@ export function computeCanyonTerrainPayload(
         const wallBerm = evalInnerBerm(lat, rightHW, 1) * wR;
         const gorgeLipCrag =
           i === 0
-            ? path.noise.noise2D(s * 0.38, 41.7) * 0.16 * wR
-            : path.noise.noise2D(s * 0.32, frac * 3.0 + 9.0) * 0.03 * wR;
-        const relief = rightBranch ? path.relief.height(s, lat, rightHW, rightBranch) * wR : 0;
-        const rut = rightBranch ? path.relief.rutAmount(s, lat, rightHW, rightBranch) * wR : 0;
+            ? sNoise2D(0.38, 41.7) * 0.16 * wR
+            : sNoise2D(0.32, frac * 3.0 + 9.0) * 0.03 * wR;
+        const relief = rightBranch ? path.relief.height(rightTrackS, trackD, rightHW, rightBranch) * wR : 0;
+        const rut = rightBranch ? path.relief.rutAmount(rightTrackS, trackD, rightHW, rightBranch) * wR : 0;
         const pit = rightPit(lat);
-        const rubble = pit * 0.13 * path.noise.noise2D(s * 0.55, lat * 0.6 + 8.1);
-        const shape = rightBranch === 'main' ? path.trailShape(s, lat) * wR : 0;
+        const rubble = pit * 0.13 * sNoise2D(0.55, lat * 0.6 + 8.1);
+        const shape = rightBranch === 'main' ? path.trailShape(rightTrackS, trackD) * wR : 0;
         const wy = dw.rightY + wallBerm + gorgeLipCrag + slopeOffY + relief + shape - pit + rubble;
         writeVert(wx, wy, wz, latNorm, wR, 0.0, rut, rightSurface);
       }
 
       const rightWallShapeLift =
-        rightBranch === 'main' ? Math.max(0, path.trailShape(s, effRightHW + rightPadOut) * wR) : 0;
+        rightBranch === 'main' ? Math.max(0, path.trailShape(rightTrackS, (effRightHW + rightPadOut) * rightDir) * wR) : 0;
       for (let i = 0; i < rightHeroCols; i++) {
         const u = (i + 1) / rightHeroCols;
         const hAbove = bandHalfYR + u * (rightHeroTopH - bandHalfYR);
@@ -932,44 +1388,117 @@ export function computeCanyonTerrainPayload(
         writeVert(wx, wy, wz, 1.1, skirtSand, 0.0);
       }
 
+      const rightHighHW = dw.rightHighHalfWidth ?? 4.8;
+      const effRightHighHW = rightHighHW * wRH;
+      const rightHighPadIn = 0.18 * wRH;
+      const rightHighPadOut = 1.15 * wRH;
+      const rightHighPosX = dw.rightHighPos?.x ?? rightOuterX + rRight.x * 42;
+      const rightHighPosZ = dw.rightHighPos?.z ?? rightOuterZ + rRight.z * 42;
+      const rightHighInnerX = rightHighPosX - rRight.x * (effRightHighHW + rightHighPadIn);
+      const rightHighInnerZ = rightHighPosZ - rRight.z * (effRightHighHW + rightHighPadIn);
+      const rightHighOuterX = rightHighPosX + rRight.x * (effRightHighHW + rightHighPadOut);
+      const rightHighOuterZ = rightHighPosZ + rRight.z * (effRightHighHW + rightHighPadOut);
+
+      if (hasUpper) {
+        // Stepped sandstone mid-cliff connecting Right Low Hero Top up & outward to Right High Inner Lip!
+        const heroTopX = rightOuterX + rRight.x * (bandHalfXR + effHeroRetreatR);
+        const heroTopZ = rightOuterZ + rRight.z * (bandHalfXR + effHeroRetreatR);
+        const heroTopY = dw.rightY + rightHeroTopH;
+        const midCliffH = Math.max(8, rightHighYVal - heroTopY);
+        for (let i = 0; i < rightMidCliffCols; i++) {
+          const hNorm = (i + 1) / (rightMidCliffCols + 1);
+          const wy = heroTopY + hNorm * midCliffH;
+          const approxX = heroTopX + (rightHighInnerX - heroTopX) * hNorm;
+          const approxZ = heroTopZ + (rightHighInnerZ - heroTopZ) * hNorm;
+          const st = computeStrataCoord(approxX, wy, approxZ);
+          const stepped = strataCol.canyonCliffAndTalusProfile(
+            hNorm,
+            path.noise.noise2D(s * 0.019 + 14.7, hNorm * 3.0),
+            0.22 * (1 - wRH),
+            st
+          );
+          const wx = heroTopX + (rightHighInnerX - heroTopX) * stepped;
+          const wz = heroTopZ + (rightHighInnerZ - heroTopZ) * stepped;
+          const talus = (1 - smoothstep(0.05, 0.3, hNorm)) * 0.25;
+          writeVert(wx, wy, wz, 1.2, 0.0, talus);
+        }
+
+        // Tier 1 (Right High Shelf) rideable trail columns
+        const rightHighS = dw.rightHighTrackS ?? -1;
+        const rightHighDir = dw.rightHighDir ?? 1;
+        const rightHighBranch: PathBranch | null = wRH > 0.45 && rightHighS >= 0 ? 'main' : null;
+        const rhLats = trailColumnLaterals(
+          -(effRightHighHW + rightHighPadIn),
+          effRightHighHW + rightHighPadOut,
+          rightHighBranch ? trailFocus(path, rightHighS, rightHighHW, rightHighBranch) * rightHighDir : 0,
+          wRH
+        );
+        const rhSurface = rightHighBranch ? path.surfaceBlend(rightHighS, rightHighBranch) * wRH : 0;
+        for (let i = 0; i < rightHighTrailCols; i++) {
+          const frac = rhLats.fracs[i];
+          const lat = rhLats.lats[i];
+          const trackD = lat * rightHighDir;
+          const latNorm = frac * 2.0 - 1.0;
+          const wx = rightHighInnerX + (rightHighOuterX - rightHighInnerX) * frac;
+          const wz = rightHighInnerZ + (rightHighOuterZ - rightHighInnerZ) * frac;
+          const wallBerm = evalInnerBerm(lat, rightHighHW, 1) * wRH;
+          const gorgeLipCrag =
+            i === 0
+              ? path.noise.noise2D(s * 0.38, 47.7) * 0.16 * wRH
+              : path.noise.noise2D(s * 0.32, frac * 3.0 + 9.0) * 0.03 * wRH;
+          const relief = rightHighBranch ? path.relief.height(rightHighS, trackD, rightHighHW, rightHighBranch) * wRH : 0;
+          const rut = rightHighBranch ? path.relief.rutAmount(rightHighS, trackD, rightHighHW, rightHighBranch) * wRH : 0;
+          const pit = rightHighBranch ? path.pitDepth(rightHighS, trackD) * wRH : 0;
+          const shape = rightHighBranch ? path.trailShape(rightHighS, trackD) * wRH : 0;
+          const wy = rightHighYVal + wallBerm + gorgeLipCrag + relief + shape - pit;
+          writeVert(wx, wy, wz, latNorm, wRH, 0.0, rut, rhSurface);
+        }
+      }
+
+      const rightAnchorX = hasUpper ? rightHighOuterX : rightOuterX;
+      const rightAnchorZ = hasUpper ? rightHighOuterZ : rightOuterZ;
+      const rightBaseRetreat = hasUpper ? 4.0 * wRH + 1.0 : bandHalfXR + effHeroRetreatR;
+      const rightUpperBaseY = hasUpper ? rightHighYVal : dw.rightY + rightHeroTopH;
+      const rightUpperH = Math.max(24, rightRimY - rightUpperBaseY);
+
       for (let i = 0; i < rightUpperCols; i++) {
         const rawU = (i + 1) / rightUpperCols;
         const u = Math.pow(rawU, 1.22);
-        const wy = dw.rightY + rightHeroTopH + u * (totalRightWallH - rightHeroTopH);
-        const approxX = rightOuterX + rRight.x * (bandHalfXR + effHeroRetreatR + u * rightUpperSpan);
-        const approxZ = rightOuterZ + rRight.z * (bandHalfXR + effHeroRetreatR + u * rightUpperSpan);
+        const wy = rightUpperBaseY + u * rightUpperH;
+        const approxX = rightAnchorX + rRight.x * (rightBaseRetreat + u * rightUpperSpan);
+        const approxZ = rightAnchorZ + rRight.z * (rightBaseRetreat + u * rightUpperSpan);
         const st = computeStrataCoord(approxX, wy, approxZ);
-        const upperTalusTop = inactiveR * rightTalusTop * 0.55;
+        const upperTalusTop = (hasUpper ? 1 - wRH : inactiveR) * rightTalusTop * 0.55;
         const stepped = strataCol.canyonCliffAndTalusProfile(
           u,
-          path.noise.noise2D(s * 0.011, u * 3.2 + 21.0),
+          sNoise2D(0.011, u * 3.2 + 21.0),
           upperTalusTop,
           st
         );
         const tierPhase = Math.floor(st * 6.0);
-        const rawSpur = path.noise.fbm2D(s * 0.013 + tierPhase * 11.3, u * 2.6 + 7.1, 2);
-        const cragRib = (path.noise.ridgeNoise2D(s * 0.041 + 5.3, st * 4.0 + 8.2) - 0.45) * 10.5;
+        const rawSpur = sFbm2D(0.013, u * 2.6 + 7.1, 2, tierPhase * 11.3);
+        const cragRib = (sRidge2D(0.041, st * 4.0 + 8.2, 5.3) - 0.45) * 10.5;
         const tierSpurs =
           (angularButtress(rawSpur) * 28.0 + cragRib) * smoothstep(0.04, 0.28, u) * (1.0 - smoothstep(0.88, 1.0, u) * 0.6);
-        const joinFade = 1.0 - smoothstep(0.0, 14.0, u * (totalRightWallH - rightHeroTopH));
+        const joinFade = hasUpper ? 0 : 1.0 - smoothstep(0.0, 14.0, u * rightUpperH);
         const joinSlab = joinFade > 0.01 ? heroCliffSlabDisplacement(s, rightHeroTopH + u * 14.0, path, 1).protrusion * joinFade : 0;
         const distOut =
-          bandHalfXR +
+          (hasUpper ? 0 : bandHalfXR) +
           Math.max(
-            effHeroRetreatR * 0.75,
-            effHeroRetreatR + stepped * rightUpperSpan + tierSpurs - joinSlab
+            (hasUpper ? rightBaseRetreat * 0.4 : effHeroRetreatR * 0.75),
+            rightBaseRetreat + stepped * rightUpperSpan + tierSpurs - joinSlab
           );
-        const wx = rightOuterX + rRight.x * distOut;
-        const wz = rightOuterZ + rRight.z * distOut;
-        const talus = inactiveR * smoothstep(0.0, 0.08, u) * (1.0 - smoothstep(0.14, 0.28, u)) * 0.42;
+        const wx = rightAnchorX + rRight.x * distOut;
+        const wz = rightAnchorZ + rRight.z * distOut;
+        const talus = (hasUpper ? 1 - wRH : inactiveR) * smoothstep(0.0, 0.08, u) * (1.0 - smoothstep(0.14, 0.28, u)) * 0.42;
         writeVert(wx, wy, wz, 1.2, 0.0, talus);
       }
 
       for (let i = 0; i < rightPlateauCols; i++) {
         const pStep = plateauSteps[rightPlateauCols - 1 - i];
-        const distOut = bandHalfXR + effHeroRetreatR + rightUpperSpan + pStep;
-        const wx = rightOuterX + rRight.x * distOut;
-        const wz = rightOuterZ + rRight.z * distOut;
+        const distOut = rightBaseRetreat + rightUpperSpan + pStep;
+        const wx = rightAnchorX + rRight.x * distOut;
+        const wz = rightAnchorZ + rRight.z * distOut;
         const relief = path.noise.fbm2D(wx * 0.005, wz * 0.005, 3) * 16.0;
         const wy = rightRimY + relief * ((i + 1) / rightPlateauCols);
         writeVert(wx, wy, wz, 1.2, 0.0, 0.0);
@@ -1000,6 +1529,7 @@ export function computeCanyonTerrainPayload(
         const b = a + 1;
         const d = (r + 1) * totalCols + c;
         const e = d + 1;
+        if (isQuadInBoreAperture(positions, trailInfos, a, b, d, e)) continue;
         indices.push(a, b, d, b, e, d);
       }
     }
@@ -1185,17 +1715,18 @@ export function computeCanyonTerrainPayload(
     }
   }
 
-  // Stamp cave/tunnel/gallery roof occlusion (minus skylight holes) into probeHalf so bikes, bandits, dust & ruins darken indoors!
+  // Stamp cave/tunnel/gallery/bore roof occlusion (minus skylight holes) into probeHalf so bikes, bandits, dust & ruins darken indoors!
   const fromHalf = THREE.DataUtils.fromHalfFloat;
   for (const zone of path.layout.tunnels) {
+    const branch = zone.branch ?? 'main';
     const holes = zone.style === 'cave' ? roofHoles(path, zone) : [];
     const holeHalf = 4.2;
-    const roofStrength = zone.style === 'gallery' ? 0.6 : 1.0;
+    const roofStrength = zone.style === 'gallery' || zone.style === 'bore_gallery' ? 0.6 : 1.0;
     for (let s = zone.sStart; s <= zone.sEnd; s += 2.5) {
-      const cover = path.tunnelCover(s);
+      const cover = path.tunnelCover(s, branch);
       if (cover <= 0.02) continue;
       if (holes.some((hs) => Math.abs(s - hs) < holeHalf)) continue;
-      const ps = path.samplePath(s, 'main');
+      const ps = path.samplePath(s, branch);
       const latSpan = ps.halfWidth + 2.5;
       for (let d = -latSpan; d <= latSpan; d += 2.5) {
         const wx = ps.trailPos.x + ps.right2D.x * d;
@@ -1234,25 +1765,34 @@ export function computeCanyonTerrainPayload(
     const trim = (arr: Float32Array, itemSize: number) =>
       arr.slice(totalCols * itemSize, (pc.numRows + 1) * totalCols * itemSize);
 
-    const triCount = (pc.numRows - 1) * (totalCols - 1) * 6;
-    const idxArr = new Uint32Array(triCount);
-    let ptr = 0;
+    const trimmedPos = trim(pc.positions, 3);
+    const trimmedTrailInfos = trim(pc.trailInfos, 4);
+    const triList: number[] = [];
     for (let r = 0; r < pc.numRows - 1; r++) {
       for (let c = 0; c < totalCols - 1; c++) {
         const a = r * totalCols + c;
         const b = a + 1;
         const d = (r + 1) * totalCols + c;
         const e = d + 1;
-        idxArr[ptr++] = a;
-        idxArr[ptr++] = b;
-        idxArr[ptr++] = d;
-        idxArr[ptr++] = b;
-        idxArr[ptr++] = e;
-        idxArr[ptr++] = d;
+        if (isQuadInBoreAperture(trimmedPos, trimmedTrailInfos, a, b, d, e)) continue;
+        triList.push(a, b, d, b, e, d);
       }
     }
+    const idxArr = new Uint32Array(triList);
 
-    const trimmedPos = trim(pc.positions, 3);
+    let cMinX = Infinity,
+      cMaxX = -Infinity,
+      cMinZ = Infinity,
+      cMaxZ = -Infinity;
+    for (let i = 0; i < trimmedPos.length; i += 3) {
+      const vx = trimmedPos[i];
+      const vz = trimmedPos[i + 2];
+      if (vx < cMinX) cMinX = vx;
+      if (vx > cMaxX) cMaxX = vx;
+      if (vz < cMinZ) cMinZ = vz;
+      if (vz > cMaxZ) cMaxZ = vz;
+    }
+
     const bounce = bakeBounce(trimmedPos);
     // Suppress outdoor sunlit wall bounce under covered tunnels & caves so floors don't glow terracotta
     for (const { cover, from, to } of pc.rowCover) {
@@ -1269,6 +1809,10 @@ export function computeCanyonTerrainPayload(
       sEnd: pc.sEnd,
       numRows: pc.numRows,
       totalCols,
+      minX: cMinX,
+      maxX: cMaxX,
+      minZ: cMinZ,
+      maxZ: cMaxZ,
       positions: trimmedPos,
       normals: trim(extNormals, 3),
       trailInfos: trim(pc.trailInfos, 4),

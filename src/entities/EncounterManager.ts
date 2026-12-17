@@ -71,6 +71,8 @@ interface BanditEntity {
   idlePhase: number;
   aimLine: THREE.Line;
   gunMuzzle: THREE.Vector3;
+  spawnPos: THREE.Vector3;
+  spawnRotY: number;
   hitFlashTimer: number;
   shadowCasters: THREE.Object3D[];
   inShadow: boolean;
@@ -1060,6 +1062,9 @@ export class EncounterManager {
       muzzleFlashMat,
     };
 
+    const isInsideJumpGap = (sCheck: number): boolean =>
+      this.path.jumpCrossings.some((jc) => sCheck > jc.sTakeoff - 4 && sCheck < jc.sLand + 4);
+
     let banditIdx = 0;
     for (const enc of this.path.encounters) {
       // 1. Aerial Hanging Target for mid-jump / mid-drop / bridge shooting (hangs 5m up, so don't shove past ground washouts/spines!)
@@ -1084,7 +1089,7 @@ export class EncounterManager {
         const spot = enc.targetSpots?.[t];
         const st = spot?.s ?? this.path.clearOfHazards(enc.sCenter + this.rng.range(-10, 14), enc.branch);
         const ps = this.path.samplePath(st, enc.branch);
-        if (ps.onBridge) continue;
+        if (ps.onBridge || isInsideJumpGap(st)) continue;
         const side = t % 2 === 0 ? -1 : 1;
         const d = spot?.d ?? side * (ps.halfWidth * this.rng.range(0.68, 0.90));
         const gY = this.path.getSurfaceInfo(st, d, undefined, enc.branch).groundY;
@@ -1095,7 +1100,7 @@ export class EncounterManager {
       for (let b = 0; b < enc.barrelCount; b++) {
         const sb = this.path.clearOfHazards(enc.sCenter + this.rng.range(-5, 9), enc.branch);
         const ps = this.path.samplePath(sb, enc.branch);
-        if (ps.onBridge) continue;
+        if (ps.onBridge || isInsideJumpGap(sb)) continue;
         const d = this.rng.range(-ps.halfWidth * 0.65, ps.halfWidth * 0.65);
         const gY = this.path.getSurfaceInfo(sb, d, undefined, enc.branch).groundY;
         this.spawnBarrel(sb, d, gY + 0.68, ps);
@@ -1106,7 +1111,7 @@ export class EncounterManager {
         for (let i = 0; i < enc.banditCount; i++) {
           const sb = this.path.clearOfHazards(enc.sCenter + (i - 0.5) * this.rng.range(5, 11), enc.branch);
           const ps = this.path.samplePath(sb, enc.branch);
-          if (ps.onBridge) continue;
+          if (ps.onBridge || isInsideJumpGap(sb)) continue;
           const onLeftPerch = this.rng.chance(0.55);
           const d = onLeftPerch
             ? -ps.halfWidth + this.rng.range(0.45, 1.35)
@@ -1457,10 +1462,48 @@ export class EncounterManager {
       idlePhase: this.path.rng.range(0, Math.PI * 2),
       aimLine,
       gunMuzzle: new THREE.Vector3(wx, y + 1.34, wz),
+      spawnPos: new THREE.Vector3(wx, y, wz),
+      spawnRotY: g.rotation.y,
       hitFlashTimer: 0,
       shadowCasters,
       inShadow: true,
     });
+  }
+
+  /** Restores targets, explosive drums, and canyon bandits for the next lap on a circuit run. */
+  resetForNextLap(): void {
+    this.pendingChainBlasts.length = 0;
+    for (let i = this.enemyBullets.length - 1; i >= 0; i--) {
+      this.group.remove(this.enemyBullets[i].mesh);
+    }
+    this.enemyBullets.length = 0;
+
+    for (const b of this.bullseyes) {
+      b.alive = true;
+      b.target.active = true;
+      b.group.visible = true;
+    }
+    for (const br of this.barrels) {
+      br.alive = true;
+      br.target.active = true;
+      br.mesh.visible = true;
+    }
+    for (const bandit of this.bandits) {
+      bandit.alive = true;
+      bandit.dying = false;
+      bandit.hp = 1;
+      bandit.aimTimer = 0;
+      bandit.cooldown = 0.4;
+      bandit.recoil = 0;
+      bandit.muzzleFlashTimer = 0;
+      bandit.muzzleFlash.visible = false;
+      bandit.aimLine.visible = false;
+      bandit.group.position.copy(bandit.spawnPos);
+      bandit.group.rotation.set(0, bandit.spawnRotY, 0);
+      bandit.group.visible = true;
+      bandit.headTarget.active = true;
+      bandit.bodyTarget.active = true;
+    }
   }
 
   /** Lets moving enemies that live elsewhere (outlaw riders) be shot like any other target. */
@@ -1876,12 +1919,14 @@ export class EncounterManager {
 
     const riderChest = this.tmpRiderChest.set(playerPos.x, playerPos.y + 1.15, playerPos.z);
 
+    const isCircuit = this.path.isCircuit;
+
     // Distance-cull & shadow-gate explosive barrels
     for (let i = 0; i < this.barrels.length; i++) {
       const br = this.barrels[i];
       if (!br.alive) continue;
-      const absDs = Math.abs(br.s - playerS);
-      const vis = absDs < 240;
+      const absDs = Math.abs(this.path.wrapDelta(br.s, playerS));
+      const vis = absDs < 240 || (isCircuit && br.mesh.position.distanceTo(playerPos) < 190);
       br.mesh.visible = vis;
       const wantShadow = vis && absDs < 82;
       if (wantShadow !== br.inShadow) {
@@ -1894,8 +1939,8 @@ export class EncounterManager {
     for (let i = 0; i < this.bullseyes.length; i++) {
       const b = this.bullseyes[i];
       if (!b.alive) continue;
-      const absDs = Math.abs(b.s - playerS);
-      const inRange = absDs < 220;
+      const absDs = Math.abs(this.path.wrapDelta(b.s, playerS));
+      const inRange = absDs < 220 || (isCircuit && b.group.position.distanceTo(playerPos) < 180);
       b.group.visible = inRange;
       const wantShadow = inRange && absDs < 82;
       if (wantShadow !== b.inShadow) {
@@ -1926,7 +1971,7 @@ export class EncounterManager {
 
       if (!bandit.alive) continue;
 
-      const ds = bandit.s - playerS;
+      const ds = this.path.wrapDelta(bandit.s, playerS);
       const absDs = Math.abs(ds);
       const wantShadow = absDs < 82;
       if (wantShadow !== bandit.inShadow) {
@@ -1938,7 +1983,7 @@ export class EncounterManager {
 
       if (ds < -10 || ds > 110) {
         bandit.aimLine.visible = false;
-        bandit.group.visible = absDs < 220;
+        bandit.group.visible = absDs < 220 || (isCircuit && bandit.group.position.distanceTo(playerPos) < 180);
         continue;
       }
       bandit.group.visible = true;
@@ -2014,7 +2059,8 @@ export class EncounterManager {
       eb.pos.addScaledVector(eb.vel, dt);
       const stepDist = prevPos.distanceTo(eb.pos);
       // Track approximate bullet arc-length s toward player so obstacle raycasts never skip chunks 46..78m ahead
-      eb.s += Math.sign(playerS - eb.s) * Math.min(Math.abs(playerS - eb.s), stepDist);
+      const dbs = this.path.wrapDelta(playerS, eb.s);
+      eb.s = this.path.advanceS(eb.s, Math.sign(dbs) * Math.min(Math.abs(dbs), stepDist));
 
       let blockedByObstacle = false;
       let hitPlayer = false;

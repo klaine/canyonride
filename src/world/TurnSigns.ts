@@ -161,8 +161,10 @@ export function buildTurnSigns(
       const nearFeature =
         path.drops.some((dr) => s > dr.sLipStart - 4 && s < dr.sLipEnd + 8) ||
         path.kickers.some((k) => k.branch === 'main' && s > k.sStart - 2 && s < k.sEnd + 6) ||
+        path.jumpCrossings.some((jc) => jc.branch === 'main' && s >= jc.sTakeoff - 4 && s <= jc.sLand + 6) ||
+        path.layout.tunnels.some((t) => (t.branch ?? 'main') === 'main' && s > t.sStart - 4 && s < t.sEnd + 4) ||
         path.layout.hazards.some((h) => h.kind === 'washout' && Math.abs(s - h.s) < h.length / 2 + 3);
-      if (ps.onBridge || nearFeature) continue;
+      if (ps.onBridge || ps.wallSide === 0 || nearFeature) continue;
       const outside = -turn.dir;
       const atWall = ps.wallSide === outside;
       const d = outside * (ps.halfWidth + (atWall ? 0.6 : 0.1));

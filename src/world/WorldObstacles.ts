@@ -11,6 +11,10 @@ export interface TerrainChunkColliderData {
   sEnd: number;
   numRows: number;
   totalCols: number;
+  minX?: number;
+  maxX?: number;
+  minZ?: number;
+  maxZ?: number;
   positions: Float32Array;
 }
 
@@ -94,6 +98,7 @@ export class WorldObstacleIndex {
   private readonly rockVariants: IndexedRockVariant[] = [];
   private readonly boulderChunks: IndexedBoulderChunk[] = [];
   private readonly structures: IndexedStructureMesh[] = [];
+  private readonly spatialOnly: boolean;
 
   // Scratch objects (zero per-ray heap allocation on hot paths)
   private readonly tmpRay = new THREE.Ray();
@@ -116,8 +121,10 @@ export class WorldObstacleIndex {
     terrainData: TerrainChunkColliderData[],
     rockVariantGeos: THREE.BufferGeometry[],
     boulderChunksData: BoulderChunkColliderData[],
-    structureObjects: SolidStructureColliderData[]
+    structureObjects: SolidStructureColliderData[],
+    spatialOnly = false
   ) {
+    this.spatialOnly = spatialOnly;
     this.buildTerrainIndex(terrainData);
     this.buildBoulderIndex(rockVariantGeos, boulderChunksData);
     this.buildStructureIndex(structureObjects);
@@ -303,7 +310,7 @@ export class WorldObstacleIndex {
     // 1. Tiled Canyon Terrain & Cliff Chunks (backfaceCulling=false so overhangs/corners always block)
     for (let ci = 0; ci < this.terrainChunks.length; ci++) {
       const ch = this.terrainChunks[ci];
-      if (ch.sEnd < sMin || ch.sStart > sMax) continue;
+      if (!this.spatialOnly && (ch.sEnd < sMin || ch.sStart > sMax)) continue;
       if (!this.rayHitsBoxWithin(ch.box, origin, bestDist * bestDist)) continue;
 
       const pos = ch.positions;
@@ -393,7 +400,7 @@ export class WorldObstacleIndex {
 
     for (let bi = 0; bi < this.boulderChunks.length; bi++) {
       const bch = this.boulderChunks[bi];
-      if (bch.sEnd < sMin || bch.sStart > sMax) continue;
+      if (!this.spatialOnly && (bch.sEnd < sMin || bch.sStart > sMax)) continue;
       if (!this.rayHitsBoxWithin(bch.box, origin, bestDist * bestDist)) continue;
 
       const list = bch.boulders;
@@ -467,7 +474,7 @@ export class WorldObstacleIndex {
       for (let i = 0; i < this.structures.length; i++) {
         const st = this.structures[i];
         if (!st.mesh.visible) continue;
-        if (st.sEnd < sMin || st.sStart > sMax) continue;
+        if (!this.spatialOnly && (st.sEnd < sMin || st.sStart > sMax)) continue;
         if (!this.rayHitsBoxWithin(st.box, origin, bestDist * bestDist)) continue;
 
         if (st.isInstanced) {

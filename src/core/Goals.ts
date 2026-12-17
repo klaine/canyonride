@@ -27,6 +27,11 @@ export interface RunTally {
   headshots: number;
   barrels: number;
   ridersDown: number;
+  lapsCompleted: number;
+  cleanLaps: number;
+  gapJumpsCleared: number;
+  bestLap: number | null;
+  lapTimes: number[];
   finishTime: number | null;
 }
 
@@ -52,6 +57,11 @@ export function createTally(): RunTally {
     headshots: 0,
     barrels: 0,
     ridersDown: 0,
+    lapsCompleted: 0,
+    cleanLaps: 0,
+    gapJumpsCleared: 0,
+    bestLap: null,
+    lapTimes: [],
     finishTime: null,
   };
 }
@@ -79,7 +89,14 @@ export function tallyCallout(tally: RunTally, { label, kind }: CalloutItem): voi
     return;
   }
   if (label.endsWith(' CLEAN')) tally.cleanSections++;
-  else if (label === 'GAP CLEARED') tally.gapsJumped++;
+  else if (
+    label === 'CHASM TRANSFER!' ||
+    label === 'TIER DROP STOMPED!' ||
+    label === 'STEP-UP CLEARED!'
+  ) {
+    tally.gapJumpsCleared++;
+    tally.gapsJumped++;
+  } else if (label === 'GAP CLEARED') tally.gapsJumped++;
   else if (label === 'LOG HOP') tally.logHops++;
   else if (label === 'CLOSE CALL') tally.closeCalls++;
   else if (label === 'WALL RIDE') tally.wallRides++;
@@ -119,32 +136,101 @@ interface GoalContext {
 
 type GoalMaker = (ctx: GoalContext, rng: SeededRandom) => Goal | null;
 
-const destination = (path: CanyonPath) => (path.climbs ? 'rim' : 'river');
+const destination = (path: CanyonPath) => (path.isCircuit ? 'finish' : path.climbs ? 'rim' : 'river');
 const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.round(seconds % 60)).padStart(2, '0')}`;
 const atLeast = (id: string, text: string, target: number, count: Goal['count']): Goal => ({ id, text, target, count });
 
 const RIDING: readonly GoalMaker[] = [
   ({ path }) => {
+    if (path.isCircuit) {
+      return atLeast('clean_laps', 'Ride 2 clean laps', 2, (t) => t.cleanLaps);
+    }
     const n = Math.max(3, Math.round(path.layout.sections.length * 0.55));
     return atLeast('clean', `Ride ${n} sections clean`, n, (t) => t.cleanSections);
   },
   ({ path, parTime }) => {
+    if (path.infiniteLaps) return null;
     const limit = Math.round(parTime * 1.12);
     return {
       id: 'time',
-      text: `Reach the ${destination(path)} in ${clock(limit)}`,
+      text: path.isCircuit
+        ? `Finish ${path.totalLaps} laps in ${clock(limit)}`
+        : `Reach the ${destination(path)} in ${clock(limit)}`,
       target: 1,
       count: (t) => (t.finishTime !== null && t.finishTime <= limit ? 1 : 0),
       state: (t) => (t.finishTime === null ? 'open' : t.finishTime <= limit ? 'done' : 'failed'),
     };
   },
-  ({ path }) => ({
-    id: 'upright',
-    text: `Reach the ${destination(path)} without going down`,
-    target: 1,
-    count: (t) => (t.crashes === 0 && t.finishTime !== null ? 1 : 0),
-    state: (t) => (t.crashes > 0 ? 'failed' : t.finishTime !== null ? 'done' : 'open'),
-  }),
+  ({ path, parTime }) => {
+    if (!path.isCircuit) return null;
+    const singleLapPar = path.infiniteLaps ? parTime : parTime / Math.max(1, path.totalLaps);
+    const lapLimit = Math.round(singleLapPar * 1.05);
+    return {
+      id: 'hotlap',
+      text: `Post a lap under ${clock(lapLimit)}`,
+      target: 1,
+      count: (t) => (t.bestLap !== null && t.bestLap <= lapLimit ? 1 : 0),
+      state: (t) =>
+        t.bestLap !== null && t.bestLap <= lapLimit
+          ? 'done'
+          : t.finishTime !== null
+            ? 'failed'
+            : 'open',
+    };
+  },
+  ({ path }) => {
+    if (!path.infiniteLaps) return null;
+    return atLeast('hotlap_endurance', 'Complete 3 laps in one session', 3, (t) => t.lapsCompleted);
+  },
+  ({ path }) => {
+    if (!path.infiniteLaps) return null;
+    return {
+      id: 'hotlap_improve',
+      text: 'Beat your Lap 1 time on a later lap',
+      target: 1,
+      count: (t) => (t.lapTimes.length >= 2 && Math.min(...t.lapTimes.slice(1)) < t.lapTimes[0] ? 1 : 0),
+      state: (t) =>
+        t.lapTimes.length >= 2 && Math.min(...t.lapTimes.slice(1)) < t.lapTimes[0]
+          ? 'done'
+          : t.finishTime !== null
+            ? 'failed'
+            : 'open',
+    };
+  },
+  ({ path }) => {
+    if (!path.isCircuit || path.jumpCrossings.length === 0) return null;
+    const n = Math.min(4, Math.max(2, path.jumpCrossings.length * 2));
+    return atLeast('multi_jumps', `Clear ${n} multi-level jumps`, n, (t) => t.gapJumpsCleared);
+  },
+  ({ path }) => {
+    if (!path.isCircuit || path.infiniteLaps) return null;
+    return {
+      id: 'neg_split',
+      text: 'Ride Lap 3 faster than Lap 1',
+      target: 1,
+      count: (t) => (t.lapTimes.length >= 3 && t.lapTimes[2] < t.lapTimes[0] ? 1 : 0),
+      state: (t) =>
+        t.lapTimes.length < 3
+          ? t.finishTime !== null
+            ? 'failed'
+            : 'open'
+          : t.lapTimes[2] < t.lapTimes[0]
+            ? 'done'
+            : 'failed',
+    };
+  },
+  ({ path }) => {
+    if (path.infiniteLaps) return null;
+    return {
+      id: 'upright',
+      text: path.isCircuit
+        ? `Finish all ${path.totalLaps} laps without crashing`
+        : `Reach the ${destination(path)} without going down`,
+      target: 1,
+      count: (t) => (t.crashes === 0 && t.finishTime !== null ? 1 : 0),
+      state: (t) => (t.crashes > 0 ? 'failed' : t.finishTime !== null ? 'done' : 'open'),
+    };
+  },
   ({ path }) => {
     const n = path.layout.hazards.filter((h) => h.kind === 'spine').length;
     if (n === 0) return null;
@@ -184,14 +270,17 @@ const STYLE: readonly GoalMaker[] = [
 
 const GUNS: readonly GoalMaker[] = [
   ({ path, scale }) => {
-    const available = path.encounters.reduce((n, e) => n + e.targetCount + (e.hasAerialTarget ? 1 : 0), 0);
+    const mult = path.isCircuit ? (path.infiniteLaps ? 3 : path.totalLaps) : 1;
+    const available =
+      path.encounters.reduce((n, e) => n + e.targetCount + (e.hasAerialTarget ? 1 : 0), 0) * mult;
     const n = Math.min(Math.round(5 * scale), Math.floor(available * 0.6));
     return n >= 3 ? atLeast('targets', `Hit ${n} targets`, n, (t) => t.targets) : null;
   },
   () => atLeast('airshot', 'Hit 2 targets in mid-air', 2, (t) => t.airborneHits),
   ({ path, enemies }) => {
-    const available = path.encounters.reduce((n, e) => n + e.banditCount, 0);
-    const n = Math.min(5, Math.floor(available * 0.5));
+    const mult = path.isCircuit ? (path.infiniteLaps ? 3 : path.totalLaps) : 1;
+    const available = path.encounters.reduce((n, e) => n + e.banditCount, 0) * mult;
+    const n = Math.min(6, Math.floor(available * 0.5));
     return enemies && n >= 3 ? atLeast('outlaws', `Take down ${n} outlaws`, n, (t) => t.outlaws) : null;
   },
   ({ path, enemies }) => {
@@ -212,8 +301,13 @@ const GUNS: readonly GoalMaker[] = [
 
 /** Three goals for this canyon: one for riding, one for style, one for shooting. The same seed always sets the same three. */
 export function chooseGoals(path: CanyonPath, parTime: number, enemies: boolean): Goal[] {
-  const rng = new SeededRandom(`${path.seed}-goals-v1`);
-  const ctx: GoalContext = { path, enemies, parTime, scale: path.totalLength / 2300 };
+  const rng = new SeededRandom(`${path.seed}${path.infiniteLaps ? '-hotlap' : ''}-goals-v1`);
+  const effectiveLen = path.isCircuit
+    ? path.infiniteLaps
+      ? Math.min(3200, path.totalLength * 2.15)
+      : Math.min(3600, path.totalLength * path.totalLaps * 0.72)
+    : path.totalLength;
+  const ctx: GoalContext = { path, enemies, parTime, scale: effectiveLen / 2300 };
   return [RIDING, STYLE, GUNS].map((pool) => {
     const options = pool.map((make) => make(ctx, rng)).filter((g): g is Goal => g !== null);
     return rng.pick(options);

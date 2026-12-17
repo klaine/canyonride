@@ -14,11 +14,69 @@ export type TimeOfDayId = 'dawn' | 'morning' | 'noon' | 'golden' | 'sunset';
 
 export type WeatherId = 'clear' | 'partly_cloudy' | 'overcast' | 'dust_storm' | 'monsoon';
 
-/** Rim down to the river, or the river back up to the rim. */
-export type Route = 'descent' | 'climb';
+/** Rim down to the river, river back up to the rim, or a multi-level closed canyon circuit. */
+export type Route = 'descent' | 'climb' | 'circuit';
+
+/** 3-lap timed circuit race or endless infinite hot-lap session. */
+export type CircuitMode = 'race' | 'hotlap';
+
+export type CircuitArchetype =
+  | 'stacked_gorge'
+  | 'figure_eight'
+  | 'mesa_ring'
+  | 'corkscrew_mine'
+  | 'stunt_bowl';
+
+export const CIRCUIT_ARCHETYPES: readonly CircuitArchetype[] = [
+  'stacked_gorge',
+  'figure_eight',
+  'mesa_ring',
+  'corkscrew_mine',
+  'stunt_bowl',
+];
+
+export const CIRCUIT_ARCHETYPE_LABELS: Record<CircuitArchetype, string> = {
+  stacked_gorge: 'STACKED GORGE',
+  figure_eight: 'OVER-UNDER FIGURE-8',
+  mesa_ring: 'MESA RING',
+  corkscrew_mine: 'CORKSCREW MINE',
+  stunt_bowl: 'STUNT BOWL',
+};
+
+const BIOME_CIRCUIT_WEIGHTS: Record<CanyonBiomeId, Record<CircuitArchetype, number>> = {
+  kaibab: { stacked_gorge: 2.2, figure_eight: 2.0, mesa_ring: 1.0, corkscrew_mine: 1.0, stunt_bowl: 0.9 },
+  vermilion: { stacked_gorge: 2.0, figure_eight: 1.2, mesa_ring: 0.9, corkscrew_mine: 2.2, stunt_bowl: 0.8 },
+  black_gorge: { stacked_gorge: 1.2, figure_eight: 2.0, mesa_ring: 0.7, corkscrew_mine: 2.5, stunt_bowl: 0.6 },
+  bryce: { stacked_gorge: 1.0, figure_eight: 1.6, mesa_ring: 2.2, corkscrew_mine: 0.9, stunt_bowl: 1.9 },
+  painted: { stacked_gorge: 0.8, figure_eight: 1.0, mesa_ring: 2.0, corkscrew_mine: 0.7, stunt_bowl: 2.5 },
+  marble: { stacked_gorge: 1.8, figure_eight: 1.3, mesa_ring: 1.8, corkscrew_mine: 2.0, stunt_bowl: 0.9 },
+};
+
+export function resolveCircuitArchetype(
+  seed: string,
+  biomeId: CanyonBiomeId,
+  requested?: CircuitArchetype | 'auto'
+): CircuitArchetype {
+  if (requested && requested !== 'auto' && CIRCUIT_ARCHETYPES.includes(requested)) {
+    return requested;
+  }
+  const rng = new SeededRandom(`${seed.trim().toUpperCase()}-circuit-archetype-v1`);
+  const weights = BIOME_CIRCUIT_WEIGHTS[biomeId];
+  const total = CIRCUIT_ARCHETYPES.reduce((sum, a) => sum + weights[a], 0);
+  let pick = rng.next() * total;
+  for (const a of CIRCUIT_ARCHETYPES) {
+    pick -= weights[a];
+    if (pick <= 0) return a;
+  }
+  return 'stacked_gorge';
+}
 
 export interface CanyonCustomOptions {
   route?: Route;
+  circuitArchetype?: CircuitArchetype | 'auto';
+  circuitMode?: CircuitMode;
+  /** When false (default), multi-level gap & step-up jumps have no bailout bridges or bypass ramps. */
+  forgivingGaps?: boolean;
   biome?: CanyonBiomeId | 'auto';
   timeOfDay?: TimeOfDayId | 'auto';
   weather?: WeatherId | 'auto';

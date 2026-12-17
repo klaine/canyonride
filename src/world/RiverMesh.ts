@@ -369,11 +369,21 @@ export function createRiverMesh(
   worldGeo?: CanyonWorldGeometry,
   theme?: CanyonTheme
 ): THREE.Mesh {
-  // High-res sampling matching the full sculpted terrain & downstream bend extent (-upstreamLength..totalLength+downstreamLength)
+  // High-res sampling matching the full sculpted canyon extent (or seamless closed 360-deg ring on Mesa Ring!)
   const rowS: number[] = [];
-  const sMaxRiver = path.totalLength + path.downstreamLength - 4;
-  for (let s = -path.upstreamLength + 2; s <= sMaxRiver; s += s < -60 || s > path.totalLength + 60 ? 6.0 : 4.5) rowS.push(s);
-  if (rowS[rowS.length - 1] < sMaxRiver) rowS.push(sMaxRiver);
+  if (path.isRingCanyon) {
+    const step = 4.5;
+    const nSegs = Math.max(48, Math.round(path.canyonLength / step));
+    for (let i = 0; i <= nSegs; i++) {
+      rowS.push((i / nSegs) * path.canyonLength);
+    }
+  } else {
+    const sMaxRiver = path.canyonLength + path.downstreamLength - 4;
+    for (let s = -path.upstreamLength + 2; s <= sMaxRiver; s += s < -60 || s > path.canyonLength + 60 ? 6.0 : 4.5) {
+      rowS.push(s);
+    }
+    if (rowS[rowS.length - 1] < sMaxRiver) rowS.push(sMaxRiver);
+  }
 
   const numRows = rowS.length;
   const cols = 20;
@@ -410,16 +420,19 @@ export function createRiverMesh(
     const rTangZ = -rRightX * flowSign;
 
     // Whitewater rapid intensity peaks in gorge bridge narrows + periodic rocky riffle reaches
+    // (Mesa Ring uses calm Lake-Powell-style canyon reservoir water!)
     let bridgeRapid = 0;
-    for (const br of path.bridges) {
-      const mid = (br.sStart + br.sEnd) * 0.5;
-      bridgeRapid = Math.max(bridgeRapid, Math.exp(-Math.pow((s - mid) / 52.0, 2)));
+    if (!path.isRingCanyon) {
+      for (const br of path.bridges) {
+        const midS = (br.sStart + br.sEnd) * 0.5;
+        const midU = path.isCircuit ? (path.samplePath(midS, br.branch).canyonU ?? midS) : midS;
+        bridgeRapid = Math.max(bridgeRapid, Math.exp(-Math.pow((s - midU) / 52.0, 2)));
+      }
     }
-    const rifflePatch = Math.max(
-      0,
-      Math.sin(s * 0.017 + 0.9) * 0.5 + 0.5 - 0.52
-    ) * 1.45;
-    const rapidBoost = theme?.rapidBoost ?? 1.0;
+    const rifflePatch = path.isRingCanyon
+      ? 0.08
+      : Math.max(0, Math.sin(s * 0.017 + 0.9) * 0.5 + 0.5 - 0.52) * 1.45;
+    const rapidBoost = (theme?.rapidBoost ?? 1.0) * (path.isRingCanyon ? 0.25 : 1.0);
     const baseRapid = Math.min(1.0, Math.max(bridgeRapid * 0.92, rifflePatch * 0.72) * rapidBoost);
 
     for (let c = 0; c < cols; c++) {
@@ -432,7 +445,7 @@ export function createRiverMesh(
       let shadowDeficit = 0.25;
       let skyDeficit = 0.28;
 
-      if (worldGeo && s >= -path.upstreamLength && s <= path.totalLength + path.downstreamLength) {
+      if (worldGeo && s >= -path.upstreamLength && s <= path.canyonLength + path.downstreamLength) {
         const env = worldGeo.sampleRiverEnvironment(s, signedDist, wx, ry, wz);
         waterDepth = env.waterDepth;
         shadowDeficit = env.shadowDeficit;

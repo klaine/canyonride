@@ -206,10 +206,10 @@ export function createCampBuilder(path: CanyonPath, uniforms: CanyonShaderUnifor
       // Keep tents & fire tucked cleanly onto the outer camp apron so riders never clip through them
       const toeD = (s: number, inset: number) => wall * (path.samplePath(s, 'main').halfWidth + 0.55 - inset);
 
-      // Gate with a warning nailed up
+      // Gate with a warning nailed up (gorge-side post stays safely inside the solid outer lip!)
       const gateS = camp.sStart;
       const gate = path.samplePath(gateS, 'main');
-      const half = gate.halfWidth + 0.25;
+      const half = gate.halfWidth - (path.isCircuit ? 0.15 : -0.25);
       for (const side of [-1, 1]) place(add(postGeo, timberMat), gateS, side * half, 2.5);
       const beam = add(track(new THREE.BoxGeometry(half * 2 + 1.4, 0.34, 0.34)), timberMat);
       place(beam, gateS, 0, 5.4);

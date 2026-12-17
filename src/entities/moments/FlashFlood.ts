@@ -73,7 +73,7 @@ export class FlashFlood implements Moment {
     let wet = false;
     let nearest = Infinity;
     for (const t of this.torrents) {
-      const ahead = t.s - rider.s;
+      const ahead = path.wrapDelta(t.s, rider.s);
       if (!t.running && onTrail && ahead < TRIGGER_AHEAD && ahead > -20) {
         t.running = true;
         t.group.visible = true;

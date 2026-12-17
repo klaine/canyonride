@@ -72,6 +72,34 @@ const SHAPES: Record<RoofStyle, RoofShape> = {
     holes: { every: GALLERY_PITCH, length: GALLERY_OPENING, from: 1, to: 7, arched: true },
     roughness: 0.55,
   },
+  // Self-contained 360-deg bored cliff tunnel (thick outer rock collar completely overlaps & seals carved cliff portal apertures!)
+  bore: {
+    inner: [
+      gorge(0.2, -2.5), gorge(0.0, 0.0), gorge(0.1, 1.2), gorge(0.25, 2.5), gorge(0.15, 3.8), gorge(-0.2, 5.1),
+      gorge(-0.9, 6.2), roof(-0.4, 7.1), roof(0, 7.5), roof(0.4, 7.1), cliff(-0.4, 5.8), cliff(0.25, 2.6), cliff(0.1, -2.5),
+    ],
+    outer: [
+      gorge(5.2, -8.5), gorge(6.2, -2.2), gorge(6.8, 1.8), gorge(7.0, 5.2), gorge(6.2, 9.2), gorge(4.6, 12.6),
+      gorge(2.2, 15.2), roof(-0.5, 16.8), roof(0, 17.8), roof(0.5, 16.8), cliff(4.8, 13.6), cliff(6.8, 5.4), cliff(6.0, -8.5),
+    ],
+    rowStep: 1.8,
+    holes: { every: 9999, length: 0, from: 0, to: 0, arched: false },
+    roughness: 0.85,
+  },
+  // Self-contained bored tunnel with wide arched cliffside windows looking out over the canyon!
+  bore_gallery: {
+    inner: [
+      gorge(0.2, -2.5), gorge(0.0, 0.0), gorge(0.15, 1.2), gorge(0.25, 2.5), gorge(0.2, 3.8), gorge(-0.15, 5.1),
+      gorge(-0.9, 6.2), roof(-0.4, 7.1), roof(0, 7.5), roof(0.4, 7.1), cliff(-0.4, 5.8), cliff(0.25, 2.6), cliff(0.1, -2.5),
+    ],
+    outer: [
+      gorge(2.8, -8.0), gorge(2.8, -1.6), gorge(2.8, 1.5), gorge(2.9, 4.2), gorge(2.8, 7.2), gorge(2.4, 11.4),
+      gorge(1.6, 14.4), roof(-0.5, 16.4), roof(0, 17.4), roof(0.5, 16.4), cliff(4.8, 13.4), cliff(6.6, 5.2), cliff(5.8, -8.0),
+    ],
+    rowStep: 1.4,
+    holes: { every: 14.5, length: 8.6, from: 1, to: 6, arched: true },
+    roughness: 0.7,
+  },
 };
 
 /** Where the holes in a roof start, relative to the roof's own start (m). */
@@ -93,6 +121,8 @@ export function roofHoles(path: CanyonPath, zone: RoofZone): number[] {
 /** A shell of rock over the trail, leaning out from the cliff. */
 export function buildRoofGeometry(path: CanyonPath, zone: RoofZone): THREE.BufferGeometry {
   const shape = SHAPES[zone.style];
+  const branch = zone.branch ?? 'main';
+  const isBore = zone.style === 'bore' || zone.style === 'bore_gallery';
   const { holes, roughness } = shape;
   const span = zone.sEnd - zone.sStart;
   const rows = Math.ceil(span / shape.rowStep) + 1;
@@ -100,9 +130,12 @@ export function buildRoofGeometry(path: CanyonPath, zone: RoofZone): THREE.Buffe
   const cols = shape.inner.length;
   const offsets = holeOffsets(path, zone);
   const { noise } = path;
+  // Use one consistent wallSide for the entire roof shell so ragged portal mouths overlapping a bridge/bore
+  // (where ps.wallSide === 0) NEVER flip from +1 to -1 and twist a solid rock curtain across the road!
+  const zoneWall = path.samplePath((zone.sStart + zone.sEnd) / 2, branch).wallSide || -1;
 
   const isHole = (row: number, col: number) => {
-    if (col < holes.from || col >= holes.to || row < 0 || row >= rows - 1) return false;
+    if (holes.length <= 0 || col < holes.from || col >= holes.to || row < 0 || row >= rows - 1) return false;
     const at = (row + 0.5) * step;
     const start = offsets.find((o) => at >= o && at < o + holes.length);
     if (start === undefined) return false;
@@ -115,24 +148,61 @@ export function buildRoofGeometry(path: CanyonPath, zone: RoofZone): THREE.Buffe
   const positions: number[] = [];
   const meta: number[] = [];
   const point = (profile: readonly ProfilePoint[], row: number, col: number): THREE.Vector3 => {
-    // The mouths are ragged: each strand of rock extends outward cleanly (never goes negative to pinch mouth quads)
+    // The mouths are ragged: each strand of rock extends outward cleanly (extra flare on bore portals seals terrain seam!)
     const atEnd = row === 0 ? -1 : row === rows - 1 ? 1 : 0;
-    const rag = Math.max(0.15, 1.2 + 1.0 * noise.noise2D(col * 0.9, zone.sStart * 0.1 + atEnd));
+    const isAltBore = isBore && branch === 'alt';
+    const ragBase = isBore ? (isAltBore ? 2.2 : 4.4) : 1.2;
+    const rag = Math.max(0.15, ragBase + 1.1 * noise.noise2D(col * 0.9, zone.sStart * 0.1 + atEnd));
     const s = zone.sStart + row * step + atEnd * rag;
-    const ps = path.samplePath(s, 'main');
-    const wall = ps.wallSide || -1;
+    const ps = path.samplePath(s, branch);
+    const wall = zoneWall;
     const { side, w, y } = profile[col];
     const outer = profile === shape.outer;
+    // On closed underground 'bore' tunnels, keep the massive rock collar strictly near the portal mouths so tight
+    // 180-deg corkscrew hairpins never self-intersect their own outer shell deep inside the mountain!
+    const distFromMouth = Math.min(Math.max(0, s - zone.sStart), Math.max(0, zone.sEnd - s));
+    const mouthBlend =
+      zone.style === 'bore'
+        ? 1.0 - THREE.MathUtils.smoothstep(distFromMouth, isAltBore ? 10.0 : 2.5, isAltBore ? 26.0 : 11.0)
+        : 1.0;
+    const isRoadFacingAlt = isAltBore && side === 'gorge';
+    // On alt-branch portals (13.8m left of main), keep the road-facing collar thick enough (~3.9m) to completely
+    // seal the carved cliff aperture with zero sky cracks while remaining strictly clear of the main riding lane!
+    const effW =
+      outer && zone.style === 'bore'
+        ? isRoadFacingAlt
+          ? Math.min(w, 3.2) * (0.45 + 0.55 * mouthBlend)
+          : w * (0.28 + 0.72 * mouthBlend)
+        : w;
+    const effY =
+      outer && zone.style === 'bore'
+        ? y > 9.0
+          ? 9.0 + (y - 9.0) * mouthBlend
+          : y < -3.0
+            ? -3.0 + (y + 3.0) * mouthBlend
+            : y
+        : y;
+    const endCollarBoost =
+      isBore && outer && (row <= 2 || row >= rows - 3) ? (isRoadFacingAlt ? 0.65 : 2.6) : 0;
+    const endRoofBoost = isBore && outer && y > 4 && (row <= 2 || row >= rows - 3) ? (isAltBore ? 3.2 : 2.8) : 0;
+    const cliffPad = isBore ? 0.1 : 1.2;
     const across =
-      side === 'gorge' ? -(ps.halfWidth + w) : side === 'cliff' ? ps.halfWidth + 1.2 + w : ps.halfWidth * 2 * w;
+      side === 'gorge'
+        ? -(ps.halfWidth + effW + endCollarBoost)
+        : side === 'cliff'
+          ? ps.halfWidth + cliffPad + effW + endCollarBoost
+          : ps.halfWidth * 2 * effW;
     // Rock noise only ever pushes away from the space the rider needs
     const rough = noise.fbm2D(s * 0.16 + (outer ? 40 : 0), col * 0.55 + zone.sStart, 3);
     const chunk = Math.abs(noise.noise2D(s * 0.42, col * 1.3 + (outer ? 9 : 0)));
-    const push = outer ? rough * 2.8 * Math.min(1, roughness + 0.2) + chunk * 1.5 : Math.max(0, rough * 0.7 + chunk * 0.5) * roughness;
+    const pushScale = outer && zone.style === 'bore' ? (isRoadFacingAlt ? 0.25 : 0.35 + 0.65 * mouthBlend) : 1.0;
+    const push = outer
+      ? (rough * 2.8 * Math.min(1, roughness + 0.2) + chunk * 1.5) * pushScale
+      : Math.max(0, rough * 0.7 + chunk * 0.5) * roughness;
     const sideways = side === 'gorge' ? -push : side === 'cliff' ? push * 0.4 : 0;
-    const upward = y > 4 ? push * 0.9 : 0;
+    const upward = effY > 4 ? push * 0.9 + endRoofBoost : 0;
     const d = (across + sideways) * wall;
-    return new THREE.Vector3(ps.trailPos.x + ps.right2D.x * d, ps.ledgeY + y + upward, ps.trailPos.z + ps.right2D.z * d);
+    return new THREE.Vector3(ps.trailPos.x + ps.right2D.x * d, ps.ledgeY + effY + upward, ps.trailPos.z + ps.right2D.z * d);
   };
 
   // Unshared vertices keep the rock faceted, like the cliffs around it; smooth shadow darkness proportionally instead of binary jump
@@ -144,7 +214,7 @@ export function buildRoofGeometry(path: CanyonPath, zone: RoofZone): THREE.Buffe
     }
   };
   // Quads are wound for a cliff on the rider's left; mirror them when it is on the right
-  const mirrored = (path.samplePath((zone.sStart + zone.sEnd) / 2, 'main').wallSide || -1) === 1;
+  const mirrored = zoneWall === 1;
   const face = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, d: THREE.Vector3, dark: number) => {
     const [p, q] = mirrored ? [c, b] : [b, c];
     triangle(a, p, q, dark);
@@ -155,7 +225,7 @@ export function buildRoofGeometry(path: CanyonPath, zone: RoofZone): THREE.Buffe
   const outer = Array.from({ length: rows }, (_, r) => shape.outer.map((_p, c) => point(shape.outer, r, c)));
 
   for (let r = 0; r < rows - 1; r++) {
-    const dark = TUNNEL_DARKNESS * path.tunnelCover(zone.sStart + (r + 0.5) * step);
+    const dark = TUNNEL_DARKNESS * path.tunnelCover(zone.sStart + (r + 0.5) * step, branch);
     for (let c = 0; c < cols - 1; c++) {
       if (isHole(r, c)) {
         // Edges of the opening: join the inner & outer skins wherever the neighbour is solid
@@ -196,6 +266,75 @@ export function buildRoofGeometry(path: CanyonPath, zone: RoofZone): THREE.Buffe
   const bounce = new Int8Array(count * 4);
   for (let i = 0; i < count; i++) bounce[i * 4 + 3] = -127;
   geo.setAttribute('aBounce', new THREE.BufferAttribute(bounce, 4, true));
+  geo.computeVertexNormals();
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/**
+ * Self-contained rideable rock/dirt roadbed slab for 360-deg bored cliff tunnels ('bore' / 'bore_gallery').
+ * Matches `ps.ledgeY + path.trailShape(s, d)` 1:1 so banked underground 180-deg hairpins & central-mesa
+ * shortcuts stay solid and visible even when Top/Side camera hides the overhead rock roof.
+ */
+export function buildBoreFloorGeometry(path: CanyonPath, zone: RoofZone): THREE.BufferGeometry {
+  const branch = zone.branch ?? 'main';
+  const s0 = zone.sStart - 4.0;
+  const s1 = zone.sEnd + 4.0;
+  const rows = Math.max(12, Math.ceil((s1 - s0) / 1.8) + 1);
+  const cols = 9;
+  const positions = new Float32Array(rows * cols * 3);
+  const trailInfos = new Float32Array(rows * cols * 2);
+  const geoMetas = new Float32Array(rows * cols * 3);
+  const bounce = new Int8Array(rows * cols * 4);
+  const indices: number[] = [];
+
+  for (let r = 0; r < rows; r++) {
+    const u = r / (rows - 1);
+    const s = s0 + u * (s1 - s0);
+    const ps = path.samplePath(s, branch);
+    const hw = ps.halfWidth + 1.6;
+    const dark = TUNNEL_DARKNESS * path.tunnelCover(s, branch);
+    const endTuck = r === 0 || r === rows - 1 ? -0.10 : 0;
+
+    for (let c = 0; c < cols; c++) {
+      const f = c / (cols - 1);
+      const latNorm = f * 2 - 1;
+      const d = latNorm * hw;
+      const shapeY = branch === 'main' ? path.trailShape(s, d) : 0;
+      const skirtDrop = c === 0 || c === cols - 1 ? -4.5 : endTuck;
+      const wx = ps.trailPos.x + ps.right2D.x * d;
+      const wz = ps.trailPos.z + ps.right2D.z * d;
+      const wy = ps.ledgeY + shapeY + skirtDrop;
+      const idx = r * cols + c;
+      positions[idx * 3] = wx;
+      positions[idx * 3 + 1] = wy;
+      positions[idx * 3 + 2] = wz;
+      trailInfos[idx * 2] = latNorm;
+      trailInfos[idx * 2 + 1] = c === 0 || c === cols - 1 ? 0.0 : 0.92;
+      geoMetas[idx * 3] = 0;
+      geoMetas[idx * 3 + 1] = Math.min(0.84, dark * 1.05);
+      geoMetas[idx * 3 + 2] = dark * 0.92;
+      bounce[idx * 4 + 3] = -127;
+    }
+  }
+
+  for (let r = 0; r < rows - 1; r++) {
+    for (let c = 0; c < cols - 1; c++) {
+      const a = r * cols + c;
+      const b = a + 1;
+      const d = (r + 1) * cols + c;
+      const e = d + 1;
+      indices.push(a, b, d, b, e, d);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('aTrailInfo', new THREE.BufferAttribute(trailInfos, 2));
+  geo.setAttribute('aGeoMeta', new THREE.BufferAttribute(geoMetas, 3));
+  geo.setAttribute('aBounce', new THREE.BufferAttribute(bounce, 4, true));
+  geo.setIndex(indices);
   geo.computeVertexNormals();
   geo.computeBoundingBox();
   geo.computeBoundingSphere();

@@ -52,9 +52,10 @@ export function createRoofDresser(
     const lampBaseGeo = new THREE.CylinderGeometry(0.1, 0.085, 0.26, 8);
     const capBaseGeo = new THREE.ConeGeometry(0.17, 0.12, 8);
     const up = new THREE.Vector3(0, 1, 0);
+    const zoneWall = path.samplePath((zone.sStart + zone.sEnd) / 2, 'main').wallSide || -1;
     for (let s = zone.sStart + 9; s < zone.sEnd - 5; s += LAMP_EVERY) {
       const ps = path.samplePath(s, 'main');
-      const wall = ps.wallSide || -1;
+      const wall = zoneWall;
       const lampY = ps.ledgeY + 3.1;
       // Anchor bracket cleanly all the way into the real cliff face instead of floating 1.4m in front of it!
       const cliffD = Math.max(ps.halfWidth + 0.55, cliffAt(s, lampY) + 0.35);
@@ -201,9 +202,10 @@ export function createRoofDresser(
     const box = (into: THREE.BufferGeometry[], frame: THREE.Matrix4, size: [number, number, number], at: [number, number, number]) => {
       into.push(new THREE.BoxGeometry(...size).translate(...at).applyMatrix4(frame));
     };
+    const zoneWall = path.samplePath((zone.sStart + zone.sEnd) / 2, 'main').wallSide || -1;
     for (let s = zone.sStart + 11; s < zone.sEnd - 9; s += rng.range(0.85, 1.15) * RUINS_EVERY) {
       const ps = path.samplePath(s, 'main');
-      const wall = ps.wallSide || -1;
+      const wall = zoneWall;
       // Local frame: x along the trail, y up, z out of the cliff toward the rider
       const out = ps.right2D.clone().multiplyScalar(-wall);
       const along = new THREE.Vector3(0, 1, 0).cross(out);
@@ -255,10 +257,85 @@ export function createRoofDresser(
     }
   };
 
+  const dressBore = (zone: RoofZone, _group: THREE.Group, roofGroup: THREE.Group) => {
+    const branch = zone.branch ?? 'main';
+    const isAltCrystal = branch === 'alt';
+    const ironMat = hazed({ color: 0x26211e, roughness: 0.55, metalness: 0.78 });
+    const timberMat = hazed({ color: 0x5c3c24, roughness: 0.92 });
+    const lampMat = hazed({
+      color: isAltCrystal ? 0x8ef7ec : 0xffc66e,
+      emissive: isAltCrystal ? 0x2cd8c5 : 0xff8424,
+      emissiveIntensity: 4.4,
+      roughness: 0.25,
+    });
+    const glowMat = glow(track(createGlowTexture()), isAltCrystal ? 0x6ef7e8 : 0xffffff, 0.44);
+    const ironParts: THREE.BufferGeometry[] = [];
+    const timberParts: THREE.BufferGeometry[] = [];
+    const glassParts: THREE.BufferGeometry[] = [];
+    const lampBaseGeo = new THREE.CylinderGeometry(0.11, 0.09, 0.28, 8);
+    const up = new THREE.Vector3(0, 1, 0);
+
+    for (let s = zone.sStart + 8; s < zone.sEnd - 6; s += 13) {
+      const ps = path.samplePath(s, branch);
+      const yaw = Math.atan2(-ps.tangent2D.x, -ps.tangent2D.z);
+      const q = new THREE.Quaternion().setFromAxisAngle(up, yaw);
+
+      // Heavy frontier mine-shoring timber arch ribs framing the bore tunnel
+      const ribH = 6.2;
+      const ribHalf = ps.halfWidth + 0.12;
+      for (const side of [-1, 1]) {
+        const postPos = path.toWorld(s, side * ribHalf, ps.ledgeY + ribH * 0.5, branch);
+        const postM = new THREE.Matrix4().compose(postPos, q, new THREE.Vector3(1, 1, 1));
+        timberParts.push(new THREE.BoxGeometry(0.32, ribH, 0.32).applyMatrix4(postM));
+      }
+      const headerPos = path.toWorld(s, 0, ps.ledgeY + ribH + 0.1, branch);
+      const headerM = new THREE.Matrix4().compose(headerPos, q, new THREE.Vector3(1, 1, 1));
+      timberParts.push(new THREE.BoxGeometry(ribHalf * 2 + 0.5, 0.36, 0.36).applyMatrix4(headerM));
+
+      // Hanging glowing mine lantern (strictly on solid cliff wall inside bore_gallery so it never floats in open windows!)
+      const zoneWall = path.samplePath((zone.sStart + zone.sEnd) / 2, branch).wallSide || -1;
+      const side = zone.style === 'bore_gallery' ? zoneWall : Math.round(s / 13) % 2 === 0 ? -1 : 1;
+      const lampPos = path.toWorld(s, side * (ps.halfWidth - 0.3), ps.ledgeY + 3.4, branch);
+      const lampM = new THREE.Matrix4().compose(lampPos, q, new THREE.Vector3(1, 1, 1));
+      ironParts.push(new THREE.BoxGeometry(0.55, 0.06, 0.06).translate(side * 0.28, 0, 0).applyMatrix4(lampM));
+      glassParts.push(lampBaseGeo.clone().translate(0, -0.22, 0).applyMatrix4(lampM));
+
+      const halo = new THREE.Sprite(glowMat);
+      halo.position.copy(lampPos).y -= 0.22;
+      halo.scale.setScalar(6.2);
+      halo.userData.skipFarCascade = true;
+      halo.userData.nonBlocking = true;
+      roofGroup.add(halo);
+      lanternPositions.push(halo.position.clone());
+    }
+    lampBaseGeo.dispose();
+
+    if (timberParts.length > 0) {
+      const m = new THREE.Mesh(track(mergeGeometries(timberParts)!), timberMat);
+      timberParts.forEach((g) => g.dispose());
+      m.userData.nonBlocking = true;
+      roofGroup.add(m);
+    }
+    if (ironParts.length > 0) {
+      const m = new THREE.Mesh(track(mergeGeometries(ironParts)!), ironMat);
+      ironParts.forEach((g) => g.dispose());
+      m.userData.nonBlocking = true;
+      roofGroup.add(m);
+    }
+    if (glassParts.length > 0) {
+      const m = new THREE.Mesh(track(mergeGeometries(glassParts)!), lampMat);
+      glassParts.forEach((g) => g.dispose());
+      m.userData.nonBlocking = true;
+      roofGroup.add(m);
+    }
+  };
+
   const dressers: Record<RoofStyle, (zone: RoofZone, group: THREE.Group, roofGroup: THREE.Group) => void> = {
     tunnel: dressTunnel,
     cave: dressCave,
     gallery: dressGallery,
+    bore: dressBore,
+    bore_gallery: dressBore,
   };
   return {
     dress: (zone, group, roofGroup) => dressers[zone.style](zone, group, roofGroup),
