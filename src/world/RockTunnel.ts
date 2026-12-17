@@ -34,7 +34,7 @@ const SHAPES: Record<RoofStyle, RoofShape> = {
   tunnel: {
     inner: [
       gorge(0.1, -2.5), gorge(-0.15, -0.2), gorge(-0.1, 0.7), gorge(0.05, 1.5), gorge(0.1, 2.6), gorge(0, 3.6),
-      gorge(-0.4, 4.7), gorge(-1.3, 5.7), roof(-0.45, 6.7), roof(0, 7.1), roof(0.5, 6.9), cliff(0.2, 6.3), cliff(3.4, 6.1),
+      gorge(-0.4, 4.7), gorge(-1.3, 5.7), roof(-0.45, 6.7), roof(0, 7.1), roof(0.5, 6.9), cliff(0.2, 6.3), cliff(5.6, 6.1),
     ],
     outer: [
       gorge(0.4, -11), gorge(1.5, -5.5), gorge(2.4, -1.2), gorge(2.6, 1.2), gorge(2.6, 3.4), gorge(2.5, 5.6),
@@ -48,7 +48,7 @@ const SHAPES: Record<RoofStyle, RoofShape> = {
   cave: {
     inner: [
       gorge(0.3, -2.5), gorge(0.1, -0.2), gorge(0.4, 0.9), gorge(1, 2.4), gorge(1.4, 4.6), gorge(1.2, 7),
-      gorge(0.2, 9.4), gorge(-2, 11.6), roof(-0.32, 13.2), roof(0, 14.2), roof(0.4, 13.4), cliff(0.4, 11.4), cliff(6, 10.8),
+      gorge(0.2, 9.4), gorge(-2, 11.6), roof(-0.32, 13.2), roof(0, 14.2), roof(0.4, 13.4), cliff(0.4, 11.4), cliff(8, 10.8),
     ],
     outer: [
       gorge(0.6, -14), gorge(2.6, -6.5), gorge(4.2, -1.2), gorge(4.8, 1.6), gorge(5, 5), gorge(4.8, 8.6),
@@ -62,7 +62,7 @@ const SHAPES: Record<RoofStyle, RoofShape> = {
   gallery: {
     inner: [
       gorge(0.15, -2.5), gorge(0.12, -0.25), gorge(0.2, 0.9), gorge(0.25, 2), gorge(0.25, 3.1), gorge(0.1, 4.2),
-      gorge(-0.35, 5.2), gorge(-1.4, 6.2), roof(-0.42, 7), roof(0, 7.4), roof(0.5, 7.3), cliff(0.2, 6.8), cliff(3.6, 6.6),
+      gorge(-0.35, 5.2), gorge(-1.4, 6.2), roof(-0.42, 7), roof(0, 7.4), roof(0.5, 7.3), cliff(0.2, 6.8), cliff(5.8, 6.6),
     ],
     outer: [
       gorge(0.4, -10), gorge(1.2, -4.5), gorge(1.75, -1.1), gorge(1.85, 1.2), gorge(1.85, 3.1), gorge(1.9, 5),

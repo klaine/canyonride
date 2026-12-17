@@ -390,6 +390,7 @@ export function computeCanyonTerrainPayload(
   const hasUpper = path.hasUpperTiers;
   const leftPlateauCols = 3;
   const leftUpperCols = hasUpper ? (mobileLite ? 11 : 16) : mobileLite ? 15 : 24;
+  const leftHighHeroCols = hasUpper ? (mobileLite ? 10 : 14) : 0;
   const leftTrailCols = RUT_COLUMN_OFFSETS.length + 6;
   const leftHighTrailCols = hasUpper ? leftTrailCols : 0;
   const leftMidCliffCols = hasUpper ? (mobileLite ? 11 : 16) : 0;
@@ -401,11 +402,13 @@ export function computeCanyonTerrainPayload(
   const rightHeroCols = leftHeroCols;
   const rightMidCliffCols = leftMidCliffCols;
   const rightHighTrailCols = leftHighTrailCols;
+  const rightHighHeroCols = leftHighHeroCols;
   const rightUpperCols = leftUpperCols;
   const rightPlateauCols = 3;
   const totalCols =
     leftPlateauCols +
     leftUpperCols +
+    leftHighHeroCols +
     leftHighTrailCols +
     leftMidCliffCols +
     leftHeroCols +
@@ -417,10 +420,11 @@ export function computeCanyonTerrainPayload(
     rightHeroCols +
     rightMidCliffCols +
     rightHighTrailCols +
+    rightHighHeroCols +
     rightUpperCols +
     rightPlateauCols;
 
-  const leftHighTrailStartCol = leftPlateauCols + leftUpperCols;
+  const leftHighTrailStartCol = leftPlateauCols + leftUpperCols + leftHighHeroCols;
   const leftLowTrailStartCol = leftHighTrailStartCol + leftHighTrailCols + leftMidCliffCols + leftHeroCols;
   const rightLowTrailStartCol = leftLowTrailStartCol + leftTrailCols + leftDropCols + riverCols + rightDropCols;
   const rightHighTrailStartCol = rightLowTrailStartCol + rightTrailCols + rightHeroCols + rightMidCliffCols;
@@ -817,36 +821,41 @@ export function computeCanyonTerrainPayload(
         }
       }
 
+      const wLH = hasUpper ? (dw.leftHighShelfWeight ?? 0) : 0;
+      const wRH = hasUpper ? (dw.rightHighShelfWeight ?? 0) : 0;
+      const leftActiveUpperW = hasUpper ? wLH : wL;
+      const rightActiveUpperW = hasUpper ? wRH : wR;
+
       const leftSideDrain = Math.max(0, sFbm2D(0.0036, 61.7, 3) + 0.06);
-      const leftSideCut = (path.isRingCanyon ? 0.18 : 1.0) * Math.pow(leftSideDrain, 1.45) * (95.0 + (1.0 - wL) * 125.0) * effTheme.sideCanyonScale;
+      const leftSideCut = (path.isRingCanyon ? 0.18 : 1.0) * Math.pow(leftSideDrain, 1.45) * (95.0 + (1.0 - leftActiveUpperW) * 125.0) * effTheme.sideCanyonScale;
       const leftTalusTop = Math.max(0.28, Math.min(0.58, 0.38 + leftSideDrain * 0.22));
 
       const rightSideDrain = Math.max(0, sFbm2D(0.0034, 17.3, 3) + 0.08);
-      const rightSideCut = Math.pow(rightSideDrain, 1.45) * (105.0 + (1.0 - wR) * 135.0) * effTheme.sideCanyonScale;
+      const rightSideCut = Math.pow(rightSideDrain, 1.45) * (105.0 + (1.0 - rightActiveUpperW) * 135.0) * effTheme.sideCanyonScale;
       const rightTalusTop = Math.max(0.28, Math.min(0.60, 0.40 + rightSideDrain * 0.24));
 
       const upperSpanScale = 0.72 + 0.28 * effTheme.canyonWidthScale;
-      const wLH = hasUpper ? (dw.leftHighShelfWeight ?? 0) : 0;
-      const wRH = hasUpper ? (dw.rightHighShelfWeight ?? 0) : 0;
       const leftHighYVal = dw.leftHighY ?? dw.leftY + 80;
       const rightHighYVal = dw.rightHighY ?? dw.rightY + 80;
       const totalLeftWallH = Math.max(38, leftRimY - (hasUpper ? leftHighYVal : dw.leftY));
       const leftHeroTopH = hasUpper
-        ? Math.min(22, Math.max(9, (leftHighYVal - dw.leftY) * 0.36))
+        ? Math.min(28, Math.max(12, (leftHighYVal - dw.leftY) * 0.48))
         : Math.min(totalLeftWallH * 0.78, 38.0);
+      const leftHighHeroTopH = Math.min(totalLeftWallH * 0.78, 38.0);
       const heroBaseRetreat = 12.5 * (0.82 + 0.18 * effTheme.canyonWidthScale);
       const leftInnerDistFromRiver =
         -(leftInnerX - dw.riverCenter.x) * rRight.x - (leftInnerZ - dw.riverCenter.z) * rRight.z;
-      const rawLeftUpperSpan = Math.max(34, (totalLeftWallH - (hasUpper ? 0 : leftHeroTopH)) * 0.38 * upperSpanScale) + leftSideCut;
+      const rawLeftUpperSpan = Math.max(34, (totalLeftWallH - (hasUpper ? leftHighHeroTopH : leftHeroTopH)) * 0.38 * upperSpanScale) + leftSideCut;
       const leftUpperSpan = path.isRingCanyon
         ? Math.max(18, Math.min(rawLeftUpperSpan, Math.max(22, (dw.innerMaxDist ?? 260) - leftInnerDistFromRiver - heroBaseRetreat - 16)))
         : rawLeftUpperSpan;
 
       const totalRightWallH = Math.max(38, rightRimY - (hasUpper ? rightHighYVal : dw.rightY));
       const rightHeroTopH = hasUpper
-        ? Math.min(22, Math.max(9, (rightHighYVal - dw.rightY) * 0.36))
+        ? Math.min(28, Math.max(12, (rightHighYVal - dw.rightY) * 0.48))
         : Math.min(totalRightWallH * 0.78, 38.0);
-      const rightUpperSpan = Math.max(36, (totalRightWallH - (hasUpper ? 0 : rightHeroTopH)) * 0.40 * upperSpanScale) + rightSideCut;
+      const rightHighHeroTopH = Math.min(totalRightWallH * 0.78, 38.0);
+      const rightUpperSpan = Math.max(36, (totalRightWallH - (hasUpper ? rightHighHeroTopH : rightHeroTopH)) * 0.40 * upperSpanScale) + rightSideCut;
 
       const angularButtress = (nVal: number) => {
         const q = Math.round(nVal * 3.5) / 3.5;
@@ -944,8 +953,16 @@ export function computeCanyonTerrainPayload(
       const bandHalfYR = 4.0 * inactiveR;
       const bandHalfXR = bandHalfYR * localDropSlopeR;
 
-      const effHeroRetreatL = heroBaseRetreat * (0.42 + 0.58 * wL) + localDropSlopeL * leftHeroTopH * 0.58 * inactiveL;
-      const effHeroRetreatR = heroBaseRetreat * (0.42 + 0.58 * wR) + localDropSlopeR * rightHeroTopH * 0.58 * inactiveR;
+      const heroRetreatScaleL = hasUpper ? Math.min(1.0, leftHeroTopH / 34.0) : 1.0;
+      const heroRetreatScaleR = hasUpper ? Math.min(1.0, rightHeroTopH / 34.0) : 1.0;
+      const effHeroRetreatL =
+        heroBaseRetreat * heroRetreatScaleL * (0.42 + 0.58 * wL) + localDropSlopeL * leftHeroTopH * 0.58 * inactiveL;
+      const effHeroRetreatR =
+        heroBaseRetreat * heroRetreatScaleR * (0.42 + 0.58 * wR) + localDropSlopeR * rightHeroTopH * 0.58 * inactiveR;
+      const inactiveLH = 1.0 - wLH;
+      const inactiveRH = 1.0 - wRH;
+      const effHighHeroRetreatL = heroBaseRetreat * (0.42 + 0.58 * wLH) + 0.14 * leftHighHeroTopH * 0.58 * inactiveLH;
+      const effHighHeroRetreatR = heroBaseRetreat * (0.42 + 0.58 * wRH) + 0.14 * rightHighHeroTopH * 0.58 * inactiveRH;
 
       const evalLowerGorgeDisplacement = (
         hNorm: number,
@@ -1019,8 +1036,8 @@ export function computeCanyonTerrainPayload(
 
       const leftAnchorX = hasUpper ? leftHighInnerX : leftInnerX;
       const leftAnchorZ = hasUpper ? leftHighInnerZ : leftInnerZ;
-      const leftBaseRetreat = hasUpper ? 4.0 * wLH + 1.0 : bandHalfXL + effHeroRetreatL;
-      const leftUpperBaseY = hasUpper ? leftHighYVal : dw.leftY + leftHeroTopH;
+      const leftBaseRetreat = hasUpper ? effHighHeroRetreatL : bandHalfXL + effHeroRetreatL;
+      const leftUpperBaseY = hasUpper ? leftHighYVal + leftHighHeroTopH : dw.leftY + leftHeroTopH;
       const leftUpperH = Math.max(24, leftRimY - leftUpperBaseY);
 
       if (path.isRingCanyon && path.mesaCenter) {
@@ -1072,12 +1089,15 @@ export function computeCanyonTerrainPayload(
           spurScale *
           smoothstep(0.04, 0.28, u) *
           (1.0 - smoothstep(0.88, 1.0, u) * 0.6);
-        const joinFade = hasUpper ? 0 : 1.0 - smoothstep(0.0, 14.0, u * leftUpperH);
-        const joinSlab = joinFade > 0.01 ? heroCliffSlabDisplacement(s, leftHeroTopH + u * 14.0, path, 0).protrusion * joinFade : 0;
+        const joinFade = 1.0 - smoothstep(0.0, 14.0, u * leftUpperH);
+        const joinSlab =
+          joinFade > 0.01
+            ? heroCliffSlabDisplacement(s, (hasUpper ? leftHighHeroTopH : leftHeroTopH) + u * 14.0, path, hasUpper ? 2 : 0).protrusion * joinFade
+            : 0;
         let distFromToe =
           (hasUpper ? 0 : bandHalfXL) +
           Math.max(
-            (hasUpper ? leftBaseRetreat * 0.4 : effHeroRetreatL * 0.75),
+            (hasUpper ? effHighHeroRetreatL : effHeroRetreatL) * 0.75,
             leftBaseRetreat + stepped * leftUpperSpan + spurs - joinSlab
           );
         if (path.isRingCanyon && dw.innerMaxDist !== undefined) {
@@ -1090,10 +1110,36 @@ export function computeCanyonTerrainPayload(
       }
 
       if (hasUpper) {
-        // Tier 1 (Left High Shelf) rideable trail columns
+        // Tier 1 (Left High Shelf) steep hero cliff face so high shelves & galleries seat cleanly into vertical rock
         const leftHighS = dw.leftHighTrackS ?? -1;
         const leftHighDir = dw.leftHighDir ?? 1;
         const leftHighBranch: PathBranch | null = wLH > 0.45 && leftHighS >= 0 ? 'main' : null;
+        const leftHighWallShapeLift =
+          leftHighBranch === 'main'
+            ? Math.max(0, path.trailShape(leftHighS, -(effLeftHighHW + leftHighPadIn) * leftHighDir) * wLH)
+            : 0;
+        for (let i = 0; i < leftHighHeroCols; i++) {
+          const rawU = 1.0 - i / leftHighHeroCols;
+          const u = Math.pow(rawU, 1.15);
+          const hAbove = u * leftHighHeroTopH;
+          const baseStep = Math.pow(u, 1.0 + 0.12 * wLH) * effHighHeroRetreatL;
+          const slab = heroCliffSlabDisplacement(s, hAbove, path, 2);
+          const inactiveSmooth = wLH + inactiveLH * smoothstep(0.06, 0.32, u);
+          const headClear = wLH > 0.1 ? smoothstep(2.4, 7.0, hAbove) : 1.0;
+          const safeProtrude = Math.min(
+            baseStep * (0.50 + 0.32 * headClear),
+            Math.max(-2.4, slab.protrusion * (0.58 + 0.42 * wLH) * inactiveSmooth * (0.20 + 0.80 * headClear))
+          );
+          const distLeft = Math.max(0.65 * wLH + 0.08 * inactiveLH, baseStep - safeProtrude);
+          const wx = leftHighInnerX - rRight.x * distLeft;
+          const wz = leftHighInnerZ - rRight.z * distLeft;
+          const bankLift = leftHighWallShapeLift * (1.0 - smoothstep(0.0, 0.25, u));
+          const wy = leftHighYVal + hAbove + bankLift + slab.yJitter * (0.4 + 0.6 * wLH) * inactiveSmooth;
+          const skirtSand = wLH * (hAbove < 1.3 ? (1.0 - hAbove / 1.3) * 0.45 : 0.0);
+          writeVert(wx, wy, wz, -1.1, skirtSand, 0.0);
+        }
+
+        // Tier 1 (Left High Shelf) rideable trail columns
         const lhLats = trailColumnLaterals(
           -(effLeftHighHW + leftHighPadIn),
           effLeftHighHW + leftHighPadOut,
@@ -1453,12 +1499,38 @@ export function computeCanyonTerrainPayload(
           const wy = rightHighYVal + wallBerm + gorgeLipCrag + relief + shape - pit;
           writeVert(wx, wy, wz, latNorm, wRH, 0.0, rut, rhSurface);
         }
+
+        // Tier 1 (Right High Shelf) steep hero cliff face so high shelves & galleries seat cleanly into vertical rock
+        const rightHighWallShapeLift =
+          rightHighBranch === 'main'
+            ? Math.max(0, path.trailShape(rightHighS, (effRightHighHW + rightHighPadOut) * rightHighDir) * wRH)
+            : 0;
+        for (let i = 0; i < rightHighHeroCols; i++) {
+          const rawU = (i + 1) / rightHighHeroCols;
+          const u = Math.pow(rawU, 1.15);
+          const hAbove = u * rightHighHeroTopH;
+          const baseStep = Math.pow(u, 1.0 + 0.12 * wRH) * effHighHeroRetreatR;
+          const slab = heroCliffSlabDisplacement(s, hAbove, path, 3);
+          const inactiveSmooth = wRH + inactiveRH * smoothstep(0.06, 0.32, u);
+          const headClear = wRH > 0.1 ? smoothstep(2.4, 7.0, hAbove) : 1.0;
+          const safeProtrude = Math.min(
+            baseStep * (0.50 + 0.32 * headClear),
+            Math.max(-2.4, slab.protrusion * (0.58 + 0.42 * wRH) * inactiveSmooth * (0.20 + 0.80 * headClear))
+          );
+          const distRight = Math.max(0.65 * wRH + 0.08 * inactiveRH, baseStep - safeProtrude);
+          const wx = rightHighOuterX + rRight.x * distRight;
+          const wz = rightHighOuterZ + rRight.z * distRight;
+          const bankLift = rightHighWallShapeLift * (1.0 - smoothstep(0.0, 0.25, u));
+          const wy = rightHighYVal + hAbove + bankLift + slab.yJitter * (0.4 + 0.6 * wRH) * inactiveSmooth;
+          const skirtSand = wRH * (hAbove < 1.3 ? (1.0 - hAbove / 1.3) * 0.45 : 0.0);
+          writeVert(wx, wy, wz, 1.1, skirtSand, 0.0);
+        }
       }
 
       const rightAnchorX = hasUpper ? rightHighOuterX : rightOuterX;
       const rightAnchorZ = hasUpper ? rightHighOuterZ : rightOuterZ;
-      const rightBaseRetreat = hasUpper ? 4.0 * wRH + 1.0 : bandHalfXR + effHeroRetreatR;
-      const rightUpperBaseY = hasUpper ? rightHighYVal : dw.rightY + rightHeroTopH;
+      const rightBaseRetreat = hasUpper ? effHighHeroRetreatR : bandHalfXR + effHeroRetreatR;
+      const rightUpperBaseY = hasUpper ? rightHighYVal + rightHighHeroTopH : dw.rightY + rightHeroTopH;
       const rightUpperH = Math.max(24, rightRimY - rightUpperBaseY);
 
       for (let i = 0; i < rightUpperCols; i++) {
@@ -1480,12 +1552,15 @@ export function computeCanyonTerrainPayload(
         const cragRib = (sRidge2D(0.041, st * 4.0 + 8.2, 5.3) - 0.45) * 10.5;
         const tierSpurs =
           (angularButtress(rawSpur) * 28.0 + cragRib) * smoothstep(0.04, 0.28, u) * (1.0 - smoothstep(0.88, 1.0, u) * 0.6);
-        const joinFade = hasUpper ? 0 : 1.0 - smoothstep(0.0, 14.0, u * rightUpperH);
-        const joinSlab = joinFade > 0.01 ? heroCliffSlabDisplacement(s, rightHeroTopH + u * 14.0, path, 1).protrusion * joinFade : 0;
+        const joinFade = 1.0 - smoothstep(0.0, 14.0, u * rightUpperH);
+        const joinSlab =
+          joinFade > 0.01
+            ? heroCliffSlabDisplacement(s, (hasUpper ? rightHighHeroTopH : rightHeroTopH) + u * 14.0, path, hasUpper ? 3 : 1).protrusion * joinFade
+            : 0;
         const distOut =
           (hasUpper ? 0 : bandHalfXR) +
           Math.max(
-            (hasUpper ? rightBaseRetreat * 0.4 : effHeroRetreatR * 0.75),
+            (hasUpper ? effHighHeroRetreatR : effHeroRetreatR) * 0.75,
             rightBaseRetreat + stepped * rightUpperSpan + tierSpurs - joinSlab
           );
         const wx = rightAnchorX + rRight.x * distOut;
