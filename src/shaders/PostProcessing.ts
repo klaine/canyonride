@@ -209,6 +209,7 @@ const CanyonDepthCinematicShader = {
     uDustAxis: { value: new THREE.Vector3(0, 0, -1) },
     uDustFront: { value: 0.0 },
     uDustDepth: { value: 0.0 },
+    uDustOpacity: { value: 0.0 },
     uDustColor: { value: new THREE.Color(0.5, 0.34, 0.2) },
   },
   vertexShader: /* glsl */ `
@@ -257,6 +258,7 @@ const CanyonDepthCinematicShader = {
     uniform vec3 uDustAxis;
     uniform float uDustFront;
     uniform float uDustDepth;
+    uniform float uDustOpacity;
     uniform vec3 uDustColor;
     varying vec2 vUv;
 
@@ -290,22 +292,24 @@ const CanyonDepthCinematicShader = {
       float tOut = min(dist, max(a, b));
       if (tOut <= tIn) return color;
 
-      bool outside = camAt < 0.0;
+      float outsideMix = 1.0 - smoothstep(-28.0, 8.0, camAt);
       vec3 entry = uCamPos + ray * tIn;
       vec3 drift = vec3(uTime * 1.6, -uTime * 2.6, uTime * 1.1);
       float billow = dustNoise(entry * 0.028 + drift * 0.10) * 0.60 + dustNoise(entry * 0.075 + drift * 0.22) * 0.28 + dustNoise(entry * 0.19 + drift * 0.4) * 0.12;
-      if (outside) {
+      if (outsideMix > 0.0) {
         // Hollows between the billows sit deeper; the crest leans back and thins out
         float height = max(0.0, entry.y - uCamPos.y);
-        tIn += (1.0 - billow) * 34.0 + height * height * 0.0035;
+        tIn += outsideMix * ((1.0 - billow) * 34.0 + height * height * 0.0035);
       }
       float depthIn = max(0.0, tOut - tIn);
       float streaks = 0.75 + 0.5 * dustNoise(vec3(ray.xy * 5.0, 0.0) + vec3(uTime * 3.2, uTime * 0.5, uTime * 0.9));
-      float amount = 1.0 - exp(-depthIn * (outside ? 0.06 : 0.030 * streaks));
+      float density = mix(0.030 * streaks, 0.06, outsideMix) * mix(0.35, 1.0, uDustOpacity);
+      float amount = 1.0 - exp(-depthIn * density);
       float sunward = pow(max(0.0, dot(ray, normalize(uSunDir))), 3.0);
-      float crest = outside ? smoothstep(-10.0, 90.0, entry.y - uCamPos.y) : 0.35;
-      vec3 dust = uDustColor * (0.40 + 0.45 * crest + 0.55 * sunward) * (outside ? mix(0.62, 1.18, billow) : 0.92 + 0.16 * streaks);
-      return mix(color, dust, min(amount, 0.985));
+      float crest = mix(0.35, smoothstep(-10.0, 90.0, entry.y - uCamPos.y), outsideMix);
+      float detail = mix(0.92 + 0.16 * streaks, mix(0.62, 1.18, billow), outsideMix);
+      vec3 dust = uDustColor * (0.40 + 0.45 * crest + 0.55 * sunward) * detail;
+      return mix(color, dust, min(amount, 0.985) * uDustOpacity);
     }
 
     float ignHash(vec2 p) {
@@ -572,7 +576,7 @@ const CanyonDepthCinematicShader = {
         color += shaftCol;
       }
 
-      if (uDustDepth > 0.0) color = applyDustWall(color, viewRay, linearDepth);
+      if (uDustDepth > 0.0 && uDustOpacity > 0.001) color = applyDustWall(color, viewRay, linearDepth);
 
       // --- 4. GPU EYE ADAPTATION (SMOOTH IRIS AUTO-EXPOSURE FOR TUNNELS, CAVES & SUNLIT EXITS) ---
       float eyeGain = texture2D(tExposure, vec2(0.5)).r;
@@ -1017,6 +1021,7 @@ export function createPostProcessing(
     setDust(volume: DustVolume | null, color?: THREE.Color) {
       const u = depthCinematicPass.uniforms;
       u.uDustDepth.value = volume ? volume.depth : 0;
+      u.uDustOpacity.value = volume ? volume.opacity : 0;
       if (!volume) return;
       u.uDustAxis.value.copy(volume.axis);
       u.uDustFront.value = volume.front;

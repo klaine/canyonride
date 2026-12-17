@@ -9,6 +9,8 @@ export interface DustVolume {
   /** Where the near face is, measured along the axis (world units), and how deep the cloud goes. */
   front: number;
   depth: number;
+  /** 0..1 overall opacity, for fading the wall in as it gathers and out as it clears. */
+  opacity: number;
 }
 
 /** What a big moment can do to the rest of the game. */
