@@ -10,6 +10,11 @@ import type { BoostPadDef, StuntKind } from './StuntTrack';
 
 /** Bump whenever the same seed would lay out a different run: old best times & ghosts no longer fit then. */
 export const LAYOUT_VERSION = 12;
+/**
+ * Bump when a change alters only Forgiving-gaps linear layouts. Their records & ghosts then move to a new key,
+ * without orphaning every Strict record the way a LAYOUT_VERSION bump would.
+ */
+export const FORGIVING_LAYOUT_REVISION = 1;
 
 export type SurfaceId = 'dirt' | 'sand' | 'slickrock' | 'water';
 
@@ -1119,6 +1124,10 @@ const SECTION_SPECS: Record<Exclude<SectionType, MomentSection>, SectionSpec> = 
         targetSpeed: b.climbs ? 33.5 : 31.8,
         style: b.climbs ? 'steam_jet' : 'rail_boost',
       });
+      // Always draw, even when Forgiving forces the bypass on: skipping the draw would shift every later
+      // random choice, and the same seed would lay out a different run in Strict and Forgiving
+      const bypassRoll = rng.chance(0.28);
+      const hasBypass = b.forgivingGaps || bypassRoll;
       b.out.stunts.push({
         id: b.out.stunts.length,
         kind: 'death_loop',
@@ -1127,7 +1136,7 @@ const SECTION_SPECS: Record<Exclude<SectionType, MomentSection>, SectionSpec> = 
         radius,
         halfWidth: 2.75,
         minEntrySpeed: 23.5,
-        hasBypass: b.forgivingGaps || rng.chance(0.28),
+        hasBypass,
         label: 'DEATH LOOP',
       });
       // Celebratory kicker or aerial bullseye on the exit straight

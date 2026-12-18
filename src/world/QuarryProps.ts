@@ -4,6 +4,7 @@ import { createWoodenCratePBR } from '../entities/EntityMaterials';
 import { applyCanyonAerialHaze, CanyonShaderUniforms } from '../shaders/CanyonRockMaterial';
 import type { CanyonPath } from './CanyonPath';
 import type { BarricadeDef } from './RunLayout';
+import { COLLIDER_OFF } from './WorldObstacles';
 
 export interface QuarryRig {
   structures: { sStart: number; sEnd: number; object: THREE.Group }[];
@@ -200,10 +201,16 @@ export function buildQuarryLandmarks(path: CanyonPath, uniforms: CanyonShaderUni
     barricadeGroups,
     setBarricadeBreached(id: number, breached: boolean) {
       const g = barricadeGroups.get(id);
-      if (g) g.visible = !breached;
+      if (g) {
+        g.visible = !breached;
+        g.userData[COLLIDER_OFF] = breached;
+      }
     },
     resetBarricades() {
-      for (const g of barricadeGroups.values()) g.visible = true;
+      for (const g of barricadeGroups.values()) {
+        g.visible = true;
+        g.userData[COLLIDER_OFF] = false;
+      }
     },
     dispose: () => disposables.forEach((d) => d.dispose()),
   };

@@ -80,7 +80,8 @@ Violating any of these causes subtle, hard-to-diagnose bugs:
    - `CanyonTerrainKernel.ts` and everything it imports must stay strictly **DOM/WebGL-free**.
 
 2. **Visual ↔ Physics Parity:**
-   - Terrain, stunts, and vents share exact math between rendering and physics: `evalInnerBerm`, `TrailRelief.height`, `CanyonPath.trailShape`, `CanyonPath.pitDepth`, `evalVentState`, `evalStuntFrame`. Change both sides together or keep them reading the same helper.
+   - Terrain, stunts, and vents share exact math between rendering and physics: `evalInnerBerm`, `TrailRelief.height`, `CanyonPath.trailShape`, `CanyonPath.pitDepth`, `evalVentState`, `evalStuntFrame`, `CanyonPath.jumpKickerProfile` (gap-jump takeoff ramp). Change both sides together or keep them reading the same helper.
+   - `SurfaceQuery.slopeTan` must be the true gradient of `groundY` along `s`. Grounded bikes get `vy = speed * slopeTan`, and ballistic separation in `BikePhysics` launches them the moment that outruns the surface, so a minimum or rounded-up slope on a ramp makes the bike take off at the ramp's start instead of its lip.
    - `CanyonGenerator.sampleTerrainSurface` uses the exact quad triangulation `(a, b, d)` / `(b, e, d)` from `CanyonTerrainKernel.ts`.
    - `WALL_CLEARANCE = 1.05` (`RunLayout.ts`) must stay aligned with bike wall-clamp clearance in `BikePhysics.ts` and `SafeLine.ts`.
    - Decorative formations/trees (`BiomeFormations.ts`, `BiomeTrees.ts`) must query `TrackClearanceIndex` (`TrackClearance.ts`) so nothing clips into `main` or `alt` lanes, bridges, or jump arcs.
@@ -107,7 +108,12 @@ Violating any of these causes subtle, hard-to-diagnose bugs:
 
 7. **Adding a New Big Moment or Changing Run Layouts:**
    - New Big Moments implement `Moment` (`src/entities/moments/Moment.ts`), use `MomentHooks` (never reach into `CanyonRideApp`), respect `rider.assist` and `rider.isRespawning`, clean up persistent hooks (`rumble(0)`, `dustVolume(null)`, `rider.shove = 0`, `rider.flooded = false`) on reset/exit, and register in `BigMoments.ts` + `RunLayout.ts`.
-   - If you change `RunLayout.ts` in a way that alters track length/layout for existing seeds, bump `LAYOUT_VERSION` so saved records/ghosts stay separated.
+   - If you change `RunLayout.ts` in a way that alters track length/layout for existing seeds, bump `LAYOUT_VERSION` so saved records/ghosts stay separated. If only Forgiving-gaps linear layouts change, bump `FORGIVING_LAYOUT_REVISION` instead so Strict records survive.
+   - Strict and Forgiving must lay out the same run for a seed: never skip a `rng` draw based on `forgivingGaps` (draw first, then combine).
+
+8. **Collision Is Not Render Visibility (`WorldObstacles.ts`):**
+   - `WorldObstacleIndex.castRay` ignores `Object3D.visible`, because that flag is driven by distance culling, per-viewport culling in split-screen, and roof hiding for the side/top cameras. To remove a structure from bullet/LOS/glider collision, set `userData[COLLIDER_OFF] = true` on it or on a group inside its registered structure (see `QuarryProps.ts` barricades), alongside hiding it.
+   - Run-start state of collapsed bridges lives in `CanyonPath.resetCollapsedBridges()`; do not `clear()` `collapsedBridgeIds` directly, or the seed's pre-broken linear bridges become rideable air.
 
 ---
 

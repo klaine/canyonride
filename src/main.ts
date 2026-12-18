@@ -69,7 +69,7 @@ import { BigMoments } from './entities/BigMoments';
 import { GhostRecorder, GhostRider } from './entities/GhostRider';
 import { chooseGoals, createTally, Goal, goalState, Medal, medalFor, tallyCallout } from './core/Goals';
 import { dailySeed, finishDaily, getDaily, getRecord, loadGhost, saveGhost, saveRun } from './core/RunRecords';
-import { LAYOUT_VERSION } from './world/RunLayout';
+import { FORGIVING_LAYOUT_REVISION, LAYOUT_VERSION } from './world/RunLayout';
 import type { MomentHooks } from './entities/moments/Moment';
 import { PistolCombat, type ShootableTarget } from './entities/PistolCombat';
 import { EncounterManager, type ExtraRiderInfo } from './entities/EncounterManager';
@@ -1043,6 +1043,12 @@ class CanyonRideApp {
         this.activeTerrainReqId = 0;
         const gen = this.loadGeneration;
         const isBoot = this.loadingIsBoot;
+        if (msg.kind === 'error') {
+          // The sculpt threw inside the worker: retry this one request on the main thread, keep the worker for later
+          console.warn(`[CanyonRide] Terrain worker failed (${msg.message}); rebuilding on the main thread`);
+          void this.loadSeedWorldAsync(this.seed, undefined, gen, isBoot);
+          return;
+        }
         void this.loadSeedWorldAsync(msg.payload.seed, msg.payload, gen, isBoot);
       };
       this.terrainWorker.onerror = () => {
@@ -1196,6 +1202,51 @@ class CanyonRideApp {
     gen: number,
     isBoot: boolean
   ): Promise<void> {
+    // Disposers for pieces built so far but not yet handed over to `this.world`
+    const partials: Array<() => void> = [];
+    try {
+      await this.buildSeedWorldAsync(seedStr, workerPayload, gen, isBoot, partials);
+    } catch (err) {
+      for (const disposePartial of partials) {
+        try {
+          disposePartial();
+        } catch {
+          // Keep unwinding: one piece failing to dispose must not strand the rest
+        }
+      }
+      this.handleWorldLoadFailure(seedStr, gen, err);
+    }
+  }
+
+  /** A world build threw: take the loading screen down and tell the player, instead of hanging on it forever. */
+  private handleWorldLoadFailure(seedStr: string, gen: number, err: unknown): void {
+    console.error(`[CanyonRide] Could not build canyon "${seedStr}"`, err);
+    // A newer load has already taken over the loading screen and the world slot
+    if (gen !== this.loadGeneration) return;
+    this.loadGeneration++;
+    this.activeTerrainReqId = 0;
+    this.pendingTerrainDoneCb = null;
+    this.worldReady = false;
+    try {
+      // Covers a throw after the new world was committed: it is half set up and must not be ridden
+      this.disposeCurrentWorld();
+    } catch {
+      this.world = undefined as unknown as WorldBundle;
+    }
+    this.loadedWorldKey = '';
+    this.finishLoadingSession();
+    if (this.phase !== 'title') this.setPhase('title');
+    this.hud.setBiomePreview('COULD NOT BUILD THIS CANYON', 'TRY ANOTHER SEED');
+    this.hud.showToast('CANYON BUILD FAILED · TRY ANOTHER SEED');
+  }
+
+  private async buildSeedWorldAsync(
+    seedStr: string,
+    workerPayload: CanyonTerrainPayload | undefined,
+    gen: number,
+    isBoot: boolean,
+    partials: Array<() => void>
+  ): Promise<void> {
     const isCancelled = () => gen !== this.loadGeneration;
     const mapPct = (frac: number) => {
       const start = isBoot ? 62 : 48;
@@ -1294,6 +1345,7 @@ class CanyonRideApp {
       worldGeo?.dispose();
       return;
     }
+    partials.push(() => worldGeo.dispose());
 
     this.reportLoadingProgress(mapPct(0.41), 'CARVING CANYON RIVER');
     await yieldToPaint();
@@ -1302,6 +1354,10 @@ class CanyonRideApp {
       return;
     }
     const riverMesh = createRiverMesh(path, this.shaderUniforms, worldGeo, theme);
+    partials.push(() => {
+      riverMesh.geometry.dispose();
+      (riverMesh.material as THREE.Material).dispose();
+    });
 
     const props = await buildCanyonPropsAsync(
       path,
@@ -1320,6 +1376,7 @@ class CanyonRideApp {
       worldGeo.dispose();
       return;
     }
+    partials.push(() => props.dispose());
 
     const disposeMidway = (
       atmosphere?: CanyonAtmosphereRig,
@@ -1346,7 +1403,9 @@ class CanyonRideApp {
       return;
     }
     const atmosphere = buildCanyonAtmosphere(path, this.shaderUniforms, theme);
+    partials.push(() => atmosphere.dispose());
     const encounters = new EncounterManager(path, this.shaderUniforms, this.tricks, this.enemiesEnabled);
+    partials.push(() => encounters.dispose());
     encounters.onBarricadeBreach = (id) => {
       this.world?.worldGeo.setBarricadeBreached(id, true);
       this.physics?.grantOverdrive(2.6, 2.8);
@@ -1369,8 +1428,11 @@ class CanyonRideApp {
       encounters: () => this.world.encounters,
       enemiesEnabled: () => this.enemiesEnabled,
     });
+    partials.push(() => moments.dispose());
     const ghost = new GhostRider(path, this.isGliderMode ? this.glider : this.bike);
+    partials.push(() => ghost.dispose());
     const gliderCourse = this.isGliderMode ? buildGliderCourse(path, this.shaderUniforms) : null;
+    if (gliderCourse) partials.push(() => gliderCourse.dispose());
 
     this.reportLoadingProgress(mapPct(0.84), 'BUILDING COLLISION INDEX');
     await yieldToPaint();
@@ -1466,6 +1528,8 @@ class CanyonRideApp {
 
     this.loadedWorldKey = this.computeWorldKey(cleanSeed);
     this.world = { path, worldGeo, riverMesh, props, atmosphere, encounters, moments, ghost, obstacles, gliderCourse };
+    // From here `this.world` owns every piece, so `disposeCurrentWorld()` is the only teardown
+    partials.length = 0;
     this.physics = nextPhysics;
     this.gliderPhysics = nextGliderPhysics;
     this.hud.setCircuitMap(path);
@@ -2256,7 +2320,9 @@ class CanyonRideApp {
 
   /** Best times, medals & ghosts are kept per canyon, and apart for Assist/Side-guided & Peaceful (no-enemy) runs. */
   private recordKey(): string {
-    return `${LAYOUT_VERSION}|${this.loadedWorldKey}${this.runAssisted ? '|assist' : ''}${this.enemiesEnabled ? '' : '|peaceful'}`;
+    const forgivingLinear = this.forgivingGaps && (this.route === 'descent' || this.route === 'climb');
+    const layout = forgivingLinear ? `${LAYOUT_VERSION}.f${FORGIVING_LAYOUT_REVISION}` : `${LAYOUT_VERSION}`;
+    return `${layout}|${this.loadedWorldKey}${this.runAssisted ? '|assist' : ''}${this.enemiesEnabled ? '' : '|peaceful'}`;
   }
 
   private parTime(): number {
@@ -2754,11 +2820,15 @@ class CanyonRideApp {
   private restartCurrentSeed(): void {
     const expectedKey = this.computeWorldKey(this.seed);
     if (!this.world || this.loadedWorldKey !== expectedKey) {
+      // A synchronous rebuild replaces any world load still in flight, so that load must not land on top of it
+      this.loadGeneration++;
+      this.activeTerrainReqId = 0;
+      this.pendingTerrainDoneCb = null;
       this.loadSeedWorld(this.seed);
       return;
     }
     // Fast (<3ms) run reset: static terrain, DEM shadows, bridges, river, props & obstacle BVH are immutable!
-    this.world.path.collapsedBridgeIds.clear();
+    this.world.path.resetCollapsedBridges();
     this.world.path.breachedBarricades.clear();
     this.world.worldGeo.resetBarricades();
     this.world.worldGeo.setLapMutationState(1);
@@ -2922,11 +2992,16 @@ class CanyonRideApp {
     this.glider?.setFirstPersonView(next === 'first');
     this.hud.setCameraModeUI(next);
     if (next === 'side' && !this.isGliderMode) {
-      if (this.phase === 'playing') this.runAssisted = true;
+      if (this.isRunUnderway()) this.runAssisted = true;
       else if (this.phase === 'title' && this.worldReady) this.refreshChallenge();
     } else if (this.phase === 'title' && this.worldReady) {
       this.refreshChallenge();
     }
+  }
+
+  /** A paused run is still the same run: switching to the guided side view there must mark it assisted too. */
+  private isRunUnderway(): boolean {
+    return this.phase === 'playing' || this.phase === 'paused';
   }
 
   private toggleCameraMode(): void {
@@ -2934,7 +3009,7 @@ class CanyonRideApp {
     this.bike?.setFirstPersonView(mode === 'first');
     this.glider?.setFirstPersonView(mode === 'first');
     this.hud.setCameraModeUI(mode);
-    if (mode === 'side' && !this.isGliderMode && this.phase === 'playing') this.runAssisted = true;
+    if (mode === 'side' && !this.isGliderMode && this.isRunUnderway()) this.runAssisted = true;
     else if (this.phase === 'title' && this.worldReady) this.refreshChallenge();
   }
 
@@ -3055,6 +3130,7 @@ class CanyonRideApp {
       if (
         this.input.quickRestartJustPressed &&
         this.worldReady &&
+        !this.isLoadingWorld &&
         (this.phase === 'playing' || this.phase === 'paused' || this.phase === 'finished' || this.phase === 'gameover')
       ) {
         this.audio.unlock();

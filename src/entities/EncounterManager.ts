@@ -368,7 +368,7 @@ export class EncounterManager {
   readonly activeTargets: ShootableTarget[] = [];
   private readonly externalTargets = new Map<
     ShootableTarget,
-    (headshot: boolean, airborne: boolean) => void
+    (headshot: boolean, airborne: boolean, blast?: boolean) => void
   >();
 
   private readonly bullseyes: BullseyeEntity[] = [];
@@ -1552,7 +1552,10 @@ export class EncounterManager {
   }
 
   /** Lets moving enemies that live elsewhere (outlaw riders) be shot like any other target. */
-  addExternalTarget(target: ShootableTarget, onHit: (headshot: boolean, airborne: boolean) => void): void {
+  addExternalTarget(
+    target: ShootableTarget,
+    onHit: (headshot: boolean, airborne: boolean, blast?: boolean) => void
+  ): void {
     this.activeTargets.push(target);
     this.externalTargets.set(target, onHit);
   }
@@ -1737,8 +1740,8 @@ export class EncounterManager {
           continue;
         }
         hitExternalIds.add(extTarget.id);
-        // Trigger lethal splash hit (headshot=true deals full 2 HP)
-        onHit(true, false);
+        // Lethal splash hit: full damage like a headshot, but it is not one for scoring or goals
+        onHit(false, false, true);
       }
     }
     for (const b of this.bullseyes) {

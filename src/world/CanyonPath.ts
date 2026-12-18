@@ -365,6 +365,8 @@ export class CanyonPath {
   readonly lap2RockfallS: number | null;
   /** Bridges whose decks have collapsed (on Circuit Lap 3 OR pre-collapsed on linear Bridges-Out/Abyss/Cataclysm runs). */
   readonly collapsedBridgeIds = new Set<number>();
+  /** Linear-run bridges that are already broken when the run starts; `resetCollapsedBridges()` puts them back. */
+  private readonly preCollapsedBridgeIds: number[] = [];
   /** Destructible quarry barricades whose TNT barrels have been detonated during this run. */
   readonly breachedBarricades = new Set<number>();
   /** Macro up-and-down ridge/basin swells on linear runs so longer runs can climb back up and plunge again. */
@@ -846,6 +848,7 @@ export class CanyonPath {
         }
       }
     }
+    this.preCollapsedBridgeIds.push(...this.collapsedBridgeIds);
 
     this.kickers.push(...this.layout.kickers);
     this.drops.push(...this.layout.drops);
@@ -3297,6 +3300,48 @@ export class CanyonPath {
     };
   }
 
+  /**
+   * Returns the collapsed-bridge set to its start-of-run state: the seed's pre-broken linear bridges stay broken
+   * (their planks are missing from the world mesh), while bridges that collapsed during the run stand again.
+   */
+  resetCollapsedBridges(): void {
+    this.collapsedBridgeIds.clear();
+    for (const id of this.preCollapsedBridgeIds) this.collapsedBridgeIds.add(id);
+  }
+
+  /**
+   * Height and gradient of a jump crossing's takeoff kicker at `ws`. Shared by physics (`getSurfaceInfo`) and the
+   * ramp mesh (`CanyonGenerator`) so they stay 1:1.
+   *
+   * - `slopeTan` is the true derivative of `y`. The bike's vertical speed on the ground is `speed * slopeTan`, so a
+   *   gradient steeper than the surface (the old 0.24 / 0.42 minimum) made it outrun the ramp and leave the ground at
+   *   the ramp's first metre, well before the lip.
+   * - On linear runs the ramp sits on the trail beneath it (`trailY`), which usually descends toward the lip. Anchoring
+   *   it to the lip's height instead put the ramp's start below the trail: a buried mesh and a step down in physics.
+   *   Circuits shape their own level takeoff pad, so there the ramp stays on `yTakeoff`.
+   * - Past `sTakeoff` the surface carries straight on at the lip's gradient for the short solid lip before the open
+   *   gap. A flat lip top would fall away under the bike, which would then already be airborne on reaching the gap and
+   *   miss the launch `BikePhysics` gives a grounded bike there (the one `minClearSpeed` is sized for).
+   */
+  jumpKickerProfile(
+    jc: JumpCrossingDef,
+    ws: number,
+    trailY: number,
+    trailSlopeTan: number
+  ): { y: number; slopeTan: number } {
+    const kickLen = Math.max(1, jc.kickerLength);
+    const lipRampSlope = (jc.kickerHeight * 1.6) / kickLen;
+    if (ws > jc.sTakeoff) {
+      const lipSlope = lipRampSlope + (this.isCircuit ? 0 : this.samplePath(jc.sTakeoff, jc.branch).slopeTan);
+      return { y: jc.yTakeoff + jc.kickerHeight + lipSlope * (ws - jc.sTakeoff), slopeTan: lipSlope };
+    }
+    const u = Math.max(0, (ws - (jc.sTakeoff - jc.kickerLength)) / kickLen);
+    return {
+      y: (this.isCircuit ? jc.yTakeoff : trailY) + jc.kickerHeight * Math.pow(u, 1.6),
+      slopeTan: (this.isCircuit ? 0 : trailSlopeTan) + lipRampSlope * Math.pow(u, 0.6),
+    };
+  }
+
   /** Computes the exact 20m blown-out center gap & emergency launch ramp on a Lap-3 collapsed bridge. */
   getCollapsedBridgeGap(br: BridgeDef): { sRampStart: number; sGapStart: number; sGapEnd: number } {
     const span = br.sEnd - br.sStart;
@@ -3485,20 +3530,17 @@ export class CanyonPath {
       slopeTan = (activeJump.yLand - activeJump.yTakeoff) / span;
     } else if (takeoffJump && !takeoffJump.hasBailout) {
       // Dedicated clean upward kicker ramp leading into a multi-level jump (immune to chord plunge past sTakeoff!)
-      const uRamp = Math.max(0, Math.min(1, (ws - (takeoffJump.sTakeoff - takeoffJump.kickerLength)) / Math.max(1, takeoffJump.kickerLength)));
-      const rampY = takeoffJump.kickerHeight * Math.pow(uRamp, 1.6);
-      const rampSlope =
-        (takeoffJump.kickerHeight * 1.6 * Math.pow(Math.max(uRamp, 0.08), 0.6)) /
-        Math.max(1, takeoffJump.kickerLength);
-      groundY = takeoffJump.yTakeoff + rampY;
-      slopeTan = Math.max(takeoffJump.kind === 'step_up' ? 0.42 : 0.24, rampSlope);
+      const kick = this.jumpKickerProfile(takeoffJump, ws, ps.ledgeY, ps.slopeTan);
+      groundY = kick.y;
+      slopeTan = kick.slopeTan;
       isKicker = true;
     } else if (collapsedEmergencyRamp && collapsedGap) {
       // Torn timber launch ramp right before the 20m Lap-3 broken-bridge gap!
       const rampLen = Math.max(6, collapsedGap.sGapStart - collapsedGap.sRampStart);
       const uRamp = Math.max(0, Math.min(1, (ws - collapsedGap.sRampStart) / rampLen));
       groundY += 2.8 * Math.pow(uRamp, 1.6);
-      slopeTan = Math.max(0.32, ps.slopeTan + (2.8 * 1.6 * Math.pow(Math.max(uRamp, 0.08), 0.6)) / rampLen);
+      // The ramp's real gradient, with no minimum: see `jumpKickerProfile` for why a floor launches the bike early
+      slopeTan = ps.slopeTan + (2.8 * 1.6 * Math.pow(uRamp, 0.6)) / rampLen;
       isKicker = true;
     } else if (ps.onBridge) {
       if (ps.onBridge.style === 'rope_suspension') {

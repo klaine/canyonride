@@ -170,7 +170,7 @@ export class OutlawRiders implements Moment {
     o.bike.root.visible = true;
     for (const t of [o.head, o.body]) {
       t.active = true;
-      this.encounters().addExternalTarget(t, (headshot, airborne) => this.shot(o, headshot, airborne));
+      this.encounters().addExternalTarget(t, (headshot, airborne, blast) => this.shot(o, headshot, airborne, blast));
     }
   }
 
@@ -185,10 +185,11 @@ export class OutlawRiders implements Moment {
     o.bike.root.visible = false;
   }
 
-  private shot(o: Outlaw, headshot: boolean, airborne: boolean): void {
+  /** `blast`: caught in an explosion, which is as lethal as a headshot but scores as a plain takedown. */
+  private shot(o: Outlaw, headshot: boolean, airborne: boolean, blast = false): void {
     if (o.state !== 'riding') return;
     const { hooks } = this.stage;
-    o.hp -= headshot ? 2 : 1;
+    o.hp -= headshot || blast ? 2 : 1;
     if (o.hp > 0) {
       o.speed *= 0.82;
       hooks.bonus('OUTLAW WINGED', 75);
@@ -351,7 +352,7 @@ export class OutlawRiders implements Moment {
 
     for (const o of this.outlaws) {
       if (o.state === 'riding' && o.bike.root.position.distanceTo(pos) < 12) {
-        this.shot(o, true, airborne);
+        this.shot(o, false, airborne, true);
       }
     }
   }

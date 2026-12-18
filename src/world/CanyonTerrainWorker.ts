@@ -23,7 +23,17 @@ export interface TerrainWorkerDoneResponse {
   payload: CanyonTerrainPayload;
 }
 
-export type TerrainWorkerResponse = TerrainWorkerProgressResponse | TerrainWorkerDoneResponse;
+/** The sculpt threw for this request; the main thread decides how to recover. */
+export interface TerrainWorkerErrorResponse {
+  kind: 'error';
+  reqId: number;
+  message: string;
+}
+
+export type TerrainWorkerResponse =
+  | TerrainWorkerProgressResponse
+  | TerrainWorkerDoneResponse
+  | TerrainWorkerErrorResponse;
 
 const workerScope = self as unknown as DedicatedWorkerGlobalScope;
 
@@ -32,27 +42,38 @@ workerScope.onmessage = (ev: MessageEvent<TerrainWorkerRequest>) => {
   let lastPostedMs = 0;
   let lastStage = '';
 
-  const payload = computeCanyonTerrainPayload(
-    seed,
-    customOptions,
-    undefined,
-    Boolean(mobileLite),
-    (fraction, stage, detail) => {
-      const now = performance.now();
-      if (stage !== lastStage || fraction >= 1 || now - lastPostedMs >= 32) {
-        lastStage = stage;
-        lastPostedMs = now;
-        const progressMsg: TerrainWorkerProgressResponse = {
-          kind: 'progress',
-          reqId,
-          fraction,
-          stage,
-          detail,
-        };
-        workerScope.postMessage(progressMsg);
+  let payload: CanyonTerrainPayload;
+  try {
+    payload = computeCanyonTerrainPayload(
+      seed,
+      customOptions,
+      undefined,
+      Boolean(mobileLite),
+      (fraction, stage, detail) => {
+        const now = performance.now();
+        if (stage !== lastStage || fraction >= 1 || now - lastPostedMs >= 32) {
+          lastStage = stage;
+          lastPostedMs = now;
+          const progressMsg: TerrainWorkerProgressResponse = {
+            kind: 'progress',
+            reqId,
+            fraction,
+            stage,
+            detail,
+          };
+          workerScope.postMessage(progressMsg);
+        }
       }
-    }
-  );
+    );
+  } catch (err) {
+    const errorMsg: TerrainWorkerErrorResponse = {
+      kind: 'error',
+      reqId,
+      message: err instanceof Error ? err.message : String(err),
+    };
+    workerScope.postMessage(errorMsg);
+    return;
+  }
 
   const transfers: Transferable[] = [
     payload.demGrid.dem.buffer,

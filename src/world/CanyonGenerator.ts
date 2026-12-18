@@ -1713,7 +1713,8 @@ function buildJumpCrossingLandmarks(
           const u = i / segs;
           const s = jc.sTakeoff - jc.kickerLength + u * jc.kickerLength;
           const psR = path.samplePath(s, jc.branch);
-          const rampY = jc.yTakeoff + jc.kickerHeight * Math.pow(u, 1.6);
+          // Same curve the bike rides (plus 2cm so the ramp's thin leading edge does not z-fight the trail under it)
+          const rampY = path.jumpKickerProfile(jc, s, psR.ledgeY, psR.slopeTan).y + 0.02;
           const baseY = psR.ledgeY - 2.4;
           const pLx = psR.trailPos.x - psR.right2D.x * rampHW;
           const pLz = psR.trailPos.z - psR.right2D.z * rampHW;

@@ -77,9 +77,19 @@ interface IndexedStructureMesh {
   sEnd: number;
   box: THREE.Box3;
   mesh: THREE.Mesh;
+  /** The mesh and its ancestors up to the registered structure root: any of them can switch the collider off. */
+  gates: THREE.Object3D[];
   invMatrix: THREE.Matrix4;
   isInstanced: boolean;
 }
+
+/**
+ * Set `object.userData[COLLIDER_OFF] = true` on a structure (or a group inside it) that gameplay has removed,
+ * e.g. a breached barricade. Ray casts deliberately ignore `Object3D.visible`: that flag belongs to the renderer
+ * (distance culling, per-viewport culling in split-screen, tunnel roofs hidden for the side & top cameras), and
+ * what a bullet hits must not depend on which camera drew last.
+ */
+export const COLLIDER_OFF = 'colliderOff';
 
 const TILE_ROWS = 8;
 const TILE_COLS = 16;
@@ -260,11 +270,17 @@ export class WorldObstacleIndex {
         const box = new THREE.Box3().setFromObject(child);
         if (box.isEmpty()) return;
         box.expandByScalar(0.04);
+        const gates: THREE.Object3D[] = [];
+        for (let node: THREE.Object3D | null = child; node; node = node.parent) {
+          gates.push(node);
+          if (node === item.object) break;
+        }
         this.structures.push({
           sStart: item.sStart,
           sEnd: item.sEnd,
           box,
           mesh: child,
+          gates,
           invMatrix: child.matrixWorld.clone().invert(),
           isInstanced: child instanceof THREE.InstancedMesh,
         });
@@ -473,8 +489,15 @@ export class WorldObstacleIndex {
 
       for (let i = 0; i < this.structures.length; i++) {
         const st = this.structures[i];
-        if (!st.mesh.visible || (st.mesh.parent && !st.mesh.parent.visible)) continue;
         if (!this.spatialOnly && (st.sEnd < sMin || st.sStart > sMax)) continue;
+        let switchedOff = false;
+        for (let g = 0; g < st.gates.length; g++) {
+          if (st.gates[g].userData[COLLIDER_OFF] === true) {
+            switchedOff = true;
+            break;
+          }
+        }
+        if (switchedOff) continue;
         if (!this.rayHitsBoxWithin(st.box, origin, bestDist * bestDist)) continue;
 
         if (st.isInstanced) {
