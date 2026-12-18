@@ -2,16 +2,8 @@ import * as THREE from 'three';
 import { InputManager } from '../core/InputManager';
 import { GamePhase } from './HUDController';
 
-const STICK_VISUAL_RADIUS = 48;
-/** Generous horizontal thumb throw (px) so fine ledge carving has wide physical travel and never feels twitchy. */
-const STICK_STEER_RADIUS = 76;
-const STICK_VERTICAL_RADIUS = 62;
-const STICK_DEADZONE = 0.12;
-const STICK_PITCH_DEADZONE = 0.14;
-/** Calm baseline touch steering caps (paired with quadratic precision curve so small thumb moves stay silky). */
-const BIKE_STEER_MAX = 0.64;
-const GLIDER_STEER_MAX = 0.78;
-const GLIDER_PITCH_MAX = 0.74;
+const STICK_MAX_RADIUS = 52;
+const STICK_DEADZONE = 0.10;
 const AIM_FINGER_OFFSET_Y = -22;
 const FIRE_PAD_SENSITIVITY = 1.45;
 /** A thumb holding SHOOT always wobbles; it only overrides auto-aim once dragged past this threshold (px). */
@@ -58,8 +50,6 @@ export class TouchControls {
   private stickPointerId: number | null = null;
   private stickOriginX = 0;
   private stickOriginY = 0;
-  private rawSteerTarget = 0;
-  private rawPitchTarget = 0;
 
   private readonly jumpPointers = new Set<number>();
   private jumpStartedAirborne = false;
@@ -337,14 +327,14 @@ export class TouchControls {
     let rawDy = clientY - this.stickOriginY;
     let dist = Math.hypot(rawDx, rawDy);
 
-    // Gentle floating-origin follow only after exceeding full steering throw
-    const followLimit = STICK_STEER_RADIUS * 1.28;
+    // Gentle floating-origin follow when over-dragged so thumb stays centered around natural reach
+    const followLimit = STICK_MAX_RADIUS * 1.35;
     if (dist > followLimit) {
       const excess = dist - followLimit;
       const ux = rawDx / dist;
       const uy = rawDy / dist;
       const zoneRect = this.stickZone.getBoundingClientRect();
-      const pad = 56;
+      const pad = 54;
       this.stickOriginX = THREE.MathUtils.clamp(
         this.stickOriginX + ux * excess,
         zoneRect.left + pad,
@@ -362,45 +352,39 @@ export class TouchControls {
       dist = Math.hypot(rawDx, rawDy);
     }
 
-    // Visual knob travels proportionally inside the ring while full lock uses the wider STICK_STEER_RADIUS
-    const visualDist = Math.min(STICK_VISUAL_RADIUS, (dist / STICK_STEER_RADIUS) * STICK_VISUAL_RADIUS);
+    const clampedDist = Math.min(STICK_MAX_RADIUS, dist);
     const angle = dist > 1e-4 ? Math.atan2(rawDy, rawDx) : 0;
-    const visualDx = Math.cos(angle) * visualDist;
-    const visualDy = Math.sin(angle) * visualDist;
+    const visualDx = Math.cos(angle) * clampedDist;
+    const visualDy = Math.sin(angle) * clampedDist;
     this.stickKnob.style.transform = `translate3d(${visualDx.toFixed(1)}px, ${visualDy.toFixed(1)}px, 0)`;
 
-    const nx = THREE.MathUtils.clamp(rawDx / STICK_STEER_RADIUS, -1, 1);
-    const ny = THREE.MathUtils.clamp(rawDy / STICK_VERTICAL_RADIUS, -1, 1);
+    const nx = THREE.MathUtils.clamp(rawDx / STICK_MAX_RADIUS, -1, 1);
+    const ny = THREE.MathUtils.clamp(rawDy / STICK_MAX_RADIUS, -1, 1);
 
-    // Calm quadratic precision curve + reduced baseline sensitivity:
-    // small thumb nudges give gentle ledge trims; full thumb throw still carves every tight hairpin.
+    // Smooth deadzone + gentle power curve for proportional carving
     const absX = Math.abs(nx);
     let steer = 0;
     if (absX > STICK_DEADZONE) {
       const norm = (absX - STICK_DEADZONE) / (1 - STICK_DEADZONE);
-      if (this.isGlider) {
-        steer = Math.sign(nx) * Math.pow(norm, 1.8) * GLIDER_STEER_MAX;
-      } else {
-        steer = Math.sign(nx) * Math.pow(norm, 2.0) * BIKE_STEER_MAX;
-      }
+      steer = Math.sign(nx) * Math.pow(norm, 1.2);
     }
-    this.rawSteerTarget = steer;
+    this.input.touchSteerAxis = steer;
 
     // Smooth vertical pitch axis for Glider Flight (+1 climb on pull-down, -1 dive on push-up)
     const absY = Math.abs(ny);
     let pitch = 0;
-    if (absY > STICK_PITCH_DEADZONE) {
-      const normY = (absY - STICK_PITCH_DEADZONE) / (1 - STICK_PITCH_DEADZONE);
-      pitch = Math.sign(ny) * Math.pow(normY, 1.6) * GLIDER_PITCH_MAX;
+    if (absY > STICK_DEADZONE) {
+      const normY = (absY - STICK_DEADZONE) / (1 - STICK_DEADZONE);
+      pitch = Math.sign(ny) * Math.pow(normY, 1.2);
     }
-    this.rawPitchTarget = pitch;
+    this.input.touchPitchAxis = pitch;
 
     // Bike: Auto-Throttle handles forward speed; pulling down smoothly brakes/drifts (pushing up works if auto-gas is OFF)
-    const isBraking = ny > 0.30;
-    this.input.touchThrottle = ny < -0.24;
+    const isBraking = ny > 0.28;
+    this.input.touchThrottle = ny < -0.22;
     this.input.touchBrake = isBraking;
-    this.input.touchAirFrontflip = ny < -0.48;
-    this.input.touchAirBackflip = ny > 0.44;
+    this.input.touchAirFrontflip = ny < -0.45;
+    this.input.touchAirBackflip = ny > 0.42;
 
     const showBrakeVisual = !this.isGlider && isBraking;
     if (showBrakeVisual !== this.prevBraking) {
@@ -411,8 +395,6 @@ export class TouchControls {
 
   private releaseStick(): void {
     this.stickPointerId = null;
-    this.rawSteerTarget = 0;
-    this.rawPitchTarget = 0;
     this.input.touchSteerAxis = 0;
     this.input.touchPitchAxis = 0;
     this.input.touchThrottle = false;
@@ -466,13 +448,6 @@ export class TouchControls {
     this.grounded = grounded;
     this.syncVisibility();
     if (!this.input.isTouchActive || this.phase !== 'playing') return;
-
-    // Smooth touch digitizer jitter on steer/pitch while preserving instant snap-to-zero on thumb release
-    if (this.stickPointerId !== null) {
-      const steerAlpha = 1 - Math.exp(-15 * dt);
-      this.input.touchSteerAxis += (this.rawSteerTarget - this.input.touchSteerAxis) * steerAlpha;
-      this.input.touchPitchAxis += (this.rawPitchTarget - this.input.touchPitchAxis) * steerAlpha;
-    }
 
     const airborne = this.isGlider || !grounded;
     if (airborne !== this.prevAirborne) {
