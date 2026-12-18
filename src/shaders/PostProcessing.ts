@@ -11,6 +11,7 @@ import { VolumetricFogPass } from './VolumetricFogPass';
 import { EyeAdaptationPass, getTaaJitterNdc, TaaResolvePass } from './TemporalAAPass';
 import { SsgiPass } from './SsgiPass';
 import { DEFAULT_GRAPHICS_SETTINGS, type GraphicsSettings } from '../core/GraphicsSettings';
+import type { GpuProfiler } from '../debug/GpuProfiler';
 
 /**
  * Renders the 3D scene once into a dedicated 4x MSAA HalfFloat render target so downstream
@@ -923,7 +924,28 @@ export interface PostPipeline {
   resize: (width: number, height: number, pixelRatio: number) => void;
   forceDirectRender: () => void;
   render: () => void;
+  /** Dev harness: lets a GPU profiling run time each pass separately (see `GpuProfiler`). */
+  instrument: (profiler: GpuProfiler) => void;
   dispose: () => void;
+}
+
+/** `?msaa=0|2|4` pins the scene's MSAA sample count, for comparing cost and image quality on a given GPU. */
+const MSAA_URL_OVERRIDE: number | null = (() => {
+  const raw = new URLSearchParams(window.location.search).get('msaa');
+  return raw === '0' || raw === '2' || raw === '4' ? Number(raw) : null;
+})();
+
+/**
+ * The scene keeps 4x MSAA even with TAA on. The TAA resolve deliberately keeps little history on the bike and on
+ * fast-moving pixels (it reprojects with the camera only), so MSAA is what anti-aliases those.
+ *
+ * Measured on a Radeon RX 6800 at 2560x1440, Ultra, same paused frame:
+ * - GPU frame time: 4x 10.9 ms, 2x 11.2 ms, 0x 9.9 ms. So 0x saves about 9%, and 2x saves nothing.
+ * - Frame-to-frame flicker around the bike (pixels whose luma deviates by more than 12/255): 9.6% at 4x, 16.6% at 0x.
+ * Dropping MSAA is therefore not free; revisit only together with proper motion handling for the bike in TAA.
+ */
+function sceneSamplesFor(_settings: GraphicsSettings): number {
+  return MSAA_URL_OVERRIDE ?? 4;
 }
 
 export function detectSoftwareWebGL(renderer: THREE.WebGLRenderer): boolean {
@@ -963,6 +985,7 @@ export function createPostProcessing(
       },
       resize() {},
       forceDirectRender() {},
+      instrument() {},
       render() {
         renderer.render(scene, camera);
       },
@@ -1098,7 +1121,8 @@ export function createPostProcessing(
   );
   composer.addPass(bloomPass);
 
-  composer.addPass(new OutputPass());
+  const outputPass = new OutputPass();
+  composer.addPass(outputPass);
 
   const gradePass = new ShaderPass(CanyonGradeVignetteShader);
   composer.addPass(gradePass);
@@ -1137,10 +1161,26 @@ export function createPostProcessing(
   let curIsFirstPerson = false;
   let currentGfx: GraphicsSettings = { ...DEFAULT_GRAPHICS_SETTINGS };
 
+  let sceneSamples = 4;
+  const setSceneSamples = (samples: number) => {
+    if (samples === sceneSamples) return;
+    sceneSamples = samples;
+    // A new sample count needs new GPU storage: dispose() drops it and three rebuilds it on the next render.
+    // The bike mask must match the scene target sample for sample (see BikeMaskPass).
+    msaaSceneTarget.samples = samples;
+    msaaSceneTarget.dispose();
+    bikeMaskPass.target.samples = samples;
+    bikeMaskPass.target.dispose();
+    hasPrevMatrix = false;
+    ssgiPass.resetHistory();
+    taaPass.resetHistory();
+  };
+
   const applyGraphicsSettings = (next: GraphicsSettings) => {
     const prevSsgi = currentGfx.ssgi;
     const prevTaa = currentGfx.taa;
     currentGfx = { ...next };
+    setSceneSamples(sceneSamplesFor(next));
 
     const gtaoOn = next.gtao !== 'off';
     const nextAoScale = next.gtao === 'high' ? 1.0 : 0.5;
@@ -1449,6 +1489,23 @@ export function createPostProcessing(
         depthCinematicPass.uniforms.tExposure.value = eyeAdaptPass.exposureTexture;
         prevViewProj.copy(currViewProj);
       }
+    },
+    instrument(profiler: GpuProfiler) {
+      const passes: Array<[Pass, string]> = [
+        [msaaScenePass, 'scene'],
+        [bikeMaskPass, 'bike mask'],
+        [depthNormalPass, 'depth-normal prepass'],
+        [gtaoPass, 'GTAO + denoise'],
+        [ssgiPass, 'SSGI'],
+        [volumetricFogPass, 'volumetric fog'],
+        [eyeAdaptPass, 'eye adaptation'],
+        [depthCinematicPass, 'cinematic composite (AO, SSR, DoF, motion blur)'],
+        [taaPass, 'TAA resolve'],
+        [bloomPass, 'bloom'],
+        [outputPass, 'tone map (output)'],
+        [gradePass, 'grade + sharpen'],
+      ];
+      for (const [pass, label] of passes) profiler.wrap(pass, 'render', label);
     },
     dispose() {
       sceneDepthTexture.dispose();

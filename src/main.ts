@@ -70,6 +70,7 @@ import { GhostRecorder, GhostRider } from './entities/GhostRider';
 import { chooseGoals, createTally, Goal, goalState, Medal, medalFor, tallyCallout } from './core/Goals';
 import { dailySeed, finishDaily, getDaily, getRecord, loadGhost, saveGhost, saveRun } from './core/RunRecords';
 import { FORGIVING_LAYOUT_REVISION, LAYOUT_VERSION } from './world/RunLayout';
+import { GpuProfiler, type GpuProfileResult } from './debug/GpuProfiler';
 import type { MomentHooks } from './entities/moments/Moment';
 import { PistolCombat, type ShootableTarget } from './entities/PistolCombat';
 import { EncounterManager, type ExtraRiderInfo } from './entities/EncounterManager';
@@ -4943,6 +4944,53 @@ class CanyonRideApp {
     return result;
   }
 
+  private gpuProfiler: GpuProfiler | null = null;
+
+  /**
+   * Dev harness: mean GPU time per frame, split by render pass, shadow maps and (with `splitScene`) by what the
+   * scene pass draws. Timing each draw call adds overhead of its own, so read `splitScene` runs for proportions
+   * and plain runs for absolute pass costs.
+   */
+  private profileGpu(frames = 180, splitScene = false): Promise<GpuProfileResult> {
+    this.gpuProfiler ??= new GpuProfiler(this.renderer.getContext() as WebGL2RenderingContext);
+    const profiler = this.gpuProfiler;
+    return profiler.measure(frames, () => {
+      profiler.wrapFrame(this as unknown as { loop: (nowMs: number) => void }, 'loop');
+      profiler.wrap(this.renderer.shadowMap, 'render', 'sun shadow map');
+      profiler.wrap(this.skyRig, 'renderFarCascade', 'shadow cascades (mid & far)');
+      profiler.wrap(this.skyRig, 'update', 'sky update');
+      this.post.instrument(profiler);
+      if (splitScene) {
+        profiler.wrap(this.renderer, 'renderBufferDirect', (...args: unknown[]) =>
+          profiler.currentLabel === 'scene'
+            ? this.classifySceneDraw(args[4] as THREE.Object3D, args[3] as THREE.Material)
+            : null
+        );
+      }
+    });
+  }
+
+  private classifySceneDraw(object: THREE.Object3D, material: THREE.Material): string {
+    const world = this.worldReady ? this.world : null;
+    if (object === this.skyRig.skyMesh) return 'scene: sky & clouds';
+    if (world) {
+      if (material === world.worldGeo.rockMaterial) return 'scene: rock shader (terrain, cliffs, ramps)';
+      if (material === world.worldGeo.mesaMaterial) return 'scene: horizon mesas';
+      if (object === world.riverMesh) return 'scene: river';
+    }
+    for (let node: THREE.Object3D | null = object; node; node = node.parent) {
+      if (node === this.bike?.root || node === this.glider?.root) return 'scene: bike & rider';
+      if (!world) continue;
+      if (node === world.props.group) return 'scene: props, boulders & foliage';
+      if (node === world.worldGeo.group) return 'scene: bridges, landmarks & structures';
+      if (node === world.atmosphere.group) return 'scene: weather & dust particles';
+      if (node === world.encounters.group || node === world.moments.group) {
+        return 'scene: enemies, targets & set-pieces';
+      }
+    }
+    return 'scene: other';
+  }
+
   private exposeTelemetry(): void {
     (window as unknown as Record<string, unknown>).__CANYON_RIDE__ = {
       getState: () => ({
@@ -5186,6 +5234,8 @@ class CanyonRideApp {
         return this.freeCam.getState();
       },
       getFreeCamState: () => this.freeCam.getState(),
+      profileGpu: (opts?: { frames?: number; splitScene?: boolean }) =>
+        this.profileGpu(opts?.frames, opts?.splitScene),
     };
   }
 

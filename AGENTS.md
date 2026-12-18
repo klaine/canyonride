@@ -133,7 +133,7 @@ Use these when reproducing bugs or verifying visual/physics changes in a browser
 ### URL Query Parameters
 - **World & Mode:** `?seed=KAIBAB-402`, `?daily`, `?route=descent|climb|circuit|glider`, `?biome=kaibab|vermilion|black_gorge|bryce|painted|marble|alpine_gorge|himalaya`, `?time=dawn|morning|noon|golden|sunset`, `?weather=clear|partly_cloudy|overcast|dust_storm|monsoon|snowfall`, `?style=<LinearArchetype>`, `?circuit=<CircuitArchetype>`, `?circuitMode=race|hotlap`, `?gaps=strict|forgiving`, `?enemies=on|off`.
 - **Players & Camera:** `?players=1|2|3|4`, `?splitLayout=side|stack`, `?collide=on|off`, `?pvpShoot=on|off`, `?cam=third|side|top|first`, `?zoom=<dist>`, `?assist=on|off`, `?autoaim=on|off`, `?autogas=on|off`, `?autotricks=on|off`.
-- **Graphics & Device Emulation:** `?preset=ultra|balanced|fast`, `?dynamicRes=on|off`, `?motionBlur=0..200`, `?depthBlur=0..200`, `?quality=mobile|high` (forces `IS_MOBILE_LITE` on/off), `?touch=1|0`.
+- **Graphics & Device Emulation:** `?preset=ultra|balanced|fast`, `?dynamicRes=on|off`, `?motionBlur=0..200`, `?depthBlur=0..200`, `?quality=mobile|high` (forces `IS_MOBILE_LITE` on/off), `?touch=1|0`, `?msaa=0|2|4` (pins the scene's MSAA sample count for cost/quality comparison; default 4).
 - **DEV-Only Start / Capture Hooks (`import.meta.env.DEV`):**
   - `?startS=680&branch=main|alt&d=0&lap=1|2|3` — teleport start position/lap.
   - `?shot=title` — title vista with all HUD hidden.
@@ -146,6 +146,12 @@ Exposed in `src/main.ts` (`exposeTelemetry()`):
 - `startRun()`, `setCameraMode(mode)`, `toggleCamera()`, `setTopDistance(dist)`, `setTouchMode(bool)`, `setGraphicsSettings(patch)`, `setSplitScreenOptions(opts)`.
 - `setFreeCam(enabled, { x, y, z, yawDeg, pitchDeg, lookAt, showRoofs, hideHud })`, `getFreeCamState()`.
 - `openDebugSnapshot()`, `closeDebugSnapshot()`, `openControlsModal(player)`, `getControlProfile()`.
+- `await profileGpu({ frames?: 180, splitScene?: false })` — mean GPU milliseconds per frame by render pass, shadow map and (with `splitScene: true`) by what the scene pass draws (`src/debug/GpuProfiler.ts`, needs `EXT_disjoint_timer_query_webgl2`). Labels are exclusive and add up to the frame. Timing every draw call has overhead of its own, so use `splitScene` runs for proportions and plain runs for absolute pass costs. Keep the Browser pane visible while measuring, raise the viewport until the frame rate drops below the display's refresh rate, and use `?shot=ride&t=40&s=<start>` for a repeatable ride.
+
+### Measured GPU Costs (Radeon RX 6800, 2560x1440, seed `KAIBAB-402`; re-measure with `profileGpu` before optimizing)
+- Ultra frame 12.3 ms: rock shader ~40%, cinematic composite 13%, GTAO 13%, SSGI 10%, props / sky & clouds / volumetric fog ~4% each, TAA 2%, both shadow passes together 2%.
+- Rock shader, same frame: 4.6 ms at Ultra textures, 3.5 at High, 3.4 at Medium; shadows High to Low saves ~0.3 ms. About 3.2 ms remains at the lowest settings, and at 1440p ~87% of the cost is per pixel.
+- **Tried and rejected:** a terrain depth pre-pass (0.08 ms to draw) left the rock shader time unchanged in three different views, so overdraw is not the cost; and dropping 4x MSAA saves ~9% but makes edges flicker (see `sceneSamplesFor` in `PostProcessing.ts`).
 
 ### In-Game Inspection Hotkeys
 - **`F8`**: Toggle 6-DOF Free-Fly camera (`WASD` move, `E`/`Space` up, `Q`/`C`/`Ctrl` down, mouse drag/arrows look, `Shift`/`Alt`/wheel speed, **`R`** toggle tunnel roofs, **`H`** toggle HUD).
