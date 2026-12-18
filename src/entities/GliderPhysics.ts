@@ -26,6 +26,18 @@ const CRUISE_PITCH = -0.105; // ~ -6 deg natural glide angle
 const MAX_PITCH_UP = 0.62; // ~ +35 deg climb
 const MAX_PITCH_DOWN = -0.94; // ~ -54 deg dive
 const MAX_BANK = 1.14; // ~ 65 deg bank
+/** Below this airspeed the wing starts to stall; at MIN_FLY_SPEED it is fully stalled. */
+const STALL_SPEED = 16.5;
+/** How fast a fully stalled wing drops its nose (rad/s): more than the pilot's pull-up rate, so it cannot be held up. */
+const STALL_NOSE_DROP = 1.5;
+/** Extra sink (m/s) of a fully stalled wing, so mushing along nose-high always loses more height than flying. */
+const STALL_SINK = 3.5;
+/** A plain barrel roll repeated with nothing else scored in between pays this share of the one before it. */
+const ROLL_REPEAT_DECAY = 0.5;
+const ROLL_BASE_POINTS = 350;
+const ROLL_MIN_POINTS = 50;
+/** A roll press made while a roll or its cooldown is still running is remembered this long (s). */
+const ROLL_PRESS_BUFFER = 0.4;
 
 function wrapAngle(a: number): number {
   let x = (a + Math.PI) % (Math.PI * 2);
@@ -66,6 +78,11 @@ export class GliderPhysics {
   private barrelRollDir: -1 | 1 = 1;
   private barrelRollProgress = 0;
   private barrelRollCooldown = 0;
+  /** Plain barrel rolls done since the last other scoring move (ring, thermal, skim, bridge). */
+  private rollChain = 0;
+  private rollKeyWasHeld = false;
+  private rollQueuedDir: -1 | 0 | 1 = 0;
+  private rollQueueTimer = 0;
 
   // Health, recovery & progression
   hp = 100;
@@ -185,6 +202,10 @@ export class GliderPhysics {
     this.barrelRolling = false;
     this.barrelRollProgress = 0;
     this.barrelRollCooldown = 0;
+    this.rollChain = 0;
+    this.rollKeyWasHeld = false;
+    this.rollQueuedDir = 0;
+    this.rollQueueTimer = 0;
 
     this.hp = this.maxHp;
     this.isRespawning = false;
@@ -308,17 +329,25 @@ export class GliderPhysics {
       this.boostCharge = Math.min(1, this.boostCharge + dt * (this.inThermal ? 0.45 : 0.16));
     }
 
-    // Trigger Q/E Barrel Roll
-    if (!this.barrelRolling && this.barrelRollCooldown <= 0 && this.speed >= 18) {
-      if (input.nacHeld || input.wasPressed('KeyQ')) {
-        this.barrelRolling = true;
-        this.barrelRollDir = -1;
-        this.barrelRollProgress = 0;
-      } else if (input.supermanHeld || input.wasPressed('KeyE')) {
-        this.barrelRolling = true;
-        this.barrelRollDir = 1;
-        this.barrelRollProgress = 0;
-      }
+    // Trigger Q/E Barrel Roll. Each roll needs its own press: a held key used to chain rolls back to back.
+    const rollLeftHeld = input.nacHeld || input.wasPressed('KeyQ');
+    const rollRightHeld = input.supermanHeld || input.wasPressed('KeyE');
+    const rollKeyHeld = rollLeftHeld || rollRightHeld;
+    if (rollKeyHeld && !this.rollKeyWasHeld) {
+      this.rollQueuedDir = rollLeftHeld ? -1 : 1;
+      this.rollQueueTimer = ROLL_PRESS_BUFFER;
+    }
+    this.rollKeyWasHeld = rollKeyHeld;
+    if (this.rollQueueTimer > 0) {
+      this.rollQueueTimer -= dt;
+      if (this.rollQueueTimer <= 0) this.rollQueuedDir = 0;
+    }
+    if (this.rollQueuedDir !== 0 && !this.barrelRolling && this.barrelRollCooldown <= 0 && this.speed >= 18) {
+      this.barrelRolling = true;
+      this.barrelRollDir = this.rollQueuedDir;
+      this.barrelRollProgress = 0;
+      this.rollQueuedDir = 0;
+      this.rollQueueTimer = 0;
     }
 
     // Smooth input shaping for silky feel
@@ -379,10 +408,15 @@ export class GliderPhysics {
     // Pitch response + gentle natural cruise trim + stall nose-drop protection
     const flarePitchBonus = this.flaring ? 0.22 : 0;
     const tuckPitchBias = this.tucking ? -0.14 : 0;
+    // Stall: 0 while flying, 1 once airspeed has sunk to the floor. A stalled wing loses pull-up authority, drops
+    // its nose and stops turning airspeed into climb. Without this, holding pull-up sat at the speed floor with the
+    // nose high and climbed indefinitely, because the floor kept feeding in speed the glider had not earned.
+    const stallDepth = THREE.MathUtils.clamp((STALL_SPEED - this.speed) / (STALL_SPEED - MIN_FLY_SPEED), 0, 1);
+    const pitchCmd = this.pitchInput > 0 ? this.pitchInput * (1 - stallDepth) : this.pitchInput;
     const desiredPitch =
       Math.abs(this.pitchInput) > 0.04
         ? THREE.MathUtils.clamp(
-            this.pitch + this.pitchInput * 1.32 * sensBoost * dt,
+            this.pitch + pitchCmd * 1.32 * sensBoost * dt,
             MAX_PITCH_DOWN,
             MAX_PITCH_UP
           )
@@ -391,11 +425,10 @@ export class GliderPhysics {
             (1 - Math.exp(-2.1 * dt));
     this.pitch = THREE.MathUtils.clamp(desiredPitch, MAX_PITCH_DOWN, MAX_PITCH_UP);
 
-    // Stall protection: low airspeed + nose up gently lowers nose to regain flying speed
-    this.stalling = this.speed < 15.8 && this.pitch > 0.08;
-    if (this.speed < 16.5 && this.pitch > -0.08) {
-      const stallFactor = (16.5 - this.speed) / 4.0;
-      this.pitch -= stallFactor * 0.85 * dt;
+    // Low airspeed + nose up: the nose falls through until the glider regains flying speed
+    this.stalling = stallDepth > 0.2 && this.pitch > 0.08;
+    if (stallDepth > 0 && this.pitch > -0.08) {
+      this.pitch -= stallDepth * STALL_NOSE_DROP * dt;
     }
 
     // Barrel roll visual animation & completion
@@ -408,15 +441,17 @@ export class GliderPhysics {
         this.visualRollOffset = 0;
         this.barrelRollCooldown = 0.55;
         this.barrelRollsDone++;
-        const pts = this.proximity > 0.35 ? 550 : 350;
-        this.tricks.bumpMultiplier(1);
-        this.tricks.pushCallout(
-          this.proximity > 0.35 ? 'PROXIMITY BARREL ROLL!' : 'BARREL ROLL',
-          pts,
-          'trick',
-          true
-        );
-        this.grantOverdrive(1.4, 3.5);
+        // A roll beside a wall carries its own risk and always pays in full. A plain roll in open air pays in full
+        // (points, multiplier, boost) only as the first one after some other scoring move; repeats fade out.
+        const proximityRoll = this.proximity > 0.35;
+        const fresh = proximityRoll || this.rollChain === 0;
+        const pts = proximityRoll
+          ? 550
+          : Math.max(ROLL_MIN_POINTS, Math.round(ROLL_BASE_POINTS * Math.pow(ROLL_REPEAT_DECAY, this.rollChain)));
+        if (fresh) this.tricks.bumpMultiplier(1);
+        this.tricks.pushCallout(proximityRoll ? 'PROXIMITY BARREL ROLL!' : 'BARREL ROLL', pts, 'trick', true);
+        if (fresh) this.grantOverdrive(1.4, 3.5);
+        if (!proximityRoll) this.rollChain++;
         events.barrelRollComplete = true;
       } else {
         // Smooth eased 360 deg roll
@@ -463,6 +498,7 @@ export class GliderPhysics {
       this.hp = Math.min(this.maxHp, this.hp + 10);
       this.tricks.bumpMultiplier(1);
       this.tricks.pushCallout('THERMAL SOAR', 300, 'bonus', true);
+      this.rollChain = 0;
       this.grantOverdrive(2.0, 4.0);
       events.thermalEntered = true;
     }
@@ -491,7 +527,10 @@ export class GliderPhysics {
     const horizSpeed = this.speed * cosP;
     const vx = -Math.sin(this.yaw) * horizSpeed;
     const vz = -Math.cos(this.yaw) * horizSpeed;
-    const vy = this.speed * sinP - naturalSink + thermalUpdraft * 0.72 + groundEffectLift + ridgeLift;
+    // A stalling wing cannot convert airspeed into climb (diving is unaffected)
+    const pitchClimb = this.speed * sinP * (sinP > 0 ? 1 - stallDepth : 1);
+    const vy =
+      pitchClimb - naturalSink - stallDepth * STALL_SINK + thermalUpdraft * 0.72 + groundEffectLift + ridgeLift;
 
     // Gentle weather crosswind turbulence
     const windStr = this.path.theme.windStrength;
@@ -518,6 +557,7 @@ export class GliderPhysics {
         return events;
       }
       this.ringsPassed++;
+      this.rollChain = 0;
       this.hp = Math.min(this.maxHp, this.hp + 8);
       this.tricks.bumpMultiplier(ringHit.kind === 'under_bridge' ? 2 : 1);
       if (ringHit.kind === 'under_bridge') {
@@ -539,6 +579,22 @@ export class GliderPhysics {
     for (const br of this.path.bridges) {
       if (br.branch !== 'main' || this.visitedBridges.has(br.id)) continue;
       if (this.s >= br.sStart + 6 && this.s <= br.sEnd - 6) {
+        // A bridge with its own swoop ring is scored by that ring. The ring hangs at mid-span, so paying here on
+        // entry and again at the ring counted one pass twice. Only pay here if the pilot has flown past the ring
+        // without threading it.
+        let ringThreaded = false;
+        let ringStillAhead = false;
+        for (let i = 0; i < this.course.rings.length; i++) {
+          const r = this.course.rings[i];
+          if (r.kind !== 'under_bridge' || r.s < br.sStart || r.s > br.sEnd) continue;
+          if (r.passed) ringThreaded = true;
+          else if (this.s < r.s) ringStillAhead = true;
+        }
+        if (ringThreaded) {
+          this.visitedBridges.add(br.id);
+          continue;
+        }
+        if (ringStillAhead) continue;
         const psBr = this.path.samplePath(this.s, 'main');
         const deckY = psBr.ledgeY + br.midVerticalOffset;
         if (this.worldPos.y < deckY - 2.0 && this.worldPos.y > psBr.riverY + 1.2) {
@@ -547,6 +603,7 @@ export class GliderPhysics {
           const alreadyFromRing = events.ringPassed?.kind === 'under_bridge';
           if (!alreadyFromRing) {
             this.bridgesUnder++;
+            this.rollChain = 0;
             this.tricks.bumpMultiplier(2);
             this.tricks.pushCallout(
               br.style === 'rock_arch' ? 'THREADED ARCH!' : 'UNDER THE BRIDGE!',
@@ -578,6 +635,7 @@ export class GliderPhysics {
       if (this.skimAccum >= 1.35) {
         this.skimAccum = 0;
         this.skimsScored++;
+        this.rollChain = 0;
         this.tricks.bumpMultiplier(1);
         this.tricks.pushCallout(
           this.skimKind === 'river' ? 'RIVER SKIM' : 'CLIFF SKIM',

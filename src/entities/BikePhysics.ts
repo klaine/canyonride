@@ -1667,12 +1667,20 @@ export class BikePhysics {
         const dist = Math.hypot(dsVent, ddVent);
         if (dist <= vent.radius * 0.88 && (this.ventCooldowns.get(vent.id) ?? 0) <= 0) {
           this.ventCooldowns.set(vent.id, 1.3);
+          const launchedOffGround = this.grounded;
           this.grounded = false;
           this.offCliff = false;
           this.cliffSlideTime = 0;
           this.airTime = Math.max(this.airTime, 0.02);
           this.vy = Math.max(this.vy, 13.8 + st.erupt * 4.4);
           this.preload = 0;
+          if (launchedOffGround) {
+            // The take-off block above already ran this tick while the bike was still grounded, and next tick it
+            // sees a bike that was airborne all along. Hand the flight to the trick system here, or auto-tricks get
+            // no plan and held throttle/brake counts as a fresh flip input the instant the bike leaves the ground.
+            this.tricks.trickValue = this.section?.type === 'bowl' ? 2 : 1;
+            this.tricks.beginAir(this.predictAirTime(GRAVITY), input);
+          }
           this.grantOverdrive(2.4, 2.5);
           this.tricks.pushCallout('THERMAL BOOST', 250, 'bonus', true);
           events.thermalBoost = true;
