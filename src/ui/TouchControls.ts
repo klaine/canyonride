@@ -4,24 +4,26 @@ import { GamePhase } from './HUDController';
 
 const STICK_MAX_RADIUS = 52;
 const STICK_DEADZONE = 0.10;
+const STEER_BAR_DEADZONE = 0.06;
+const STEER_BAR_PITCH_RADIUS = 54;
 const AIM_FINGER_OFFSET_Y = -22;
 const FIRE_PAD_SENSITIVITY = 1.45;
-/** A thumb holding SHOOT always wobbles; it only overrides auto-aim once dragged past this threshold (px). */
+/** A thumb holding ATTACK always wobbles; it only overrides auto-aim once dragged past this threshold (px). */
 const FIRE_PAD_SLOP = 16;
 const RING_CIRCUMFERENCE = 213.6; // 2 * PI * 34
 const GLIDER_HOLD_BOOST_MS = 175;
 
 /**
- * Simple Single-Thumb + 2-Button virtual controls for phones & tablets:
- * 1. Left Floating Thumbstick (full lower-left half):
- *    - Bike (Auto-Throttle ON by default): smooth analog left/right carving + pull down to brake/slide.
- *    - Glider: smooth analog bank left/right + push up to dive / pull down to climb.
- * 2. Right 2-Button Thumb Cluster:
- *    - JUMP (Bike) / BOOST·ROLL (Glider): Hold to preload suspension & release to pop (or air stunt);
- *      in Glider mode, hold to speed-tuck boost or quick-tap for a 360° barrel roll.
- *    - SHOOT: Auto-aim fire with integrated circular ammo/reload ring, optional drag-to-aim,
- *      and smart idle/airborne auto-reload (zero extra buttons).
- * 3. Direct Open-Viewport Touch-to-Aim: optional tap/drag on the open canyon view to focus a specific target.
+ * Virtual Touch Controls for phones & tablets:
+ * - Portrait (vertically held phone):
+ *   1. Full-width thumb steering strip across the entire lower screen width (anchored cleanly
+ *      wherever the holding hand's thumb lands, with edge-aware throw scaling & floating follow).
+ *   2. Dedicated 3-button dock directly below steering: BRAKE (or FLARE in Glider), ATTACK, JUMP.
+ * - Landscape (horizontally held phone/tablet):
+ *   1. Left floating thumbstick (steering + pull-down brake / glider pitch).
+ *   2. Right 2-button cluster (ATTACK + JUMP).
+ * - Both orientations also support optional direct tap/drag on the upper 3D viewport to pick targets,
+ *   plus zero-button smart auto-reload between fights.
  */
 export class TouchControls {
   private readonly input: InputManager;
@@ -32,24 +34,45 @@ export class TouchControls {
   private readonly stickBase = document.getElementById('touch-stick-base')!;
   private readonly stickKnob = document.getElementById('touch-stick-knob')!;
 
+  private readonly steerBar = document.getElementById('touch-steer-bar')!;
+  private readonly steerTrack = document.getElementById('touch-steer-track')!;
+  private readonly steerAnchor = document.getElementById('touch-steer-anchor')!;
+  private readonly steerFill = document.getElementById('touch-steer-fill')!;
+  private readonly steerHint = document.getElementById('touch-steer-hint')!;
+  private readonly steerThumb = document.getElementById('touch-steer-thumb')!;
+
+  private readonly brakeBtn = document.getElementById('touch-brake-btn')!;
+  private readonly brakeLabel = document.getElementById('touch-brake-label')!;
+  private readonly brakeSubLabel = document.getElementById('touch-brake-sub');
+
   private readonly jumpBtn = document.getElementById('touch-jump-btn')!;
   private readonly jumpLabel = document.getElementById('touch-jump-label')!;
   private readonly jumpSubLabel = document.getElementById('touch-jump-sub');
   private readonly preloadRing = document.getElementById('touch-preload-ring') as unknown as SVGCircleElement;
+  private readonly preloadBar = document.getElementById('touch-preload-bar');
 
   private readonly fireBtn = document.getElementById('touch-fire-btn')!;
   private readonly fireLabel = document.getElementById('touch-fire-label');
   private readonly ammoCountEl = document.getElementById('touch-ammo-count')!;
   private readonly ammoRing = document.getElementById('touch-ammo-ring') as unknown as SVGCircleElement;
+  private readonly ammoBar = document.getElementById('touch-ammo-bar');
 
   private phase: GamePhase = 'title';
   private isGlider = false;
   private grounded = true;
+  private isPortrait = window.innerHeight >= window.innerWidth;
 
   // Independent multi-pointer tracking
   private stickPointerId: number | null = null;
   private stickOriginX = 0;
   private stickOriginY = 0;
+  private stickBraking = false;
+
+  private steerBarPointerId: number | null = null;
+  private steerOriginX = 0;
+  private steerOriginY = 0;
+
+  private readonly brakePointers = new Set<number>();
 
   private readonly jumpPointers = new Set<number>();
   private jumpStartedAirborne = false;
@@ -64,7 +87,7 @@ export class TouchControls {
   private firePadDragging = false;
   private canvasAimPointerId: number | null = null;
 
-  // Smart auto-reload tracking (keeps cylinder topped off between fights without a 3rd Reload button)
+  // Smart auto-reload tracking (keeps cylinder topped off between fights without an extra Reload button)
   private idleSinceFire = 0;
   private lastObservedAmmo = 8;
 
@@ -72,8 +95,12 @@ export class TouchControls {
   private prevVisible: boolean | null = null;
   private prevAirborne: boolean | null = null;
   private prevBraking = false;
+  private prevSteerAriaVal = 0;
+  private prevSteerDir: -1 | 0 | 1 = 0;
   private prevPreloadDash = '';
+  private prevPreloadBarScale = '';
   private prevAmmoDash = '';
+  private prevAmmoBarScale = '';
   private prevAmmoStr = '';
   private prevAmmoLow: boolean | null = null;
   private prevReloading: boolean | null = null;
@@ -82,6 +109,7 @@ export class TouchControls {
   constructor(input: InputManager, canvas: HTMLCanvasElement) {
     this.input = input;
     this.canvas = canvas;
+    this.syncModeLabels();
     this.bindPointerEvents();
   }
 
@@ -90,6 +118,7 @@ export class TouchControls {
     this.isGlider = isGlider;
     this.prevAirborne = null;
     this.resetAllPointers();
+    this.syncModeLabels();
     this.syncJumpButtonLabels(this.isGlider || !this.grounded);
   }
 
@@ -109,6 +138,18 @@ export class TouchControls {
     }
   }
 
+  private syncModeLabels(): void {
+    if (this.isGlider) {
+      this.brakeLabel.textContent = 'FLARE';
+      if (this.brakeSubLabel) this.brakeSubLabel.textContent = 'HOLD';
+      this.steerHint.textContent = 'SLIDE TO BANK · UP/DOWN PITCH';
+    } else {
+      this.brakeLabel.textContent = 'BRAKE';
+      if (this.brakeSubLabel) this.brakeSubLabel.textContent = 'HOLD';
+      this.steerHint.textContent = 'SLIDE THUMB TO STEER';
+    }
+  }
+
   private syncJumpButtonLabels(airborne: boolean): void {
     if (this.isGlider) {
       this.jumpLabel.textContent = 'BOOST';
@@ -119,6 +160,15 @@ export class TouchControls {
     } else {
       this.jumpLabel.textContent = 'JUMP';
       if (this.jumpSubLabel) this.jumpSubLabel.textContent = 'HOLD';
+    }
+  }
+
+  private syncBrakeState(): void {
+    if (this.isGlider) {
+      this.input.touchBrake = false;
+      this.input.touchJumpHeld = this.brakePointers.size > 0;
+    } else {
+      this.input.touchBrake = this.stickBraking || this.brakePointers.size > 0;
     }
   }
 
@@ -142,7 +192,16 @@ export class TouchControls {
   private bindPointerEvents(): void {
     this.root.addEventListener('contextmenu', (e) => e.preventDefault());
 
-    // 1. Left Floating Single-Thumb Analog Stick
+    // Reset active touches cleanly if the user rotates their phone between portrait & landscape
+    window.addEventListener('resize', () => {
+      const nextPortrait = window.innerHeight >= window.innerWidth;
+      if (nextPortrait !== this.isPortrait) {
+        this.isPortrait = nextPortrait;
+        this.resetAllPointers();
+      }
+    });
+
+    // 1A. Landscape: Left Floating Single-Thumb Analog Stick
     this.stickZone.addEventListener('pointerdown', (e) => {
       if (this.phase !== 'playing') return;
       if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -170,7 +229,41 @@ export class TouchControls {
       this.updateStickFromPoint(e.clientX, e.clientY);
     });
 
-    // 2. Button 1 — JUMP (Preload/Pop or Air Stunt) / BOOST·ROLL (Glider)
+    // 1B. Portrait: Full-Width One-Thumb Steering Control Strip
+    this.steerBar.addEventListener('pointerdown', (e) => {
+      if (this.phase !== 'playing') return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.onTouchOrPenEvent(e);
+      if (this.steerBarPointerId !== null) return;
+
+      this.steerBarPointerId = e.pointerId;
+      const rect = this.steerTrack.getBoundingClientRect();
+      this.steerOriginX = THREE.MathUtils.clamp(e.clientX, rect.left + 8, Math.max(rect.left + 8, rect.right - 8));
+      this.steerOriginY = e.clientY;
+      this.steerBar.classList.add('active');
+      this.vibrate(5);
+      this.updateSteerBarFromPoint(e.clientX, e.clientY);
+    });
+
+    // 2. Portrait Dock Button 1 — BRAKE (Bike) / FLARE AIRBRAKE (Glider)
+    this.brakeBtn.addEventListener('pointerdown', (e) => {
+      if (this.phase !== 'playing') return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.onTouchOrPenEvent(e);
+      const wasEmpty = this.brakePointers.size === 0;
+      this.brakePointers.add(e.pointerId);
+      if (!wasEmpty) return;
+
+      this.brakeBtn.classList.add('pressed');
+      this.vibrate(7);
+      this.syncBrakeState();
+    });
+
+    // 3. Action Button — JUMP (Preload/Pop or Air Stunt) / BOOST·ROLL (Glider)
     this.jumpBtn.addEventListener('pointerdown', (e) => {
       if (this.phase !== 'playing') return;
       if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -204,7 +297,7 @@ export class TouchControls {
       }
     });
 
-    // 3. Button 2 — SHOOT (Auto-Aim Fire + Optional Drag-to-Aim)
+    // 4. Action Button — ATTACK (Auto-Aim Fire + Optional Drag-to-Aim)
     this.fireBtn.addEventListener('pointerdown', (e) => {
       if (this.phase !== 'playing') return;
       if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -221,7 +314,7 @@ export class TouchControls {
       this.syncFireState(true);
     });
 
-    // 4. Direct Open-Viewport Touch-to-Aim & Fire (optional precision pick on right/upper screen)
+    // 5. Direct Open-Viewport Touch-to-Aim & Fire (optional precision pick on upper canyon view)
     this.canvas.addEventListener('pointerdown', (e) => {
       if (this.phase !== 'playing') return;
       if (e.pointerType === 'mouse') return;
@@ -233,14 +326,16 @@ export class TouchControls {
       this.syncFireState(true);
     });
 
-    // 5. Global PointerMove & PointerUp / PointerCancel
+    // 6. Global PointerMove & PointerUp / PointerCancel
     window.addEventListener('pointermove', (e) => {
       if (this.phase !== 'playing') return;
       if (e.pointerType === 'touch' || e.pointerType === 'pen') {
         this.input.recordTouchTimestamp();
       }
 
-      if (e.pointerId === this.stickPointerId) {
+      if (e.pointerId === this.steerBarPointerId) {
+        this.updateSteerBarFromPoint(e.clientX, e.clientY);
+      } else if (e.pointerId === this.stickPointerId) {
         this.updateStickFromPoint(e.clientX, e.clientY);
       } else if (e.pointerId === this.firePadPointerId) {
         const moved = Math.hypot(e.clientX - this.firePadLastX, e.clientY - this.firePadLastY);
@@ -268,8 +363,17 @@ export class TouchControls {
       }
       const id = e.pointerId;
 
+      if (id === this.steerBarPointerId) {
+        this.releaseSteerBar();
+      }
+
       if (id === this.stickPointerId) {
         this.releaseStick();
+      }
+
+      if (this.brakePointers.delete(id) && this.brakePointers.size === 0) {
+        this.brakeBtn.classList.remove('pressed');
+        this.syncBrakeState();
       }
 
       if (this.jumpPointers.delete(id) && this.jumpPointers.size === 0) {
@@ -321,6 +425,110 @@ export class TouchControls {
       this.input.touchNacHeld = false;
       this.input.touchSuperHeld = false;
     }, 120);
+  }
+
+  private updateSteerBarFromPoint(clientX: number, clientY: number): void {
+    const rect = this.steerTrack.getBoundingClientRect();
+    const trackW = Math.max(120, rect.width);
+    const baseThrow = THREE.MathUtils.clamp(trackW * 0.22, 64, 96);
+
+    let rawDx = clientX - this.steerOriginX;
+    const calcEffThrow = (dx: number): number => {
+      const avail =
+        dx < 0
+          ? Math.max(30, this.steerOriginX - (rect.left + 12))
+          : Math.max(30, rect.right - 12 - this.steerOriginX);
+      return Math.min(baseThrow, avail);
+    };
+    let effThrow = calcEffThrow(rawDx);
+
+    // Gentle floating-origin follow when dragging past full lock so reversing direction responds immediately
+    const followLimit = effThrow * 1.22;
+    if (Math.abs(rawDx) > followLimit) {
+      const excess = Math.abs(rawDx) - followLimit;
+      const nextOrigin = this.steerOriginX + Math.sign(rawDx) * excess;
+      this.steerOriginX = THREE.MathUtils.clamp(
+        nextOrigin,
+        rect.left + 26,
+        Math.max(rect.left + 26, rect.right - 26)
+      );
+      rawDx = clientX - this.steerOriginX;
+      effThrow = calcEffThrow(rawDx);
+    }
+
+    const nx = THREE.MathUtils.clamp(rawDx / effThrow, -1, 1);
+    const absX = Math.abs(nx);
+    let steer = 0;
+    if (absX > STEER_BAR_DEADZONE) {
+      const norm = (absX - STEER_BAR_DEADZONE) / (1 - STEER_BAR_DEADZONE);
+      steer = Math.sign(nx) * Math.pow(norm, 1.15);
+    }
+    this.input.touchSteerAxis = steer;
+
+    // Vertical deflection on full-width strip: smooth dive/climb pitch in Glider; no accidental braking on Bike!
+    const rawDy = clientY - this.steerOriginY;
+    const ny = THREE.MathUtils.clamp(rawDy / STEER_BAR_PITCH_RADIUS, -1, 1);
+    if (this.isGlider) {
+      const absY = Math.abs(ny);
+      let pitch = 0;
+      if (absY > 0.08) {
+        const normY = (absY - 0.08) / 0.92;
+        pitch = Math.sign(ny) * Math.pow(normY, 1.15);
+      }
+      this.input.touchPitchAxis = pitch;
+      this.input.touchThrottle = false;
+      this.input.touchAirFrontflip = false;
+      this.input.touchAirBackflip = false;
+    } else {
+      this.input.touchPitchAxis = 0;
+      // Optional push-up gas if user turned Auto Throttle OFF; braking stays exclusively on the dedicated BRAKE button
+      this.input.touchThrottle = ny < -0.35;
+      this.input.touchAirFrontflip = !this.grounded && ny < -0.52;
+      this.input.touchAirBackflip = !this.grounded && ny > 0.52;
+    }
+
+    // Visual puck, anchor tick, and active directional fill bar (GPU-composited transform for thumb puck)
+    const halfThumb = 24;
+    const thumbLocalX = THREE.MathUtils.clamp(clientX - rect.left, halfThumb, Math.max(halfThumb, trackW - halfThumb));
+    const anchorLocalX = THREE.MathUtils.clamp(
+      this.steerOriginX - rect.left,
+      14,
+      Math.max(14, trackW - 14)
+    );
+    const visualY = this.isGlider ? THREE.MathUtils.clamp(rawDy * 0.24, -12, 12) : 0;
+    this.steerThumb.style.transform = `translate3d(${(thumbLocalX - trackW * 0.5).toFixed(1)}px, ${visualY.toFixed(1)}px, 0)`;
+    this.steerAnchor.style.left = `${anchorLocalX.toFixed(1)}px`;
+    this.steerFill.style.left = `${Math.min(anchorLocalX, thumbLocalX).toFixed(1)}px`;
+    this.steerFill.style.width = `${Math.abs(thumbLocalX - anchorLocalX).toFixed(1)}px`;
+
+    const steerDir: -1 | 0 | 1 = steer < -0.12 ? -1 : steer > 0.12 ? 1 : 0;
+    if (steerDir !== this.prevSteerDir) {
+      this.prevSteerDir = steerDir;
+      this.steerBar.classList.toggle('steer-left-active', steerDir === -1);
+      this.steerBar.classList.toggle('steer-right-active', steerDir === 1);
+    }
+    const ariaVal = Math.round(steer * 100);
+    if (ariaVal !== this.prevSteerAriaVal) {
+      this.prevSteerAriaVal = ariaVal;
+      this.steerBar.setAttribute('aria-valuenow', `${ariaVal}`);
+    }
+  }
+
+  private releaseSteerBar(): void {
+    this.steerBarPointerId = null;
+    this.input.touchSteerAxis = 0;
+    this.input.touchPitchAxis = 0;
+    this.input.touchThrottle = false;
+    this.input.touchAirFrontflip = false;
+    this.input.touchAirBackflip = false;
+    this.steerBar.classList.remove('active', 'steer-left-active', 'steer-right-active');
+    this.prevSteerDir = 0;
+    this.steerThumb.style.transform = 'translate3d(0px, 0px, 0)';
+    this.steerFill.style.width = '0px';
+    if (this.prevSteerAriaVal !== 0) {
+      this.prevSteerAriaVal = 0;
+      this.steerBar.setAttribute('aria-valuenow', '0');
+    }
   }
 
   private updateStickFromPoint(clientX: number, clientY: number): void {
@@ -382,8 +590,9 @@ export class TouchControls {
 
     // Bike: Auto-Throttle handles forward speed; pulling down smoothly brakes/drifts (pushing up works if auto-gas is OFF)
     const isBraking = ny > 0.28;
+    this.stickBraking = isBraking;
     this.input.touchThrottle = ny < -0.22;
-    this.input.touchBrake = isBraking;
+    this.syncBrakeState();
     this.input.touchAirFrontflip = ny < -0.45;
     this.input.touchAirBackflip = ny > 0.42;
 
@@ -396,10 +605,11 @@ export class TouchControls {
 
   private releaseStick(): void {
     this.stickPointerId = null;
+    this.stickBraking = false;
     this.input.touchSteerAxis = 0;
     this.input.touchPitchAxis = 0;
     this.input.touchThrottle = false;
-    this.input.touchBrake = false;
+    this.syncBrakeState();
     this.input.touchAirFrontflip = false;
     this.input.touchAirBackflip = false;
     this.stickBase.classList.remove('active', 'is-braking');
@@ -421,7 +631,9 @@ export class TouchControls {
   }
 
   resetAllPointers(): void {
+    this.releaseSteerBar();
     this.releaseStick();
+    this.brakePointers.clear();
     this.jumpPointers.clear();
     this.jumpStartedAirborne = false;
     this.gliderBoostActive = false;
@@ -431,6 +643,7 @@ export class TouchControls {
     this.firePadDragging = false;
     this.canvasAimPointerId = null;
     this.idleSinceFire = 0;
+    this.brakeBtn.classList.remove('pressed');
     this.jumpBtn.classList.remove('pressed');
     this.fireBtn.classList.remove('pressed');
     this.input.clearTouchInputs();
@@ -471,15 +684,20 @@ export class TouchControls {
     }
     this.lastObservedAmmo = ammo;
 
-    // 1. Preload / Boost circular ring around JUMP button
+    // 1. Preload / Boost circular ring (landscape) + bottom progress bar (portrait)
     const clampedPreload = THREE.MathUtils.clamp(preload, 0, 1);
     const preloadDash = `${(RING_CIRCUMFERENCE * (1 - clampedPreload)).toFixed(1)}`;
     if (preloadDash !== this.prevPreloadDash) {
       this.prevPreloadDash = preloadDash;
       this.preloadRing.style.strokeDashoffset = preloadDash;
     }
+    const preloadScale = `scaleX(${clampedPreload.toFixed(3)})`;
+    if (this.preloadBar && preloadScale !== this.prevPreloadBarScale) {
+      this.prevPreloadBarScale = preloadScale;
+      this.preloadBar.style.transform = preloadScale;
+    }
 
-    // 2. Ammo / Reload circular ring around SHOOT button
+    // 2. Ammo / Reload circular ring (landscape) + bottom progress bar (portrait)
     const ammoFrac = isReloading
       ? THREE.MathUtils.clamp(reloadProgress, 0, 1)
       : maxAmmo > 0
@@ -489,6 +707,11 @@ export class TouchControls {
     if (ammoDash !== this.prevAmmoDash) {
       this.prevAmmoDash = ammoDash;
       this.ammoRing.style.strokeDashoffset = ammoDash;
+    }
+    const ammoScale = `scaleX(${ammoFrac.toFixed(3)})`;
+    if (this.ammoBar && ammoScale !== this.prevAmmoBarScale) {
+      this.prevAmmoBarScale = ammoScale;
+      this.ammoBar.style.transform = ammoScale;
     }
 
     const ammoStr = isReloading ? '••' : `${ammo}`;
@@ -501,7 +724,7 @@ export class TouchControls {
       this.prevReloading = isReloading;
       this.fireBtn.classList.toggle('is-reloading', isReloading);
       if (this.fireLabel) {
-        this.fireLabel.textContent = isReloading ? 'RELOAD' : 'SHOOT';
+        this.fireLabel.textContent = isReloading ? 'RELOAD' : 'ATTACK';
       }
     }
 

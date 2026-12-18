@@ -187,7 +187,7 @@
       </div>
     </footer>
 
-    <!-- Minimal Single-Thumb + 2-Button Virtual Controls (Phones & Tablets) -->
+    <!-- Virtual Touch Controls: Portrait Full-Width Thumb Steering + Brake/Attack/Jump Dock & Landscape Stick + Actions -->
     <div id="touch-controls" class="touch-controls hidden" aria-label="Touch gameplay controls">
       <div id="touch-stick-zone" class="touch-stick-zone">
         <div id="touch-stick-base" class="touch-stick-base">
@@ -197,21 +197,54 @@
         </div>
       </div>
 
+      <div
+        id="touch-steer-bar"
+        class="touch-steer-bar"
+        role="slider"
+        aria-label="Full-width thumb steering control"
+        aria-valuemin="-100"
+        aria-valuemax="100"
+        aria-valuenow="0"
+      >
+        <div id="touch-steer-track" class="touch-steer-track">
+          <span class="touch-steer-chevron touch-steer-left" aria-hidden="true">‹‹</span>
+          <div class="touch-steer-center-tick" aria-hidden="true"></div>
+          <div id="touch-steer-anchor" class="touch-steer-anchor" aria-hidden="true"></div>
+          <div id="touch-steer-fill" class="touch-steer-fill" aria-hidden="true"></div>
+          <span id="touch-steer-hint" class="touch-steer-hint">SLIDE THUMB TO STEER</span>
+          <span class="touch-steer-chevron touch-steer-right" aria-hidden="true">››</span>
+          <div id="touch-steer-thumb" class="touch-steer-thumb" aria-hidden="true"></div>
+        </div>
+      </div>
+
       <div id="touch-actions" class="touch-actions">
+        <button
+          type="button"
+          id="touch-brake-btn"
+          class="touch-btn touch-brake-btn"
+          aria-label="Hold to brake and slide"
+        >
+          <strong id="touch-brake-label">BRAKE</strong>
+          <small id="touch-brake-sub">HOLD</small>
+        </button>
+
         <button
           type="button"
           id="touch-fire-btn"
           class="touch-btn touch-fire-btn"
-          aria-label="Shoot pistol (auto-aim enabled, drag to fine aim)"
+          aria-label="Attack with pistol (auto-aim enabled, drag to fine aim)"
         >
           <svg viewBox="0 0 76 76" class="touch-ring-svg" aria-hidden="true">
             <circle cx="38" cy="38" r="34" class="touch-ring-bg" />
             <circle cx="38" cy="38" r="34" id="touch-ammo-ring" class="touch-ammo-ring" />
           </svg>
+          <div class="touch-btn-bar-track" aria-hidden="true">
+            <div id="touch-ammo-bar" class="touch-btn-bar-fill touch-ammo-bar-fill"></div>
+          </div>
           <span class="fire-crosshair" aria-hidden="true">⊕</span>
           <span class="fire-meta">
             <strong id="touch-ammo-count">8</strong>
-            <small id="touch-fire-label">SHOOT</small>
+            <small id="touch-fire-label">ATTACK</small>
           </span>
         </button>
 
@@ -225,6 +258,9 @@
             <circle cx="38" cy="38" r="34" class="touch-ring-bg" />
             <circle cx="38" cy="38" r="34" id="touch-preload-ring" class="touch-preload-ring" />
           </svg>
+          <div class="touch-btn-bar-track" aria-hidden="true">
+            <div id="touch-preload-bar" class="touch-btn-bar-fill touch-preload-bar-fill"></div>
+          </div>
           <strong id="touch-jump-label">JUMP</strong>
           <small id="touch-jump-sub">HOLD</small>
         </button>
@@ -674,15 +710,15 @@
         </div>
 
         <div class="controls-grid controls-grid-touch controls-grid-touch-3 bike-only-controls">
-          <div class="ctrl-item"><strong>LEFT THUMB</strong><span>Steer · Pull Back to Brake (Auto-Gas On)</span></div>
-          <div class="ctrl-item"><strong>JUMP</strong><span>Hold to Preload · Release to Pop</span></div>
-          <div class="ctrl-item"><strong>SHOOT</strong><span>Auto-Aim Fire · Auto-Reload</span></div>
+          <div class="ctrl-item"><strong>STEER BAR</strong><span>Full-Width Thumb Slide (Auto-Gas On)</span></div>
+          <div class="ctrl-item"><strong>BRAKE / JUMP</strong><span>Hold Brake to Slide · Hold/Release Jump</span></div>
+          <div class="ctrl-item"><strong>ATTACK</strong><span>Auto-Aim Fire · Auto-Reload</span></div>
         </div>
 
         <div class="controls-grid controls-grid-touch controls-grid-touch-3 glider-only-controls">
-          <div class="ctrl-item"><strong>LEFT THUMB</strong><span>Bank Left / Right · Dive / Climb</span></div>
-          <div class="ctrl-item"><strong>BOOST / ROLL</strong><span>Hold to Speed Tuck · Tap for Barrel Roll</span></div>
-          <div class="ctrl-item"><strong>SHOOT</strong><span>Auto-Aim Fire · Auto-Reload</span></div>
+          <div class="ctrl-item"><strong>STEER BAR</strong><span>Slide to Bank · Up/Down Dive &amp; Climb</span></div>
+          <div class="ctrl-item"><strong>FLARE / BOOST</strong><span>Hold Flare Brake · Hold Boost / Tap Roll</span></div>
+          <div class="ctrl-item"><strong>ATTACK</strong><span>Auto-Aim Fire · Auto-Reload</span></div>
         </div>
 
         <div class="controls-grid controls-grid-desktop two-player-only-controls">
@@ -999,14 +1035,14 @@
             <div class="ctrl-item ctrl-item-wide ctrl-item-pad"><strong data-pad-summary-label="glider">GAMEPAD (XBOX)</strong><span data-pad-summary="glider">L-Stick Bank &amp; Dive/Climb · R-Stick Aim · RB Shoot · A Flare · LB Tuck Boost · Y/B Barrel Roll</span></div>
           </div>
           <div class="controls-grid controls-grid-touch controls-grid-touch-3 pause-controls-grid bike-only-controls">
-            <div class="ctrl-item"><strong>LEFT THUMB</strong><span>Steer · Pull Down to Brake</span></div>
-            <div class="ctrl-item"><strong>JUMP</strong><span>Hold Preload · Release Pop</span></div>
-            <div class="ctrl-item"><strong>SHOOT</strong><span>Auto-Aim Fire · Auto-Reload</span></div>
+            <div class="ctrl-item"><strong>STEER BAR</strong><span>Full-Width Thumb Slide</span></div>
+            <div class="ctrl-item"><strong>BRAKE / JUMP</strong><span>Hold Brake · Hold/Release Pop</span></div>
+            <div class="ctrl-item"><strong>ATTACK</strong><span>Auto-Aim Fire · Auto-Reload</span></div>
           </div>
           <div class="controls-grid controls-grid-touch controls-grid-touch-3 pause-controls-grid glider-only-controls">
-            <div class="ctrl-item"><strong>LEFT THUMB</strong><span>Bank · Dive / Climb</span></div>
-            <div class="ctrl-item"><strong>BOOST / ROLL</strong><span>Hold Boost · Tap Barrel Roll</span></div>
-            <div class="ctrl-item"><strong>SHOOT</strong><span>Auto-Aim Fire · Auto-Reload</span></div>
+            <div class="ctrl-item"><strong>STEER BAR</strong><span>Bank · Up/Down Pitch</span></div>
+            <div class="ctrl-item"><strong>FLARE / BOOST</strong><span>Hold Flare · Boost / Tap Roll</span></div>
+            <div class="ctrl-item"><strong>ATTACK</strong><span>Auto-Aim Fire · Auto-Reload</span></div>
           </div>
           <div class="controls-grid controls-grid-desktop pause-controls-grid two-player-only-controls">
             <div class="ctrl-item ctrl-p1"><strong>P1 (#42)</strong><span>WASD · Space Pop · F/LMB Shoot · R Rld · V Cam</span></div>
