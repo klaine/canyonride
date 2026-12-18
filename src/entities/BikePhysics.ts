@@ -846,9 +846,17 @@ export class BikePhysics {
           bounceSteerScale = 1 - ease * 0.65;
         }
 
+        const sensBoost = input.controlSensitivity > 1 ? 1 + (input.controlSensitivity - 1) * 0.5 : 1;
         let targetTurnRate =
           hasSteer && this.speed > 0.25
-            ? steerCmd * baseTurnRate * lowSpeedScale * weightTurnMult * brakeKickMult * slipSteerScale * bounceSteerScale
+            ? steerCmd *
+              baseTurnRate *
+              sensBoost *
+              lowSpeedScale *
+              weightTurnMult *
+              brakeKickMult *
+              slipSteerScale *
+              bounceSteerScale
             : 0;
 
         // Power-oversteer: pinning gas with strong rear wheelspin in a bend gently kicks & holds the tail out

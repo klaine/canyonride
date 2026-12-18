@@ -1126,6 +1126,14 @@ body.mode-glider.touch-active .glider-only-controls.controls-grid-touch {
   color: var(--sun-gold);
 }
 
+.sensitivity-params-row {
+  margin-top: 10px;
+}
+
+.pause-sensitivity-field {
+  margin: 0 0 14px;
+}
+
 .blur-params-grid {
   display: grid;
   grid-template-columns: repeat(2, 1fr);

@@ -251,8 +251,9 @@ export class TouchControls {
           this.firePadLastY = e.clientY;
           return;
         }
-        const dx = (e.clientX - this.firePadLastX) * FIRE_PAD_SENSITIVITY;
-        const dy = (e.clientY - this.firePadLastY) * FIRE_PAD_SENSITIVITY;
+        const aimSens = FIRE_PAD_SENSITIVITY * (0.5 + 0.5 * this.input.controlSensitivity);
+        const dx = (e.clientX - this.firePadLastX) * aimSens;
+        const dy = (e.clientY - this.firePadLastY) * aimSens;
         this.firePadLastX = e.clientX;
         this.firePadLastY = e.clientY;
         this.input.slewAimScreenPosition(dx, dy);

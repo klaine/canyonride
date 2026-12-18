@@ -348,11 +348,17 @@ export class HUDController {
   readonly depthBlurInputs = Array.from(
     document.querySelectorAll<HTMLInputElement>('input[data-blur-input="depth"]')
   );
+  readonly sensitivityInputs = Array.from(
+    document.querySelectorAll<HTMLInputElement>('input[data-sensitivity-input]')
+  );
   private readonly motionBlurVals = Array.from(
     document.querySelectorAll<HTMLElement>('[data-blur-val="motion"]')
   );
   private readonly depthBlurVals = Array.from(
     document.querySelectorAll<HTMLElement>('[data-blur-val="depth"]')
+  );
+  private readonly sensitivityVals = Array.from(
+    document.querySelectorAll<HTMLElement>('[data-sensitivity-val]')
   );
   readonly gfxPresetPills = Array.from(
     document.querySelectorAll<HTMLButtonElement>('[data-gfx-preset]')
@@ -1129,6 +1135,19 @@ export class HUDController {
     if (this.pauseMuteBtn) {
       this.pauseMuteBtn.textContent = label;
       this.pauseMuteBtn.classList.toggle('active', !muted);
+    }
+  }
+
+  setControlSensitivityUI(pct: number): void {
+    const clamped = Math.max(25, Math.min(200, Math.round(pct)));
+    const fillPct = `${(((clamped - 25) / 175) * 100).toFixed(1)}%`;
+    const text = `${clamped}%`;
+    for (const inp of this.sensitivityInputs) {
+      inp.value = `${clamped}`;
+      inp.style.setProperty('--slider-pct', fillPct);
+    }
+    for (const lbl of this.sensitivityVals) {
+      lbl.textContent = text;
     }
   }
 

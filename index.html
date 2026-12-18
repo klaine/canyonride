@@ -502,6 +502,24 @@
               </div>
             </div>
           </div>
+          <div class="sensitivity-params-row">
+            <label class="slider-field" for="control-sensitivity-range" title="Adjust steering &amp; flight control responsiveness (lower for calmer phone thumb steering, higher for snappier turns)">
+              <div class="slider-label-row">
+                <span class="param-label">CONTROL SENSITIVITY</span>
+                <span class="slider-val" data-sensitivity-val>100%</span>
+              </div>
+              <input
+                id="control-sensitivity-range"
+                class="param-slider"
+                data-sensitivity-input
+                type="range"
+                min="25"
+                max="200"
+                step="5"
+                value="100"
+              />
+            </label>
+          </div>
           <div class="blur-params-grid">
             <label class="slider-field" for="motion-blur-range">
               <div class="slider-label-row">
@@ -891,6 +909,22 @@
             <button type="button" class="cam-pill" data-cam="first">HELMET</button>
           </div>
         </div>
+        <label class="slider-field pause-sensitivity-field" for="pause-control-sensitivity-range" title="Adjust steering &amp; flight control responsiveness">
+          <div class="slider-label-row">
+            <span class="param-label">CONTROL SENSITIVITY</span>
+            <span class="slider-val" data-sensitivity-val>100%</span>
+          </div>
+          <input
+            id="pause-control-sensitivity-range"
+            class="param-slider"
+            data-sensitivity-input
+            type="range"
+            min="25"
+            max="200"
+            step="5"
+            value="100"
+          />
+        </label>
         <div class="assist-inline bike-only-setting">
           <span class="param-label">AUTO THROTTLE · HOLDS GAS FOR YOU</span>
           <div class="enemies-pills" role="group" aria-label="Toggle auto-throttle">

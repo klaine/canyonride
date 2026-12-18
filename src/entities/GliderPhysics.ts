@@ -370,9 +370,10 @@ export class GliderPhysics {
     const rollRate = Math.abs(this.rollInput) > 0.05 ? 6.2 : this.assist ? 5.2 : 3.4;
     this.roll += (targetRoll - this.roll) * (1 - Math.exp(-rollRate * dt));
 
+    const sensBoost = input.controlSensitivity > 1 ? 1 + (input.controlSensitivity - 1) * 0.45 : 1;
     // Coordinated bank-to-turn yaw rate (tighter turns when banking steeply)
     const speedTurnScale = THREE.MathUtils.clamp(28 / Math.max(16, this.speed), 0.65, 1.25);
-    const yawRate = -Math.sin(this.roll) * 1.38 * speedTurnScale;
+    const yawRate = -Math.sin(this.roll) * 1.38 * speedTurnScale * sensBoost;
     this.yaw = wrapAngle(this.yaw + yawRate * dt);
 
     // Pitch response + gentle natural cruise trim + stall nose-drop protection
@@ -381,7 +382,7 @@ export class GliderPhysics {
     const desiredPitch =
       Math.abs(this.pitchInput) > 0.04
         ? THREE.MathUtils.clamp(
-            this.pitch + this.pitchInput * 1.32 * dt,
+            this.pitch + this.pitchInput * 1.32 * sensBoost * dt,
             MAX_PITCH_DOWN,
             MAX_PITCH_UP
           )

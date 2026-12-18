@@ -103,6 +103,7 @@ const ASSIST_KEY = 'canyonride_assist_v1';
 const AUTO_AIM_KEY = 'canyonride_autoaim_v1';
 const AUTO_GAS_KEY = 'canyonride_autothrottle_v2';
 const AUTO_TRICKS_KEY = 'canyonride_autotricks_v1';
+const CONTROL_SENSITIVITY_KEY = 'canyonride_control_sensitivity_v1';
 const FORGIVING_GAPS_KEY = 'canyonride_forgiving_gaps_v1';
 const CIRCUIT_MODE_KEY = 'canyonride_circuit_mode_v1';
 const TWO_PLAYER_KEY = 'canyonride_two_player_v1';
@@ -242,6 +243,8 @@ class CanyonRideApp {
   private autoThrottlePref = false;
   /** Auto Tricks (on by default): fits a landable trick automatically to each jump so W/S/A/D stay focused on riding. */
   private autoTricks = true;
+  /** User-configurable steering & flight sensitivity percentage (25..200, default 100). */
+  private controlSensitivityPct = 100;
   private prevAutoAimLocked = false;
   private prevGoalDone: boolean[] = [];
   private goalsDueIn = 0;
@@ -405,6 +408,21 @@ class CanyonRideApp {
     this.input.autoThrottle = this.autoThrottlePref;
     this.autoTricks = this.loadSwitch(AUTO_TRICKS_KEY, params.get('autotricks'), true);
     this.tricks.autoTricks = this.autoTricks;
+    const urlSensRaw = params.get('sensitivity') ?? params.get('controlSensitivity');
+    let initSens = 100;
+    try {
+      const savedSens = window.localStorage.getItem(CONTROL_SENSITIVITY_KEY);
+      if (savedSens !== null && !Number.isNaN(parseFloat(savedSens))) {
+        initSens = parseFloat(savedSens);
+      }
+    } catch {
+      // ignore storage errors
+    }
+    if (urlSensRaw !== null && !Number.isNaN(parseFloat(urlSensRaw))) {
+      initSens = parseFloat(urlSensRaw);
+    }
+    this.controlSensitivityPct = THREE.MathUtils.clamp(Math.round(initSens / 5) * 5, 25, 200);
+    this.input.controlSensitivity = this.controlSensitivityPct / 100;
     if (urlEnemies === 'off' || urlEnemies === 'false' || urlEnemies === '0') {
       this.enemiesEnabled = false;
     }
@@ -551,6 +569,7 @@ class CanyonRideApp {
     this.hud.setAutoAimUI(this.autoAim.enabled);
     this.hud.setAutoGasUI(this.autoThrottlePref);
     this.hud.setAutoTricksUI(this.autoTricks);
+    this.hud.setControlSensitivityUI(this.controlSensitivityPct);
     this.hud.setMutedUI(this.audio.isMuted);
     this.hud.setBlurSettingsUI(this.motionBlurPct, this.depthBlurPct);
     this.hud.setGraphicsSettingsUI(this.graphicsSettings);
@@ -1953,6 +1972,11 @@ class CanyonRideApp {
       else if (this.phase === 'paused') this.setPhase('playing');
     });
 
+    for (const slider of this.hud.sensitivityInputs) {
+      slider.addEventListener('input', () => {
+        this.setControlSensitivity(parseFloat(slider.value) || 100);
+      });
+    }
     for (const slider of this.hud.motionBlurInputs) {
       slider.addEventListener('input', () => {
         this.applyBlurSettings(parseFloat(slider.value) || 0, this.depthBlurPct);
@@ -2128,6 +2152,19 @@ class CanyonRideApp {
       );
     } catch {
       // ignore storage errors
+    }
+  }
+
+  private setControlSensitivity(pct: number, persist = true): void {
+    this.controlSensitivityPct = THREE.MathUtils.clamp(Math.round(pct / 5) * 5, 25, 200);
+    this.input.controlSensitivity = this.controlSensitivityPct / 100;
+    this.hud.setControlSensitivityUI(this.controlSensitivityPct);
+    if (persist) {
+      try {
+        window.localStorage.setItem(CONTROL_SENSITIVITY_KEY, String(this.controlSensitivityPct));
+      } catch {
+        // ignore storage errors
+      }
     }
   }
 
@@ -4943,6 +4980,7 @@ class CanyonRideApp {
         cameraMode: this.cameraRig.mode,
         topCameraDistance: Math.round(this.cameraRig.topDistance * 10) / 10,
         touchActive: this.input.isTouchActive,
+        controlSensitivityPct: this.controlSensitivityPct,
         shaderProgramCount: this.renderer.info.programs?.length ?? 0,
         fps: Math.round(this.fpsAvg),
         renderScale: this.dynamicResolution?.scale ?? 1,
@@ -4982,6 +5020,9 @@ class CanyonRideApp {
         this.hud.syncTouchSetupState(on);
         this.hud.setPhase(this.phase);
         this.touchControls.setPhase(this.phase);
+      },
+      setControlSensitivity: (pct: number) => {
+        this.setControlSensitivity(pct);
       },
       setGraphicsSettings: (patch: Partial<GraphicsSettings>) => {
         this.applyGraphicsSettings({ ...this.graphicsSettings, ...patch });

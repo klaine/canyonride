@@ -35,6 +35,8 @@ export interface PlayerInput {
   readonly steerLeft: boolean;
   readonly steerRight: boolean;
   readonly steerAxis: number;
+  /** User-configurable steering & flight sensitivity multiplier (0.25..2.0, default 1.0). */
+  readonly controlSensitivity: number;
   readonly shift: boolean;
   readonly whipDir: number;
   readonly nacHeld: boolean;
@@ -271,8 +273,10 @@ export class InputManager implements PlayerInput {
   isPlaying = false;
   /** True while in Free-Fly inspection camera (enables mouse-drag look and suppresses context menu). */
   isFreeCam = false;
-  /** Hands-free gas toggle (OFF by default; brake still overrides). Works on both desktop and touch. */
+  /** Hands-free gas toggle (OFF by default on desktop, ON by default on touch; brake still overrides). */
   autoThrottle = false;
+  /** User-configurable steering & flight sensitivity multiplier (0.25..2.0, default 1.0). */
+  controlSensitivity = 1.0;
   /** When true (e.g. while Controls Modal is open or listening for a binding), suppresses normal game inputs/hotkeys. */
   isCapturingBinding = false;
 
@@ -1192,20 +1196,22 @@ export class InputManager implements PlayerInput {
   get airPitchAxis(): number {
     const kbFwd =
       this.isActionKeyDown(this.profile.players[0], 'pitchForward') ||
-      this.soloArrowDown('ArrowUp', 'pitchForward') ||
-      this.touchAirFrontflip
+      this.soloArrowDown('ArrowUp', 'pitchForward')
         ? 1
         : 0;
     const kbBack =
       this.isActionKeyDown(this.profile.players[0], 'pitchBack') ||
-      this.soloArrowDown('ArrowDown', 'pitchBack') ||
-      this.touchAirBackflip
+      this.soloArrowDown('ArrowDown', 'pitchBack')
         ? 1
         : 0;
     const digital = kbBack - kbFwd;
-    if (digital !== 0) return digital;
-    if (Math.abs(this.touchPitchAxis) > 0.01) return THREE.MathUtils.clamp(this.touchPitchAxis, -1, 1);
-    return this.gamepads[0].airPitchAxis;
+    const raw =
+      digital !== 0
+        ? digital
+        : Math.abs(this.touchPitchAxis) > 0.01
+          ? this.touchPitchAxis
+          : this.gamepads[0].airPitchAxis;
+    return THREE.MathUtils.clamp(raw * this.controlSensitivity, -1, 1);
   }
 
   get airFrontflip(): boolean {
@@ -1254,11 +1260,13 @@ export class InputManager implements PlayerInput {
         ? 1
         : 0;
     const kb = right - left;
-    const axis = kb !== 0 ? kb : Math.abs(this.touchSteerAxis) > 0.01 ? this.touchSteerAxis : this.gamepads[0].steerAxis;
+    const rawAxis =
+      kb !== 0 ? kb : Math.abs(this.touchSteerAxis) > 0.01 ? this.touchSteerAxis : this.gamepads[0].steerAxis;
+    const axis = THREE.MathUtils.clamp(rawAxis * this.controlSensitivity, -1, 1);
     if (Math.abs(axis) > 0.22) {
       this.lastWhipDir = axis > 0 ? 1 : -1;
     }
-    return THREE.MathUtils.clamp(axis, -1, 1);
+    return axis;
   }
 
   get shift(): boolean {
@@ -1624,8 +1632,8 @@ export class PlayerInputView implements PlayerInput {
     const kbFwd = this.mgr.isActionKeyDown(this.cfg, 'pitchForward') ? 1 : 0;
     const kbBack = this.mgr.isActionKeyDown(this.cfg, 'pitchBack') ? 1 : 0;
     const digital = kbBack - kbFwd;
-    if (digital !== 0) return digital;
-    return this.gp.airPitchAxis;
+    const raw = digital !== 0 ? digital : this.gp.airPitchAxis;
+    return THREE.MathUtils.clamp(raw * this.mgr.controlSensitivity, -1, 1);
   }
 
   get airFrontflip(): boolean {
@@ -1644,13 +1652,18 @@ export class PlayerInputView implements PlayerInput {
     return this.mgr.isActionKeyDown(this.cfg, 'steerRight') || this.gp.steerAxis > 0.15;
   }
 
+  get controlSensitivity(): number {
+    return this.mgr.controlSensitivity;
+  }
+
   get steerAxis(): number {
     const kb =
       (this.mgr.isActionKeyDown(this.cfg, 'steerRight') ? 1 : 0) -
       (this.mgr.isActionKeyDown(this.cfg, 'steerLeft') ? 1 : 0);
-    const axis = kb !== 0 ? kb : this.gp.steerAxis;
+    const rawAxis = kb !== 0 ? kb : this.gp.steerAxis;
+    const axis = THREE.MathUtils.clamp(rawAxis * this.mgr.controlSensitivity, -1, 1);
     if (Math.abs(axis) > 0.22) this.lastWhipDir = axis > 0 ? 1 : -1;
-    return THREE.MathUtils.clamp(axis, -1, 1);
+    return axis;
   }
 
   get shift(): boolean {
