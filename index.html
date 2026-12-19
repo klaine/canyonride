@@ -7,6 +7,11 @@
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
     <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Canyon Ride" />
+    <meta name="application-name" content="Canyon Ride" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="theme-color" content="#1a110d" />
     <title>Canyon Ride — 3D Desert Canyon Enduro &amp; Gunslinger</title>
@@ -801,6 +806,10 @@
             <div id="title-load-fill" class="load-progress-fill" style="width: 2%"></div>
           </div>
         </div>
+
+        <button type="button" id="install-app-btn" class="secondary-btn install-app-btn hidden">
+          INSTALL AS AN APP · PLAYS OFFLINE
+        </button>
 
         <button type="button" id="start-run-btn" class="primary-btn is-loading" style="--load-pct: 2%">
           PREPARING CANYON · 2%

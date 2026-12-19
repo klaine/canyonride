@@ -16,7 +16,7 @@ npm test             # Headless invariant tests (tests/*.test.ts via esbuild + n
 
 - **`npm test`** runs the headless invariant tests in `tests/` (esbuild + `node --test`; physics, layout, touch line hold, tilt maths, shot dice). There is no browser test suite. Always run `npm run build` after changes to verify strict TypeScript (`strict`, `noUnusedLocals`, `noUnusedParameters`, `noFallthroughCasesInSwitch`) and bundle integrity (including Web Workers).
 - **Runtime & visual verification:** Use `npm run dev` with the built-in URL query parameters, `window.__CANYON_RIDE__` telemetry API, `F8` Free-Fly camera, and `F9`/`` ` `` Debug Snapshot modal (see Section 6).
-- **Deployment:** `.github/workflows/deploy.yml` runs `npm ci && npm run build` and publishes `dist/` to GitHub Pages (`vite.config.ts` uses `base: './'`).
+- **Deployment:** `.github/workflows/deploy.yml` runs `npm ci && npm run build` and publishes `dist/` to GitHub Pages (`vite.config.ts` uses `base: './'`). The build also writes `dist/sw.js`; the service worker, the install prompt and the refresh-rolls-a-new-seed rule exist only in production builds, so check them with `npm run build && npm run preview`, not `npm run dev`.
 
 ---
 
@@ -67,6 +67,7 @@ npm test             # Headless invariant tests (tests/*.test.ts via esbuild + n
 | **Camera modes & Free-Fly inspection** | `src/camera/CameraRig.ts`, `src/camera/FreeFlyCamera.ts` | `third`, `side`, `top`, `first` + `F8` 6-DOF Free-Fly |
 | **Input, gamepads, key remapping** | `src/core/InputManager.ts`, `src/core/ControlBindings.ts`, `src/ui/ControlsModal.ts` | 15 remappable `ControlAction`s for P1–P4, 3 gamepad presets |
 | **Phone & tablet controls** | `src/ui/TouchControls.ts`, `src/core/TiltSteering.ts`, `src/core/ZoomGuard.ts`, `lineHoldRate` in `src/entities/BikePhysics.ts`, the `.touch-*` block in `src/style.css` | Steering thumb (drag / arrows / tilt) + GAS / JUMP / BRAKE thumb (`slideGasThumb`: the GAS touch also presses whichever of JUMP / BRAKE it slides onto); `PlayerInput.steerHold`, `LINE_HOLD_*` constants, `enterTouchRide` in `src/main.ts` |
+| **Installable app & offline play (PWA)** | `public/manifest.webmanifest`, `public/icons/*`, `pwa/sw.js`, `serviceWorker()` in `vite.config.ts`, `src/core/Pwa.ts` | `vite build` fills `pwa/sw.js` with the build's file list and writes `dist/sw.js`; `registerServiceWorker` (production only), `bindInstallButton` |
 | **HUD, menus, records, ghosts, audio** | `src/ui/HUDController.ts`, `src/core/RunRecords.ts`, `src/entities/GhostRider.ts`, `src/core/AudioEngine.ts` | Procedural Web Audio synth (no audio files); dirty-checked DOM HUD |
 | **Debug snapshots & error recorder** | `src/debug/DebugSnapshot.ts`, `src/ui/DebugModal.ts` | `F9`/`` ` `` click-to-raycast bug report modal |
 
@@ -124,7 +125,12 @@ Violating any of these causes subtle, hard-to-diagnose bugs:
    - If you change `RunLayout.ts` in a way that alters track length/layout for existing seeds, bump `LAYOUT_VERSION` so saved records/ghosts stay separated. If only Forgiving-gaps linear layouts change, bump `FORGIVING_LAYOUT_REVISION` instead so Strict records survive.
    - Strict and Forgiving must lay out the same run for a seed: never skip a `rng` draw based on `forgivingGaps` (draw first, then combine).
 
-10. **Collision Is Not Render Visibility (`WorldObstacles.ts`):**
+10. **The Service Worker Only Knows What the Build Tells It (`pwa/sw.js`, `vite.config.ts`):**
+   - `dist/sw.js` is generated: scripts, styles, workers, the manifest and icons are stored on install and must all download (`SHELL`); `public/textures/*` are stored best-effort (`EXTRAS`). A new file under `public/` is picked up automatically, but a file the game fetches from anywhere else is not available offline until the list or the `fetch` handler covers it.
+   - Pages are network-first (so a deploy shows at once), build files cache-first under a cache named by the build's hash. If a shipped file can change without its name or contents changing the hash in `serviceWorker()`, visitors keep the old copy: add it to the hash.
+   - Never register the worker on the dev server (it would serve stale modules), and keep `start_url` in the manifest free of a seed so the installed app opens on a random canyon.
+
+11. **Collision Is Not Render Visibility (`WorldObstacles.ts`):**
    - `WorldObstacleIndex.castRay` ignores `Object3D.visible`, because that flag is driven by distance culling, per-viewport culling in split-screen, and roof hiding for the side/top cameras. To remove a structure from bullet/LOS/glider collision, set `userData[COLLIDER_OFF] = true` on it or on a group inside its registered structure (see `QuarryProps.ts` barricades), alongside hiding it.
    - Run-start state of collapsed bridges lives in `CanyonPath.resetCollapsedBridges()`; do not `clear()` `collapsedBridgeIds` directly, or the seed's pre-broken linear bridges become rideable air.
 
@@ -147,7 +153,7 @@ Use these when reproducing bugs or verifying visual/physics changes in a browser
 ### URL Query Parameters
 - **World & Mode:** `?seed=KAIBAB-402` (without it every visit opens on a random seed; see below), `?daily`, `?route=descent|climb|circuit|glider`, `?biome=kaibab|vermilion|black_gorge|bryce|painted|marble|alpine_gorge|himalaya`, `?time=dawn|morning|noon|golden|sunset`, `?weather=clear|partly_cloudy|overcast|dust_storm|monsoon|snowfall`, `?style=<LinearArchetype>`, `?circuit=<CircuitArchetype>`, `?circuitMode=race|hotlap`, `?gaps=strict|forgiving`, `?enemies=on|off`.
 - **Players & Camera:** `?players=1|2|3|4`, `?splitLayout=side|stack`, `?collide=on|off`, `?pvpShoot=on|off`, `?cam=third|side|top|first`, `?zoom=<dist>`, `?assist=on|off`, `?autoaim=on|off` (default on for touch), `?autogas=on|off` (default off everywhere), `?autotricks=on|off`.
-- **Seeds and the address bar:** the game never writes its seed into the URL (`syncSeedUrl` in `src/main.ts` only removes a `?seed=` / `?daily` that no longer matches the canyon on screen), so refreshes and bookmarks stay random. A `?seed=` link is honoured when followed; in production builds a plain refresh of it rolls a new canyon (`openedByRefresh`), while the dev server keeps the seed across reloads so `?shot=` / `?startS=` captures stay repeatable. `?daily` survives refreshes.
+- **Seeds and the address bar:** every visit opens on a random seed, and `syncSeedUrl` (`src/main.ts`) writes the canyon on screen into the URL as `?seed=` so the address can be copied to share it. It also marks the history entry (`history.state.canyonSeedByGame`); `revisitingOwnSeed` uses that mark, and the navigation type, to tell the game's own seed on a refreshed or restored tab (roll a new one) from a link somebody followed (open that canyon). Anything that calls `pushState` must carry the mark over. The dev server skips the check and keeps the seed across reloads so `?shot=` / `?startS=` captures stay repeatable. `?daily` survives refreshes.
 - **Touch Controls:** `?steer=drag|arrows|tilt`, `?linehold=on|off` (default off), `?autofire=on|off`, `?lefty=on|off`, `?fullscreen=off` (Android otherwise goes full screen when a ride starts). Combine with `?touch=1&quality=mobile` to see the phone UI on a desktop.
 - **Graphics & Device Emulation:** `?preset=ultra|balanced|fast`, `?dynamicRes=on|off`, `?motionBlur=0..200`, `?depthBlur=0..200`, `?quality=mobile|high` (forces `IS_MOBILE_LITE` on/off), `?touch=1|0`, `?msaa=0|2|4` (pins the scene's MSAA sample count for cost/quality comparison; default 4).
 - **DEV-Only Start / Capture Hooks (`import.meta.env.DEV`):**

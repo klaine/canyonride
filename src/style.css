@@ -2601,6 +2601,12 @@ body.touch-active .mobile-hud-bar {
   }
 }
 
+.install-app-btn {
+  width: 100%;
+  margin-bottom: 10px;
+  font-size: 0.78rem;
+}
+
 /* --- Phone menus: the button that gets you riding never scrolls out of reach --- */
 body.touch-active #start-run-btn,
 body.touch-active #pause-overlay .modal-buttons,

@@ -1,0 +1,19 @@
+{
+  "name": "Canyon Ride",
+  "short_name": "Canyon Ride",
+  "description": "Ride a dirt bike down procedural desert canyon ledges: jumps, tricks and outlaws, with a new canyon every time.",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone"],
+  "orientation": "any",
+  "background_color": "#1a110d",
+  "theme_color": "#1a110d",
+  "categories": ["games", "sports", "entertainment"],
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

@@ -87,6 +87,7 @@ import {
   type DebugSnapshotContext,
 } from './debug/DebugSnapshot';
 import { IS_MOBILE_LITE } from './core/DeviceProfile';
+import { bindInstallButton, registerServiceWorker } from './core/Pwa';
 import { DynamicResolution } from './core/DynamicResolution';
 import {
   DEFAULT_GRAPHICS_SETTINGS,
@@ -112,15 +113,23 @@ const TOUCH_AUTO_FIRE_KEY = 'canyonride_touch_autofire_v1';
 const TOUCH_SWAP_KEY = 'canyonride_touch_swap_v1';
 const CONTROL_SENSITIVITY_KEY = 'canyonride_control_sensitivity_v1';
 
+/** `history.state` key holding the seed the game itself put in the address bar. */
+const OWN_SEED_STATE = 'canyonSeedByGame';
+
 /**
- * True when this page load is a refresh of the tab rather than a link being followed. The dev server keeps
- * refreshes on the same seed, because the `?shot=` and `?startS=` capture hooks rely on reloading a canyon.
+ * True when the `?seed=` in the address bar is the game's own note of what it was showing (a refreshed or
+ * restored tab) rather than a link somebody followed. The game writes its seed into the URL so a canyon can
+ * be shared by copying the address, and marks the history entry as it does; a link pasted elsewhere arrives
+ * without that mark. The dev server treats every seed as a link, because the `?shot=` and `?startS=`
+ * capture hooks rely on reloading a canyon.
  */
-function openedByRefresh(): boolean {
+function revisitingOwnSeed(urlSeed: string): boolean {
   if (import.meta.env.DEV) return false;
   try {
     const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
-    return nav?.type === 'reload';
+    if (nav?.type === 'reload') return true;
+    const state = window.history.state as Record<string, unknown> | null;
+    return typeof state?.[OWN_SEED_STATE] === 'string' && state[OWN_SEED_STATE] === urlSeed.trim().toUpperCase();
   } catch {
     return false;
   }
@@ -405,10 +414,10 @@ class CanyonRideApp {
     const params = new URLSearchParams(window.location.search);
     const urlSeed = params.get('seed');
     // Every visit opens on a fresh random canyon. Only a link that names one (`?seed=`, `?daily`) overrides
-    // that, and a plain refresh is a new visit, not the link again.
+    // that; the seed this game left in the address bar last time is not such a link.
     if (params.has('daily')) {
       this.setSeed(dailySeed(new Date()));
-    } else if (urlSeed && urlSeed.trim().length > 0 && !openedByRefresh()) {
+    } else if (urlSeed && urlSeed.trim().length > 0 && !revisitingOwnSeed(urlSeed)) {
       this.setSeed(urlSeed);
     } else {
       this.setSeed(generateRandomSeedString());
@@ -636,6 +645,8 @@ class CanyonRideApp {
     this.applyTouchOptions();
     this.hud.syncTouchSetupState(this.input.isTouchActive);
     installZoomGuard(() => this.phase === 'playing');
+    registerServiceWorker();
+    bindInstallButton(document.getElementById('install-app-btn'));
     this.input.setTouchActivatedListener(() => {
       // Lazy touch activation (tablets / 2-in-1s): auto-enable Auto-Aim if not explicitly saved/overridden
       let hasSavedAutoAim = false;
@@ -1151,23 +1162,24 @@ class CanyonRideApp {
   }
 
   /**
-   * Keeps the address bar honest without ever putting a seed there itself: a `?seed=` or `?daily` that the
-   * visitor arrived with stays only while it is the canyon on screen. Were the game to write its own seed
-   * into the URL, every refresh and bookmark would reopen that canyon instead of a random one.
+   * Shows the canyon on screen in the address bar, so copying the address shares it. The history entry is
+   * marked as the game's own (see `revisitingOwnSeed`), which is what lets the next visit roll a new seed
+   * instead of reopening this one. A `?daily` link is left as it is while today's canyon is the one showing.
    */
   private syncSeedUrl(seedStr: string): void {
     try {
       const url = new URL(window.location.href);
       const params = url.searchParams;
-      const staleDaily = params.has('daily') && seedStr !== dailySeed(new Date());
-      const linked = params.getAll('seed');
-      const staleSeed =
-        linked.length > 0 && (params.has('daily') || linked.length > 1 || this.normalizeSeed(linked[0]) !== seedStr);
-      if (!staleDaily && !staleSeed) return;
-      if (staleDaily) params.delete('daily');
-      if (staleSeed) params.delete('seed');
+      if (params.has('daily') && seedStr === dailySeed(new Date())) {
+        params.delete('seed');
+      } else {
+        params.delete('daily');
+        params.set('seed', seedStr);
+      }
       const nextUrl = `${url.pathname}${url.search}${url.hash}`;
-      window.history.replaceState(window.history.state, '', nextUrl);
+      const prior = window.history.state as Record<string, unknown> | null;
+      const state = { ...(prior && typeof prior === 'object' ? prior : {}), [OWN_SEED_STATE]: seedStr };
+      window.history.replaceState(state, '', nextUrl);
     } catch {
       // Ignore History API restrictions in sandboxed/file:// contexts
     }
@@ -3134,7 +3146,7 @@ class CanyonRideApp {
     if (!this.input.isTouchActive || this.devShotFreezeAt >= 0) return;
     if (!this.backGuardArmed) {
       try {
-        window.history.pushState({ canyonRideGuard: true }, '');
+        window.history.pushState({ canyonRideGuard: true, [OWN_SEED_STATE]: this.seed }, '');
         this.backGuardArmed = true;
       } catch {
         // ignore history errors (sandboxed frames)
