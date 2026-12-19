@@ -32,16 +32,21 @@ A procedural 3D desert canyon dirt-bike descent, aerial stunt, and pistol-shooti
 
 ### Phones & tablets
 
-Works the same upright or sideways. Throttle, aiming, firing and reloading are automatic by default.
+Works the same upright or sideways. Aiming, firing and reloading are automatic by default.
 
 | Touch | Action |
 | :--- | :--- |
 | One thumb, anywhere on its side | Drag sideways to steer · further turns harder |
-| `JUMP` | Hold to preload · release to pop |
+| `GAS` | Hold to accelerate. Your thumb can stay on it: slide up onto `JUMP` or across onto `BRAKE` without lifting |
+| `JUMP` | Hold to preload · release (or slide back off) to pop |
 | `BRAKE` | Hold before tight turns · brake while steering to slide |
 | Tap the open view | Aim and fire at that spot |
 
-Under **Customize** (and in the pause menu): steer with left/right **arrows** or by **tilting** the phone instead of dragging, swap the buttons to the left thumb, turn **Line Hold** on so the bike follows the trail whenever you let go, or turn **Auto Fire** off for a `FIRE` button.
+Under **Customize** (and in the pause menu): steer with left/right **arrows** or by **tilting** the phone instead of dragging, swap the buttons to the left thumb, turn **Auto Throttle** on to drop the `GAS` button, turn **Line Hold** on so the bike follows the trail whenever you let go, or turn **Auto Fire** off for a `FIRE` button.
+
+### Auto-aim and the dice
+
+When auto-aim does the pointing, a hit is no longer a sure thing: each shot rolls a d20, adds the rider's modifiers and has to beat the target's defence. Fuel drums and bullseyes are easy, bandits harder, heads hardest. Long range, high speed and shooting mid-air cost points; point-blank range and a sight held steady on its target add them. A natural 1 always misses and a natural 20 is a critical hit, which pays a body shot as a headshot. Shots you aim yourself are never rolled for: the sight decides.
 
 ## Local Development
 

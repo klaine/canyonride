@@ -54,8 +54,9 @@ const COACH_RIDES = 3;
  * - One thumb steers anywhere on its side of the screen. The pad appears under the thumb; sliding sideways
  *   steers and letting go rides on along the trail (see `PlayerInput.steerHold`). Two alternatives share the
  *   same side: left/right arrow buttons, or rolling the phone itself, which frees that thumb for the brake.
- * - The other thumb works JUMP (hold to load, release to pop) and BRAKE. The pistol fires by itself on an
- *   auto-aim lock unless that is switched off, in which case FIRE grows into a full button.
+ * - The other thumb rests on GAS and slides up onto JUMP (on to load, off to pop) or across onto BRAKE
+ *   without letting go. With Auto Throttle on there is no GAS and JUMP takes its corner. The pistol fires by
+ *   itself on an auto-aim lock unless that is switched off, in which case FIRE grows into a full button.
  * - Tapping the open view still aims and fires at that spot, and reloading is automatic.
  */
 export class TouchControls {
@@ -115,7 +116,11 @@ export class TouchControls {
   private arrowMidX = 0;
 
   // Action thumb
-  private readonly gasPointers = new Set<number>();
+  private gasPointerId: number | null = null;
+  /** The button the GAS thumb has slid onto, pressed for as long as it stays there. */
+  private gasVisiting: 'jump' | 'brake' | null = null;
+  private jumpRect: DOMRect | null = null;
+  private brakeRect: DOMRect | null = null;
   private readonly brakePointers = new Set<number>();
   private readonly jumpPointers = new Set<number>();
   private jumpIsWhip = false;
@@ -304,8 +309,13 @@ export class TouchControls {
             : this.liveStyle === 'arrows'
               ? 'Tap for a nudge, hold for a turn'
               : 'Slide further to turn harder';
-      this.coachActTitle.textContent = 'HOLD JUMP, RELEASE TO POP';
-      this.coachActBody.textContent = 'Brake before tight turns';
+      if (this.prevManualGas) {
+        this.coachActTitle.textContent = 'HOLD GAS · SLIDE UP TO JUMP';
+        this.coachActBody.textContent = 'Slide back down to pop · brake before tight turns';
+      } else {
+        this.coachActTitle.textContent = 'HOLD JUMP, RELEASE TO POP';
+        this.coachActBody.textContent = 'Brake before tight turns';
+      }
     }
   }
 
@@ -378,63 +388,30 @@ export class TouchControls {
       this.steerFromPoint(e.clientX, e.clientY);
     });
 
-    // 2. GAS, only shown with Auto Throttle off
+    // 2. GAS (shown unless Auto Throttle is on). The thumb can stay down on it for the whole ride: sliding
+    // up onto JUMP loads the pop and sliding back off releases it, and sliding onto BRAKE brakes, all without
+    // letting go of the gas.
     this.gasBtn.addEventListener('pointerdown', (e) => {
       if (!this.claim(e)) return;
-      this.gasPointers.add(e.pointerId);
+      if (this.gasPointerId !== null) return;
+      this.gasPointerId = e.pointerId;
+      this.gasVisiting = null;
+      this.jumpRect = this.jumpBtn.getBoundingClientRect();
+      this.brakeRect = this.brakeBtn.getBoundingClientRect();
       this.gasBtn.classList.add('pressed');
+      this.vibrate(6);
+      this.coachActDone = true;
       this.input.touchThrottle = true;
     });
 
     // 3. BRAKE (bike) / FLARE (glider) / GRAB (air, manual tricks)
     this.brakeBtn.addEventListener('pointerdown', (e) => {
-      if (!this.claim(e)) return;
-      const first = this.brakePointers.size === 0;
-      this.brakePointers.add(e.pointerId);
-      if (!first) return;
-      this.brakeBtn.classList.add('pressed');
-      this.vibrate(7);
-      this.coachActDone = true;
-      if (this.isGlider) {
-        this.input.touchJumpHeld = true;
-      } else if (!this.grounded && !this.autoTricks) {
-        // One-handed poses alternate so both are reachable from a single button
-        this.brakeIsGrab = true;
-        this.grabFlip = !this.grabFlip;
-        this.input.touchNacHeld = this.grabFlip;
-        this.input.touchSuperHeld = !this.grabFlip;
-      } else {
-        this.input.touchBrake = true;
-      }
+      if (this.claim(e)) this.pressBrake(e.pointerId);
     });
 
     // 4. JUMP (hold to load, release to pop) / BOOST·ROLL (glider) / WHIP (air, manual tricks)
     this.jumpBtn.addEventListener('pointerdown', (e) => {
-      if (!this.claim(e)) return;
-      const first = this.jumpPointers.size === 0;
-      this.jumpPointers.add(e.pointerId);
-      if (!first) return;
-      this.jumpBtn.classList.add('pressed');
-      this.vibrate(8);
-      this.coachActDone = true;
-
-      if (this.isGlider) {
-        this.gliderBoostDownMs = performance.now();
-        this.gliderBoostActive = false;
-        window.clearTimeout(this.gliderBoostTimer);
-        this.gliderBoostTimer = window.setTimeout(() => {
-          if (this.jumpPointers.size > 0 && this.phase === 'playing' && this.isGlider) {
-            this.gliderBoostActive = true;
-            this.input.touchWhipHeld = true;
-          }
-        }, GLIDER_HOLD_BOOST_MS);
-      } else if (!this.grounded && !this.autoTricks) {
-        this.jumpIsWhip = true;
-        this.input.touchWhipHeld = true;
-      } else if (!this.input.touchJumpHeld) {
-        // Also while still in the air: held through the landing, it loads the next pop straight away
-        this.input.markTouchJumpPressed();
-      }
+      if (this.claim(e)) this.pressJump(e.pointerId);
     });
 
     // 5. FIRE: shoots where auto-aim points; dragging off the button takes over the sight
@@ -473,6 +450,8 @@ export class TouchControls {
       if (e.pointerId === this.steerPointerId) {
         if (this.liveStyle === 'arrows') this.pressArrow(e.clientX);
         else this.steerFromPoint(e.clientX, e.clientY);
+      } else if (e.pointerId === this.gasPointerId) {
+        this.slideGasThumb(e.clientX, e.clientY);
       } else if (e.pointerId === this.firePadPointerId) {
         const moved = Math.hypot(e.clientX - this.firePadLastX, e.clientY - this.firePadLastY);
         if (!this.firePadDragging && moved < FIRE_PAD_SLOP) return;
@@ -501,32 +480,9 @@ export class TouchControls {
 
       if (id === this.steerPointerId) this.releaseSteer();
 
-      if (this.gasPointers.delete(id) && this.gasPointers.size === 0) {
-        this.gasBtn.classList.remove('pressed');
-        this.input.touchThrottle = false;
-      }
-
-      if (this.brakePointers.delete(id) && this.brakePointers.size === 0) this.releaseBrake();
-
-      if (this.jumpPointers.delete(id) && this.jumpPointers.size === 0) {
-        this.jumpBtn.classList.remove('pressed');
-        if (this.isGlider) {
-          window.clearTimeout(this.gliderBoostTimer);
-          const heldMs = performance.now() - this.gliderBoostDownMs;
-          if (this.gliderBoostActive) {
-            this.gliderBoostActive = false;
-            this.input.touchWhipHeld = false;
-          } else if (heldMs < GLIDER_HOLD_BOOST_MS + 40 && this.phase === 'playing') {
-            this.triggerGliderBarrelRoll();
-          }
-        } else {
-          if (this.input.touchJumpHeld) this.input.markTouchJumpReleased();
-          if (this.jumpIsWhip) {
-            this.jumpIsWhip = false;
-            this.input.touchWhipHeld = false;
-          }
-        }
-      }
+      if (id === this.gasPointerId) this.releaseGas();
+      this.liftBrake(id);
+      this.liftJump(id);
 
       if (id === this.firePadPointerId) {
         this.firePadPointerId = null;
@@ -543,6 +499,102 @@ export class TouchControls {
 
     window.addEventListener('pointerup', onPointerFinish);
     window.addEventListener('pointercancel', onPointerFinish);
+  }
+
+  private pressBrake(pointerId: number): void {
+    const first = this.brakePointers.size === 0;
+    this.brakePointers.add(pointerId);
+    if (!first) return;
+    this.brakeBtn.classList.add('pressed');
+    this.vibrate(7);
+    this.coachActDone = true;
+    if (this.isGlider) {
+      this.input.touchJumpHeld = true;
+    } else if (!this.grounded && !this.autoTricks) {
+      // One-handed poses alternate so both are reachable from a single button
+      this.brakeIsGrab = true;
+      this.grabFlip = !this.grabFlip;
+      this.input.touchNacHeld = this.grabFlip;
+      this.input.touchSuperHeld = !this.grabFlip;
+    } else {
+      this.input.touchBrake = true;
+    }
+  }
+
+  private liftBrake(pointerId: number): void {
+    if (this.brakePointers.delete(pointerId) && this.brakePointers.size === 0) this.releaseBrake();
+  }
+
+  private pressJump(pointerId: number): void {
+    const first = this.jumpPointers.size === 0;
+    this.jumpPointers.add(pointerId);
+    if (!first) return;
+    this.jumpBtn.classList.add('pressed');
+    this.vibrate(8);
+    this.coachActDone = true;
+
+    if (this.isGlider) {
+      this.gliderBoostDownMs = performance.now();
+      this.gliderBoostActive = false;
+      window.clearTimeout(this.gliderBoostTimer);
+      this.gliderBoostTimer = window.setTimeout(() => {
+        if (this.jumpPointers.size > 0 && this.phase === 'playing' && this.isGlider) {
+          this.gliderBoostActive = true;
+          this.input.touchWhipHeld = true;
+        }
+      }, GLIDER_HOLD_BOOST_MS);
+    } else if (!this.grounded && !this.autoTricks) {
+      this.jumpIsWhip = true;
+      this.input.touchWhipHeld = true;
+    } else if (!this.input.touchJumpHeld) {
+      // Also while still in the air: held through the landing, it loads the next pop straight away
+      this.input.markTouchJumpPressed();
+    }
+  }
+
+  private liftJump(pointerId: number): void {
+    if (!this.jumpPointers.delete(pointerId) || this.jumpPointers.size > 0) return;
+    this.jumpBtn.classList.remove('pressed');
+    if (this.isGlider) {
+      window.clearTimeout(this.gliderBoostTimer);
+      const heldMs = performance.now() - this.gliderBoostDownMs;
+      if (this.gliderBoostActive) {
+        this.gliderBoostActive = false;
+        this.input.touchWhipHeld = false;
+      } else if (heldMs < GLIDER_HOLD_BOOST_MS + 40 && this.phase === 'playing') {
+        this.triggerGliderBarrelRoll();
+      }
+    } else {
+      if (this.input.touchJumpHeld) this.input.markTouchJumpReleased();
+      if (this.jumpIsWhip) {
+        this.jumpIsWhip = false;
+        this.input.touchWhipHeld = false;
+      }
+    }
+  }
+
+  /** The thumb that is holding GAS has moved: it also presses whichever of JUMP or BRAKE it is over now. */
+  private slideGasThumb(clientX: number, clientY: number): void {
+    const id = this.gasPointerId;
+    if (id === null) return;
+    const over = within(this.jumpRect, clientX, clientY)
+      ? 'jump'
+      : within(this.brakeRect, clientX, clientY)
+        ? 'brake'
+        : null;
+    if (over === this.gasVisiting) return;
+    if (this.gasVisiting === 'jump') this.liftJump(id);
+    else if (this.gasVisiting === 'brake') this.liftBrake(id);
+    this.gasVisiting = over;
+    if (over === 'jump') this.pressJump(id);
+    else if (over === 'brake') this.pressBrake(id);
+  }
+
+  private releaseGas(): void {
+    this.gasPointerId = null;
+    this.gasVisiting = null;
+    this.gasBtn.classList.remove('pressed');
+    this.input.touchThrottle = false;
   }
 
   private releaseBrake(): void {
@@ -661,7 +713,8 @@ export class TouchControls {
   resetAllPointers(): void {
     this.releaseSteer();
     this.arrowAxis = 0;
-    this.gasPointers.clear();
+    this.gasPointerId = null;
+    this.gasVisiting = null;
     this.brakePointers.clear();
     this.jumpPointers.clear();
     this.jumpIsWhip = false;
@@ -734,11 +787,13 @@ export class TouchControls {
     if (manualGas !== this.prevManualGas) {
       this.prevManualGas = manualGas;
       this.root.classList.toggle('manual-gas', manualGas);
-      if (!manualGas) {
-        this.gasPointers.clear();
-        this.gasBtn.classList.remove('pressed');
-        this.input.touchThrottle = false;
+      if (!manualGas && this.gasPointerId !== null) {
+        const id = this.gasPointerId;
+        this.liftJump(id);
+        this.liftBrake(id);
+        this.releaseGas();
       }
+      this.syncLabels();
     }
 
     const airborne = this.airborne;
@@ -867,6 +922,19 @@ export class TouchControls {
       this.fireBtn.classList.toggle('target-locked', aimLocked);
     }
   }
+}
+
+/** A slid thumb counts as on a button a little past its edge, like a direct press does. */
+const SLIDE_SLOP = 8;
+
+function within(rect: DOMRect | null, x: number, y: number): boolean {
+  return (
+    rect !== null &&
+    x >= rect.left - SLIDE_SLOP &&
+    x <= rect.right + SLIDE_SLOP &&
+    y >= rect.top - SLIDE_SLOP &&
+    y <= rect.bottom + SLIDE_SLOP
+  );
 }
 
 /** Deadzone, then a power curve, keeping the sign. `n` and the result are in [-1, 1]. */

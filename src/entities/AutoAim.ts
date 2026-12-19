@@ -79,6 +79,11 @@ export class AutoAim {
   private readonly point = new THREE.Vector3();
   private readonly goal = new THREE.Vector2();
 
+  /** How long the sight has been settled on the current target (s); a steady sight shoots straighter. */
+  get steadyFor(): number {
+    return this.locked ? this.heldFor : 0;
+  }
+
   reset(): void {
     this.target = null;
     this.locked = false;

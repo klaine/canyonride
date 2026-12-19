@@ -2025,7 +2025,6 @@ body.touch-active .mobile-hud-bar {
   --jump: calc(98 * var(--u));
   --brake: calc(80 * var(--u));
   --fire: calc(66 * var(--u));
-  --gas: calc(72 * var(--u));
 }
 
 /* Left-handed: everything below is placed with inline-start/-end, so flipping the direction mirrors it */
@@ -2445,20 +2444,38 @@ body.touch-active .mobile-hud-bar {
 
 .touch-gas-btn {
   display: none;
-  inset-inline-end: calc(var(--edge-end) + var(--jump) + 4 * var(--u));
-  bottom: calc(var(--edge-b) + var(--brake) + 18 * var(--u));
-  width: var(--gas);
-  height: var(--gas);
-  border-color: rgba(122, 184, 92, 0.85);
-  background: radial-gradient(circle at 50% 38%, rgba(122, 184, 92, 0.34), rgba(22, 44, 14, 0.6));
+  border-color: rgba(122, 184, 92, 0.9);
+  background: radial-gradient(circle at 50% 38%, rgba(122, 184, 92, 0.4), rgba(22, 44, 14, 0.62));
 }
 
-.touch-controls.manual-gas .touch-gas-btn {
-  display: flex;
+.touch-gas-btn strong {
+  font-size: calc(21 * var(--u));
 }
 
 .touch-gas-btn.pressed {
   background: radial-gradient(circle at 50% 38%, rgba(150, 214, 118, 0.85), rgba(62, 116, 40, 0.85));
+}
+
+/* Manual throttle (the default): GAS takes the corner where the thumb rests, JUMP is a short slide above
+   it and BRAKE a short slide beside it, so the thumb never has to leave the glass */
+.touch-controls.manual-gas .touch-gas-btn {
+  display: flex;
+  inset-inline-end: calc(var(--edge-end) + 4 * var(--u));
+  bottom: calc(var(--edge-b) + 8 * var(--u));
+  width: var(--jump);
+  height: var(--jump);
+}
+
+.touch-controls.manual-gas .touch-jump-btn {
+  inset-inline-end: calc(var(--edge-end) + 10 * var(--u));
+  bottom: calc(var(--edge-b) + var(--jump) + 24 * var(--u));
+  width: calc(var(--jump) - 12 * var(--u));
+  height: calc(var(--jump) - 12 * var(--u));
+}
+
+.touch-controls.manual-gas .touch-fire-btn {
+  inset-inline-end: calc(var(--edge-end) + var(--jump) + 20 * var(--u) + (var(--brake) - var(--fire)) / 2);
+  bottom: calc(var(--edge-b) + var(--brake) + 22 * var(--u));
 }
 
 /* First rides: one line of help above each thumb, gone once that thumb has done the thing */
@@ -2501,7 +2518,8 @@ body.touch-active .mobile-hud-bar {
 }
 
 .touch-controls.manual-gas .touch-coach-act {
-  bottom: calc(var(--edge-b) + var(--brake) + var(--gas) + 30 * var(--u));
+  inset-inline-end: calc(var(--edge-end) + var(--jump) + 26 * var(--u));
+  bottom: calc(var(--edge-b) + var(--jump) + 44 * var(--u));
 }
 
 .touch-coach-steer {
@@ -2547,6 +2565,13 @@ body.touch-active .mobile-hud-bar {
   .touch-coach-act {
     inset-inline-end: var(--edge-end);
     bottom: calc(var(--edge-b) + var(--jump) + var(--fire) + 40 * var(--u));
+  }
+  .touch-controls.manual-gas .touch-fire-btn {
+    inset-inline-end: calc(var(--edge-end) + var(--jump) + 12 * var(--u) + (var(--brake) - var(--fire)) / 2);
+  }
+  .touch-controls.manual-gas .touch-coach-act {
+    inset-inline-end: var(--edge-end);
+    bottom: calc(var(--edge-b) + 2 * var(--jump) + 30 * var(--u));
   }
   .touch-tilt-meter {
     bottom: calc(var(--edge-b) + var(--jump) + 30 * var(--u));

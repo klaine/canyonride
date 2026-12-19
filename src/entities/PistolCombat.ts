@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { PlayerInput } from '../core/InputManager';
 import { IS_MOBILE_LITE } from '../core/DeviceProfile';
 import type { WorldObstacleIndex } from '../world/WorldObstacles';
+import { HitDice } from './HitDice';
 
 export interface PistolShooter {
   triggerRecoil(): void;
@@ -19,6 +20,8 @@ export interface ShootableTarget {
 export interface ShotHitResult {
   hitTarget: ShootableTarget;
   hitPoint: THREE.Vector3;
+  /** An auto-aimed shot that rolled a critical hit (see `HitDice`): a body shot counts as a headshot. */
+  critical?: boolean;
 }
 
 interface TracerSlot {
@@ -44,8 +47,14 @@ export class PistolCombat {
   hitMarkerTimer = 0;
   hitMarkerCritical = false;
 
+  /** Settles shots that auto-aim lined up; shots aimed by hand never touch it. */
+  readonly dice = new HitDice();
+
   readonly aimWorldPoint = new THREE.Vector3();
   private fireCooldown = 0;
+  private autoAimed = false;
+  private steadyFor = 0;
+  private shooterSpeed = 0;
   private muzzleFlashTimer = 0;
 
   private readonly raycaster = new THREE.Raycaster();
@@ -137,6 +146,7 @@ export class PistolCombat {
     this.trickReloadActive = false;
     this.shotsFired = 0;
     this.shotsHit = 0;
+    this.dice.reset();
     this.fireCooldown = 0;
     this.hitMarkerTimer = 0;
     this.muzzleFlashTimer = 0;
@@ -147,6 +157,16 @@ export class PistolCombat {
       tr.life = 0;
       tr.mesh.visible = false;
     }
+  }
+
+  /**
+   * Call before `update`. While auto-aim is doing the pointing a shot that reaches its target is decided by
+   * a dice roll (range, speed, air and how long the sight has been steady all count); otherwise by the sight.
+   */
+  setAutoAimed(autoAimed: boolean, steadyFor = 0, shooterSpeed = 0): void {
+    this.autoAimed = autoAimed;
+    this.steadyFor = steadyFor;
+    this.shooterSpeed = shooterSpeed;
   }
 
   startReload(isAirborne: boolean): boolean {
@@ -261,7 +281,7 @@ export class PistolCombat {
       // 2. Evaluate hit with bullet magnetism while strictly preventing shots through cliffs, boulders, bridges, or closer targets
       // Slightly wider cone assist on touchscreens so high-speed tap/drag gunplay feels crisp and natural
       const coneRadius = (sideAimPlane ? 3.9 : 3.1) + (input.isTouchActive ? 0.95 : 0);
-      const hit = this.findBestConeHit(
+      let hit = this.findBestConeHit(
         ray,
         muzzlePos,
         targets,
@@ -272,9 +292,29 @@ export class PistolCombat {
         Boolean(sideAimPlane)
       );
 
+      // 3. Auto-aim put the sight there, so the dice decide whether the bullet does what the sight says
+      let wideOf: ShootableTarget | null = null;
+      if (hit && this.autoAimed) {
+        const roll = this.dice.roll({
+          targetKind: hit.hitTarget.kind,
+          distance: muzzlePos.distanceTo(hit.hitTarget.worldPos),
+          shooterSpeed: this.shooterSpeed,
+          airborne: isAirborne,
+          steadyFor: this.steadyFor,
+        });
+        if (roll.outcome === 'crit') {
+          hit.critical = true;
+        } else if (roll.outcome !== 'hit') {
+          wideOf = hit.hitTarget;
+          hit = null;
+        }
+      }
+
       let endPoint: THREE.Vector3;
       if (hit) {
         endPoint = hit.hitPoint;
+      } else if (wideOf) {
+        endPoint = this.missPast(muzzlePos, wideOf, obstacles, playerS, onObstacleHit);
       } else {
         const rawTarget = sideAimPlane
           ? hasSidePlaneHit
@@ -309,6 +349,7 @@ export class PistolCombat {
         this.shotsHit++;
         this.hitMarkerTimer = 0.18;
         this.hitMarkerCritical =
+          Boolean(hit.critical) ||
           hit.hitTarget.kind === 'bandit_head' ||
           hit.hitTarget.kind === 'bullseye' ||
           hit.hitTarget.kind === 'rival_rider';
@@ -319,6 +360,42 @@ export class PistolCombat {
         this.startReload(isAirborne);
       }
     }
+  }
+
+  /**
+   * Where a shot that rolled a miss goes: just wide of the target and on past it, stopping at the first
+   * rock in the way. Returns a scratch vector.
+   */
+  private missPast(
+    muzzlePos: THREE.Vector3,
+    target: ShootableTarget,
+    obstacles: WorldObstacleIndex | undefined,
+    playerS: number,
+    onObstacleHit?: (point: THREE.Vector3, normal: THREE.Vector3) => void
+  ): THREE.Vector3 {
+    const dir = this.tmpMuzzleDir.subVectors(target.worldPos, muzzlePos);
+    const dist = Math.max(0.5, dir.length());
+    dir.multiplyScalar(1 / dist);
+    // Any two directions square to the shot, then a random bearing around it
+    const side = this.tmpSegDir.set(dir.z, 0, -dir.x);
+    if (side.lengthSq() < 1e-6) side.set(1, 0, 0);
+    side.normalize();
+    const up = this.tmpSegVec.crossVectors(side, dir);
+    const bearing = Math.random() * Math.PI * 2;
+    const wide = target.radius + 0.45 + Math.random() * 0.9;
+    const end = this.tmpRawTarget
+      .copy(target.worldPos)
+      .addScaledVector(side, Math.cos(bearing) * wide)
+      .addScaledVector(up, Math.sin(bearing) * wide);
+    dir.subVectors(end, muzzlePos).normalize();
+    const reach = dist + 22;
+    end.copy(muzzlePos).addScaledVector(dir, reach);
+    const blocked = obstacles?.castRay(muzzlePos, dir, reach, playerS, 0.18) ?? null;
+    if (blocked) {
+      end.copy(blocked.point);
+      onObstacleHit?.(blocked.point, blocked.normal);
+    }
+    return end;
   }
 
   private findBestConeHit(

@@ -13,6 +13,7 @@ import { CanyonPath } from '../src/world/CanyonPath';
 import { BikePhysics } from '../src/entities/BikePhysics';
 import { TrickSystem } from '../src/entities/TrickSystem';
 import { screenRoll } from '../src/core/TiltSteering';
+import { HitDice, TARGET_DEFENCE, hitChance, resolveShot, shotModifier, type ShotCheck } from '../src/entities/HitDice';
 import type { PlayerInput } from '../src/core/InputManager';
 
 test('SeededRandom is deterministic for identical seeds', () => {
@@ -199,4 +200,54 @@ test('Tilt steering reads the same roll however the phone is held', () => {
   // The other landscape (screen angle 270) mirrors every axis and must still agree
   assert.ok(Math.abs(deg(screenRoll(0, 60, 270))) < 0.01);
   assert.ok(Math.abs(deg(screenRoll(12, 60, 270)) + 12) < 0.01);
+});
+
+const easyShot: ShotCheck = { targetKind: 'bandit_body', distance: 25, shooterSpeed: 10, airborne: false, steadyFor: 0 };
+
+test('HitDice: a natural 1 always misses and a natural 20 always crits, whatever the odds', () => {
+  const hopeless: ShotCheck = { targetKind: 'bandit_head', distance: 150, shooterSpeed: 40, airborne: true, steadyFor: 0 };
+  const certain: ShotCheck = { targetKind: 'barrel', distance: 5, shooterSpeed: 0, airborne: false, steadyFor: 2 };
+  assert.equal(resolveShot(1, certain), 'fumble');
+  assert.equal(resolveShot(20, hopeless), 'crit');
+  assert.equal(resolveShot(2, certain), 'hit');
+  // The longest, fastest, mid-air head shot carries -2: it takes a 17 to reach a defence of 15
+  assert.equal(shotModifier(hopeless), -2);
+  assert.equal(resolveShot(16, hopeless), 'miss');
+  assert.equal(resolveShot(17, hopeless), 'hit');
+  assert.equal(hitChance(certain), 0.95);
+  assert.equal(hitChance(hopeless), 0.2);
+});
+
+test('HitDice: range, speed and air cost a shot; a steady sight and a bigger target help it', () => {
+  const base = hitChance(easyShot);
+  assert.equal(shotModifier(easyShot), 5, 'a plain shot carries only the proficiency bonus');
+  assert.equal(base, 0.75, 'a bandit at a canter needs a 6 or better');
+  assert.ok(hitChance({ ...easyShot, distance: 90 }) < base, 'long range');
+  assert.ok(hitChance({ ...easyShot, shooterSpeed: 36 }) < base, 'flat out');
+  assert.ok(hitChance({ ...easyShot, airborne: true }) < base, 'mid-air');
+  assert.ok(hitChance({ ...easyShot, distance: 8 }) > base, 'point blank');
+  assert.ok(hitChance({ ...easyShot, steadyFor: 1 }) > base, 'steady sight');
+  assert.ok(hitChance({ ...easyShot, targetKind: 'bandit_head' }) < base, 'heads are smaller than bodies');
+  assert.ok(hitChance({ ...easyShot, targetKind: 'barrel' }) > base, 'a fuel drum is hard to miss');
+  // Even the worst realistic shot at the smallest target keeps a real chance, and nothing is ever certain
+  for (const kind of Object.keys(TARGET_DEFENCE) as ShotCheck['targetKind'][]) {
+    const worst = hitChance({ targetKind: kind, distance: 155, shooterSpeed: 40.5, airborne: true, steadyFor: 0 });
+    const best = hitChance({ targetKind: kind, distance: 5, shooterSpeed: 0, airborne: false, steadyFor: 5 });
+    assert.ok(worst >= 0.15, `${kind} at its worst should still land now and then, got ${worst}`);
+    assert.ok(best <= 0.95, `${kind} at its best can still fumble`);
+  }
+});
+
+test('HitDice: rolls every face fairly and keeps count', () => {
+  // A stand-in for Math.random that walks the die's faces in order
+  let turn = 0;
+  const dice = new HitDice(() => ((turn++ % 20) + 0.5) / 20);
+  const seen = new Set<number>();
+  for (let i = 0; i < 40; i++) seen.add(dice.roll(easyShot).natural);
+  assert.equal(seen.size, 20);
+  assert.equal(dice.rolls, 40);
+  assert.equal(dice.hits, 30, 'faces 6..20, twice round');
+  assert.equal(dice.crits, 2, 'only the natural 20s without a steady sight');
+  dice.reset();
+  assert.equal(dice.rolls + dice.hits + dice.crits, 0);
 });

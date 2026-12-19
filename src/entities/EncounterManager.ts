@@ -1652,7 +1652,8 @@ export class EncounterManager {
     if (t.kind === 'bandit_head' || t.kind === 'bandit_body') {
       const bandit = this.bandits.find((x) => x.id === t.id);
       if (bandit && bandit.alive) {
-        const headshot = t.kind === 'bandit_head';
+        // A critical roll on an auto-aimed body shot found the vital spot: it pays as a headshot
+        const headshot = t.kind === 'bandit_head' || Boolean(hit.critical);
         this.killBandit(bandit, headshot, isAirborne, hit.hitPoint, tricks);
         res.targetHitCombo = true;
       }

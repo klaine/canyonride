@@ -423,8 +423,8 @@ class CanyonRideApp {
     const urlAutoAim = params.get('autoaim');
     this.autoAim.enabled = this.loadSwitch(AUTO_AIM_KEY, urlAutoAim, this.input.isTouchActive);
     const urlAutoGas = params.get('autothrottle') ?? params.get('autogas');
-    // Phones use a single-thumb + 2-button layout: Auto Throttle ON by default on touch (pull thumb down to brake)
-    this.autoThrottlePref = this.loadSwitch(AUTO_GAS_KEY, urlAutoGas, this.input.isTouchActive);
+    // Off by default everywhere: phones get a GAS button under the resting thumb
+    this.autoThrottlePref = this.loadSwitch(AUTO_GAS_KEY, urlAutoGas, false);
     this.input.autoThrottle = this.autoThrottlePref;
     this.autoTricks = this.loadSwitch(AUTO_TRICKS_KEY, params.get('autotricks'), true);
     this.tricks.autoTricks = this.autoTricks;
@@ -621,24 +621,16 @@ class CanyonRideApp {
     this.hud.syncTouchSetupState(this.input.isTouchActive);
     installZoomGuard(() => this.phase === 'playing');
     this.input.setTouchActivatedListener(() => {
-      // Lazy touch activation (tablets / 2-in-1s): auto-enable Auto-Aim & Auto-Throttle if not explicitly saved/overridden
+      // Lazy touch activation (tablets / 2-in-1s): auto-enable Auto-Aim if not explicitly saved/overridden
       let hasSavedAutoAim = false;
-      let hasSavedAutoGas = false;
       try {
         hasSavedAutoAim = window.localStorage.getItem(AUTO_AIM_KEY) !== null;
-        hasSavedAutoGas = window.localStorage.getItem(AUTO_GAS_KEY) !== null;
       } catch {
         // ignore storage errors
       }
       if (!urlAutoAim && !hasSavedAutoAim && !this.autoAim.enabled) {
         this.autoAim.enabled = true;
         this.hud.setAutoAimUI(true);
-      }
-      if (!urlAutoGas && !hasSavedAutoGas && !this.autoThrottlePref) {
-        this.autoThrottlePref = true;
-        this.input.autoThrottle = true;
-        if (this.physics) this.physics.autoThrottle = true;
-        this.hud.setAutoGasUI(true);
       }
       this.input.autoThrottle = this.autoThrottlePref;
       this.applyTouchOptions();
@@ -3828,6 +3820,7 @@ class CanyonRideApp {
     }
     this.prevAutoAimLocked = this.autoAim.locked;
     if (assisted) this.input.setAssistedAim(assisted.x, assisted.y);
+    this.combat.setAutoAimed(assisted !== null, this.autoAim.steadyFor, this.physics.speed);
 
     this.combat.update(
       dt,
@@ -4414,6 +4407,7 @@ class CanyonRideApp {
       }
       sl.setPrevAutoAimLocked(sl.autoAim.locked);
       if (assisted) sl.input.setAssistedAim(assisted.x, assisted.y);
+      sl.combat.setAutoAimed(assisted !== null, sl.autoAim.steadyFor, sl.physics.speed);
 
       if (!sl.physics.finished && !this.splitWipedOut[sl.idx]) {
         sl.combat.update(
@@ -4846,6 +4840,7 @@ class CanyonRideApp {
     }
     this.prevAutoAimLocked = this.autoAim.locked;
     if (assisted) this.input.setAssistedAim(assisted.x, assisted.y);
+    this.combat.setAutoAimed(assisted !== null, this.autoAim.steadyFor, this.gliderPhysics?.speed ?? 0);
 
     this.combat.update(
       dt,
@@ -5310,6 +5305,15 @@ class CanyonRideApp {
         ammo: this.combat?.ammo ?? 8,
         shotsFired: this.combat?.shotsFired ?? 0,
         shotsHit: this.combat?.shotsHit ?? 0,
+        // Auto-aimed shots are settled by dice: the last roll, and how the rolls have gone this ride
+        shotDice: this.combat
+          ? {
+              rolls: this.combat.dice.rolls,
+              hits: this.combat.dice.hits,
+              crits: this.combat.dice.crits,
+              last: { ...this.combat.dice.last },
+            }
+          : null,
         banditsEliminated: this.worldReady ? this.world.encounters.banditsEliminated : 0,
         targetsHit: this.worldReady ? this.world.encounters.targetsHit : 0,
         cameraMode: this.cameraRig.mode,
