@@ -698,10 +698,10 @@ export class CameraRig {
     const { blend: sb, stunt: stuntFocus } = this.updateStuntBlend(dt, physics, path);
     const isLoopStunt = stuntFocus?.kind === 'death_loop';
     const stuntZoom = sb * (isLoopStunt ? 11.5 : 5.5);
-    const sideBaseDist = Math.min(
-      Math.max(safeMaxSideDist, 16.2 + stuntZoom),
-      16.2 + stuntZoom + speedNorm * 4.4 + airBoost * 4.2 + Math.min(3.8, dropAhead * 0.24)
-    );
+    const desiredSideDist = 16.2 + stuntZoom + speedNorm * 4.4 + airBoost * 4.2 + Math.min(3.8, dropAhead * 0.24);
+    const sideBaseDist = isLoopStunt
+      ? Math.min(Math.max(safeMaxSideDist, 16.2 + stuntZoom), desiredSideDist)
+      : Math.min(safeMaxSideDist, desiredSideDist);
     const bridgeRearDist = 9.8 + speedNorm * 2.4 + airBoost * 2.2;
     const radialDist = sideBaseDist * (1 - rearSweepW) + bridgeRearDist * rearSweepW;
 

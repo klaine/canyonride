@@ -251,7 +251,13 @@ export class OutlawRiders implements Moment {
 
     o.bumpCooldown -= dt;
     const side = rider.d - o.d;
-    if (o.bumpCooldown <= 0 && Math.abs(gap) < 1.9 && Math.abs(side) < 0.95 && Math.abs(rider.y - o.y) < 1) {
+    if (
+      o.bumpCooldown <= 0 &&
+      !rider.isRespawning &&
+      Math.abs(gap) < 1.9 &&
+      Math.abs(side) < 0.95 &&
+      Math.abs(rider.y - o.y) < 1
+    ) {
       o.bumpCooldown = 1.3;
       const away = Math.sign(side) || 1;
       rider.knock(5, away * 4.5, 0.95);

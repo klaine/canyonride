@@ -1481,7 +1481,7 @@ export function buildBiomeFormations(
       if (Math.abs(apexY - ps.ledgeY) < 12.0 && ps.ledgeY < apexY + 8.0) continue;
 
       // Verify neither piers nor span of the arch overlap main OR alt tracks!
-      const archYaw = Math.atan2(-dw.riverRight2D.y, dw.riverRight2D.x);
+      const archYaw = Math.atan2(-dw.riverRight2D.z, dw.riverRight2D.x);
       const cosA = Math.cos(archYaw);
       const sinA = Math.sin(archYaw);
       let archHitsTrack = false;
@@ -1519,7 +1519,7 @@ export function buildBiomeFormations(
       const archMesh = new THREE.Mesh(archGeo, rockMat);
       archMesh.position.set(dw.riverCenter.x, footY, dw.riverCenter.z);
       // Orient span across the river along riverRight2D
-      archMesh.rotation.y = Math.atan2(-dw.riverRight2D.y, dw.riverRight2D.x);
+      archMesh.rotation.y = Math.atan2(-dw.riverRight2D.z, dw.riverRight2D.x);
       archMesh.castShadow = true;
       archMesh.receiveShadow = true;
       rootGroup.add(archMesh);
@@ -1540,7 +1540,7 @@ export function buildBiomeFormations(
     if (surf && surf.y > dw.riverY + 24.0 && Math.hypot(lx - ps.trailPos.x, lz - ps.trailPos.z) > ps.halfWidth + 24) {
       const towerGroup = new THREE.Group();
       towerGroup.position.set(lx, surf.y - 0.5, lz);
-      towerGroup.rotation.y = Math.atan2(-dw.riverRight2D.y * oppSide, dw.riverRight2D.x * oppSide) + Math.PI;
+      towerGroup.rotation.y = Math.atan2(-dw.riverRight2D.z * oppSide, dw.riverRight2D.x * oppSide) + Math.PI;
 
       if (theme.biomeId === 'alpine_gorge') {
         const { stoneGeo, steelGeo, roofGeo } = buildAlpineCablePylonGeo();

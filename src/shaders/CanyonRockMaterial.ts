@@ -2340,7 +2340,7 @@ export function createCanyonRockMaterial(
           reflectedLight.indirectSpecular *= finalAO * macroAlcoveAO * skyDirectionalContrast * (0.28 + biomeSheen * 1.1 + 0.65 * clamp(max(max(riverWetMask, uWetness * 0.6), rainPuddleMask), 0.0, 1.0));
 
           // Biome-matched canyon wall inter-reflection using sculpted finalWorldNormal
-          vec2 awayFromSun = -normalize(uSunDir.xz);
+          vec2 awayFromSun = -normalize(uSunDir.xz + vec2(1e-4, 0.0));
           float bounceFacing = clamp(dot(finalWorldNormal.xz, awayFromSun) * 0.78 + 0.22, 0.0, 1.0) * (1.0 - slopeUp * 0.62);
           float downFacing = clamp(0.5 - 0.5 * finalWorldNormal.y, 0.0, 1.0);
           vec3 bounceLight = (uBiomeBounceColor * 1.65) * (bounceFacing * 0.30 + downFacing * 0.14);

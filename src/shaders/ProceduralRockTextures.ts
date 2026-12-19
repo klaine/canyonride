@@ -1168,7 +1168,6 @@ function createProceduralRockTexturesFromBuffers(
         aniso = nextAniso;
         for (const tex of allManaged) {
           tex.anisotropy = aniso;
-          tex.needsUpdate = true;
         }
       }
       if (!isMobileLite) {

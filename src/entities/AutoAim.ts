@@ -36,7 +36,8 @@ const REST = new THREE.Vector2(0, 0.08);
 const LOYALTY = 0.4;
 
 const PRIORITY: Record<ShootableTarget['kind'], number> = {
-  rival_rider: 0.72,
+  // Keep rival players below PVE bandits & bullseyes so split-screen Auto-Aim doesn't steal PVE locks
+  rival_rider: 0.15,
   bandit_body: 0.5,
   // Never picked directly: the sight goes for the chest and works its way up
   bandit_head: -Infinity,

@@ -27,7 +27,10 @@ export class DustWall implements Moment {
     this.stage = stage;
   }
 
+  private lastRider: BikePhysics | null = null;
+
   reset(): void {
+    if (this.lastRider) this.lastRider.shove = 0;
     if (this.active) this.stage.hooks.dustVolume(null);
     this.active = false;
     this.done = false;
@@ -36,6 +39,7 @@ export class DustWall implements Moment {
   }
 
   update(dt: number, time: number, rider: BikePhysics): void {
+    this.lastRider = rider;
     const { hooks, path } = this.stage;
     const { axis } = this.volume;
     if (!this.active) {
@@ -45,6 +49,12 @@ export class DustWall implements Moment {
       const ahead = path.samplePath(path.advanceS(rider.s, 120), 'main').trailPos;
       axis.copy(ahead).sub(path.samplePath(rider.s, 'main').trailPos).setY(0).normalize();
       this.volume.front = rider.worldPos.dot(axis) + FIRST_SEEN;
+    }
+
+    if (rider.isRespawning) {
+      rider.shove = 0;
+      hooks.rumble(0);
+      return;
     }
 
     this.age += dt;
@@ -60,7 +70,7 @@ export class DustWall implements Moment {
     hooks.tremor(0.16 * inside * opacity);
     // Gusts build and drop away on two uneven rhythms, so they can be felt coming but not counted
     const gust = Math.sin(time * 1.9) * 0.65 + Math.sin(time * 0.83 + 1.7) * 0.6;
-    rider.shove = gust * GUST * inside * opacity;
+    rider.shove = rider.assist ? 0 : gust * GUST * inside * opacity;
 
     if (into > DEPTH + 25) {
       this.active = false;

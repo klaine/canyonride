@@ -13,6 +13,10 @@ export interface GhostPoseSource {
 /** Samples per second, and 16-bit values per sample: s, d, y, quaternion xyzw, branch. */
 const RATE = 10;
 const STRIDE = 8;
+/** Version prefix so older v1 encodings (capped at 655.35 m elevation) are cleanly rejected. */
+const GHOST_PREFIX = 'v2:';
+/** Elevation encoding scale (5 cm/unit -> 0..3276.75 m range, covering 1080 m+ mountain & glider runs). */
+const Y_SCALE = 20;
 /** Recordings longer than this stop growing (s). */
 const MAX_SECONDS = 420;
 
@@ -30,10 +34,10 @@ export class GhostRecorder {
       const q = rider.worldQuat;
       const enc = (val: number) => THREE.MathUtils.clamp(Math.round(val), -32768, 32767);
       this.samples.push(
-        // Tenths of a metre & centimetres, shifted to use the signed 16-bit range
+        // Tenths of a metre (s), centimetres (d), 5 cm (y -> 0..3276.75 m), shifted to use the signed 16-bit range
         enc(rider.s * 10 - 32768),
         enc(rider.d * 100),
-        enc(rider.y * 100 - 32768),
+        enc(rider.y * Y_SCALE - 32768),
         ...[q.x, q.y, q.z, q.w].map((v) => enc(v * 32767)),
         rider.branch === 'alt' ? 1 : 0
       );
@@ -49,13 +53,14 @@ export class GhostRecorder {
     const bytes = new Uint8Array(Int16Array.from(this.samples).buffer);
     let text = '';
     for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-    return btoa(text);
+    return GHOST_PREFIX + btoa(text);
   }
 }
 
 function decode(data: string): Int16Array | null {
   try {
-    const text = atob(data);
+    if (!data.startsWith(GHOST_PREFIX)) return null;
+    const text = atob(data.slice(GHOST_PREFIX.length));
     const bytes = Uint8Array.from(text, (c) => c.charCodeAt(0));
     const values = new Int16Array(bytes.buffer, 0, bytes.length >> 1);
     return values.length >= STRIDE * 2 ? values : null;
@@ -116,7 +121,7 @@ export class GhostRider {
     const v = this.samples!;
     const o = i * STRIDE;
     const s = (v[o] + 32768) / 10;
-    return out.copy(this.path.toWorld(s, v[o + 1] / 100, (v[o + 2] + 32768) / 100, v[o + 7] ? 'alt' : 'main'));
+    return out.copy(this.path.toWorld(s, v[o + 1] / 100, (v[o + 2] + 32768) / Y_SCALE, v[o + 7] ? 'alt' : 'main'));
   }
 
   update(runTime: number, rider: GhostPoseSource): void {

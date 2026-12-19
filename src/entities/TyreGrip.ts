@@ -23,10 +23,10 @@ interface SurfaceFeel {
 const SURFACES: Record<SurfaceId, SurfaceFeel> = {
   dirt: { dry: 1.0, wet: 0.82, drag: 0, driveGrip: 1.0 },
   // Loose sand breaks rear traction easily; rain packs it down slightly
-  sand: { dry: 0.72, wet: 0.80, drag: 0.036, driveGrip: 0.82 },
+  sand: { dry: 0.72, wet: 0.80, drag: 0.006, driveGrip: 0.82 },
   // Bare sandstone bites hard when dry, gets glassy when wet
   slickrock: { dry: 1.18, wet: 0.62, drag: 0, driveGrip: 1.08 },
-  water: { dry: 0.68, wet: 0.68, drag: 0.032, driveGrip: 0.78 },
+  water: { dry: 0.68, wet: 0.68, drag: 0.0055, driveGrip: 0.78 },
 };
 
 export class TyreGrip {

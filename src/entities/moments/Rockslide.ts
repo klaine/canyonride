@@ -196,13 +196,14 @@ export class Rockslide implements Moment {
     rock.y += rock.vy * dt;
     rock.d += rock.vd * dt;
     rock.spin += rock.spinRate * dt;
-    const floor = ps.ledgeY + rock.radius * 0.75;
+    const surf = path.getSurfaceInfo(rock.s, rock.d, rock.y, 'main');
+    const floor = (surf.isOnLedge ? surf.groundY : ps.ledgeY) + rock.radius * 0.75;
     if (rock.y < floor && Math.abs(rock.d) < ps.halfWidth + 0.3) {
       rock.y = floor;
       rock.vy = Math.max(2.6, -rock.vy * 0.36);
       const away = Math.abs(path.wrapDelta(rock.s, rider.s));
       if (away < 70) {
-        hooks.dust(path.toWorld(rock.s, rock.d, ps.ledgeY), rock.bounced ? 0.5 : 1 + rock.radius);
+        hooks.dust(path.toWorld(rock.s, rock.d, floor - rock.radius * 0.75), rock.bounced ? 0.5 : 1 + rock.radius);
         if (!rock.bounced && away < 40) {
           hooks.shake(0.16 * rock.radius);
           hooks.thud(0.5);
@@ -230,17 +231,24 @@ export class Rockslide implements Moment {
 
   private chase(dt: number, rider: BikePhysics): void {
     const { hooks, path } = this.stage;
-    this.front = Math.max(this.front + SLIDE_SPEED * dt, rider.s - MAX_LAG);
-    if (rider.assist) this.front = Math.min(this.front, rider.s - 8);
+    const advanced = this.front + SLIDE_SPEED * dt;
+    this.front = path.isCircuit ? path.wrapS(advanced) : advanced;
+    const behind = path.wrapDelta(rider.s, this.front);
+    if (behind > MAX_LAG) {
+      this.front = path.advanceS(rider.s, -MAX_LAG);
+    }
+    if (rider.assist && path.wrapDelta(rider.s, this.front) < 8) {
+      this.front = path.advanceS(rider.s, -8);
+    }
     if (this.rng.chance(dt * 14)) {
-      const s = Math.max(1, this.front - this.rng.range(0, 8));
+      const s = path.advanceS(this.front, -this.rng.range(0, 8));
       const ps = path.samplePath(s, 'main');
       hooks.dust(path.toWorld(s, this.rng.range(-1, 1) * ps.halfWidth, ps.ledgeY), 1.6);
     }
     this.swallowCooldown -= dt;
-    if (this.front > rider.s - 2 && this.swallowCooldown <= 0) {
+    if (path.wrapDelta(this.front, rider.s) > -2 && path.wrapDelta(this.front, rider.s) < 16 && this.swallowCooldown <= 0) {
       this.swallowCooldown = 0.9;
-      this.front = rider.s - 9;
+      this.front = path.advanceS(rider.s, -9);
       rider.knock(12, -this.wallAt(rider.s) * 2, 0.9);
       hooks.hurt();
     }

@@ -358,7 +358,8 @@ export function stuntFrameToQuaternion(
   const mat = new THREE.Matrix4().makeBasis(frame.binormal, frame.normal, back);
   targetQuat.setFromRotationMatrix(mat);
   if (Math.abs(steerRoll) > 1e-4) {
-    const rollQ = new THREE.Quaternion().setFromAxisAngle(frame.tangent, steerRoll);
+    // DirtBike forward is -Z while frame.tangent is +forward; negate angle so right steer leans right into the turn
+    const rollQ = new THREE.Quaternion().setFromAxisAngle(frame.tangent, -steerRoll);
     targetQuat.premultiply(rollQ);
   }
   return targetQuat;

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { CanyonPath, evalInnerBerm, JumpCrossingDef, PathBranch, StuntDef, SurfaceQuery } from '../world/CanyonPath';
 import type { TerrainSurfaceSample } from '../world/CanyonGenerator';
-import { WALL_RIDE_LENGTH } from '../world/RunLayout';
+import { WALL_CLEARANCE, WALL_RIDE_LENGTH } from '../world/RunLayout';
 import type { HazardDef, SurfaceId, TrailSection } from '../world/RunLayout';
 import { evalStuntFrame, projectStuntEntry, stuntFrameToQuaternion } from '../world/StuntTrack';
 import { evalVentState } from '../world/ThermalVents';
@@ -237,6 +237,8 @@ export class BikePhysics {
   private shotSpinRoll = 0;
   private shotSpeedBrake = 0;
   private shotSpinReason: 'shot' | 'barrel' = 'shot';
+  /** Set when a damaging log bounce kicks the bike airborne so Auto-Trick does not fire off a stumble. */
+  private suppressAirTrick = false;
   /** Ground height under each wheel as the sprung bike body has settled to it (suspension reference). */
   private frontBodyH = 0;
   private rearBodyH = 0;
@@ -1285,6 +1287,7 @@ export class BikePhysics {
         this.airTime = 0.02;
         if (surf.activeJump) this.inMultiJump = surf.activeJump;
         const popBoost = this.preload > 0.05 ? 2.8 + this.preload * 3.8 : 0;
+        if (popBoost > 0) input.consumeJumpRelease();
         const jc = surf.activeJump;
         const launchTan =
           jc?.kind === 'step_up'
@@ -1358,6 +1361,7 @@ export class BikePhysics {
             this.grounded = false;
             this.airTime = 0.02;
             const popBoost = this.preload > 0.05 ? 2.5 + this.preload * 3.5 : 0;
+            if (popBoost > 0) input.consumeJumpRelease();
             this.vy = Math.max(prevVy, groundVy * 0.95) + popBoost;
             this.preload = 0;
           } else {
@@ -1431,9 +1435,10 @@ export class BikePhysics {
 
     if (!this.grounded) {
       if (wasGrounded) {
-        // Slipping off the side into the gorge is a fall, not a jump
+        // Slipping off the side into the gorge or stumbling off a log is not a trick jump
         this.tricks.trickValue = this.section?.type === 'bowl' ? 2 : 1;
-        this.tricks.beginAir(this.offCliff ? 0 : this.predictAirTime(GRAVITY), input);
+        this.tricks.beginAir(this.offCliff || this.suppressAirTrick ? 0 : this.predictAirTime(GRAVITY), input);
+        this.suppressAirTrick = false;
       }
       this.airTime += dt;
       this.vy -= GRAVITY * dt;
@@ -1968,13 +1973,14 @@ export class BikePhysics {
 
     // Cushion inward lateral slide and apply a gentle outward rebound velocity
     const slideRoad = this.slideVel * cosH;
+    const invCosH = 1 / Math.max(0.5, cosH);
     if (slideRoad * pushDir < 0) {
       const reboundSlide = pushDir * Math.min(isRailing ? 2.6 : 3.6, 0.7 + impact * (isRailing ? 1.6 : 2.3));
-      this.slideVel += (reboundSlide * cosH - this.slideVel) * (1 - Math.exp(-18.0 * dt));
+      this.slideVel += (reboundSlide * invCosH - this.slideVel) * (1 - Math.exp(-18.0 * dt));
     } else if (intoWallVel > 0.6) {
       const minOutSlide = 0.55 + impact * (isRailing ? 1.3 : 1.9);
       if (slideRoad * pushDir < minOutSlide) {
-        this.slideVel += (pushDir * minOutSlide * cosH - this.slideVel) * (1 - Math.exp(-14.0 * dt));
+        this.slideVel += (pushDir * minOutSlide * invCosH - this.slideVel) * (1 - Math.exp(-14.0 * dt));
       }
     }
 
@@ -2126,10 +2132,14 @@ export class BikePhysics {
   }
 
   private hazardWithin(ahead: number): boolean {
-    return (
-      this.branch === 'main' &&
-      this.path.layout.hazards.some((h) => h.s + h.length / 2 > this.s - 4 && h.s - h.length / 2 < this.s + ahead)
-    );
+    if (this.branch !== 'main') return false;
+    for (const h of this.path.layout.hazards) {
+      if ((h.minLap ?? 1) > this.lap) continue;
+      if (h.breachId !== undefined && this.path.breachedBarricades.has(h.breachId)) continue;
+      const along = this.path.wrapDelta(h.s, this.s);
+      if (along > -4 - h.length / 2 && along < ahead + h.length / 2) return true;
+    }
+    return false;
   }
 
   /** Heading that follows the safe line: its own direction, plus a correction for being off it. */
@@ -2146,11 +2156,16 @@ export class BikePhysics {
     const height = this.y - surf.ledgeY;
     for (const h of this.path.layout.hazards) {
       if ((h.minLap ?? 1) > this.lap) continue;
-      const along = this.s - h.s;
+      const along = -this.path.wrapDelta(h.s, this.s);
       if (Math.abs(along) > h.length / 2 + 3) continue;
       const side = this.d - h.d;
       const overlap = h.halfSpan + BIKE_HALF_WIDTH - Math.abs(side);
-      const passed = (at: number) => prevS < at && this.s >= at;
+      const passed = (at: number) => this.path.wrapDelta(prevS, at) < 0 && this.path.wrapDelta(this.s, at) >= 0;
+      const clampGlanceD = () => {
+        const minD = surf.minLedgeD + (surf.leftBound === 'wall' ? WALL_CLEARANCE : 0.65);
+        const maxD = surf.maxLedgeD - (surf.rightBound === 'wall' ? WALL_CLEARANCE : 0.65);
+        if (minD < maxD) this.d = THREE.MathUtils.clamp(this.d, minD, maxD);
+      };
 
       if (h.kind === 'washout') {
         if (passed(h.s + h.length / 2) && !this.grounded && overlap > 0.6) {
@@ -2178,6 +2193,7 @@ export class BikePhysics {
           this.applyDamage(5);
           this.speed = Math.max(this.autoThrottle ? MIN_SPEED : 0, this.speed * 0.72);
           this.d += Math.sign(side || 1) * overlap;
+          clampGlanceD();
           this.headingOffset = Math.sign(side || 1) * 0.1;
           this.slideVel = 0;
           events.hitHazard = { kind: 'barricade', crashed: false };
@@ -2195,6 +2211,7 @@ export class BikePhysics {
           this.applyDamage(6);
           this.speed = Math.max(this.autoThrottle ? MIN_SPEED : 0, this.speed * 0.72);
           this.d += Math.sign(side || 1) * overlap;
+          clampGlanceD();
           this.headingOffset = Math.sign(side || 1) * 0.1;
           this.slideVel = 0;
           events.hitHazard = { kind: 'pillar', crashed: false };
@@ -2218,6 +2235,7 @@ export class BikePhysics {
         this.vy = this.speed * surf.slopeTan + 4.2;
         this.y = Math.max(this.y, surf.ledgeY + h.height);
         this.grounded = false;
+        this.suppressAirTrick = true;
         this.airTime = 0.02;
         events.hitHazard = { kind: 'log', crashed: false };
         continue;
@@ -2232,8 +2250,9 @@ export class BikePhysics {
         this.hazardGrace = HAZARD_GRACE;
         this.applyDamage(5);
         this.speed = Math.max(this.autoThrottle ? MIN_SPEED : 0, this.speed * 0.74);
-        this.d += Math.sign(side) * overlap;
-        this.headingOffset = Math.sign(side) * 0.1;
+        this.d += Math.sign(side || 1) * overlap;
+        clampGlanceD();
+        this.headingOffset = Math.sign(side || 1) * 0.1;
         this.slideVel = 0;
         events.hitHazard = { kind: 'boulder', crashed: false };
       } else if (passed(h.s) && overlap > -0.7 && this.speed > 17) {
@@ -2428,7 +2447,7 @@ export class BikePhysics {
   ): boolean {
     out.collided = false;
     out.impact = 0;
-    if (a.isRespawning || b.isRespawning || a.finished || b.finished) return false;
+    if (a.isRespawning || b.isRespawning || a.finished || b.finished || a.activeStunt || b.activeStunt) return false;
     if (Math.abs(a.y - b.y) > 1.75) return false;
 
     // 2-circle bike hull (front + rear hubs along horizontal forward vector) for accurate side-by-side & nose-to-tail hits

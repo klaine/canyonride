@@ -243,7 +243,21 @@ export class GliderPhysics {
     this.yaw = Math.atan2(-fwd.x, -fwd.z);
     this.pitch = CRUISE_PITCH;
     this.roll = 0;
+    this.rollInput = 0;
+    this.pitchInput = 0;
     this.visualRollOffset = 0;
+    this.rollQueuedDir = 0;
+    this.rollQueueTimer = 0;
+    this.rollKeyWasHeld = false;
+    this.stalling = false;
+    this.inThermal = false;
+    this.flaring = false;
+    this.tucking = false;
+    this.boostCharge = 1.0;
+    this.skimAccum = 0;
+    this.proximity = 0;
+    this.nearWater = false;
+    this.outOfBounds = false;
     this.speed = CRUISE_SPEED;
     this.barrelRolling = false;
     this.collisionGrace = 1.0;
@@ -329,9 +343,9 @@ export class GliderPhysics {
       this.boostCharge = Math.min(1, this.boostCharge + dt * (this.inThermal ? 0.45 : 0.16));
     }
 
-    // Trigger Q/E Barrel Roll. Each roll needs its own press: a held key used to chain rolls back to back.
-    const rollLeftHeld = input.nacHeld || input.wasPressed('KeyQ');
-    const rollRightHeld = input.supermanHeld || input.wasPressed('KeyE');
+    // Trigger Barrel Roll via remappable nac/superman actions. Each roll needs its own press.
+    const rollLeftHeld = input.nacHeld;
+    const rollRightHeld = input.supermanHeld;
     const rollKeyHeld = rollLeftHeld || rollRightHeld;
     if (rollKeyHeld && !this.rollKeyWasHeld) {
       this.rollQueuedDir = rollLeftHeld ? -1 : 1;
@@ -597,7 +611,11 @@ export class GliderPhysics {
         if (ringStillAhead) continue;
         const psBr = this.path.samplePath(this.s, 'main');
         const deckY = psBr.ledgeY + br.midVerticalOffset;
-        if (this.worldPos.y < deckY - 2.0 && this.worldPos.y > psBr.riverY + 1.2) {
+        if (
+          Math.abs(this.d) <= br.deckHalfWidth + 4.0 &&
+          this.worldPos.y < deckY - 2.0 &&
+          this.worldPos.y > psBr.riverY + 1.2
+        ) {
           this.visitedBridges.add(br.id);
           // Avoid double-awarding if they already hit this bridge's under_bridge ring
           const alreadyFromRing = events.ringPassed?.kind === 'under_bridge';
@@ -817,7 +835,10 @@ export class GliderPhysics {
             this.yaw = Math.atan2(-reflX, -reflZ);
           }
           this.pitch = Math.max(-0.08, this.pitch + 0.12);
-          this.roll = -Math.sign(this.roll || 1) * 0.35;
+          const rightX = Math.cos(this.yaw);
+          const rightZ = -Math.sin(this.yaw);
+          const awaySide = hit.normal.x * rightX + hit.normal.z * rightZ;
+          this.roll = Math.sign(awaySide || -this.roll || 1) * 0.35;
           this.speed = Math.max(MIN_FLY_SPEED + 2, this.speed * 0.80);
           this.applyDamage(16);
           this.collisionGrace = 0.85;
@@ -862,7 +883,21 @@ export class GliderPhysics {
     this.yaw = Math.atan2(-fwd.x, -fwd.z);
     this.pitch = CRUISE_PITCH;
     this.roll = 0;
+    this.rollInput = 0;
+    this.pitchInput = 0;
     this.visualRollOffset = 0;
+    this.rollQueuedDir = 0;
+    this.rollQueueTimer = 0;
+    this.rollKeyWasHeld = false;
+    this.stalling = false;
+    this.inThermal = false;
+    this.flaring = false;
+    this.tucking = false;
+    this.boostCharge = 1.0;
+    this.skimAccum = 0;
+    this.proximity = 0;
+    this.nearWater = false;
+    this.outOfBounds = false;
     this.speed = CRUISE_SPEED;
     this.climbRate = -1.8;
     this.collisionGrace = 1.4;

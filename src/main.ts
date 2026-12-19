@@ -316,6 +316,7 @@ class CanyonRideApp {
   private pvpSpinoutsScored: number[] = [0, 0, 0, 0];
   private splitFinishTimes: Array<number | null> = [null, null, null, null];
   private splitWipedOut: boolean[] = [false, false, false, false];
+  private splitHighestLap = 1;
   private pvpFinishCountdown: number | null = null;
   private bikeBumpCooldown = 0;
   private readonly tmpCollisionReport: BikeCollisionReport = {
@@ -1407,9 +1408,19 @@ class CanyonRideApp {
     partials.push(() => atmosphere.dispose());
     const encounters = new EncounterManager(path, this.shaderUniforms, this.tricks, this.enemiesEnabled);
     partials.push(() => encounters.dispose());
-    encounters.onBarricadeBreach = (id) => {
+    encounters.onBarricadeBreach = (id, breachTricks, ownerPlayerIdx) => {
       this.world?.worldGeo.setBarricadeBreached(id, true);
-      this.physics?.grantOverdrive(2.6, 2.8);
+      if (this.playerCount > 1) {
+        const slots = this.getActiveSplitSlots();
+        if (slots) {
+          const owner =
+            (ownerPlayerIdx !== undefined ? slots.find((s) => s.idx === ownerPlayerIdx) : undefined) ??
+            slots.find((s) => s.tricks === breachTricks);
+          owner?.physics.grantOverdrive(2.6, 2.8);
+        }
+      } else {
+        this.physics?.grantOverdrive(2.6, 2.8);
+      }
     };
 
     this.reportLoadingProgress(mapPct(0.79), 'PREPARING CANYON EVENTS');
@@ -1670,9 +1681,19 @@ class CanyonRideApp {
     );
     const atmosphere = buildCanyonAtmosphere(path, this.shaderUniforms, theme);
     const encounters = new EncounterManager(path, this.shaderUniforms, this.tricks, this.enemiesEnabled);
-    encounters.onBarricadeBreach = (id) => {
+    encounters.onBarricadeBreach = (id, breachTricks, ownerPlayerIdx) => {
       this.world?.worldGeo.setBarricadeBreached(id, true);
-      this.physics?.grantOverdrive(2.6, 2.8);
+      if (this.playerCount > 1) {
+        const slots = this.getActiveSplitSlots();
+        if (slots) {
+          const owner =
+            (ownerPlayerIdx !== undefined ? slots.find((s) => s.idx === ownerPlayerIdx) : undefined) ??
+            slots.find((s) => s.tricks === breachTricks);
+          owner?.physics.grantOverdrive(2.6, 2.8);
+        }
+      } else {
+        this.physics?.grantOverdrive(2.6, 2.8);
+      }
     };
 
     const moments = new BigMoments({
@@ -2629,6 +2650,7 @@ class CanyonRideApp {
     this.pvpSpinoutsScored = [0, 0, 0, 0];
     this.splitFinishTimes = [null, null, null, null];
     this.splitWipedOut = [false, false, false, false];
+    this.splitHighestLap = 1;
     this.pvpFinishCountdown = null;
     this.bikeBumpCooldown = 0;
     this.spinoutFlash1 = 0;
@@ -2810,9 +2832,19 @@ class CanyonRideApp {
       this.tricks,
       this.enemiesEnabled
     );
-    encounters.onBarricadeBreach = (id) => {
+    encounters.onBarricadeBreach = (id, breachTricks, ownerPlayerIdx) => {
       this.world?.worldGeo.setBarricadeBreached(id, true);
-      this.physics?.grantOverdrive(2.6, 2.8);
+      if (this.playerCount > 1) {
+        const slots = this.getActiveSplitSlots();
+        if (slots) {
+          const owner =
+            (ownerPlayerIdx !== undefined ? slots.find((s) => s.idx === ownerPlayerIdx) : undefined) ??
+            slots.find((s) => s.tricks === breachTricks);
+          owner?.physics.grantOverdrive(2.6, 2.8);
+        }
+      } else {
+        this.physics?.grantOverdrive(2.6, 2.8);
+      }
     };
     this.world.encounters = encounters;
     this.scene.add(encounters.group);
@@ -3149,10 +3181,11 @@ class CanyonRideApp {
 
     let zoomSteps = this.input.consumeWheelDelta();
     if (this.cameraRig.mode === 'top' && (this.phase === 'playing' || this.phase === 'title')) {
-      if (this.input.isDown('Minus') || this.input.isDown('NumpadSubtract')) {
+      const allowNumpadZoom = this.playerCount < 4;
+      if (this.input.isDown('Minus') || (allowNumpadZoom && this.input.isDown('NumpadSubtract'))) {
         zoomSteps += rawDt * 5.5;
       }
-      if (this.input.isDown('Equal') || this.input.isDown('NumpadAdd')) {
+      if (this.input.isDown('Equal') || (allowNumpadZoom && this.input.isDown('NumpadAdd'))) {
         zoomSteps -= rawDt * 5.5;
       }
       if (Math.abs(zoomSteps) > 1e-4) {
@@ -3328,6 +3361,7 @@ class CanyonRideApp {
         if (this.slowFrameStreak >= 12) {
           console.warn('[CanyonRide] Sustained low frame rate: switching to fast direct-render mode');
           this.adaptiveFastMode = true;
+          this.dynamicResolution?.dispose();
           this.dynamicResolution = null;
           this.post.forceDirectRender();
           this.rockTextures.setFastFilterMode();
@@ -3926,10 +3960,14 @@ class CanyonRideApp {
           if (slots[k].physics.lap > maxLap) maxLap = slots[k].physics.lap;
         }
         this.world.worldGeo.setLapMutationState(maxLap);
-        if (ev.completedLap.nextLap === 3) {
-          this.world.moments.ensureBridgeCollapsedForFinalLap();
+        if (maxLap > this.splitHighestLap) {
+          this.splitHighestLap = maxLap;
+          if (maxLap === 3) {
+            this.world.moments.ensureBridgeCollapsedForFinalLap();
+          }
+          // Only reset encounters once per new race lap, not every time a trailing rider catches up
+          this.world.encounters.resetForNextLap();
         }
-        this.world.encounters.resetForNextLap();
         if (tricks.multiplier > 1) {
           tricks.pushCallout('LAP CHAIN BONUS', 250 * tricks.multiplier, 'bonus', false);
         }

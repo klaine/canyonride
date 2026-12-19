@@ -1692,7 +1692,13 @@ export class CanyonPath {
 
   /** Where to ride (m from centre) to miss every hazard on the main line. */
   safeLine(s: number): number {
-    this.safeLineTable ??= bakeSafeLine(this.totalLength, (at) => this.samplePath(at, 'main'), this.layout.hazards);
+    this.safeLineTable ??= bakeSafeLine(
+      this.totalLength,
+      (at) => this.samplePath(at, 'main'),
+      this.layout.hazards,
+      this.isCircuit,
+      this.breachedBarricades
+    );
     const table = this.safeLineTable;
     const at = Math.max(0, Math.min(table.length - 1.001, s));
     const i = Math.floor(at);
@@ -2610,7 +2616,27 @@ export class CanyonPath {
       const dz = p1.z - p0.z;
       const rawDist = Math.hypot(dx, dz);
       // Guard against extreme hairpins / near-vertical cliff bends where no safe stunt span exists
-      if (rawDist < 26 || resolved.dot < 0.50 || resolved.grade > 0.60 || resolved.maxAbsBow > 7.5) continue;
+      if (rawDist < 26 || resolved.dot < 0.50 || resolved.grade > 0.60 || resolved.maxAbsBow > 7.5) {
+        // Downgrade orphaned stunt section & strip its approach boost pad so PaceNotes & world stay consistent
+        for (const sec of this.layout.sections) {
+          if (sec.type === sp.kind && sec.sEnd >= sp.sStart - 4 && sec.sStart <= sp.sEnd + 4) {
+            sec.type = 'classic';
+            sec.name = 'CANYON RUN';
+          }
+        }
+        for (let bi = this.boostPads.length - 1; bi >= 0; bi--) {
+          const bp = this.boostPads[bi];
+          if (
+            bp.branch === 'main' &&
+            bp.sEnd >= sp.sStart - 22 &&
+            bp.sStart <= sp.sEnd + 6 &&
+            Math.abs(bp.dCenter) < 4
+          ) {
+            this.boostPads.splice(bi, 1);
+          }
+        }
+        continue;
+      }
 
       const spanLength = rawDist;
       const forward = new THREE.Vector3(dx / rawDist, 0, dz / rawDist);

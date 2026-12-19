@@ -37,8 +37,8 @@ export class AudioEngine {
     if (!this.initialized) {
       this.init();
     }
-    if (this.ctx && this.ctx.state === 'suspended') {
-      void this.ctx.resume();
+    if (this.ctx && (this.ctx.state === 'suspended' || (this.ctx.state as string) === 'interrupted')) {
+      void this.ctx.resume().catch(() => {});
     }
   }
 
@@ -170,7 +170,7 @@ export class AudioEngine {
     gravSrc.buffer = buf;
     gravSrc.loop = true;
     const gravFilter = ctx.createBiquadFilter();
-    gravFilter.type = 'highpass';
+    gravFilter.type = 'bandpass';
     gravFilter.frequency.value = 1100;
     const gravGain = ctx.createGain();
     gravGain.gain.value = 0.0;
@@ -713,8 +713,27 @@ export class AudioEngine {
 
   dispose(): void {
     if (this.ctx) {
-      void this.ctx.close();
+      void this.ctx.close().catch(() => {});
       this.ctx = null;
     }
+    this.initialized = false;
+    this.masterGain = null;
+    this.sfxBus = null;
+    this.echoDelay = null;
+    this.echoFeedback = null;
+    this.echoWet = null;
+    this.echoFilter = null;
+    this.engineOscA = null;
+    this.engineOscB = null;
+    this.engineFilter = null;
+    this.engineGain = null;
+    this.windFilter = null;
+    this.windGain = null;
+    this.gravelFilter = null;
+    this.gravelGain = null;
+    this.rumbleGain = null;
+    this.gliderVarioOsc = null;
+    this.gliderVarioGain = null;
+    this.noiseBuffer = null;
   }
 }

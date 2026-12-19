@@ -807,6 +807,7 @@ export class InputManager implements PlayerInput {
       this.wasActionKeyPressed(this.profile.players[0], 'jump')
     ) {
       this.jumpPressBuffer = 0;
+      this.touchJumpJustPressed = false;
       return true;
     }
     return false;
@@ -819,6 +820,7 @@ export class InputManager implements PlayerInput {
       this.wasActionKeyReleased(this.profile.players[0], 'jump')
     ) {
       this.jumpReleaseBuffer = 0;
+      this.touchJumpJustReleased = false;
       return true;
     }
     return false;
@@ -1211,7 +1213,9 @@ export class InputManager implements PlayerInput {
         : Math.abs(this.touchPitchAxis) > 0.01
           ? this.touchPitchAxis
           : this.gamepads[0].airPitchAxis;
-    return THREE.MathUtils.clamp(raw * this.controlSensitivity, -1, 1);
+    // Gamepad stick already applies per-player sensitivity; don't double-multiply it
+    const scale = digital !== 0 || Math.abs(this.touchPitchAxis) > 0.01 ? this.controlSensitivity : 1;
+    return THREE.MathUtils.clamp(raw * scale, -1, 1);
   }
 
   get airFrontflip(): boolean {
@@ -1262,7 +1266,9 @@ export class InputManager implements PlayerInput {
     const kb = right - left;
     const rawAxis =
       kb !== 0 ? kb : Math.abs(this.touchSteerAxis) > 0.01 ? this.touchSteerAxis : this.gamepads[0].steerAxis;
-    const axis = THREE.MathUtils.clamp(rawAxis * this.controlSensitivity, -1, 1);
+    // Gamepad stick already applies per-player sensitivity; don't double-multiply it
+    const scale = kb !== 0 || Math.abs(this.touchSteerAxis) > 0.01 ? this.controlSensitivity : 1;
+    const axis = THREE.MathUtils.clamp(rawAxis * scale, -1, 1);
     if (Math.abs(axis) > 0.22) {
       this.lastWhipDir = axis > 0 ? 1 : -1;
     }
@@ -1531,10 +1537,10 @@ export class PlayerInputView implements PlayerInput {
 
   onMouseMove(clientX: number, clientY: number): void {
     if (!this.cfg.mouseAim) return;
-    const w = Math.max(1, window.innerWidth);
-    const h = Math.max(1, window.innerHeight);
-    const ndcX = THREE.MathUtils.clamp((clientX / w) * 2 - 1, -0.96, 0.96);
-    const ndcY = THREE.MathUtils.clamp(-(clientY / h) * 2 + 1, -0.96, 0.96);
+    const w = Math.max(1, this.viewport.width);
+    const h = Math.max(1, this.viewport.height);
+    const ndcX = THREE.MathUtils.clamp(((clientX - this.viewport.x) / w) * 2 - 1, -0.96, 0.96);
+    const ndcY = THREE.MathUtils.clamp(-((clientY - this.viewport.y) / h) * 2 + 1, -0.96, 0.96);
     this.mouseNDC.set(ndcX, ndcY);
     this.lastManualAimMs = performance.now();
     this.syncScreenFromNDC();
@@ -1633,7 +1639,8 @@ export class PlayerInputView implements PlayerInput {
     const kbBack = this.mgr.isActionKeyDown(this.cfg, 'pitchBack') ? 1 : 0;
     const digital = kbBack - kbFwd;
     const raw = digital !== 0 ? digital : this.gp.airPitchAxis;
-    return THREE.MathUtils.clamp(raw * this.mgr.controlSensitivity, -1, 1);
+    const scale = digital !== 0 ? this.mgr.controlSensitivity : 1;
+    return THREE.MathUtils.clamp(raw * scale, -1, 1);
   }
 
   get airFrontflip(): boolean {
@@ -1661,7 +1668,8 @@ export class PlayerInputView implements PlayerInput {
       (this.mgr.isActionKeyDown(this.cfg, 'steerRight') ? 1 : 0) -
       (this.mgr.isActionKeyDown(this.cfg, 'steerLeft') ? 1 : 0);
     const rawAxis = kb !== 0 ? kb : this.gp.steerAxis;
-    const axis = THREE.MathUtils.clamp(rawAxis * this.mgr.controlSensitivity, -1, 1);
+    const scale = kb !== 0 ? this.mgr.controlSensitivity : 1;
+    const axis = THREE.MathUtils.clamp(rawAxis * scale, -1, 1);
     if (Math.abs(axis) > 0.22) this.lastWhipDir = axis > 0 ? 1 : -1;
     return axis;
   }

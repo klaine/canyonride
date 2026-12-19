@@ -239,6 +239,20 @@ export class DynamicResolution {
     return this.stepIdx;
   }
 
+  /** Deletes any open or pending GPU timer queries. */
+  dispose(): void {
+    if (!this.ext) return;
+    if (this.activeQuery) {
+      this.gl.endQuery(this.ext.TIME_ELAPSED_EXT);
+      this.gl.deleteQuery(this.activeQuery);
+      this.activeQuery = null;
+    }
+    while (this.pending.length > 0) {
+      const q = this.pending.shift();
+      if (q) this.gl.deleteQuery(q);
+    }
+  }
+
   private stepFromIntervals(nowMs: number, wall: number, cpu: number, urgent: boolean): number {
     const gpuBound = wall > DROP_WALL_MS && cpu < wall * 0.65;
     if (gpuBound && !this.atMinimum) {

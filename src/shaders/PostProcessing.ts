@@ -1114,7 +1114,7 @@ export function createPostProcessing(
 
   // Restrained emissive-only bloom (sun disc, brake light, lanterns, muzzle flashes & explosions — never glints on sunlit metal or rock)
   const bloomPass = new UnrealBloomPass(
-    new THREE.Vector2(width, height),
+    new THREE.Vector2(effW, effH),
     0.09,
     0.36,
     1.18
@@ -1128,6 +1128,26 @@ export function createPostProcessing(
   composer.addPass(gradePass);
 
   const aoClipBox = new THREE.Box3();
+  let targetsDisposed = false;
+  const disposeTargets = () => {
+    if (targetsDisposed) return;
+    targetsDisposed = true;
+    sceneDepthTexture.dispose();
+    msaaSceneTarget.dispose();
+    composerTarget.dispose();
+    bikeMaskPass.dispose();
+    depthNormalPass.dispose();
+    gtaoPass.dispose();
+    ssgiPass.dispose();
+    volumetricFogPass.dispose();
+    eyeAdaptPass.dispose();
+    depthCinematicPass.dispose();
+    taaPass.dispose();
+    bloomPass.dispose();
+    outputPass.dispose();
+    gradePass.dispose();
+    composer.dispose();
+  };
   const aoHalfExtent = new THREE.Vector3(92, 92, 92);
   const currViewProj = new THREE.Matrix4();
   const prevViewProj = new THREE.Matrix4();
@@ -1375,7 +1395,10 @@ export function createPostProcessing(
       }
     },
     forceDirectRender() {
-      directFallback = true;
+      if (!directFallback) {
+        directFallback = true;
+        disposeTargets();
+      }
     },
     render() {
       if (directFallback) {
@@ -1508,20 +1531,7 @@ export function createPostProcessing(
       for (const [pass, label] of passes) profiler.wrap(pass, 'render', label);
     },
     dispose() {
-      sceneDepthTexture.dispose();
-      msaaSceneTarget.dispose();
-      composerTarget.dispose();
-      bikeMaskPass.dispose();
-      depthNormalPass.dispose();
-      gtaoPass.dispose();
-      ssgiPass.dispose();
-      volumetricFogPass.dispose();
-      eyeAdaptPass.dispose();
-      depthCinematicPass.dispose();
-      taaPass.dispose();
-      bloomPass.dispose();
-      gradePass.dispose();
-      composer.dispose();
+      disposeTargets();
     },
   };
 }

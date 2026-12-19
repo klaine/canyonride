@@ -1710,7 +1710,16 @@ export class DirtBike {
     const dark = new Map<THREE.Material, THREE.Material>();
     const darken = (m: THREE.Material): THREE.Material => {
       const std = m as THREE.MeshStandardMaterial;
-      if (!std.isMeshStandardMaterial || std === this.tailLightMat) return m;
+      if (!std.isMeshStandardMaterial) return m;
+      if (std === this.tailLightMat) {
+        let copy = dark.get(m) as THREE.MeshStandardMaterial | undefined;
+        if (!copy) {
+          copy = std.clone();
+          copy.emissiveIntensity = 1.3;
+          dark.set(m, copy);
+        }
+        return copy;
+      }
       let copy = dark.get(m) as THREE.MeshStandardMaterial | undefined;
       if (!copy) {
         copy = std.clone();
@@ -1769,7 +1778,7 @@ export class DirtBike {
         : Math.max(0, this.rearWheelSpeed * Math.exp(-1.5 * dt) + wheelSpin * 20.0 * Math.min(1, dt * 5));
     this.rearWheelSpeed += (targetRearSpeed - this.rearWheelSpeed) * Math.min(1, dt * (grounded ? 20 : 12));
 
-    this.frontWheelAngle = (this.frontWheelAngle - (this.frontWheelSpeed / 0.33) * dt) % (Math.PI * 2);
+    this.frontWheelAngle = (this.frontWheelAngle - (this.frontWheelSpeed / 0.34) * dt) % (Math.PI * 2);
     this.rearWheelAngle = (this.rearWheelAngle - (this.rearWheelSpeed / 0.33) * dt) % (Math.PI * 2);
     this.frontWheel.rotation.x = this.frontWheelAngle;
     this.rearWheel.rotation.x = this.rearWheelAngle;

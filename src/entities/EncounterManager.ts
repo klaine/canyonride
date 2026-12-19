@@ -374,7 +374,7 @@ export class EncounterManager {
   private readonly bullseyes: BullseyeEntity[] = [];
   private readonly barrels: BarrelEntity[] = [];
   /** Optional callback fired when a barrel detonation breaches a Powder Quarry barricade. */
-  onBarricadeBreach?: (breachId: number) => void;
+  onBarricadeBreach?: (breachId: number, tricks: TrickSystem, ownerPlayerIdx?: number) => void;
   private readonly pendingChainBlasts: PendingChainBlast[] = [];
   private readonly explosionFX = new BarrelExplosionFX();
   private readonly bandits: BanditEntity[] = [];
@@ -1691,7 +1691,7 @@ export class EncounterManager {
       const barPos = this.path.toWorld(bar.s, bar.d, barPs.ledgeY + 1.0);
       if (barPos.distanceTo(origin) < 11.5) {
         this.path.breachedBarricades.add(bar.id);
-        this.onBarricadeBreach?.(bar.id);
+        this.onBarricadeBreach?.(bar.id, tricks, ownerPlayerIdx);
         tricks.pushCallout('BARRICADE BREACHED', 350, 'bonus', true);
         this.spawnBurst(barPos, 16, 0x8b6238, 12.5);
         this.spawnBurst(barPos, 10, 0x9b8c7a, 9.5);

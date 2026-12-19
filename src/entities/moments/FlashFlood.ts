@@ -53,6 +53,7 @@ export class FlashFlood implements Moment {
   }
 
   reset(): void {
+    if (this.rumbleActive) this.stage.hooks.rumble(0);
     this.done = false;
     this.enteredStretch = false;
     this.rumbleActive = false;
@@ -92,12 +93,20 @@ export class FlashFlood implements Moment {
       t.materials.mist.visible = t.front > FALL_HEIGHT;
       nearest = Math.min(nearest, Math.abs(ahead));
       if (ahead < -230) t.group.visible = false;
-      // Only where the water has got to: it spreads from the cliff toward the gorge
+      // Only where the water has got to: it spreads from the cliff toward the gorge (riders can jump clear above the sheet)
       const reached = t.front - FALL_HEIGHT;
       const fromCliff = ps.halfWidth - rider.d * (ps.wallSide || -1);
-      if (onTrail && Math.abs(ahead) < HALF_WIDTH && reached > fromCliff) {
+      if (
+        onTrail &&
+        !rider.isRespawning &&
+        rider.y <= ps.ledgeY + 1.65 &&
+        Math.abs(ahead) < HALF_WIDTH &&
+        reached > fromCliff
+      ) {
         wet = true;
-        shove = -(ps.wallSide || -1) * CURRENT * (1 - Math.abs(ahead / HALF_WIDTH) ** 3);
+        if (!rider.assist) {
+          shove = -(ps.wallSide || -1) * CURRENT * (1 - Math.abs(ahead / HALF_WIDTH) ** 3);
+        }
       }
     }
     if (!onTrail && !wet) {
@@ -113,8 +122,8 @@ export class FlashFlood implements Moment {
       }
       return;
     }
-    rider.shove = shove;
-    rider.flooded = wet;
+    rider.shove = rider.assist || rider.isRespawning ? 0 : shove;
+    rider.flooded = !rider.assist && !rider.isRespawning && wet;
     if (nearest < Infinity) {
       this.rumbleActive = true;
       hooks.rumble(0.35 + 0.5 * Math.max(0, 1 - nearest / 60));

@@ -20,8 +20,17 @@ export interface LedgeSlice {
  * The clean way down the main trail: how far from centre to ride at each metre so that nothing is in the way,
  * with as little swerving as possible. Assist, the side-scroller camera mode and respawns all steer by it.
  */
-export function bakeSafeLine(length: number, ledgeAt: (s: number) => LedgeSlice, hazards: readonly HazardDef[]): Float32Array {
+export function bakeSafeLine(
+  length: number,
+  ledgeAt: (s: number) => LedgeSlice,
+  hazards: readonly HazardDef[],
+  isCircuit = false,
+  breachedBarricades?: ReadonlySet<number>
+): Float32Array {
   const rows = Math.ceil(length) + 1;
+  const activeHazards = hazards.filter(
+    (hz) => (hz.minLap ?? 1) <= 1 && (hz.breachId === undefined || !breachedBarricades?.has(hz.breachId))
+  );
   const lateral = (c: number) => c * STEP - REACH;
   const cost = new Float32Array(COLS).fill(0);
   const from = new Int8Array(rows * COLS);
@@ -30,7 +39,11 @@ export function bakeSafeLine(length: number, ledgeAt: (s: number) => LedgeSlice,
     const { halfWidth, wallSide } = ledgeAt(s);
     const min = -halfWidth + (wallSide === -1 ? WALL_CLEARANCE + 0.1 : 0.9);
     const max = halfWidth - (wallSide === 1 ? WALL_CLEARANCE + 0.1 : 0.9);
-    const near = hazards.filter((hz) => Math.abs(s - hz.s) < hz.length / 2 + SETTLE);
+    const near = activeHazards.filter((hz) => {
+      let ds = Math.abs(s - hz.s);
+      if (isCircuit && length > 1) ds = Math.min(ds, Math.abs(length - ds));
+      return ds < hz.length / 2 + SETTLE;
+    });
 
     const previous = cost.slice();
     for (let c = 0; c < COLS; c++) {

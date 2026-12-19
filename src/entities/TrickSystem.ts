@@ -413,8 +413,8 @@ export class TrickSystem {
           ? 1
           : 0;
     if (flipDir !== 0) {
-      if (this.flipRate === 0 && Math.abs(this.airPitchAccum) < 0.2 && this.expectedAirTime >= REAL_JUMP_AIR_TIME) {
-        // With little air left (short ledge or late press), spin just fast enough to get all the way round
+      if (this.flipRate === 0 && this.expectedAirTime >= REAL_JUMP_AIR_TIME) {
+        // Recompute adaptive rotation speed whenever initiating a fresh flip so 2nd+ flips aren't stuck at flip #1's speed
         this.flipSpeed = this.rotationSpeed(FLIP_SPEED, airTime);
       }
       // Short ease-in so the rotation rolls off the lip instead of snapping
