@@ -1997,7 +1997,7 @@ body.touch-active .mobile-hud-bar {
   fill: currentColor;
 }
 
-/* --- Virtual Touch Controls: Landscape Stick + Portrait Full-Width Steering Bar & 3-Button Dock --- */
+/* --- Touch controls: steering thumb on one side, action buttons under the other --- */
 .touch-controls {
   position: fixed;
   inset: 0;
@@ -2006,170 +2006,382 @@ body.touch-active .mobile-hud-bar {
   user-select: none;
   -webkit-user-select: none;
   z-index: 30;
+  font-family: var(--font-hud);
+  /* One unit; every size below is a multiple, so tablets and small phones just change this */
+  --u: 1px;
+  --edge-start: max(18px, env(safe-area-inset-left, 0px));
+  --edge-end: max(18px, env(safe-area-inset-right, 0px));
+  --edge-b: max(18px, env(safe-area-inset-bottom, 0px));
+  --jump: calc(98 * var(--u));
+  --brake: calc(80 * var(--u));
+  --fire: calc(66 * var(--u));
+  --gas: calc(72 * var(--u));
 }
 
-.touch-steer-bar {
-  display: none;
+/* Left-handed: everything below is placed with inline-start/-end, so flipping the direction mirrors it */
+.touch-controls.swap-sides {
+  direction: rtl;
+  --edge-start: max(18px, env(safe-area-inset-right, 0px));
+  --edge-end: max(18px, env(safe-area-inset-left, 0px));
 }
 
-.touch-btn-bar-track {
-  display: none;
-}
-
-.touch-stick-zone {
+/* Steering thumb: the whole near side of the screen takes the touch, the pad appears under it */
+.touch-steer-zone {
   position: absolute;
-  left: 0;
+  inset-inline-start: 0;
+  top: 64px;
   bottom: 0;
-  width: 50vw;
-  height: 64vh;
+  width: 46%;
   pointer-events: auto;
   touch-action: none;
 }
 
-.touch-stick-base {
+.touch-controls.steer-tilt .touch-steer-zone {
+  display: none;
+}
+
+.touch-steer-rest {
   position: absolute;
-  left: calc(74px + env(safe-area-inset-left, 0px));
-  top: calc(100% - 82px - env(safe-area-inset-bottom, 0px));
-  width: 112px;
-  height: 112px;
-  transform: translate(-50%, -50%);
+  inset-inline-start: calc(var(--edge-start) + 14 * var(--u));
+  bottom: calc(var(--edge-b) + 26 * var(--u));
+  width: calc(196 * var(--u));
+  height: calc(58 * var(--u));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 calc(16 * var(--u));
+  border-radius: calc(29 * var(--u));
+  border: 1.5px solid rgba(245, 239, 230, 0.26);
+  background: rgba(16, 10, 8, 0.3);
+  color: rgba(245, 239, 230, 0.72);
   pointer-events: none;
-  opacity: 0.42;
-  transition: opacity 0.16s ease;
+  transition: opacity 0.18s ease;
 }
 
-.touch-stick-base.active {
-  opacity: 0.94;
+.steer-rest-chevron {
+  font-size: calc(22 * var(--u));
+  line-height: 1;
+  color: rgba(244, 185, 66, 0.82);
 }
 
-.touch-stick-ring {
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  background: radial-gradient(
-    circle,
-    rgba(255, 255, 255, 0.03) 0%,
-    rgba(16, 10, 8, 0.42) 76%
-  );
-  border: 1.5px solid rgba(245, 239, 230, 0.28);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
-  transition: border-color 0.14s ease;
+.steer-rest-label {
+  font-size: calc(12 * var(--u));
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  white-space: nowrap;
 }
 
-.touch-stick-base.active .touch-stick-ring {
-  border-color: rgba(244, 185, 66, 0.62);
-}
-
-.stick-brake-arc {
-  position: absolute;
-  inset: -2px;
-  border-radius: 50%;
-  border: 3px solid transparent;
-  border-bottom-color: rgba(224, 62, 45, 0.92);
+.touch-steer-zone.active .touch-steer-rest,
+.touch-controls.steer-arrows .touch-steer-rest {
   opacity: 0;
-  transition: opacity 0.12s ease;
-  pointer-events: none;
 }
 
-.touch-stick-base.is-braking .stick-brake-arc {
-  opacity: 1;
-}
-
-.touch-stick-knob {
+.touch-steer-pad {
   position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 44px;
-  height: 44px;
-  margin-left: -22px;
-  margin-top: -22px;
-  border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #ffd984, #d95d24 78%);
-  border: 2px solid rgba(255, 242, 208, 0.78);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.48);
-  transform: translate3d(0, 0, 0);
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  --throw: 76px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.1s ease;
   will-change: transform;
 }
 
-.touch-stick-base.is-braking .touch-stick-knob {
-  background: radial-gradient(circle at 35% 30%, #ff9d8a, #c93322 78%);
+.touch-controls.steer-drag .touch-steer-zone.active .touch-steer-pad {
+  opacity: 1;
 }
 
-.touch-actions {
+.steer-pad-track {
   position: absolute;
-  right: max(16px, env(safe-area-inset-right, 0px));
-  bottom: max(18px, env(safe-area-inset-bottom, 0px));
-  width: 174px;
-  height: 102px;
-  pointer-events: none;
-  touch-action: none;
+  left: calc(-1 * var(--throw) - 31px);
+  top: -31px;
+  width: calc(2 * var(--throw) + 62px);
+  height: 62px;
+  border-radius: 31px;
+  border: 1.5px solid rgba(245, 239, 230, 0.34);
+  background: rgba(16, 10, 8, 0.36);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
 }
 
+.touch-steer-pad.is-stick .steer-pad-track {
+  top: calc(-1 * var(--throw) - 31px);
+  height: calc(2 * var(--throw) + 62px);
+  border-radius: 50%;
+}
+
+.steer-pad-centre {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 2px;
+  height: 22px;
+  margin: -11px 0 0 -1px;
+  border-radius: 1px;
+  background: rgba(245, 239, 230, 0.4);
+}
+
+.steer-pad-fill {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: var(--throw);
+  height: 6px;
+  margin-top: -3px;
+  border-radius: 3px;
+  background: linear-gradient(90deg, rgba(244, 185, 66, 0.55), rgba(244, 185, 66, 0.95));
+  transform-origin: left center;
+  transform: scaleX(0);
+}
+
+.touch-steer-pad.is-stick .steer-pad-fill {
+  display: none;
+}
+
+.steer-pad-knob {
+  position: absolute;
+  left: -27px;
+  top: -27px;
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 244, 222, 0.92);
+  background: radial-gradient(circle at 38% 32%, #f7a066, var(--terracotta) 62%, #a8431a);
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.45);
+  will-change: transform;
+}
+
+/* Alternative: a pair of arrow buttons for the steering thumb */
+.touch-arrows {
+  position: absolute;
+  inset-inline-start: calc(var(--edge-start) + 4 * var(--u));
+  bottom: calc(var(--edge-b) + 8 * var(--u));
+  display: none;
+  flex-direction: row;
+  gap: calc(12 * var(--u));
+  pointer-events: none;
+}
+
+.touch-controls.swap-sides .touch-arrows {
+  flex-direction: row-reverse;
+}
+
+.touch-controls.steer-arrows .touch-arrows {
+  display: flex;
+}
+
+.touch-arrow {
+  width: calc(88 * var(--u));
+  height: calc(84 * var(--u));
+  display: grid;
+  place-items: center;
+  border-radius: calc(20 * var(--u));
+  border: 1.5px solid rgba(245, 239, 230, 0.36);
+  background: rgba(16, 10, 8, 0.42);
+  transition: transform 0.06s ease, background 0.06s ease;
+}
+
+.touch-arrow svg {
+  width: 46%;
+  height: 46%;
+  fill: rgba(245, 239, 230, 0.9);
+}
+
+.touch-arrow.pressed {
+  transform: scale(0.94);
+  background: rgba(217, 93, 36, 0.62);
+  border-color: var(--sun-gold);
+}
+
+/* Alternative: roll the phone to steer. The meter shows where level is */
+.touch-tilt-meter {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--edge-b) + 2px);
+  transform: translateX(-50%);
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  direction: ltr;
+  color: rgba(245, 239, 230, 0.6);
+}
+
+.touch-controls.steer-tilt .touch-tilt-meter {
+  display: flex;
+}
+
+.touch-tilt-meter small {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+}
+
+.tilt-track {
+  position: relative;
+  width: calc(150 * var(--u));
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(16, 10, 8, 0.5);
+  border: 1px solid rgba(245, 239, 230, 0.28);
+}
+
+.tilt-centre {
+  position: absolute;
+  left: 50%;
+  top: -4px;
+  width: 2px;
+  height: 12px;
+  margin-left: -1px;
+  background: rgba(245, 239, 230, 0.5);
+}
+
+.tilt-dot {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  border-radius: 50%;
+  background: var(--sun-gold);
+  box-shadow: 0 0 8px rgba(244, 185, 66, 0.7);
+}
+
+/* Action thumb */
 .touch-btn {
   position: absolute;
-  pointer-events: auto;
-  touch-action: none;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  border-radius: 50%;
+  gap: 1px;
+  margin: 0;
   padding: 0;
-  font-family: var(--font-hud);
+  border-radius: 50%;
+  border: 2px solid rgba(245, 239, 230, 0.42);
+  background: rgba(16, 10, 8, 0.46);
   color: var(--bone-cream);
-  background: rgba(16, 10, 8, 0.56);
-  border: 1.5px solid rgba(244, 185, 66, 0.36);
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
-  backdrop-filter: blur(5px);
-  -webkit-backdrop-filter: blur(5px);
-  cursor: pointer;
-  transition:
-    transform 0.08s ease,
-    background-color 0.12s ease,
-    border-color 0.12s ease,
-    box-shadow 0.14s ease;
+  font-family: var(--font-hud);
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  outline: none;
+  transition: transform 0.06s ease, background 0.08s ease, border-color 0.08s ease;
+}
+
+/* A thumb aims for the middle and lands near it: the button answers a little past its rim too */
+.touch-btn::after {
+  content: '';
+  position: absolute;
+  inset: calc(-11 * var(--u));
+  border-radius: 50%;
 }
 
 .touch-btn strong {
-  font-size: 0.96rem;
+  font-size: calc(17 * var(--u));
   font-weight: 700;
+  letter-spacing: 0.08em;
   line-height: 1;
-  letter-spacing: 0.06em;
+  pointer-events: none;
 }
 
 .touch-btn small {
-  font-size: 0.52rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  color: rgba(244, 185, 66, 0.9);
-  margin-top: 2px;
+  font-size: calc(9 * var(--u));
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  opacity: 0.72;
+  line-height: 1;
+  pointer-events: none;
 }
 
 .touch-btn.pressed {
-  transform: scale(0.92);
-  background: rgba(217, 93, 36, 0.84);
-  border-color: #ffe29a;
-}
-
-.touch-btn.touch-brake-btn {
-  display: none;
+  transform: scale(0.93);
 }
 
 .touch-jump-btn {
-  right: 0;
-  bottom: 0;
-  width: 78px;
-  height: 78px;
-  background: radial-gradient(
-    circle at 35% 30%,
-    rgba(217, 93, 36, 0.72),
-    rgba(18, 11, 8, 0.76)
-  );
-  border: 1.8px solid rgba(244, 185, 66, 0.58);
+  inset-inline-end: calc(var(--edge-end) + 4 * var(--u));
+  bottom: calc(var(--edge-b) + 8 * var(--u));
+  width: var(--jump);
+  height: var(--jump);
+  border-color: rgba(240, 109, 46, 0.9);
+  background: radial-gradient(circle at 50% 38%, rgba(240, 109, 46, 0.5), rgba(86, 34, 12, 0.62));
 }
 
 .touch-jump-btn strong {
-  font-size: 1rem;
+  font-size: calc(21 * var(--u));
+}
+
+.touch-jump-btn.pressed {
+  background: radial-gradient(circle at 50% 38%, rgba(247, 160, 102, 0.82), rgba(168, 67, 26, 0.82));
+}
+
+.touch-jump-btn.is-loaded {
+  border-color: var(--sun-gold);
+  box-shadow: 0 0 calc(18 * var(--u)) rgba(244, 185, 66, 0.7);
+}
+
+.touch-controls.is-airborne:not(.is-glider):not(.manual-tricks) .touch-jump-btn:not(.pressed) {
+  opacity: 0.62;
+}
+
+.touch-brake-btn {
+  inset-inline-end: calc(var(--edge-end) + var(--jump) + 20 * var(--u));
+  bottom: calc(var(--edge-b) + 2 * var(--u));
+  width: var(--brake);
+  height: var(--brake);
+  border-color: rgba(224, 62, 45, 0.82);
+  background: radial-gradient(circle at 50% 38%, rgba(224, 62, 45, 0.34), rgba(60, 14, 10, 0.6));
+}
+
+.touch-brake-btn.pressed {
+  background: radial-gradient(circle at 50% 38%, rgba(240, 96, 78, 0.85), rgba(150, 34, 24, 0.85));
+}
+
+/* Tilt steering leaves the other thumb free, so the brake moves under it and grows */
+.touch-controls.steer-tilt .touch-brake-btn {
+  inset-inline-end: auto;
+  inset-inline-start: calc(var(--edge-start) + 4 * var(--u));
+  bottom: calc(var(--edge-b) + 8 * var(--u));
+  width: var(--jump);
+  height: var(--jump);
+}
+
+.touch-controls.steer-tilt .touch-brake-btn strong {
+  font-size: calc(20 * var(--u));
+}
+
+.touch-fire-btn {
+  inset-inline-end: calc(var(--edge-end) + 12 * var(--u));
+  bottom: calc(var(--edge-b) + var(--jump) + 26 * var(--u));
+  width: var(--fire);
+  height: var(--fire);
+  border-color: transparent;
+  background: rgba(16, 10, 8, 0.5);
+}
+
+/* With auto fire the button is mostly an ammo gauge, though a tap still shoots */
+.touch-controls.auto-fire {
+  --fire: calc(52 * var(--u));
+}
+
+.touch-controls.auto-fire .touch-fire-btn strong {
+  font-size: calc(16 * var(--u));
+}
+
+.touch-controls.auto-fire .touch-fire-btn small {
+  font-size: calc(7.5 * var(--u));
+}
+
+.touch-fire-btn.pressed {
+  background: rgba(244, 185, 66, 0.4);
+}
+
+.touch-fire-btn.target-locked {
+  background: rgba(224, 62, 45, 0.5);
 }
 
 .touch-ring-svg {
@@ -2177,413 +2389,216 @@ body.touch-active .mobile-hud-bar {
   inset: -2px;
   width: calc(100% + 4px);
   height: calc(100% + 4px);
-  pointer-events: none;
   transform: rotate(-90deg);
+  pointer-events: none;
 }
 
 .touch-ring-bg {
   fill: none;
-  stroke: rgba(255, 255, 255, 0.08);
+  stroke: rgba(245, 239, 230, 0.2);
   stroke-width: 3;
 }
 
-.touch-preload-ring {
+.touch-jump-btn .touch-ring-bg {
+  stroke: none;
+}
+
+.touch-preload-ring,
+.touch-ammo-ring {
   fill: none;
-  stroke: var(--sun-gold);
-  stroke-width: 3.8;
+  stroke-width: 4;
   stroke-linecap: round;
   stroke-dasharray: 213.6;
   stroke-dashoffset: 213.6;
 }
 
+.touch-preload-ring {
+  stroke: var(--sun-gold);
+}
+
 .touch-ammo-ring {
-  fill: none;
-  stroke: rgba(244, 185, 66, 0.85);
-  stroke-width: 3.4;
-  stroke-linecap: round;
-  stroke-dasharray: 213.6;
+  stroke: var(--sun-gold);
   stroke-dashoffset: 0;
-  transition: stroke 0.14s ease;
-}
-
-.touch-fire-btn {
-  right: 92px;
-  bottom: 14px;
-  width: 70px;
-  height: 70px;
-  gap: 1px;
-  background: radial-gradient(
-    circle at 35% 30%,
-    rgba(244, 185, 66, 0.18),
-    rgba(16, 10, 8, 0.72)
-  );
-  border-color: rgba(244, 185, 66, 0.42);
-}
-
-.touch-fire-btn.target-locked {
-  border-color: var(--sun-gold);
-  box-shadow: 0 0 18px rgba(244, 185, 66, 0.48);
 }
 
 .touch-fire-btn.ammo-low .touch-ammo-ring {
   stroke: var(--danger-crimson);
 }
 
-.touch-fire-btn.ammo-low {
-  border-color: rgba(224, 62, 45, 0.7);
+.touch-fire-btn.ammo-low strong {
+  color: #ff8a7a;
 }
 
 .touch-fire-btn.is-reloading .touch-ammo-ring {
-  stroke: #ffe59c;
+  stroke: var(--bone-cream);
 }
 
-.fire-crosshair {
-  font-size: 1.05rem;
-  line-height: 0.9;
-  color: var(--bone-cream);
-  opacity: 0.92;
+.touch-gas-btn {
+  display: none;
+  inset-inline-end: calc(var(--edge-end) + var(--jump) + 4 * var(--u));
+  bottom: calc(var(--edge-b) + var(--brake) + 18 * var(--u));
+  width: var(--gas);
+  height: var(--gas);
+  border-color: rgba(122, 184, 92, 0.85);
+  background: radial-gradient(circle at 50% 38%, rgba(122, 184, 92, 0.34), rgba(22, 44, 14, 0.6));
 }
 
-.fire-meta {
+.touch-controls.manual-gas .touch-gas-btn {
   display: flex;
-  align-items: baseline;
-  gap: 3px;
 }
 
-.fire-meta strong {
-  font-size: 0.82rem;
+.touch-gas-btn.pressed {
+  background: radial-gradient(circle at 50% 38%, rgba(150, 214, 118, 0.85), rgba(62, 116, 40, 0.85));
+}
+
+/* First rides: one line of help above each thumb, gone once that thumb has done the thing */
+.touch-coach-tip {
+  position: absolute;
+  max-width: min(44vw, 250px);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 11px;
+  border-radius: 10px;
+  border-inline-start: 3px solid var(--sun-gold);
+  background: rgba(14, 9, 7, 0.78);
+  pointer-events: none;
+  transition: opacity 0.4s ease, transform 0.4s ease;
+}
+
+.touch-coach-tip strong {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
   color: var(--sun-gold);
 }
 
-.fire-meta small {
-  margin-top: 0;
-  font-size: 0.48rem;
+.touch-coach-tip span {
+  font-family: var(--font-body);
+  font-size: 11.5px;
+  line-height: 1.3;
   color: var(--bone-cream);
 }
 
-/* --- Portrait (Vertically Held Phone): Full-Width Thumb Steering + Brake / Attack / Jump Row Below --- */
+.touch-coach-tip.done {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+/* A thumb that is already steering doesn't need the tip sitting on its pad */
+.touch-steer-zone.active ~ .touch-coach .touch-coach-steer {
+  opacity: 0;
+}
+
+.touch-controls.manual-gas .touch-coach-act {
+  bottom: calc(var(--edge-b) + var(--brake) + var(--gas) + 30 * var(--u));
+}
+
+.touch-coach-steer {
+  inset-inline-start: calc(var(--edge-start) + 14 * var(--u));
+  bottom: calc(var(--edge-b) + 100 * var(--u));
+}
+
+.touch-coach-act {
+  inset-inline-end: calc(var(--edge-end) + var(--fire) + 26 * var(--u));
+  bottom: calc(var(--edge-b) + var(--jump) + 30 * var(--u));
+}
+
+/* Phone held upright: the thumbs reach the lower half, and the home bar needs clearing */
 @media (orientation: portrait) {
-  .touch-stick-zone {
-    display: none;
+  .touch-controls {
+    --edge-b: max(26px, calc(env(safe-area-inset-bottom, 0px) + 12px));
+    --edge-start: max(14px, env(safe-area-inset-left, 0px));
+    --edge-end: max(14px, env(safe-area-inset-right, 0px));
+    --jump: calc(92 * var(--u));
+    --brake: calc(76 * var(--u));
   }
-
-  .touch-steer-bar {
-    display: block;
-    position: absolute;
-    left: max(10px, env(safe-area-inset-left, 0px));
-    right: max(10px, env(safe-area-inset-right, 0px));
-    bottom: calc(max(12px, env(safe-area-inset-bottom, 0px)) + 64px + 10px);
-    height: 76px;
-    pointer-events: auto;
-    touch-action: none;
-    user-select: none;
-    -webkit-user-select: none;
+  .touch-controls.swap-sides {
+    --edge-start: max(14px, env(safe-area-inset-right, 0px));
+    --edge-end: max(14px, env(safe-area-inset-left, 0px));
   }
-
-  .touch-steer-track {
-    position: relative;
-    width: 100%;
-    height: 100%;
-    border-radius: 20px;
-    background: linear-gradient(180deg, rgba(22, 13, 10, 0.54), rgba(14, 9, 7, 0.72));
-    border: 1.5px solid rgba(244, 185, 66, 0.36);
-    box-shadow:
-      0 8px 22px rgba(0, 0, 0, 0.38),
-      inset 0 1px 0 rgba(255, 240, 210, 0.08);
-    backdrop-filter: blur(6px);
-    -webkit-backdrop-filter: blur(6px);
-    overflow: hidden;
-    transition: border-color 0.14s ease, box-shadow 0.14s ease;
+  .touch-steer-zone {
+    top: 48%;
+    width: 50%;
   }
-
-  .touch-steer-bar.active .touch-steer-track {
-    border-color: rgba(244, 185, 66, 0.76);
-    box-shadow:
-      0 8px 24px rgba(0, 0, 0, 0.46),
-      0 0 18px rgba(244, 185, 66, 0.18),
-      inset 0 1px 0 rgba(255, 240, 210, 0.14);
+  .touch-steer-rest {
+    width: calc(160 * var(--u));
+    inset-inline-start: calc(var(--edge-start) + 2 * var(--u));
   }
-
-  .touch-steer-center-tick {
-    position: absolute;
-    left: 50%;
-    top: 10px;
-    bottom: 24px;
-    width: 2px;
-    margin-left: -1px;
-    border-radius: 99px;
-    background: rgba(245, 239, 230, 0.14);
-    pointer-events: none;
+  .touch-brake-btn {
+    inset-inline-end: calc(var(--edge-end) + var(--jump) + 12 * var(--u));
   }
-
-  .touch-steer-anchor {
-    position: absolute;
-    left: 50%;
-    top: 10px;
-    bottom: 10px;
-    width: 2px;
-    margin-left: -1px;
-    border-radius: 99px;
-    background: rgba(244, 185, 66, 0.72);
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 0.12s ease;
+  .touch-arrow {
+    width: calc(76 * var(--u));
   }
-
-  .touch-steer-bar.active .touch-steer-anchor {
-    opacity: 0.8;
+  .touch-coach-steer {
+    inset-inline-start: var(--edge-start);
   }
-
-  .touch-steer-fill {
-    position: absolute;
-    top: 6px;
-    bottom: 6px;
-    left: 50%;
-    width: 0;
-    border-radius: 14px;
-    background: linear-gradient(90deg, rgba(217, 93, 36, 0.32), rgba(244, 185, 66, 0.44));
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 0.12s ease;
+  .touch-coach-act {
+    inset-inline-end: var(--edge-end);
+    bottom: calc(var(--edge-b) + var(--jump) + var(--fire) + 40 * var(--u));
   }
-
-  .touch-steer-bar.active .touch-steer-fill {
-    opacity: 1;
-  }
-
-  .touch-steer-chevron {
-    position: absolute;
-    top: 50%;
-    transform: translateY(-50%);
-    font-family: var(--font-hud);
-    font-size: 1.05rem;
-    font-weight: 700;
-    letter-spacing: -0.08em;
-    color: rgba(245, 239, 230, 0.34);
-    pointer-events: none;
-    transition: color 0.12s ease, transform 0.12s ease;
-  }
-
-  .touch-steer-left {
-    left: 16px;
-  }
-
-  .touch-steer-right {
-    right: 16px;
-  }
-
-  .touch-steer-bar.steer-left-active .touch-steer-left {
-    color: var(--sun-gold);
-    transform: translateY(-50%) scale(1.16);
-  }
-
-  .touch-steer-bar.steer-right-active .touch-steer-right {
-    color: var(--sun-gold);
-    transform: translateY(-50%) scale(1.16);
-  }
-
-  .touch-steer-hint {
-    position: absolute;
-    left: 50%;
-    bottom: 7px;
-    transform: translateX(-50%);
-    font-family: var(--font-hud);
-    font-size: 0.56rem;
-    font-weight: 700;
-    letter-spacing: 0.14em;
-    color: rgba(245, 239, 230, 0.58);
-    white-space: nowrap;
-    pointer-events: none;
-    transition: opacity 0.14s ease;
-  }
-
-  .touch-steer-bar.active .touch-steer-hint {
-    opacity: 0;
-  }
-
-  .touch-steer-thumb {
-    position: absolute;
-    left: 50%;
-    top: 40%;
-    width: 38px;
-    height: 38px;
-    margin-left: -19px;
-    margin-top: -19px;
-    border-radius: 50%;
-    background: radial-gradient(circle at 35% 30%, #ffd984, #d95d24 78%);
-    border: 2px solid rgba(255, 242, 208, 0.88);
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.52);
-    transform: translate3d(0, 0, 0);
-    will-change: transform;
-    pointer-events: none;
-    z-index: 2;
-    opacity: 0.94;
-    transition: transform 0.16s ease-out, top 0.14s ease, opacity 0.14s ease, box-shadow 0.14s ease;
-  }
-
-  .touch-steer-bar.active .touch-steer-thumb {
-    top: 50%;
-    opacity: 1;
-    box-shadow:
-      0 4px 16px rgba(0, 0, 0, 0.56),
-      0 0 18px rgba(244, 185, 66, 0.52);
-    transition: top 0.1s ease, opacity 0.1s ease, box-shadow 0.12s ease;
-  }
-
-  .touch-actions {
-    left: max(10px, env(safe-area-inset-left, 0px));
-    right: max(10px, env(safe-area-inset-right, 0px));
-    bottom: max(12px, env(safe-area-inset-bottom, 0px));
-    width: auto;
-    height: 64px;
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 8px;
-    transform: none !important;
-  }
-
-  .touch-btn {
-    position: relative;
-    right: auto;
-    bottom: auto;
-    width: 100%;
-    height: 100%;
-    border-radius: 15px;
-    overflow: hidden;
-    padding: 0 6px 6px;
-  }
-
-  .touch-btn strong {
-    font-size: 0.92rem;
-    letter-spacing: 0.08em;
-  }
-
-  .touch-btn small {
-    font-size: 0.54rem;
-    margin-top: 3px;
-  }
-
-  .touch-ring-svg {
-    display: none;
-  }
-
-  .touch-btn-bar-track {
-    display: block;
-    position: absolute;
-    left: 10px;
-    right: 10px;
-    bottom: 6px;
-    height: 3.5px;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.12);
-    overflow: hidden;
-    pointer-events: none;
-  }
-
-  .touch-btn-bar-fill {
-    width: 100%;
-    height: 100%;
-    border-radius: 999px;
-    transform-origin: left center;
-    transform: scaleX(0);
-    will-change: transform;
-  }
-
-  .touch-preload-bar-fill {
-    background: linear-gradient(90deg, var(--terracotta), var(--sun-gold));
-  }
-
-  .touch-ammo-bar-fill {
-    background: var(--sun-gold);
-    transform: scaleX(1);
-    transition: background-color 0.14s ease;
-  }
-
-  .touch-btn.touch-brake-btn {
-    display: flex;
-    background: linear-gradient(180deg, rgba(168, 38, 26, 0.34), rgba(18, 10, 9, 0.78));
-    border-color: rgba(235, 92, 74, 0.52);
-  }
-
-  .touch-brake-btn small {
-    color: rgba(255, 178, 163, 0.88);
-  }
-
-  .touch-brake-btn.pressed {
-    background: rgba(214, 52, 36, 0.86);
-    border-color: #ffc2b5;
-    box-shadow: 0 0 18px rgba(224, 62, 45, 0.52);
-  }
-
-  .touch-fire-btn {
-    flex-direction: column;
-    gap: 2px;
-    background: linear-gradient(180deg, rgba(244, 185, 66, 0.2), rgba(16, 10, 8, 0.78));
-    border-color: rgba(244, 185, 66, 0.46);
-  }
-
-  .touch-fire-btn .fire-crosshair {
-    display: none;
-  }
-
-  .touch-fire-btn .fire-meta {
-    flex-direction: column;
-    align-items: center;
-    gap: 2px;
-  }
-
-  .touch-fire-btn .fire-meta small {
-    order: -1;
-    font-size: 0.92rem;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    line-height: 1;
-    color: var(--bone-cream);
-  }
-
-  .touch-fire-btn .fire-meta strong {
-    font-size: 0.62rem;
-    letter-spacing: 0.06em;
-    color: var(--sun-gold);
-  }
-
-  .touch-fire-btn .fire-meta strong::before {
-    content: '⊕ ';
-  }
-
-  .touch-fire-btn.ammo-low .touch-ammo-bar-fill {
-    background: var(--danger-crimson);
-  }
-
-  .touch-fire-btn.is-reloading .touch-ammo-bar-fill {
-    background: #ffe59c;
-  }
-
-  .touch-jump-btn {
-    background: linear-gradient(180deg, rgba(217, 93, 36, 0.62), rgba(18, 11, 8, 0.82));
-    border-color: rgba(244, 185, 66, 0.6);
-  }
-
-  .touch-jump-btn strong {
-    font-size: 0.92rem;
+  .touch-tilt-meter {
+    bottom: calc(var(--edge-b) + var(--jump) + 30 * var(--u));
   }
 }
 
-@media (orientation: portrait) and (max-height: 700px) {
-  .touch-steer-bar {
-    bottom: calc(max(10px, env(safe-area-inset-bottom, 0px)) + 58px + 8px);
-    height: 68px;
-  }
-
-  .touch-actions {
-    bottom: max(10px, env(safe-area-inset-bottom, 0px));
-    height: 58px;
+/* Tablets: bigger hands-on-glass targets, further from the corner */
+@media (min-width: 740px) and (min-height: 740px) {
+  .touch-controls {
+    --u: 1.28px;
+    --edge-b: max(34px, env(safe-area-inset-bottom, 0px));
   }
 }
 
-.weapon-header,
-.ammo-pips {
-  cursor: pointer;
+/* Short landscape phones */
+@media (max-height: 380px) and (orientation: landscape) {
+  .touch-controls {
+    --u: 0.88px;
+    --edge-b: max(12px, env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* Narrow upright phones */
+@media (max-width: 370px) and (orientation: portrait) {
+  .touch-controls {
+    --u: 0.9px;
+  }
+}
+
+/* --- Phone menus: the button that gets you riding never scrolls out of reach --- */
+body.touch-active #start-run-btn,
+body.touch-active #pause-overlay .modal-buttons,
+body.touch-active #finish-overlay .modal-buttons {
+  position: sticky;
+  bottom: max(8px, env(safe-area-inset-bottom, 0px));
+  z-index: 4;
+}
+
+body.touch-active #start-run-btn {
+  min-height: 52px;
+  font-size: 1rem;
+  /* Settings scroll underneath: a solid skirt keeps the label readable */
+  box-shadow: 0 0 0 9px rgba(14, 9, 7, 0.96), 0 -16px 18px 9px rgba(14, 9, 7, 0.7);
+}
+
+body.touch-active #pause-overlay .modal-buttons,
+body.touch-active #finish-overlay .modal-buttons {
+  margin: 0 -9px;
+  padding: 9px;
+  border-radius: 8px;
+  background: rgba(14, 9, 7, 0.96);
+  box-shadow: 0 -14px 16px -4px rgba(14, 9, 7, 0.75);
+}
+
+body.touch-active .modal-buttons .primary-btn,
+body.touch-active .modal-buttons .secondary-btn {
+  min-height: 50px;
+}
+
+body.touch-active .enemy-pill,
+body.touch-active .cam-pill {
+  min-height: 40px;
 }
 
 /* --- Decluttered Mobile Gameplay HUD (Touch Only) --- */
@@ -2710,20 +2725,6 @@ body.touch-active .controls-grid-touch-3 .ctrl-item {
   }
 }
 
-/* Compact landscape phones */
-@media (max-height: 460px) {
-  body.touch-active .touch-stick-base {
-    left: calc(66px + env(safe-area-inset-left, 0px));
-    top: calc(100% - 68px - env(safe-area-inset-bottom, 0px));
-    transform: translate(-50%, -50%) scale(0.88);
-  }
-  body.touch-active .touch-actions {
-    bottom: max(12px, env(safe-area-inset-bottom, 0px));
-    transform: scale(0.88);
-    transform-origin: bottom right;
-  }
-}
-
 @media (max-height: 500px) {
   .overlay-card {
     padding: 16px 20px;
@@ -2833,20 +2834,6 @@ body.touch-active .controls-grid-touch-3 .ctrl-item {
   body.touch-active .m-hud-score-pill {
     min-width: 68px;
     padding: 5px 7px;
-  }
-  body.touch-active .touch-stick-base {
-    left: calc(64px + env(safe-area-inset-left, 0px));
-    top: calc(100% - 76px - env(safe-area-inset-bottom, 0px));
-    transform: translate(-50%, -50%) scale(0.92);
-  }
-}
-
-@media (max-width: 420px) and (orientation: landscape) {
-  body.touch-active .touch-actions {
-    right: max(12px, env(safe-area-inset-right, 0px));
-    bottom: max(16px, env(safe-area-inset-bottom, 0px));
-    transform: scale(0.94);
-    transform-origin: bottom right;
   }
 }
 

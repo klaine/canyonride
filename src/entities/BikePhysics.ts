@@ -71,6 +71,16 @@ const SHOULDER_MIN_NORMAL_Y = 0.86;
 const SHOULDER_MAX_OVER_EDGE = 1.6;
 /** Maximum vertical drop (m) below ledgeY where an off-edge shoulder still counts as rideable. */
 const SHOULDER_MAX_DROP = 1.35;
+/** Touch line hold: full thumb deflection holds this heading to the trail (rad) at walking pace... */
+const LINE_HOLD_MAX_SLOW = 0.52;
+/** ...easing down to this at top speed, so a full push always crosses the trail at a similar pace. */
+const LINE_HOLD_MAX_FAST = 0.30;
+/** Line hold: how hard a heading error is steered out (1/s). Critically damped against the steering lag. */
+const LINE_HOLD_GAIN = 7.0;
+/** Line hold: share of the trail's own bend that is steered for the rider; the rest is theirs to carve. */
+const LINE_HOLD_BEND_FOLLOW = 0.9;
+/** How fast steering swings the bike's heading in the air with Auto Tricks on (rad/s at full input). */
+const AIR_STEER_RATE = 0.65;
 /** Seconds of sliding/tumbling on an unrideable cliff slope before triggering a cliff plunge wipeout. */
 const CLIFF_SLIDE_MAX_TIME = 0.35;
 
@@ -122,6 +132,8 @@ export class BikePhysics {
   private slideYaw = 0;
   /** Smooth angular steering velocity (rad/s) for physical lean-in inertia. */
   private steerRateCur = 0;
+  /** How fast the trail is bending away under the bike (rad/s of heading offset), smoothed; feeds line hold. */
+  private roadYawRate = 0;
   /** Longitudinal weight transfer (-1 = forward nose-dive / front bite, +1 = rear squat / light front). */
   private weightTransfer = 0;
   /** Smoothed lateral tire acceleration (m/s^2, + turning right) for lean angle during drifts. */
@@ -300,6 +312,7 @@ export class BikePhysics {
     this.rearLock = 0;
     this.driftAngle = 0;
     this.steerRateCur = 0;
+    this.roadYawRate = 0;
     this.weightTransfer = 0;
     this.latAccelVisual = 0;
     this.shove = 0;
@@ -358,6 +371,7 @@ export class BikePhysics {
     this.rearLock = 0;
     this.driftAngle = 0;
     this.steerRateCur = 0;
+    this.roadYawRate = 0;
     this.weightTransfer = 0;
     this.latAccelVisual = 0;
     this.pitch = Math.atan(surf.slopeTan);
@@ -620,7 +634,11 @@ export class BikePhysics {
     const rut = this.path.relief.rutAmount(this.s, this.d, ps.halfWidth, this.branch);
     const localWet = this.localWetness;
     const longTraction = this.grip.traction(this.surface, rut, localWet);
-    const steerCmd = input.steerAxis;
+    const steerAxis = input.steerAxis;
+    // Touch line hold turns the thumb's "where to point along the trail" into the same handlebar command a
+    // key or stick gives, so tyres, slides and wall hits behave identically underneath it.
+    const lineHold = input.steerHold && this.grounded && !guided && this.speed > 0.25;
+    const steerCmd = lineHold ? this.lineHoldSteer(steerAxis) : steerAxis;
     const hasSteer = Math.abs(steerCmd) > 0.01;
     const spinThrottleScale =
       this.shotSpinTimer > 0
@@ -834,13 +852,7 @@ export class BikePhysics {
         // Pure Manual Steering (default): real steering inertia, weight-transfer turn-in,
         // inertial sideways drift momentum & caster self-alignment (zero spline-centering!).
         const lowSpeedScale = THREE.MathUtils.clamp(this.speed / 2.8, 0, 1);
-        const baseTurnRate = THREE.MathUtils.mapLinear(
-          THREE.MathUtils.clamp(this.speed, 6, MAX_SPEED),
-          6,
-          MAX_SPEED,
-          2.25,
-          1.36
-        );
+        const baseTurnRate = this.baseTurnRate();
         // Weight transfer: lifting off gas / braking loads the front wheel for sharper bite;
         // staying pinned on full throttle makes the front slightly lighter.
         const weightTurnMult =
@@ -985,8 +997,19 @@ export class BikePhysics {
         // In Auto Tricks mode, A/D stays free for gentle mid-air steering line adjustments on jumps,
         // but never lets a rider air-steer back uphill after dropping off a cliff below the trail deck!
         const fallenOffCliff = this.offCliff && (this.cliffSlideTime > 0 || this.y < ps.ledgeY - 0.45);
-        if (this.tricks.autoTricks && hasSteer && !fallenOffCliff) {
-          this.headingOffset = THREE.MathUtils.clamp(this.headingOffset + steerCmd * 0.65 * dt, -1.22, 1.22);
+        if (this.tricks.autoTricks && !fallenOffCliff) {
+          if (input.steerHold) {
+            // Line hold keeps working in flight with the same gentle authority, so a jump taken slightly
+            // crooked or over a bending trail still comes down on it instead of sailing off the outside.
+            const airRate = THREE.MathUtils.clamp(this.lineHoldRate(steerAxis), -AIR_STEER_RATE, AIR_STEER_RATE);
+            this.headingOffset = THREE.MathUtils.clamp(this.headingOffset + airRate * dt, -1.22, 1.22);
+          } else if (hasSteer) {
+            this.headingOffset = THREE.MathUtils.clamp(
+              this.headingOffset + steerAxis * AIR_STEER_RATE * dt,
+              -1.22,
+              1.22
+            );
+          }
         }
         if (this.cliffSlideTime <= 0) {
           this.slideVel *= Math.exp(-0.55 * dt);
@@ -1017,6 +1040,9 @@ export class BikePhysics {
       if (dRoadYaw > Math.PI) dRoadYaw -= Math.PI * 2;
       else if (dRoadYaw < -Math.PI) dRoadYaw += Math.PI * 2;
       this.headingOffset = THREE.MathUtils.clamp(this.headingOffset + dRoadYaw, -1.22, 1.22);
+      this.roadYawRate += (dRoadYaw / dt - this.roadYawRate) * (1 - Math.exp(-14 * dt));
+    } else {
+      this.roadYawRate = 0;
     }
 
     if (this.path.isCircuit) {
@@ -2166,6 +2192,31 @@ export class BikePhysics {
     return false;
   }
 
+  /** Turn rate (rad/s) a full steering command gives at this speed, before grip & weight transfer shape it. */
+  private baseTurnRate(): number {
+    return THREE.MathUtils.mapLinear(THREE.MathUtils.clamp(this.speed, 6, MAX_SPEED), 6, MAX_SPEED, 2.25, 1.36);
+  }
+
+  /**
+   * Line hold (touch): `axis` asks for a heading relative to the trail, 0 being parallel to it. Returns the
+   * turn rate (rad/s) that gets there while following the trail's own bend.
+   */
+  private lineHoldRate(axis: number): number {
+    const speedFrac = THREE.MathUtils.clamp((this.speed - 6) / (MAX_SPEED - 6), 0, 1);
+    const maxHeading = LINE_HOLD_MAX_SLOW + (LINE_HOLD_MAX_FAST - LINE_HOLD_MAX_SLOW) * speedFrac;
+    const error = axis * maxHeading - this.headingOffset;
+    return error * LINE_HOLD_GAIN - this.roadYawRate * LINE_HOLD_BEND_FOLLOW;
+  }
+
+  /**
+   * The steering command that line hold needs on the ground, capped at what full lock can do: a thumb at
+   * rest follows the trail, and a tight bend taken too fast still runs wide.
+   */
+  private lineHoldSteer(axis: number): number {
+    const fullLockRate = this.baseTurnRate() * THREE.MathUtils.clamp(this.speed / 2.8, 0.2, 1);
+    return THREE.MathUtils.clamp(this.lineHoldRate(axis) / fullLockRate, -1, 1);
+  }
+
   /** Heading that follows the safe line: its own direction, plus a correction for being off it. */
   private headingToSafeLine(): number {
     if (this.branch !== 'main') return THREE.MathUtils.clamp(-this.d * 0.24, -0.34, 0.34);
@@ -2424,6 +2475,7 @@ export class BikePhysics {
     this.rearLock = 0;
     this.driftAngle = 0;
     this.steerRateCur = 0;
+    this.roadYawRate = 0;
     this.weightTransfer = 0;
     this.latAccelVisual = 0;
     this.resetWallBounce();

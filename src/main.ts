@@ -77,7 +77,7 @@ import { EncounterManager, type ExtraRiderInfo } from './entities/EncounterManag
 import { CameraMode, CameraRig } from './camera/CameraRig';
 import { FreeFlyCamera } from './camera/FreeFlyCamera';
 import { formatTime, HUDController, GamePhase } from './ui/HUDController';
-import { TouchControls } from './ui/TouchControls';
+import { TOUCH_STEER_STYLES, TouchControls, type TouchSteerStyle } from './ui/TouchControls';
 import { DebugModal } from './ui/DebugModal';
 import { ControlsModal } from './ui/ControlsModal';
 import {
@@ -104,6 +104,10 @@ const ASSIST_KEY = 'canyonride_assist_v1';
 const AUTO_AIM_KEY = 'canyonride_autoaim_v1';
 const AUTO_GAS_KEY = 'canyonride_autothrottle_v2';
 const AUTO_TRICKS_KEY = 'canyonride_autotricks_v1';
+const TOUCH_STEER_KEY = 'canyonride_touch_steer_v1';
+const TOUCH_LINE_HOLD_KEY = 'canyonride_touch_linehold_v1';
+const TOUCH_AUTO_FIRE_KEY = 'canyonride_touch_autofire_v1';
+const TOUCH_SWAP_KEY = 'canyonride_touch_swap_v1';
 const CONTROL_SENSITIVITY_KEY = 'canyonride_control_sensitivity_v1';
 const FORGIVING_GAPS_KEY = 'canyonride_forgiving_gaps_v1';
 const CIRCUIT_MODE_KEY = 'canyonride_circuit_mode_v1';
@@ -244,6 +248,16 @@ class CanyonRideApp {
   private autoThrottlePref = false;
   /** Auto Tricks (on by default): fits a landable trick automatically to each jump so W/S/A/D stay focused on riding. */
   private autoTricks = true;
+  /** A spare history entry is in place to swallow an accidental "back" swipe while riding. */
+  private backGuardArmed = false;
+  private wentFullscreen = false;
+  /** Android phones go full screen when a ride starts (`?fullscreen=off` to keep the browser bars). */
+  private autoFullscreen = true;
+  /** Touch screens: how the steering thumb steers, and what the other thumb is spared. */
+  private touchSteerStyle: TouchSteerStyle = 'drag';
+  private touchLineHold = true;
+  private touchAutoFire = true;
+  private touchSwapSides = false;
   /** User-configurable steering & flight sensitivity percentage (25..200, default 100). */
   private controlSensitivityPct = 100;
   private prevAutoAimLocked = false;
@@ -412,6 +426,22 @@ class CanyonRideApp {
     this.input.autoThrottle = this.autoThrottlePref;
     this.autoTricks = this.loadSwitch(AUTO_TRICKS_KEY, params.get('autotricks'), true);
     this.tricks.autoTricks = this.autoTricks;
+    const urlSteer = params.get('steer')?.toLowerCase();
+    let savedSteer: string | null = null;
+    try {
+      savedSteer = window.localStorage.getItem(TOUCH_STEER_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    const steerPick = urlSteer ?? savedSteer ?? 'drag';
+    this.touchSteerStyle = (TOUCH_STEER_STYLES as readonly string[]).includes(steerPick)
+      ? (steerPick as TouchSteerStyle)
+      : 'drag';
+    this.touchLineHold = this.loadSwitch(TOUCH_LINE_HOLD_KEY, params.get('linehold'), true);
+    this.touchAutoFire = this.loadSwitch(TOUCH_AUTO_FIRE_KEY, params.get('autofire'), true);
+    this.touchSwapSides = this.loadSwitch(TOUCH_SWAP_KEY, params.get('lefty'), false);
+    this.autoFullscreen = !['off', 'false', '0'].includes(params.get('fullscreen')?.toLowerCase() ?? '');
+    this.input.touchLineHold = this.touchLineHold;
     const urlSensRaw = params.get('sensitivity') ?? params.get('controlSensitivity');
     let initSens = 100;
     try {
@@ -580,6 +610,12 @@ class CanyonRideApp {
     this.hud.setRenderScaleUI(1, this.graphicsSettings.dynamicRes);
     this.touchControls = new TouchControls(this.input, this.canvas);
     this.touchControls.setGliderMode(this.isGliderMode);
+    this.touchControls.setAutoTricks(this.autoTricks);
+    this.touchControls.setTiltUnavailableListener(() => {
+      this.setTouchSteerStyle('drag');
+      this.hud.showToast('TILT NOT AVAILABLE · DRAG STEERING');
+    });
+    this.applyTouchOptions();
     this.hud.syncTouchSetupState(this.input.isTouchActive);
     installZoomGuard(() => this.phase === 'playing');
     this.input.setTouchActivatedListener(() => {
@@ -603,6 +639,7 @@ class CanyonRideApp {
         this.hud.setAutoGasUI(true);
       }
       this.input.autoThrottle = this.autoThrottlePref;
+      this.applyTouchOptions();
       this.hud.syncTouchSetupState(true);
       this.hud.setPhase(this.phase);
       this.touchControls.setPhase(this.phase);
@@ -690,6 +727,14 @@ class CanyonRideApp {
     });
     window.addEventListener('hashchange', () => this.applyFreeCamHash());
     window.addEventListener('popstate', () => {
+      if (this.backGuardArmed) {
+        // The spare history entry took the hit: a back swipe from the screen edge pauses instead of leaving
+        this.backGuardArmed = false;
+        if (this.phase === 'playing') {
+          this.setPhase('paused');
+          return;
+        }
+      }
       const urlSeed = new URLSearchParams(window.location.search).get('seed');
       if (urlSeed && urlSeed.trim().length > 0) {
         const clean = this.normalizeSeed(urlSeed);
@@ -699,6 +744,13 @@ class CanyonRideApp {
         }
       }
       this.syncSeedUrl(this.seed);
+    });
+    document.addEventListener('fullscreenchange', () => {
+      // Swiped out of full screen mid-ride: stop the clock rather than ride blind behind the browser bars
+      if (!document.fullscreenElement && this.wentFullscreen && this.phase === 'playing') {
+        this.setPhase('paused');
+      }
+      this.wentFullscreen = Boolean(document.fullscreenElement);
     });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
@@ -2027,6 +2079,41 @@ class CanyonRideApp {
       });
     }
 
+    for (const pill of this.hud.touchSteerPills) {
+      pill.addEventListener('click', () => {
+        pill.blur();
+        const style = pill.dataset.touchSteer ?? 'drag';
+        if ((TOUCH_STEER_STYLES as readonly string[]).includes(style)) {
+          this.setTouchSteerStyle(style as TouchSteerStyle);
+        }
+      });
+    }
+    for (const pill of this.hud.lineHoldPills) {
+      pill.addEventListener('click', () => {
+        pill.blur();
+        this.touchLineHold = pill.dataset.lineHold === 'on';
+        this.input.touchLineHold = this.touchLineHold;
+        this.saveSwitch(TOUCH_LINE_HOLD_KEY, this.touchLineHold);
+        this.applyTouchOptions();
+      });
+    }
+    for (const pill of this.hud.autoFirePills) {
+      pill.addEventListener('click', () => {
+        pill.blur();
+        this.touchAutoFire = pill.dataset.autoFire === 'on';
+        this.saveSwitch(TOUCH_AUTO_FIRE_KEY, this.touchAutoFire);
+        this.applyTouchOptions();
+      });
+    }
+    for (const pill of this.hud.touchSidePills) {
+      pill.addEventListener('click', () => {
+        pill.blur();
+        this.touchSwapSides = pill.dataset.touchSide === 'left';
+        this.saveSwitch(TOUCH_SWAP_KEY, this.touchSwapSides);
+        this.applyTouchOptions();
+      });
+    }
+
     this.hud.pauseMuteBtn?.addEventListener('click', () => {
       this.audio.unlock();
       this.hud.pauseMuteBtn?.blur();
@@ -2792,6 +2879,7 @@ class CanyonRideApp {
     }
     this.hud.setAutoAimUI(enabled);
     this.saveSwitch(AUTO_AIM_KEY, enabled);
+    this.applyTouchOptions();
   }
 
   private setAutoGas(enabled: boolean): void {
@@ -2805,9 +2893,33 @@ class CanyonRideApp {
     this.saveSwitch(AUTO_GAS_KEY, enabled);
   }
 
+  /** Pushes the touch options to the on-screen controls and the menu pills. */
+  private applyTouchOptions(): void {
+    this.touchControls.setOptions({
+      steerStyle: this.touchSteerStyle,
+      swapSides: this.touchSwapSides,
+      // Auto fire shoots on an auto-aim lock, so without auto-aim there is nothing for it to shoot at
+      autoFire: this.touchAutoFire && this.autoAim.enabled,
+    });
+    this.hud.setTouchOptionsUI(this.touchSteerStyle, this.touchLineHold, this.touchAutoFire, this.touchSwapSides);
+  }
+
+  private setTouchSteerStyle(style: TouchSteerStyle): void {
+    this.touchSteerStyle = style;
+    try {
+      window.localStorage.setItem(TOUCH_STEER_KEY, style);
+    } catch {
+      // ignore storage errors
+    }
+    this.applyTouchOptions();
+    // Still inside the tap that chose it, which is the only place iOS will grant the motion sensor
+    this.touchControls.armTilt();
+  }
+
   private setAutoTricks(enabled: boolean): void {
     this.autoTricks = enabled;
     this.tricks.autoTricks = enabled;
+    this.touchControls.setAutoTricks(enabled);
     for (const ep of this.extraPlayers) {
       ep.tricks.autoTricks = enabled;
     }
@@ -2998,6 +3110,34 @@ class CanyonRideApp {
     this.setPhase('playing');
   }
 
+  /**
+   * Phones steer with a thumb beside the screen edge, where browsers listen for their own gestures. A spare
+   * history entry turns an accidental "back" swipe into a pause, and Android gets the whole screen.
+   */
+  private enterTouchRide(): void {
+    if (!this.input.isTouchActive || this.devShotFreezeAt >= 0) return;
+    if (!this.backGuardArmed) {
+      try {
+        window.history.pushState({ canyonRideGuard: true }, '');
+        this.backGuardArmed = true;
+      } catch {
+        // ignore history errors (sandboxed frames)
+      }
+    }
+    // iPadOS full screen has its own swipe-down-to-exit, which a steering thumb would keep triggering
+    const root = document.documentElement;
+    if (
+      this.autoFullscreen &&
+      /Android/i.test(navigator.userAgent) &&
+      document.fullscreenEnabled &&
+      !document.fullscreenElement &&
+      typeof root.requestFullscreen === 'function'
+    ) {
+      // Only granted inside a tap (START, RESUME); anywhere else the browser refuses and nothing changes
+      root.requestFullscreen({ navigationUI: 'hide' }).catch(() => undefined);
+    }
+  }
+
   private setPhase(phase: GamePhase): void {
     this.phase = phase;
     this.input.isPlaying = phase === 'playing';
@@ -3009,6 +3149,7 @@ class CanyonRideApp {
       this.hud.setRenderScaleUI(this.dynamicResolution?.scale ?? 1, this.graphicsSettings.dynamicRes);
     }
     if (phase === 'title' && this.worldReady) this.refreshChallenge();
+    if (phase === 'playing') this.enterTouchRide();
     this.touchControls.setPhase(phase);
     if (phase !== 'playing') {
       this.audio.updateContinuous(false, 0, false, true, 0);
@@ -5169,6 +5310,18 @@ class CanyonRideApp {
         cameraMode: this.cameraRig.mode,
         topCameraDistance: Math.round(this.cameraRig.topDistance * 10) / 10,
         touchActive: this.input.isTouchActive,
+        touch: {
+          steerStyle: this.touchSteerStyle,
+          lineHold: this.touchLineHold,
+          autoFire: this.touchAutoFire,
+          swapSides: this.touchSwapSides,
+          steerAxis: Math.round(this.input.touchSteerAxis * 1000) / 1000,
+          steerHold: this.input.steerHold,
+          brake: this.input.touchBrake,
+          throttle: this.input.touchThrottle,
+          jumpHeld: this.input.touchJumpHeld,
+          fireHeld: this.input.touchFireHeld,
+        },
         controlSensitivityPct: this.controlSensitivityPct,
         shaderProgramCount: this.renderer.info.programs?.length ?? 0,
         fps: Math.round(this.fpsAvg),

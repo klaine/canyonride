@@ -187,83 +187,84 @@
       </div>
     </footer>
 
-    <!-- Virtual Touch Controls: Portrait Full-Width Thumb Steering + Brake/Attack/Jump Dock & Landscape Stick + Actions -->
+    <!-- Touch controls: one thumb steers anywhere on its side of the screen, the other works the action buttons -->
     <div id="touch-controls" class="touch-controls hidden" aria-label="Touch gameplay controls">
-      <div id="touch-stick-zone" class="touch-stick-zone">
-        <div id="touch-stick-base" class="touch-stick-base">
-          <div class="touch-stick-ring"></div>
-          <div class="stick-brake-arc" aria-hidden="true"></div>
-          <div id="touch-stick-knob" class="touch-stick-knob"></div>
-        </div>
-      </div>
-
       <div
-        id="touch-steer-bar"
-        class="touch-steer-bar"
+        id="touch-steer-zone"
+        class="touch-steer-zone"
         role="slider"
-        aria-label="Full-width thumb steering control"
+        aria-label="Steering"
         aria-valuemin="-100"
         aria-valuemax="100"
         aria-valuenow="0"
       >
-        <div id="touch-steer-track" class="touch-steer-track">
-          <span class="touch-steer-chevron touch-steer-left" aria-hidden="true">‹‹</span>
-          <div class="touch-steer-center-tick" aria-hidden="true"></div>
-          <div id="touch-steer-anchor" class="touch-steer-anchor" aria-hidden="true"></div>
-          <div id="touch-steer-fill" class="touch-steer-fill" aria-hidden="true"></div>
-          <span id="touch-steer-hint" class="touch-steer-hint">SLIDE THUMB TO STEER</span>
-          <span class="touch-steer-chevron touch-steer-right" aria-hidden="true">››</span>
-          <div id="touch-steer-thumb" class="touch-steer-thumb" aria-hidden="true"></div>
+        <div id="touch-steer-rest" class="touch-steer-rest" aria-hidden="true">
+          <span class="steer-rest-chevron">&lsaquo;&lsaquo;</span>
+          <span id="touch-steer-hint" class="steer-rest-label">STEER</span>
+          <span class="steer-rest-chevron">&rsaquo;&rsaquo;</span>
+        </div>
+        <div id="touch-steer-pad" class="touch-steer-pad" aria-hidden="true">
+          <div class="steer-pad-track">
+            <div class="steer-pad-centre"></div>
+            <div id="touch-steer-fill" class="steer-pad-fill"></div>
+          </div>
+          <div id="touch-steer-knob" class="steer-pad-knob"></div>
+        </div>
+        <div id="touch-arrows" class="touch-arrows" aria-hidden="true">
+          <div id="touch-arrow-left" class="touch-arrow">
+            <svg viewBox="0 0 24 24"><path d="M15.5 4.5 7 12l8.5 7.5z" /></svg>
+          </div>
+          <div id="touch-arrow-right" class="touch-arrow">
+            <svg viewBox="0 0 24 24"><path d="M8.5 4.5 17 12l-8.5 7.5z" /></svg>
+          </div>
         </div>
       </div>
 
-      <div id="touch-actions" class="touch-actions">
-        <button
-          type="button"
-          id="touch-brake-btn"
-          class="touch-btn touch-brake-btn"
-          aria-label="Hold to brake and slide"
-        >
-          <strong id="touch-brake-label">BRAKE</strong>
-          <small id="touch-brake-sub">HOLD</small>
-        </button>
+      <div id="touch-tilt-meter" class="touch-tilt-meter" aria-hidden="true">
+        <div class="tilt-track">
+          <div class="tilt-centre"></div>
+          <div id="touch-tilt-dot" class="tilt-dot"></div>
+        </div>
+        <small>TILT TO STEER</small>
+      </div>
 
-        <button
-          type="button"
-          id="touch-fire-btn"
-          class="touch-btn touch-fire-btn"
-          aria-label="Attack with pistol (drag to fine aim)"
-        >
-          <svg viewBox="0 0 76 76" class="touch-ring-svg" aria-hidden="true">
-            <circle cx="38" cy="38" r="34" class="touch-ring-bg" />
-            <circle cx="38" cy="38" r="34" id="touch-ammo-ring" class="touch-ammo-ring" />
-          </svg>
-          <div class="touch-btn-bar-track" aria-hidden="true">
-            <div id="touch-ammo-bar" class="touch-btn-bar-fill touch-ammo-bar-fill"></div>
-          </div>
-          <span class="fire-crosshair" aria-hidden="true">⊕</span>
-          <span class="fire-meta">
-            <strong id="touch-ammo-count">8</strong>
-            <small id="touch-fire-label">ATTACK</small>
-          </span>
-        </button>
+      <button type="button" id="touch-gas-btn" class="touch-btn touch-gas-btn" aria-label="Throttle">
+        <strong>GAS</strong>
+        <small>HOLD</small>
+      </button>
 
-        <button
-          type="button"
-          id="touch-jump-btn"
-          class="touch-btn touch-jump-btn"
-          aria-label="Hold to preload suspension, release to pop jump"
-        >
-          <svg viewBox="0 0 76 76" class="touch-ring-svg" aria-hidden="true">
-            <circle cx="38" cy="38" r="34" class="touch-ring-bg" />
-            <circle cx="38" cy="38" r="34" id="touch-preload-ring" class="touch-preload-ring" />
-          </svg>
-          <div class="touch-btn-bar-track" aria-hidden="true">
-            <div id="touch-preload-bar" class="touch-btn-bar-fill touch-preload-bar-fill"></div>
-          </div>
-          <strong id="touch-jump-label">JUMP</strong>
-          <small id="touch-jump-sub">HOLD</small>
-        </button>
+      <button type="button" id="touch-brake-btn" class="touch-btn touch-brake-btn" aria-label="Brake (hold)">
+        <strong id="touch-brake-label">BRAKE</strong>
+        <small id="touch-brake-sub">HOLD</small>
+      </button>
+
+      <button type="button" id="touch-fire-btn" class="touch-btn touch-fire-btn" aria-label="Fire pistol">
+        <svg viewBox="0 0 76 76" class="touch-ring-svg" aria-hidden="true">
+          <circle cx="38" cy="38" r="34" class="touch-ring-bg" />
+          <circle cx="38" cy="38" r="34" id="touch-ammo-ring" class="touch-ammo-ring" />
+        </svg>
+        <strong id="touch-ammo-count">8</strong>
+        <small id="touch-fire-label">FIRE</small>
+      </button>
+
+      <button type="button" id="touch-jump-btn" class="touch-btn touch-jump-btn" aria-label="Jump (hold to load, release to pop)">
+        <svg viewBox="0 0 76 76" class="touch-ring-svg" aria-hidden="true">
+          <circle cx="38" cy="38" r="34" class="touch-ring-bg" />
+          <circle cx="38" cy="38" r="34" id="touch-preload-ring" class="touch-preload-ring" />
+        </svg>
+        <strong id="touch-jump-label">JUMP</strong>
+        <small id="touch-jump-sub">HOLD</small>
+      </button>
+
+      <div id="touch-coach" class="touch-coach hidden" aria-live="polite">
+        <div id="touch-coach-steer" class="touch-coach-tip touch-coach-steer">
+          <strong id="touch-coach-steer-title">DRAG TO STEER</strong>
+          <span id="touch-coach-steer-body">Let go and the bike follows the trail</span>
+        </div>
+        <div id="touch-coach-act" class="touch-coach-tip touch-coach-act">
+          <strong id="touch-coach-act-title">HOLD JUMP, RELEASE TO POP</strong>
+          <span id="touch-coach-act-body">Brake before tight turns</span>
+        </div>
       </div>
     </div>
 
@@ -530,6 +531,41 @@
                 <button type="button" class="enemy-pill autoaim-pill active" data-autoaim="off">OFF</button>
               </div>
             </div>
+            <div
+              class="enemies-toggle-row touch-only-toggle"
+              title="Drag: slide a thumb sideways. Arrows: left and right buttons. Tilt: roll the phone like a handlebar"
+            >
+              <span class="param-label">TOUCH STEERING</span>
+              <div class="enemies-pills" role="group" aria-label="Touch steering style">
+                <button type="button" class="enemy-pill touch-steer-pill active" data-touch-steer="drag">DRAG</button>
+                <button type="button" class="enemy-pill touch-steer-pill" data-touch-steer="arrows">ARROWS</button>
+                <button type="button" class="enemy-pill touch-steer-pill" data-touch-steer="tilt">TILT</button>
+              </div>
+            </div>
+            <div
+              class="enemies-toggle-row touch-only-toggle bike-only-setting"
+              title="Your thumb picks a line across the trail and the bike keeps following the trail when you let go. Off: raw handlebar steering"
+            >
+              <span class="param-label">LINE HOLD</span>
+              <div class="enemies-pills" role="group" aria-label="Toggle touch line hold steering">
+                <button type="button" class="enemy-pill line-hold-pill active" data-line-hold="on">ON</button>
+                <button type="button" class="enemy-pill line-hold-pill" data-line-hold="off">OFF</button>
+              </div>
+            </div>
+            <div class="enemies-toggle-row touch-only-toggle" title="Fires by itself once auto-aim has locked on. Off: a FIRE button">
+              <span class="param-label">AUTO FIRE</span>
+              <div class="enemies-pills" role="group" aria-label="Toggle auto fire">
+                <button type="button" class="enemy-pill auto-fire-pill active" data-auto-fire="on">ON</button>
+                <button type="button" class="enemy-pill auto-fire-pill" data-auto-fire="off">OFF</button>
+              </div>
+            </div>
+            <div class="enemies-toggle-row touch-only-toggle" title="Which thumb works the buttons; the other one steers">
+              <span class="param-label">BUTTONS UNDER</span>
+              <div class="enemies-pills" role="group" aria-label="Which thumb works the buttons">
+                <button type="button" class="enemy-pill touch-side-pill active" data-touch-side="right">RIGHT THUMB</button>
+                <button type="button" class="enemy-pill touch-side-pill" data-touch-side="left">LEFT THUMB</button>
+              </div>
+            </div>
             <div class="enemies-toggle-row">
               <span class="param-label">ENEMIES</span>
               <div class="enemies-pills" role="group" aria-label="Toggle enemies">
@@ -710,15 +746,15 @@
         </div>
 
         <div class="controls-grid controls-grid-touch controls-grid-touch-3 bike-only-controls">
-          <div class="ctrl-item"><strong>STEER BAR</strong><span>Full-Width Thumb Slide (Auto-Gas On)</span></div>
-          <div class="ctrl-item"><strong>BRAKE / JUMP</strong><span>Hold Brake to Slide · Hold/Release Jump</span></div>
-          <div class="ctrl-item"><strong>ATTACK</strong><span>Auto-Aim Fire · Auto-Reload</span></div>
+          <div class="ctrl-item"><strong>ONE THUMB STEERS</strong><span>Drag sideways · let go to follow the trail</span></div>
+          <div class="ctrl-item"><strong>OTHER THUMB</strong><span>Hold JUMP, release to pop · BRAKE for tight turns</span></div>
+          <div class="ctrl-item"><strong>PISTOL</strong><span>Aims, fires &amp; reloads itself · tap a target to pick it</span></div>
         </div>
 
         <div class="controls-grid controls-grid-touch controls-grid-touch-3 glider-only-controls">
-          <div class="ctrl-item"><strong>STEER BAR</strong><span>Slide to Bank · Up/Down Dive &amp; Climb</span></div>
-          <div class="ctrl-item"><strong>FLARE / BOOST</strong><span>Hold Flare Brake · Hold Boost / Tap Roll</span></div>
-          <div class="ctrl-item"><strong>ATTACK</strong><span>Auto-Aim Fire · Auto-Reload</span></div>
+          <div class="ctrl-item"><strong>ONE THUMB FLIES</strong><span>Sideways banks · up dives · down climbs</span></div>
+          <div class="ctrl-item"><strong>OTHER THUMB</strong><span>Hold BOOST, tap to roll · FLARE to slow</span></div>
+          <div class="ctrl-item"><strong>PISTOL</strong><span>Aims, fires &amp; reloads itself · tap a target to pick it</span></div>
         </div>
 
         <div class="controls-grid controls-grid-desktop two-player-only-controls">
@@ -989,6 +1025,35 @@
             <button type="button" class="enemy-pill autoaim-pill active" data-autoaim="off">OFF</button>
           </div>
         </div>
+        <div class="assist-inline touch-only-toggle">
+          <span class="param-label">TOUCH STEERING</span>
+          <div class="enemies-pills" role="group" aria-label="Touch steering style">
+            <button type="button" class="enemy-pill touch-steer-pill active" data-touch-steer="drag">DRAG</button>
+            <button type="button" class="enemy-pill touch-steer-pill" data-touch-steer="arrows">ARROWS</button>
+            <button type="button" class="enemy-pill touch-steer-pill" data-touch-steer="tilt">TILT</button>
+          </div>
+        </div>
+        <div class="assist-inline touch-only-toggle bike-only-setting">
+          <span class="param-label">LINE HOLD · LET GO TO FOLLOW THE TRAIL</span>
+          <div class="enemies-pills" role="group" aria-label="Toggle touch line hold steering">
+            <button type="button" class="enemy-pill line-hold-pill active" data-line-hold="on">ON</button>
+            <button type="button" class="enemy-pill line-hold-pill" data-line-hold="off">OFF</button>
+          </div>
+        </div>
+        <div class="assist-inline touch-only-toggle">
+          <span class="param-label">AUTO FIRE · SHOOTS ON LOCK</span>
+          <div class="enemies-pills" role="group" aria-label="Toggle auto fire">
+            <button type="button" class="enemy-pill auto-fire-pill active" data-auto-fire="on">ON</button>
+            <button type="button" class="enemy-pill auto-fire-pill" data-auto-fire="off">OFF</button>
+          </div>
+        </div>
+        <div class="assist-inline touch-only-toggle">
+          <span class="param-label">BUTTONS UNDER</span>
+          <div class="enemies-pills" role="group" aria-label="Which thumb works the buttons">
+            <button type="button" class="enemy-pill touch-side-pill active" data-touch-side="right">RIGHT THUMB</button>
+            <button type="button" class="enemy-pill touch-side-pill" data-touch-side="left">LEFT THUMB</button>
+          </div>
+        </div>
         <div id="pause-pvp-collide-row" class="assist-inline hidden">
           <span class="param-label">BIKE COLLISION · BUMP &amp; RUB BARS</span>
           <div class="enemies-pills" role="group" aria-label="Toggle player bike collisions">
@@ -1035,14 +1100,14 @@
             <div class="ctrl-item ctrl-item-wide ctrl-item-pad"><strong data-pad-summary-label="glider">GAMEPAD (XBOX)</strong><span data-pad-summary="glider">L-Stick Bank &amp; Dive/Climb · R-Stick Aim · RB Shoot · A Flare · LB Tuck Boost · Y/B Barrel Roll</span></div>
           </div>
           <div class="controls-grid controls-grid-touch controls-grid-touch-3 pause-controls-grid bike-only-controls">
-            <div class="ctrl-item"><strong>STEER BAR</strong><span>Full-Width Thumb Slide</span></div>
-            <div class="ctrl-item"><strong>BRAKE / JUMP</strong><span>Hold Brake · Hold/Release Pop</span></div>
-            <div class="ctrl-item"><strong>ATTACK</strong><span>Auto-Aim Fire · Auto-Reload</span></div>
+            <div class="ctrl-item"><strong>ONE THUMB STEERS</strong><span>Drag sideways · let go to follow the trail</span></div>
+            <div class="ctrl-item"><strong>OTHER THUMB</strong><span>Hold JUMP, release to pop · BRAKE</span></div>
+            <div class="ctrl-item"><strong>PISTOL</strong><span>Aims, fires &amp; reloads itself</span></div>
           </div>
           <div class="controls-grid controls-grid-touch controls-grid-touch-3 pause-controls-grid glider-only-controls">
-            <div class="ctrl-item"><strong>STEER BAR</strong><span>Bank · Up/Down Pitch</span></div>
-            <div class="ctrl-item"><strong>FLARE / BOOST</strong><span>Hold Flare · Boost / Tap Roll</span></div>
-            <div class="ctrl-item"><strong>ATTACK</strong><span>Auto-Aim Fire · Auto-Reload</span></div>
+            <div class="ctrl-item"><strong>ONE THUMB FLIES</strong><span>Sideways banks · up dives · down climbs</span></div>
+            <div class="ctrl-item"><strong>OTHER THUMB</strong><span>Hold BOOST, tap to roll · FLARE</span></div>
+            <div class="ctrl-item"><strong>PISTOL</strong><span>Aims, fires &amp; reloads itself</span></div>
           </div>
           <div class="controls-grid controls-grid-desktop pause-controls-grid two-player-only-controls">
             <div class="ctrl-item ctrl-p1"><strong>P1 (#42)</strong><span>WASD · Space Pop · F/LMB Shoot · R Rld · V Cam</span></div>

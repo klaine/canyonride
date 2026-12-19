@@ -35,6 +35,11 @@ export interface PlayerInput {
   readonly steerLeft: boolean;
   readonly steerRight: boolean;
   readonly steerAxis: number;
+  /**
+   * Touch "line hold": `steerAxis` is a heading to hold relative to the trail rather than a turn rate,
+   * so a resting or lifted thumb rides parallel to the trail and follows its bends.
+   */
+  readonly steerHold: boolean;
   /** User-configurable steering & flight sensitivity multiplier (0.25..2.0, default 1.0). */
   readonly controlSensitivity: number;
   readonly shift: boolean;
@@ -283,6 +288,9 @@ export class InputManager implements PlayerInput {
   /** True when playing on a phone/tablet coarse pointer, ?touch=1, or after any touch event. */
   isTouchActive = false;
 
+  /** Touch steering holds a line along the trail instead of commanding a raw turn rate (see `steerHold`). */
+  touchLineHold = true;
+
   // Continuous & discrete virtual touch control states (updated by TouchControls)
   touchSteerAxis = 0;
   touchPitchAxis = 0;
@@ -327,6 +335,8 @@ export class InputManager implements PlayerInput {
   private onControlsChangedListeners: Array<(profile: ControlProfile) => void> = [];
 
   private lastWhipDir = 1;
+  /** The screen, not a key or a stick, was the last thing to steer (see `steerHold`). */
+  private steeringByTouch = true;
   private lastTouchTimeMs = -9999;
   private readonly touchLock: 'on' | 'off' | null;
   private onTouchActivatedCb?: () => void;
@@ -780,6 +790,7 @@ export class InputManager implements PlayerInput {
 
   recordTouchTimestamp(): void {
     this.lastTouchTimeMs = performance.now();
+    this.steeringByTouch = true;
   }
 
   markTouchJumpPressed(): void {
@@ -1213,8 +1224,8 @@ export class InputManager implements PlayerInput {
         : Math.abs(this.touchPitchAxis) > 0.01
           ? this.touchPitchAxis
           : this.gamepads[0].airPitchAxis;
-    // Gamepad stick already applies per-player sensitivity; don't double-multiply it
-    const scale = digital !== 0 || Math.abs(this.touchPitchAxis) > 0.01 ? this.controlSensitivity : 1;
+    // Gamepad stick and touch pad already apply sensitivity themselves; don't double-multiply them
+    const scale = digital !== 0 ? this.controlSensitivity : 1;
     return THREE.MathUtils.clamp(raw * scale, -1, 1);
   }
 
@@ -1254,7 +1265,7 @@ export class InputManager implements PlayerInput {
     );
   }
 
-  get steerAxis(): number {
+  private get keyboardSteer(): number {
     const right =
       this.isActionKeyDown(this.profile.players[0], 'steerRight') || this.soloArrowDown('ArrowRight', 'steerRight')
         ? 1
@@ -1263,16 +1274,30 @@ export class InputManager implements PlayerInput {
       this.isActionKeyDown(this.profile.players[0], 'steerLeft') || this.soloArrowDown('ArrowLeft', 'steerLeft')
         ? 1
         : 0;
-    const kb = right - left;
-    const rawAxis =
-      kb !== 0 ? kb : Math.abs(this.touchSteerAxis) > 0.01 ? this.touchSteerAxis : this.gamepads[0].steerAxis;
-    // Gamepad stick already applies per-player sensitivity; don't double-multiply it
-    const scale = kb !== 0 || Math.abs(this.touchSteerAxis) > 0.01 ? this.controlSensitivity : 1;
+    return right - left;
+  }
+
+  get steerAxis(): number {
+    const kb = this.keyboardSteer;
+    const touching = Math.abs(this.touchSteerAxis) > 0.01;
+    const rawAxis = kb !== 0 ? kb : touching ? this.touchSteerAxis : this.gamepads[0].steerAxis;
+    // Sensitivity is already in the gamepad stick's curve and in the touch pad's throw; only keys need it here
+    const scale = kb !== 0 ? this.controlSensitivity : 1;
     const axis = THREE.MathUtils.clamp(rawAxis * scale, -1, 1);
     if (Math.abs(axis) > 0.22) {
       this.lastWhipDir = axis > 0 ? 1 : -1;
     }
     return axis;
+  }
+
+  get steerHold(): boolean {
+    if (!this.isTouchActive || !this.touchLineHold || this.splitScreenMode) return false;
+    // A key or a gamepad stick is a turn-rate control: line hold steps aside the moment one is used, and
+    // stays aside (a centred stick must not flip the steering model) until the screen is touched again
+    if (this.keyboardSteer !== 0 || Math.abs(this.gamepads[0].steerAxis) >= 0.05) {
+      this.steeringByTouch = false;
+    }
+    return this.steeringByTouch;
   }
 
   get shift(): boolean {
@@ -1672,6 +1697,10 @@ export class PlayerInputView implements PlayerInput {
     const axis = THREE.MathUtils.clamp(rawAxis * scale, -1, 1);
     if (Math.abs(axis) > 0.22) this.lastWhipDir = axis > 0 ? 1 : -1;
     return axis;
+  }
+
+  get steerHold(): boolean {
+    return false;
   }
 
   get shift(): boolean {

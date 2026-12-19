@@ -11,9 +11,10 @@ npm install          # Install dependencies (three, vite, typescript)
 npm run dev          # Start Vite dev server (enables DEV-only URL hooks like ?shot=, ?startS=)
 npm run build        # Mandatory gate: `tsc --noEmit && vite build`
 npm run preview      # Preview production dist/ bundle
+npm test             # Headless invariant tests (tests/*.test.ts via esbuild + node --test)
 ```
 
-- **No automated test suite exists yet.** Always run `npm run build` after changes to verify strict TypeScript (`strict`, `noUnusedLocals`, `noUnusedParameters`, `noFallthroughCasesInSwitch`) and bundle integrity (including Web Workers).
+- **`npm test`** runs the headless invariant tests in `tests/` (esbuild + `node --test`; physics, layout, touch line hold, tilt maths). There is no browser test suite. Always run `npm run build` after changes to verify strict TypeScript (`strict`, `noUnusedLocals`, `noUnusedParameters`, `noFallthroughCasesInSwitch`) and bundle integrity (including Web Workers).
 - **Runtime & visual verification:** Use `npm run dev` with the built-in URL query parameters, `window.__CANYON_RIDE__` telemetry API, `F8` Free-Fly camera, and `F9`/`` ` `` Debug Snapshot modal (see Section 6).
 - **Deployment:** `.github/workflows/deploy.yml` runs `npm ci && npm run build` and publishes `dist/` to GitHub Pages (`vite.config.ts` uses `base: './'`).
 
@@ -64,7 +65,8 @@ npm run preview      # Preview production dist/ bundle
 | **Rock shaders, procedural/photoscan textures** | `src/shaders/CanyonRockMaterial.ts`, `src/shaders/ProceduralRockTextures.ts`, `src/shaders/TextureCompressionWorker.ts`, `public/textures/*` | Triplanar + strata LUT + 3-cascade shadow handoff + BC1 worker |
 | **Post-processing, GTAO, SSGI, Vol. Fog, TAA, Split-Screen** | `src/shaders/PostProcessing.ts`, `src/shaders/SsgiPass.ts`, `src/shaders/VolumetricFogPass.ts`, `src/shaders/TemporalAAPass.ts`, `src/shaders/SplitScreenRenderer.ts`, `src/core/GraphicsSettings.ts`, `src/core/DynamicResolution.ts` | Pass order & quality tiers in `PostProcessing.ts` |
 | **Camera modes & Free-Fly inspection** | `src/camera/CameraRig.ts`, `src/camera/FreeFlyCamera.ts` | `third`, `side`, `top`, `first` + `F8` 6-DOF Free-Fly |
-| **Input, gamepads, key remapping, touch** | `src/core/InputManager.ts`, `src/core/ControlBindings.ts`, `src/ui/ControlsModal.ts`, `src/ui/TouchControls.ts`, `src/core/ZoomGuard.ts` | 15 remappable `ControlAction`s for P1–P4, 3 gamepad presets |
+| **Input, gamepads, key remapping** | `src/core/InputManager.ts`, `src/core/ControlBindings.ts`, `src/ui/ControlsModal.ts` | 15 remappable `ControlAction`s for P1–P4, 3 gamepad presets |
+| **Phone & tablet controls** | `src/ui/TouchControls.ts`, `src/core/TiltSteering.ts`, `src/core/ZoomGuard.ts`, `lineHoldRate` in `src/entities/BikePhysics.ts`, the `.touch-*` block in `src/style.css` | Steering thumb (drag / arrows / tilt) + JUMP / BRAKE thumb; `PlayerInput.steerHold`, `LINE_HOLD_*` constants, `enterTouchRide` in `src/main.ts` |
 | **HUD, menus, records, ghosts, audio** | `src/ui/HUDController.ts`, `src/core/RunRecords.ts`, `src/entities/GhostRider.ts`, `src/core/AudioEngine.ts` | Procedural Web Audio synth (no audio files); dirty-checked DOM HUD |
 | **Debug snapshots & error recorder** | `src/debug/DebugSnapshot.ts`, `src/ui/DebugModal.ts` | `F9`/`` ` `` click-to-raycast bug report modal |
 
@@ -106,12 +108,18 @@ Violating any of these causes subtle, hard-to-diagnose bugs:
    - Never allocate `THREE.Vector3` / `Matrix4` / `Quaternion` or geometries inside per-frame or 120 Hz physics loops; use pre-allocated scratch objects and pooled FX (`BarrelExplosionFX`, `PistolCombat`, `RoostFX`).
    - Any new world geometry, materials, or textures created per-seed **must** be disposed in `disposeCurrentWorld()` (`src/main.ts`) / the owning rig's `dispose()`.
 
-7. **Adding a New Big Moment or Changing Run Layouts:**
+7. **Touch Steering Is Line Hold, Not a Turn Rate (`PlayerInput.steerHold`):**
+   - On touch screens `steerAxis` means "heading relative to the trail" (0 = ride parallel to it). `BikePhysics.lineHoldSteer` turns that into the ordinary handlebar command, capped at full lock, and the manual drift physics below it is untouched: do not give touch its own tyre model. In the air (Auto Tricks on) the same target is chased at `AIR_STEER_RATE`.
+   - It relies on `roadYawRate`, measured where the trail's bend is added to `headingOffset`. Anything new that rotates `headingOffset` with the trail must feed it too, or the bike will lag every bend.
+   - Keyboards, gamepads and split-screen players stay on raw turn-rate steering (`steerHold` false). Touch sensitivity changes the pad's throw in `TouchControls`, never the axis in `InputManager`.
+   - `TouchControls` places everything with `inset-inline-start/-end`; left-handed mode is just `direction: rtl` on `#touch-controls`, so use logical properties for anything added there. Tune against a simulated thumb (reaction delay + tremor + an off-centre anchor), not by feel on a desktop: `tests/invariants.test.ts` shows how to drive `BikePhysics` headless.
+
+8. **Adding a New Big Moment or Changing Run Layouts:**
    - New Big Moments implement `Moment` (`src/entities/moments/Moment.ts`), use `MomentHooks` (never reach into `CanyonRideApp`), respect `rider.assist` and `rider.isRespawning`, clean up persistent hooks (`rumble(0)`, `dustVolume(null)`, `rider.shove = 0`, `rider.flooded = false`) on reset/exit, and register in `BigMoments.ts` + `RunLayout.ts`.
    - If you change `RunLayout.ts` in a way that alters track length/layout for existing seeds, bump `LAYOUT_VERSION` so saved records/ghosts stay separated. If only Forgiving-gaps linear layouts change, bump `FORGIVING_LAYOUT_REVISION` instead so Strict records survive.
    - Strict and Forgiving must lay out the same run for a seed: never skip a `rng` draw based on `forgivingGaps` (draw first, then combine).
 
-8. **Collision Is Not Render Visibility (`WorldObstacles.ts`):**
+9. **Collision Is Not Render Visibility (`WorldObstacles.ts`):**
    - `WorldObstacleIndex.castRay` ignores `Object3D.visible`, because that flag is driven by distance culling, per-viewport culling in split-screen, and roof hiding for the side/top cameras. To remove a structure from bullet/LOS/glider collision, set `userData[COLLIDER_OFF] = true` on it or on a group inside its registered structure (see `QuarryProps.ts` barricades), alongside hiding it.
    - Run-start state of collapsed bridges lives in `CanyonPath.resetCollapsedBridges()`; do not `clear()` `collapsedBridgeIds` directly, or the seed's pre-broken linear bridges become rideable air.
 
@@ -120,6 +128,7 @@ Violating any of these causes subtle, hard-to-diagnose bugs:
 ## 5. Persistence (`localStorage` Keys)
 
 - Gameplay switches (`src/main.ts`): `canyonride_assist_v1`, `canyonride_autoaim_v1`, `canyonride_autothrottle_v2`, `canyonride_autotricks_v1`, `canyonride_forgiving_gaps_v1`, `canyonride_circuit_mode_v1`, `canyonride_two_player_v1`, `canyonride_player_count_v2`, `canyonride_pvp_collide_v1`, `canyonride_pvp_shoot_v1`, `canyonride_split_layout_v1`.
+- Touch controls (`src/main.ts`, `TouchControls.ts`): `canyonride_touch_steer_v1` (`drag` / `arrows` / `tilt`), `canyonride_touch_linehold_v1`, `canyonride_touch_autofire_v1`, `canyonride_touch_swap_v1`, `canyonride_touch_coach_v1` (rides the first-run tips have been shown on).
 - Graphics (`GraphicsSettings.ts`): `canyonride_graphics_v2`.
 - Controls (`ControlBindings.ts`): `canyonride_controls_v1`.
 - Records & ghosts (`RunRecords.ts`): `canyonride_records_v1`, `canyonride_ghost_v1:<key>`, `canyonride_daily_v1`.
@@ -133,6 +142,7 @@ Use these when reproducing bugs or verifying visual/physics changes in a browser
 ### URL Query Parameters
 - **World & Mode:** `?seed=KAIBAB-402`, `?daily`, `?route=descent|climb|circuit|glider`, `?biome=kaibab|vermilion|black_gorge|bryce|painted|marble|alpine_gorge|himalaya`, `?time=dawn|morning|noon|golden|sunset`, `?weather=clear|partly_cloudy|overcast|dust_storm|monsoon|snowfall`, `?style=<LinearArchetype>`, `?circuit=<CircuitArchetype>`, `?circuitMode=race|hotlap`, `?gaps=strict|forgiving`, `?enemies=on|off`.
 - **Players & Camera:** `?players=1|2|3|4`, `?splitLayout=side|stack`, `?collide=on|off`, `?pvpShoot=on|off`, `?cam=third|side|top|first`, `?zoom=<dist>`, `?assist=on|off`, `?autoaim=on|off`, `?autogas=on|off`, `?autotricks=on|off`.
+- **Touch Controls:** `?steer=drag|arrows|tilt`, `?linehold=on|off`, `?autofire=on|off`, `?lefty=on|off`, `?fullscreen=off` (Android otherwise goes full screen when a ride starts). Combine with `?touch=1&quality=mobile` to see the phone UI on a desktop.
 - **Graphics & Device Emulation:** `?preset=ultra|balanced|fast`, `?dynamicRes=on|off`, `?motionBlur=0..200`, `?depthBlur=0..200`, `?quality=mobile|high` (forces `IS_MOBILE_LITE` on/off), `?touch=1|0`, `?msaa=0|2|4` (pins the scene's MSAA sample count for cost/quality comparison; default 4).
 - **DEV-Only Start / Capture Hooks (`import.meta.env.DEV`):**
   - `?startS=680&branch=main|alt&d=0&lap=1|2|3` — teleport start position/lap.
@@ -142,7 +152,7 @@ Use these when reproducing bugs or verifying visual/physics changes in a browser
 
 ### Runtime Console API (`window.__CANYON_RIDE__`)
 Exposed in `src/main.ts` (`exposeTelemetry()`):
-- `getState()` — full snapshot of phase, `worldReady`, seed/route/biome/weather, rider `(s, d, y, branch, speedKmh, grounded, hp)`, score, `drops`, `bridges`, `jumpCrossings`, split-screen `players[]`, `glider` stats, FPS, `renderScale`, and `graphicsSettings`.
+- `getState()` — full snapshot of phase, `worldReady`, seed/route/biome/weather, rider `(s, d, y, branch, speedKmh, grounded, hp)`, score, `drops`, `bridges`, `jumpCrossings`, split-screen `players[]`, `glider` stats, `touch` (options plus the live `steerAxis` / `brake` / `jumpHeld` the on-screen controls are sending), FPS, `renderScale`, and `graphicsSettings`.
 - `startRun()`, `setCameraMode(mode)`, `toggleCamera()`, `setTopDistance(dist)`, `setTouchMode(bool)`, `setGraphicsSettings(patch)`, `setSplitScreenOptions(opts)`.
 - `setFreeCam(enabled, { x, y, z, yawDeg, pitchDeg, lookAt, showRoofs, hideHud })`, `getFreeCamState()`.
 - `openDebugSnapshot()`, `closeDebugSnapshot()`, `openControlsModal(player)`, `getControlProfile()`.

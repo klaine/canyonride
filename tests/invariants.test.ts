@@ -9,6 +9,11 @@ import { createDefaultControlProfile } from '../src/core/ControlBindings';
 import { createTally, tallyCallout } from '../src/core/Goals';
 import { createCanyonTheme } from '../src/world/CanyonTheme';
 import { planRun } from '../src/world/RunLayout';
+import { CanyonPath } from '../src/world/CanyonPath';
+import { BikePhysics } from '../src/entities/BikePhysics';
+import { TrickSystem } from '../src/entities/TrickSystem';
+import { screenRoll } from '../src/core/TiltSteering';
+import type { PlayerInput } from '../src/core/InputManager';
 
 test('SeededRandom is deterministic for identical seeds', () => {
   const a = new SeededRandom('KAIBAB-402');
@@ -113,4 +118,85 @@ test('planRun keeps identical section & hazard topology between Strict and Forgi
   assert.equal(strict.sections.length, forgiving.sections.length);
   assert.equal(strict.hazards.length, forgiving.hazards.length);
   assert.equal(strict.linearJumps.length, forgiving.linearJumps.length);
+});
+
+/** A rider with Auto Throttle on who only ever holds one steering position. */
+function steadyInput(steerAxis: number, steerHold: boolean): PlayerInput {
+  return {
+    mouseNDC: new THREE.Vector2(),
+    mouseScreen: { x: 0, y: 0 },
+    forceThrottle: false,
+    isTouchActive: true,
+    throttle: true,
+    brake: false,
+    throttleAxis: 1,
+    brakeAxis: 0,
+    airFrontflip: false,
+    airBackflip: false,
+    airPitchAxis: 0,
+    steerLeft: steerAxis < -0.15,
+    steerRight: steerAxis > 0.15,
+    steerAxis,
+    steerHold,
+    controlSensitivity: 1,
+    shift: false,
+    whipDir: 0,
+    nacHeld: false,
+    supermanHeld: false,
+    jumpHeld: false,
+    jumpJustPressed: false,
+    jumpJustReleased: false,
+    firingHeld: false,
+    firingJustPressed: false,
+    reloadJustPressed: false,
+    sinceManualAim: 99,
+    tickPhysicsBuffers: () => undefined,
+    consumeJumpPress: () => false,
+    consumeJumpRelease: () => false,
+    setAssistedAim: () => undefined,
+    resetCenterAim: () => undefined,
+  };
+}
+
+function rideFor(seconds: number, input: PlayerInput): BikePhysics {
+  const path = new CanyonPath('KAIBAB-402', createCanyonTheme('KAIBAB-402'), 'descent', {});
+  const bike = new BikePhysics(path, new TrickSystem());
+  bike.autoThrottle = true;
+  bike.resetToStart();
+  for (let i = 0; i < seconds * 120; i++) bike.step(1 / 120, input, false, i / 120);
+  return bike;
+}
+
+test('Touch line hold follows the trail hands-off where raw steering runs straight off it', () => {
+  const held = rideFor(3, steadyInput(0, true));
+  const raw = rideFor(3, steadyInput(0, false));
+  assert.ok(Math.abs(held.d) < 2, `line hold should stay near its lane, got d=${held.d.toFixed(2)}`);
+  assert.ok(Math.abs(held.headingOffset) < 0.06, `line hold should ride parallel, got ${held.headingOffset.toFixed(3)}`);
+  assert.ok(Math.abs(raw.d) > 3, `raw steering with no input should have left its lane, got d=${raw.d.toFixed(2)}`);
+});
+
+test('Touch line hold turns thumb position into a heading across the trail, not a turn rate', () => {
+  const right = rideFor(1, steadyInput(0.5, true));
+  const left = rideFor(1, steadyInput(-0.5, true));
+  // Half a throw holds a steady angle of roughly half the allowed heading; it doesn't keep winding up
+  assert.ok(right.headingOffset > 0.15 && right.headingOffset < 0.3, `got ${right.headingOffset.toFixed(3)}`);
+  assert.ok(left.headingOffset < -0.15 && left.headingOffset > -0.3, `got ${left.headingOffset.toFixed(3)}`);
+  assert.ok(right.d > 1.5 && left.d < -1.5, '+d is the rider\'s right');
+});
+
+test('Tilt steering reads the same roll however the phone is held', () => {
+  const deg = (rad: number) => (rad * 180) / Math.PI;
+  // Upright portrait and flat on a table are both level
+  assert.ok(Math.abs(deg(screenRoll(90, 0, 0))) < 0.01);
+  assert.ok(Math.abs(deg(screenRoll(0, 0, 0))) < 0.01);
+  // Portrait, right edge dipped 20 degrees: steer right
+  assert.ok(Math.abs(deg(screenRoll(0, 20, 0)) - 20) < 0.01);
+  assert.ok(Math.abs(deg(screenRoll(0, -20, 0)) + 20) < 0.01);
+  // Landscape (phone turned anticlockwise, screen angle 90), leaning back like a tray: level
+  assert.ok(Math.abs(deg(screenRoll(0, -60, 90))) < 0.01);
+  // ...and with its right-hand end dipped 12 degrees: steer right, same as in portrait
+  assert.ok(Math.abs(deg(screenRoll(12, -60, 90)) - 12) < 0.01);
+  // The other landscape (screen angle 270) mirrors every axis and must still agree
+  assert.ok(Math.abs(deg(screenRoll(0, 60, 270))) < 0.01);
+  assert.ok(Math.abs(deg(screenRoll(12, 60, 270)) + 12) < 0.01);
 });

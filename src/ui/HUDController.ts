@@ -340,6 +340,10 @@ export class HUDController {
   readonly assistPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.assist-pill'));
   readonly autoGasPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.autogas-pill'));
   readonly autoTricksPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.autotricks-pill'));
+  readonly touchSteerPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.touch-steer-pill'));
+  readonly lineHoldPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.line-hold-pill'));
+  readonly autoFirePills = Array.from(document.querySelectorAll<HTMLButtonElement>('.auto-fire-pill'));
+  readonly touchSidePills = Array.from(document.querySelectorAll<HTMLButtonElement>('.touch-side-pill'));
   readonly pauseMuteBtn = document.getElementById('pause-mute-btn') as HTMLButtonElement | null;
   readonly finishMenuBtn = document.getElementById('finish-menu-btn') as HTMLButtonElement | null;
   readonly motionBlurInputs = Array.from(
@@ -1125,6 +1129,22 @@ export class HUDController {
     const val = enabled ? 'on' : 'off';
     for (const btn of this.autoGasPills) {
       btn.classList.toggle('active', btn.dataset.autogas === val);
+    }
+  }
+
+  /** Touch-only options: steering style, line hold, auto fire and which thumb gets the buttons. */
+  setTouchOptionsUI(steerStyle: string, lineHold: boolean, autoFire: boolean, swapSides: boolean): void {
+    for (const btn of this.touchSteerPills) {
+      btn.classList.toggle('active', btn.dataset.touchSteer === steerStyle);
+    }
+    for (const btn of this.lineHoldPills) {
+      btn.classList.toggle('active', btn.dataset.lineHold === (lineHold ? 'on' : 'off'));
+    }
+    for (const btn of this.autoFirePills) {
+      btn.classList.toggle('active', btn.dataset.autoFire === (autoFire ? 'on' : 'off'));
+    }
+    for (const btn of this.touchSidePills) {
+      btn.classList.toggle('active', btn.dataset.touchSide === (swapSides ? 'left' : 'right'));
     }
   }
 
