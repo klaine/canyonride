@@ -50,6 +50,7 @@ export class Rockslide implements Moment {
   private readonly chaserColorS = new Float32Array(CHASING).fill(-1e9);
   private started = false;
   private done = false;
+  private hitPlayer = false;
   private untilSpawn = 0;
   private front = 0;
   private swallowCooldown = 0;
@@ -87,6 +88,7 @@ export class Rockslide implements Moment {
   reset(): void {
     this.started = false;
     this.done = false;
+    this.hitPlayer = false;
     this.untilSpawn = 0;
     this.swallowCooldown = 0;
     this.chaserColorS.fill(-1e9);
@@ -122,7 +124,7 @@ export class Rockslide implements Moment {
     } else if (!this.done) {
       this.done = true;
       hooks.rumble(0);
-      hooks.bonus('OUTRAN THE ROCKSLIDE', 500);
+      hooks.bonus(this.hitPlayer ? 'SURVIVED THE ROCKSLIDE' : 'OUTRAN THE ROCKSLIDE', this.hitPlayer ? 200 : 500);
     }
 
     let moving = false;
@@ -223,6 +225,7 @@ export class Rockslide implements Moment {
       rock.y + rock.radius > rider.y
     ) {
       rock.hit = true;
+      this.hitPlayer = true;
       rider.knock(10, Math.sign(rock.vd) * 3.5, 0.66);
       hooks.hurt();
       rock.vy = 5;
@@ -248,6 +251,7 @@ export class Rockslide implements Moment {
     this.swallowCooldown -= dt;
     if (path.wrapDelta(this.front, rider.s) > -2 && path.wrapDelta(this.front, rider.s) < 16 && this.swallowCooldown <= 0) {
       this.swallowCooldown = 0.9;
+      this.hitPlayer = true;
       this.front = path.advanceS(rider.s, -9);
       rider.knock(12, -this.wallAt(rider.s) * 2, 0.9);
       hooks.hurt();

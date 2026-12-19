@@ -39,6 +39,10 @@ const SECTION_CALLS: Partial<Record<SectionType, string>> = {
   river_run: 'RIVER MONOLITHS · WEAVE THE SPIRES',
   vert_bowl: 'MEGA VERT BOWL · RIDE THE HIGH WALLS',
   over_under: 'SKY VIADUCT · RAIL BOOST AHEAD',
+  rockslide: 'ROCKSLIDE AHEAD · PIN THE GAS!',
+  flood: 'FLASH FLOOD · STAY HIGH & JUMP TORRENTS',
+  storm: 'DUST WALL INCOMING · HOLD YOUR LINE',
+  chase: 'OUTLAW RIDERS · DRAW YOUR IRON!',
 };
 
 /** Bends gentler than this aren't worth a call (m). */
@@ -136,7 +140,25 @@ export function buildPaceNotes(path: CanyonPath): PaceNote[] {
   }
   for (const sec of path.layout.sections) {
     const text = SECTION_CALLS[sec.type];
-    if (text) notes.push({ sStart: sec.sStart + 8, sEnd: sec.sStart + 12, text, priority: 1 });
+    if (text) {
+      const isMoment =
+        sec.type === 'rockslide' || sec.type === 'flood' || sec.type === 'storm' || sec.type === 'chase';
+      const prio = isMoment ? 4 : sec.type === 'ford' || sec.type === 'geysers' ? 3 : 1;
+      notes.push({
+        sStart: isMoment ? Math.max(0, sec.sStart - 16) : sec.sStart + 8,
+        sEnd: isMoment ? sec.sStart + 8 : sec.sStart + 12,
+        text,
+        priority: prio,
+      });
+    }
+  }
+  if (path.isCircuit && path.lap2RockfallS !== null) {
+    notes.push({
+      sStart: Math.max(0, path.lap2RockfallS - 55),
+      sEnd: path.lap2RockfallS + 10,
+      text: 'ROCKFALL ZONE · WATCH LAP 2+',
+      priority: 2,
+    });
   }
   for (const turn of path.turns) {
     if (turn.radius > CALLED_RADIUS) continue;

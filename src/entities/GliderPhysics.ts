@@ -567,6 +567,9 @@ export class GliderPhysics {
     if (ringHit) {
       events.ringPassed = ringHit;
       if (ringHit.kind === 'finish') {
+        this.ringsPassed++;
+        this.tricks.bumpMultiplier(2);
+        this.tricks.pushCallout('FINISH GATE!', 1000, 'bonus', true);
         this.finished = true;
         events.finished = true;
         return events;

@@ -331,9 +331,10 @@ export class OutlawRiders implements Moment {
     const from = o.bike.root.position.clone().setY(o.y + 1.5);
     const target: ShootableTarget = {
       id: this.nextStickId--,
-      kind: 'barrel',
+      // Prioritize live thrown dynamite above static barrels so players can intercept mid-air
+      kind: 'bullseye',
       worldPos: from.clone(),
-      radius: 0.62,
+      radius: 0.68,
       active: true,
     };
     const stick: Stick = { mesh, age: 0, from, to, s, d, target, detonated: false };

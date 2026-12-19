@@ -37,6 +37,11 @@ export interface RunTally {
   bridgesUnder: number;
   barrelRolls: number;
   skims: number;
+  stuntsCleared: number;
+  barricadesBreached: number;
+  thermalBoosts: number;
+  dynamiteShots: number;
+  bigMomentsSurvived: number;
   finishTime: number | null;
 }
 
@@ -72,6 +77,11 @@ export function createTally(): RunTally {
     bridgesUnder: 0,
     barrelRolls: 0,
     skims: 0,
+    stuntsCleared: 0,
+    barricadesBreached: 0,
+    thermalBoosts: 0,
+    dynamiteShots: 0,
+    bigMomentsSurvived: 0,
     finishTime: null,
   };
 }
@@ -118,6 +128,21 @@ export function tallyCallout(tally: RunTally, { label, kind }: CalloutItem): voi
     tally.bridgesUnder++;
     tally.ringsPassed++;
   } else if (label === 'THERMAL SOAR') tally.thermalsCaught++;
+  else if (label === 'BARRICADE BREACHED') tally.barricadesBreached++;
+  else if (label === 'THERMAL BOOST') tally.thermalBoosts++;
+  else if (label === 'DEATH LOOP!' || label === 'CORKSCREW!' || label === 'LOOP CLEARED!' || label === 'CORKSCREW CLEARED!') {
+    tally.stuntsCleared++;
+  } else if (label === 'MID-AIR DYNAMITE' || label === 'AIRBORNE DYNAMITE SHOT') {
+    tally.dynamiteShots++;
+  } else if (
+    label === 'OUTRAN THE ROCKSLIDE' ||
+    label === 'SURVIVED THE ROCKSLIDE' ||
+    label === 'RODE OUT THE STORM' ||
+    label === 'BEAT THE FLOOD' ||
+    label === 'BRIDGE OUT BEHIND YOU'
+  ) {
+    tally.bigMomentsSurvived++;
+  }
   else if (label === 'BARREL ROLL' || label === 'PROXIMITY BARREL ROLL!') {
     tally.barrelRolls++;
     tally.tricksLanded++;
@@ -286,6 +311,18 @@ const STYLE: readonly GoalMaker[] = [
   ({ path }) =>
     path.drops.some((d) => d.dropHeight > 20)
       ? atLeast('air', 'Stay in the air for 1.8 seconds', 1, (t) => (t.longestAir >= 1.8 ? 1 : 0))
+      : null,
+  ({ path }) =>
+    path.stunts.length > 0
+      ? atLeast('stunts', 'Clear a 3D stunt structure', 1, (t) => t.stuntsCleared)
+      : null,
+  ({ path }) =>
+    path.layout.barricades.length > 0
+      ? atLeast('barricade', 'Breach a quarry barricade', 1, (t) => t.barricadesBreached)
+      : null,
+  ({ path }) =>
+    path.layout.sections.some((s) => s.type === 'geysers')
+      ? atLeast('thermal_boost', 'Catch a thermal steam boost', 1, (t) => t.thermalBoosts)
       : null,
 ];
 
