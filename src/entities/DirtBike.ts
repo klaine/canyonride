@@ -1793,9 +1793,10 @@ export class DirtBike {
     this.frontForkLower.position.y = -0.58 + frontComp * 0.16 + plankRattle;
     this.rearSwingarm.rotation.x = -rearComp * 0.24 + plankRattle * 0.8;
 
-    // Contact shadow grounds tires on planks/sand and fades cleanly during big air
-    this.contactShadow.visible = grounded;
-    this.contactShadowMat.opacity = grounded ? 0.72 : 0.0;
+    // Contact shadow grounds tires on planks/sand and fades smoothly during big air
+    const targetShadowOp = grounded ? 0.72 : 0.0;
+    this.contactShadowMat.opacity += (targetShadowOp - this.contactShadowMat.opacity) * (1 - Math.exp(-14 * dt));
+    this.contactShadow.visible = this.contactShadowMat.opacity > 0.02;
 
     // Brake light intensifies cleanly when braking
     this.tailLightMat.emissiveIntensity = braking ? 3.8 : 1.3;

@@ -637,8 +637,12 @@ export class GliderPhysics {
       }
     }
 
-    // Finish trigger when crossing canyon mouth line
-    if (this.s >= this.path.totalLength - 42) {
+    // Finish trigger when crossing canyon mouth line within the canyon corridor
+    if (
+      this.s >= this.path.totalLength - 42 &&
+      Math.abs(lateralFromGorge) < canyonHalfSpan + 140 &&
+      this.worldPos.y < rimApproxY + 120
+    ) {
       this.finished = true;
       events.finished = true;
       return events;
@@ -850,6 +854,23 @@ export class GliderPhysics {
         this.triggerCrash('CLIFF IMPACT', 34);
         return 'crash';
       }
+    }
+
+    // 4. Lateral wingtip clearance probes (glider halfSpan = 3.35 m) so wingtips don't clip silently into walls
+    const wx = Math.cos(this.yaw);
+    const wz = -Math.sin(this.yaw);
+    const tipCheck = this.obstacles.castRay(curPos, this.tmpSeg.set(wx, 0, wz), 2.6, this.s, 0.1) ??
+      this.obstacles.castRay(curPos, this.tmpSeg.set(-wx, 0, -wz), 2.6, this.s, 0.1);
+    if (tipCheck) {
+      this.worldPos.addScaledVector(tipCheck.normal, 1.8);
+      this.y = this.worldPos.y;
+      const awaySide = tipCheck.normal.x * wx + tipCheck.normal.z * wz;
+      this.roll = Math.sign(awaySide || -this.roll || 1) * 0.32;
+      this.speed = Math.max(MIN_FLY_SPEED + 2, this.speed * 0.88);
+      this.applyDamage(12);
+      this.collisionGrace = 0.75;
+      this.tricks.pushCallout('WING GRAZE!', 0, 'crash', false);
+      return 'graze';
     }
 
     return 'none';

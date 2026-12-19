@@ -423,6 +423,7 @@ export class BikePhysics {
   /** Seconds until touchdown if the bike left the ground right now (capped at 3.6 for huge multi-level tier drops). */
   private predictAirTime(gravity: number): number {
     const stepDt = 1 / 30;
+    const fwdSpeed = Math.max(2, this.speed * Math.cos(this.headingOffset));
     let s = this.s;
     let y = this.y;
     let vy = this.vy;
@@ -431,10 +432,10 @@ export class BikePhysics {
       t += stepDt;
       vy -= gravity * stepDt;
       y += vy * stepDt;
-      s = this.path.advanceS(s, Math.max(2, this.speed) * stepDt);
+      s = this.path.advanceS(s, fwdSpeed * stepDt);
       const nextSurf = this.path.getSurfaceInfo(s, this.d, y, this.branch);
       if (nextSurf.isGapAir) continue;
-      const groundVy = this.speed * nextSurf.slopeTan;
+      const groundVy = fwdSpeed * nextSurf.slopeTan;
       if (vy < groundVy && y <= nextSurf.groundY) break;
     }
     return t;
@@ -1469,8 +1470,9 @@ export class BikePhysics {
       this.rearComp += (-0.12 - this.rearComp) * Math.min(1, dt * 8);
       this.roughness *= Math.exp(-8 * dt);
 
+      const lookAheadDist = Math.max(3, Math.min(10, this.speed * 0.14));
       const aheadSurf = this.path.getSurfaceInfo(
-        this.path.advanceS(this.s, 3),
+        this.path.advanceS(this.s, lookAheadDist),
         this.d,
         undefined,
         this.branch
@@ -1632,8 +1634,9 @@ export class BikePhysics {
             this.inMultiJump = null;
           }
 
-          this.pitch = landPitch;
-          this.roll = 0;
+          // Blend landing pitch/roll partially instead of hard-teleporting upright in one 8.3ms tick
+          this.pitch = THREE.MathUtils.lerp(this.pitch, landPitch, 0.72);
+          this.roll *= 0.25;
           this.vy = slopeVy;
           this.frontComp = THREE.MathUtils.lerp(0.24, 0.85, impactIntensity);
           this.rearComp = THREE.MathUtils.lerp(0.28, 0.92, impactIntensity);
@@ -1723,7 +1726,7 @@ export class BikePhysics {
     if (this.branch === 'main' && !this.activeStunt && !this.offCliff && this.path.stunts.length > 0) {
       for (const st of this.path.stunts) {
         if (this.stuntCompletedIds.has(st.id)) continue;
-        if (this.s >= st.sStart && this.s <= st.sStart + 6.5 && this.y <= st.anchorPos.y + 3.2) {
+        if (this.s >= st.sStart && this.s <= st.sStart + 6.5 && this.y <= st.anchorPos.y + 4.4) {
           if (!this.isTakingStuntBypass(st, this.d)) {
             // Sync current-tick world transform BEFORE latching so the entry residual is 100% C0-continuous
             this.syncWorldTransform();

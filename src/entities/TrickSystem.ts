@@ -624,7 +624,8 @@ export class TrickSystem {
           impact: Math.max(0.55, clampedImpact),
         };
       } else if (airTime > 0.85) {
-        const awarded = this.pushCallout('CLEAN DROP', 120, 'trick', true);
+        this.bumpMultiplier(1);
+        const awarded = this.pushCallout('CLEAN DROP', 120 * this.trickValue, 'trick', true);
         report = {
           grade: 'clean',
           pointsAwarded: awarded,

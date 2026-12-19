@@ -63,6 +63,7 @@ export class CameraRig {
   private readonly tmpOffsetDir = new THREE.Vector3();
   private readonly tmpTargetFwd = new THREE.Vector3();
   private readonly tmpVec = new THREE.Vector3();
+  private gliderRollAssist = 0;
 
   constructor(aspect: number) {
     this.camera = new THREE.PerspectiveCamera(64, aspect, 0.25, 11000);
@@ -466,8 +467,8 @@ export class CameraRig {
         this.camera.rotateX(this.shakeNoise(6) * rumble * 0.0035);
       }
 
-      const targetFov = 78 + Math.min(1, physics.speed / 34) * 10;
-      const nextFov = this.camera.fov + (targetFov - this.camera.fov) * Math.min(1, dt * 8);
+      const targetFov = 78 + Math.min(1, physics.speed / 34) * 10 + (physics.isOverdrive ? 4.0 : 0);
+      const nextFov = this.camera.fov + (targetFov - this.camera.fov) * (1 - Math.exp(-8 * dt));
       this.setCameraLens(0.06, nextFov);
       this.initialized = false;
       return;
@@ -632,13 +633,23 @@ export class CameraRig {
     if (shakeAmp > 0.001) {
       this.applyShake(shakeAmp * 0.21);
     }
+    // Subtle trail roughness micro-rumble in 3rd-person chase camera
+    const chaseRumble = physics.roughness * Math.min(1, physics.speed / 26);
+    if (chaseRumble > 0.01) {
+      this.camera.position.y += this.shakeNoise(5) * chaseRumble * 0.025;
+    }
     this.camera.lookAt(this.smoothLook);
     if (shakeAmp > 0.001) this.camera.rotateZ(this.shakeNoise(4) * shakeAmp * 0.03);
 
     const speedNorm = Math.min(1, physics.speed / 35);
     const stuntFovBoost = stuntFocus ? sb * (isLoopStunt ? 5.5 : 3.5) : 0;
-    const targetFov = 62 + speedNorm * 14 + (physics.airTime > 0.25 ? 3 : 0) + stuntFovBoost;
-    const nextFov = this.camera.fov + (targetFov - this.camera.fov) * Math.min(1, dt * 5.5);
+    const targetFov =
+      62 +
+      speedNorm * 14 +
+      (physics.airTime > 0.25 ? 3 : 0) +
+      (physics.isOverdrive ? 4.5 : 0) +
+      stuntFovBoost;
+    const nextFov = this.camera.fov + (targetFov - this.camera.fov) * (1 - Math.exp(-5.5 * dt));
     this.setCameraLens(0.25, nextFov);
   }
 
@@ -1010,18 +1021,20 @@ export class CameraRig {
     if (this.mode === 'first' && glider) {
       glider.getCockpitCameraPose(this.tmpEyePos, this.tmpBikeQuat);
       this.camera.position.copy(this.tmpEyePos);
-      if (physics.barrelRolling) {
+      const assistTarget = physics.barrelRolling ? 0.72 : 0;
+      this.gliderRollAssist += (assistTarget - this.gliderRollAssist) * (1 - Math.exp(-10 * dt));
+      if (this.gliderRollAssist > 0.01) {
         this.tmpLookTarget.copy(this.tmpEyePos).addScaledVector(fwd, 28);
         this.tmpHorizonMat.lookAt(this.tmpEyePos, this.tmpLookTarget, this.tmpUp);
         this.tmpHorizonQuat.setFromRotationMatrix(this.tmpHorizonMat);
-        this.tmpBikeQuat.slerp(this.tmpHorizonQuat, 0.72);
+        this.tmpBikeQuat.slerp(this.tmpHorizonQuat, this.gliderRollAssist);
       }
       this.camera.quaternion.copy(this.tmpBikeQuat);
       if (shakeAmp > 0.001) {
         this.applyShake(shakeAmp * 0.08);
       }
       const targetFov = 76 + speedNorm * 16 + (physics.isOverdrive ? 5 : 0);
-      const nextFov = this.camera.fov + (targetFov - this.camera.fov) * Math.min(1, dt * 7);
+      const nextFov = this.camera.fov + (targetFov - this.camera.fov) * (1 - Math.exp(-7 * dt));
       this.setCameraLens(0.08, nextFov);
       this.initialized = false;
       return;
@@ -1078,7 +1091,8 @@ export class CameraRig {
 
     // 3rd-Person Dynamic Soaring Chase Camera: lags smoothly into banks and showcases delta wing sweep!
     const backDist = 7.8 + speedNorm * 2.2 + (physics.isOverdrive ? 1.1 : 0);
-    const upDist = 2.65 - physics.pitch * 1.45 + (physics.inThermal ? 0.45 : 0);
+    // Clamp climb pitch offset so the camera never sinks under the wing staring up at the pilot's belly
+    const upDist = 2.65 + Math.max(-0.45, -physics.pitch * 1.45) + (physics.inThermal ? 0.45 : 0);
     const bankLag = -Math.sin(physics.roll) * 2.35;
 
     const desiredPos = this.tmpDesiredPos
@@ -1111,7 +1125,7 @@ export class CameraRig {
     this.camera.rotateZ(-physics.roll * 0.16);
 
     const targetFov = 65 + speedNorm * 16 + (physics.isOverdrive ? 5.5 : 0) + (physics.tucking ? 3.5 : 0);
-    const nextFov = this.camera.fov + (targetFov - this.camera.fov) * Math.min(1, dt * 6.5);
+    const nextFov = this.camera.fov + (targetFov - this.camera.fov) * (1 - Math.exp(-6.5 * dt));
     this.setCameraLens(0.25, nextFov);
   }
 }
