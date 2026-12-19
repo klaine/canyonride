@@ -291,18 +291,18 @@ float sampleCanyonAtlasTile(vec3 sc, float minU, float maxU, float refBias, floa
 
   vec2 texel = 1.0 / max(vec2(textureSize(uFarShadowMap, 0)), vec2(1.0));
   float refZ = sc.z - refBias;
-  // Per-pixel Interleaved Gradient Noise rotates an 8-tap Vogel disk for smooth, band-free PCSS-like penumbrae
+  // Per-pixel Interleaved Gradient Noise rotates a 6-tap Vogel disk for smooth, band-free penumbrae at lower tap cost
   float ang0 = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
   float lit = 0.0;
-  for (int i = 0; i < 8; i++) {
-    float r = sqrt((float(i) + 0.5) / 8.0) * filterRadius;
+  for (int i = 0; i < 6; i++) {
+    float r = sqrt((float(i) + 0.5) / 6.0) * filterRadius;
     float a = ang0 + float(i) * 2.39996323;
     vec2 tapUv = sc.xy + vec2(cos(a), sin(a)) * (r * texel);
     tapUv.x = clamp(tapUv.x, minU + 0.001, maxU - 0.001);
     tapUv.y = clamp(tapUv.y, 0.001, 0.999);
     lit += refZ <= texture2D(uFarShadowMap, tapUv).r ? 1.0 : 0.0;
   }
-  float vis = mix(0.12, 1.0, lit * 0.125);
+  float vis = mix(0.12, 1.0, lit * (1.0 / 6.0));
   return mix(1.0, vis, mask);
 }
 
@@ -631,16 +631,28 @@ void hexTileCoords(vec2 uv, out vec2 v1, out vec2 v2, out vec2 v3, out vec3 w) {
     v3 = baseId + vec2(1.0, 1.0);
     w = vec3(1.0 - f.y, f.y - f.x, f.x);
   }
-  w = pow(max(w, vec3(0.0)), vec3(mix(3.2, 4.8, uTexSharpness)));
+  // Fast power-4 sharpening (replaces dynamic pow()) + top-2 culling to skip the 3rd hex vertex (~33% fewer fetches)
+  vec3 w2 = max(w, vec3(0.0));
+  w2 = w2 * w2;
+  w = w2 * w2;
   w /= max(w.x + w.y + w.z, 1e-5);
+}
+
+vec3 topTwoHexWeights(vec3 w) {
+  vec3 wAct = step(vec3(0.03), w) * w;
+  if (wAct.x > 0.0 && wAct.y > 0.0 && wAct.z > 0.0) {
+    if (wAct.x <= wAct.y && wAct.x <= wAct.z) wAct.x = 0.0;
+    else if (wAct.y <= wAct.z) wAct.y = 0.0;
+    else wAct.z = 0.0;
+  }
+  return wAct / max(wAct.x + wAct.y + wAct.z, 1e-5);
 }
 
 vec4 sampleHexRGBA(sampler2D tex, vec2 uv, vec2 duvdx, vec2 duvdy) {
   vec2 v1, v2, v3;
   vec3 w;
   hexTileCoords(uv, v1, v2, v3, w);
-  vec3 wAct = step(vec3(0.004), w) * w;
-  wAct /= max(wAct.x + wAct.y + wAct.z, 1e-5);
+  vec3 wAct = topTwoHexWeights(w);
 
   vec4 res = vec4(0.0);
   if (wAct.x > 0.0) {
@@ -668,8 +680,7 @@ vec2 sampleHexNormalXY(sampler2D tex, vec2 uv, vec2 duvdx, vec2 duvdy) {
   vec2 v1, v2, v3;
   vec3 w;
   hexTileCoords(uv, v1, v2, v3, w);
-  vec3 wAct = step(vec3(0.004), w) * w;
-  wAct /= max(wAct.x + wAct.y + wAct.z, 1e-5);
+  vec3 wAct = topTwoHexWeights(w);
 
   vec2 res = vec2(0.0);
   if (wAct.x > 0.0) {
@@ -715,8 +726,7 @@ void sampleHexPBR(
   vec2 v1, v2, v3;
   vec3 w;
   hexTileCoords(uv, v1, v2, v3, w);
-  vec3 wAct = step(vec3(0.004), w) * w;
-  wAct /= max(wAct.x + wAct.y + wAct.z, 1e-5);
+  vec3 wAct = topTwoHexWeights(w);
 
   outCol = vec3(0.0);
   outArm = vec2(0.0);
@@ -775,8 +785,7 @@ void sampleHexAlbedoNormal(
   vec2 v1, v2, v3;
   vec3 w;
   hexTileCoords(uv, v1, v2, v3, w);
-  vec3 wAct = step(vec3(0.004), w) * w;
-  wAct /= max(wAct.x + wAct.y + wAct.z, 1e-5);
+  vec3 wAct = topTwoHexWeights(w);
 
   outCol = vec3(0.0);
   outNor = vec2(0.0);
@@ -847,7 +856,7 @@ void sampleTriplanarHexPBR(
   vec2 uvX = wPos.zy * scale;
   vec2 uvY = (CANYON_TOP_ROT * wPos.xz) * (scale * 0.88) + vec2(0.31, 0.17);
   vec2 uvZ = wPos.xy * scale;
-  float gradScale = mix(1.0, 0.58, uTexSharpness);
+  float gradScale = mix(1.0, 0.80, uTexSharpness);
   vec2 dxX = dFdx(uvX) * gradScale, dyX = dFdy(uvX) * gradScale;
   vec2 dxY = dFdx(uvY) * gradScale, dyY = dFdy(uvY) * gradScale;
   vec2 dxZ = dFdx(uvZ) * gradScale, dyZ = dFdy(uvZ) * gradScale;
@@ -896,7 +905,7 @@ void sampleTriplanarHexAlbedoNormal(
   vec2 uvX = wPos.zy * scale;
   vec2 uvY = (CANYON_TOP_ROT * wPos.xz) * (scale * 0.88) + vec2(0.31, 0.17);
   vec2 uvZ = wPos.xy * scale;
-  float gradScale = mix(1.0, 0.58, uTexSharpness);
+  float gradScale = mix(1.0, 0.80, uTexSharpness);
   vec2 dxX = dFdx(uvX) * gradScale, dyX = dFdy(uvX) * gradScale;
   vec2 dxY = dFdx(uvY) * gradScale, dyY = dFdy(uvY) * gradScale;
   vec2 dxZ = dFdx(uvZ) * gradScale, dyZ = dFdy(uvZ) * gradScale;
@@ -931,7 +940,7 @@ vec3 sampleTriplanarHexWorldNormalOffset(sampler2D norSide, sampler2D norTop, ve
   vec2 uvX = wPos.zy * scale;
   vec2 uvY = (CANYON_TOP_ROT * wPos.xz) * (scale * 0.88) + vec2(0.31, 0.17);
   vec2 uvZ = wPos.xy * scale;
-  float gradScale = mix(1.0, 0.58, uTexSharpness);
+  float gradScale = mix(1.0, 0.80, uTexSharpness);
   vec2 dxX = dFdx(uvX) * gradScale, dyX = dFdy(uvX) * gradScale;
   vec2 dxY = dFdx(uvY) * gradScale, dyY = dFdy(uvY) * gradScale;
   vec2 dxZ = dFdx(uvZ) * gradScale, dyZ = dFdy(uvZ) * gradScale;
@@ -956,7 +965,7 @@ vec3 sampleTriplanarHexWorldNormalOffset(sampler2D norSide, sampler2D norTop, ve
 #endif
 
 vec3 sampleTriplanarAlbedo(sampler2D texSide, sampler2D texTop, vec3 wPos, vec3 triW, float scale) {
-  float lodBias = mix(0.0, -0.70, uTexSharpness);
+  float lodBias = mix(0.0, -0.35, uTexSharpness);
   vec3 sx = texture2D(texSide, wPos.zy * scale, lodBias).rgb;
   vec3 sy = texture2D(texTop, (CANYON_TOP_ROT * wPos.xz) * (scale * 0.88) + vec2(0.31, 0.17), lodBias).rgb;
   vec3 sz = texture2D(texSide, wPos.xy * scale, lodBias).rgb;
@@ -964,7 +973,7 @@ vec3 sampleTriplanarAlbedo(sampler2D texSide, sampler2D texTop, vec3 wPos, vec3 
 }
 
 vec2 sampleTriplanarAoRough(sampler2D armSide, sampler2D armTop, vec3 wPos, vec3 triW, float scale) {
-  float lodBias = mix(0.0, -0.70, uTexSharpness);
+  float lodBias = mix(0.0, -0.35, uTexSharpness);
   vec2 sx = texture2D(armSide, wPos.zy * scale, lodBias).rg;
   vec2 sy = texture2D(armTop, (CANYON_TOP_ROT * wPos.xz) * (scale * 0.88) + vec2(0.31, 0.17), lodBias).rg;
   vec2 sz = texture2D(armSide, wPos.xy * scale, lodBias).rg;
@@ -972,7 +981,7 @@ vec2 sampleTriplanarAoRough(sampler2D armSide, sampler2D armTop, vec3 wPos, vec3
 }
 
 vec3 sampleTriplanarWorldNormalOffset(sampler2D norSide, sampler2D norTop, vec3 wPos, vec3 triW, float scale) {
-  float lodBias = mix(0.0, -0.70, uTexSharpness);
+  float lodBias = mix(0.0, -0.35, uTexSharpness);
   vec2 nx = texture2D(norSide, wPos.zy * scale, lodBias).xy * 2.0 - 1.0;
   vec2 ny = (texture2D(norTop, (CANYON_TOP_ROT * wPos.xz) * (scale * 0.88) + vec2(0.31, 0.17), lodBias).xy * 2.0 - 1.0) * CANYON_TOP_ROT;
   vec2 nz = texture2D(norSide, wPos.xy * scale, lodBias).xy * 2.0 - 1.0;
@@ -1222,8 +1231,8 @@ export function createCanyonRockMaterial(
         // 1:1 coupled stratigraphic coordinate + lithological hardness (strataSample.a)
         float macroNoise = canyonNoise2(wPos.xz * 0.012);
         float midNoise = canyonNoise2(wPos.xz * 0.052);
-        // Break concentric topographic contour rings on rounded/horizontal cliff crests
-        float crestWarp = triW.y * (canyonFbm2(wPos.xz * 0.032 + vec2(3.1, 7.4)) - 0.5) * 0.058;
+        // Break concentric topographic contour rings on rounded/horizontal cliff crests (skip on sheer vertical walls)
+        float crestWarp = triW.y > 0.02 ? triW.y * (canyonFbm2(wPos.xz * 0.032 + vec2(3.1, 7.4)) - 0.5) * 0.058 : 0.0;
         float strataCoord = clamp(canyonStrataCoord(wPos) + crestWarp, 0.0, 1.0);
         vec4 strataSample = texture2D(uStrataLUT, vec2(strataCoord, 0.5));
         float isMountainBiome = uBiomeGeoStyle.y;
@@ -1387,51 +1396,27 @@ export function createCanyonRockMaterial(
           }
 
           #ifndef CANYON_FAR_MESA
-            // Crisp stochastic ~4.2m fracture & block detail out to 270m (unified single-pass hex Albedo+Normal!)
-            if (camDist < 270.0) {
-              float microFade = 1.0 - smoothstep(115.0, 270.0, camDist);
+            // Crisp stochastic ~4.2m fracture & block detail out to 155m (unified single-pass hex Albedo+Normal!)
+            if (camDist < 155.0) {
+              float microFade = 1.0 - smoothstep(82.0, 155.0, camDist);
               float scMicro = 0.235;
               vec3 mPos = rockSamplePos + vec3(19.3, 7.1, -13.7);
               vec3 mCol;
               vec3 mOff;
-              if (camDist < 105.0) {
-                vec2 mArm;
-                if (isMountainBiome > 0.5) {
-                  sampleTriplanarHexPBR(
-                    uCaprockDiff, uCaprockDiff,
-                    uCaprockArm, uCaprockArm,
-                    uCaprockNor, uCaprockNor,
-                    mPos, triW, scMicro,
-                    mCol, mArm, mOff
-                  );
-                } else {
-                  sampleTriplanarHexPBR(
-                    uCliffDiff, uCaprockDiff,
-                    uCliffArm, uCaprockArm,
-                    uCliffNor, uCaprockNor,
-                    mPos, triW, scMicro,
-                    mCol, mArm, mOff
-                  );
-                }
-                float armFade = (1.0 - smoothstep(65.0, 105.0, camDist)) * microFade;
-                rockArm.x *= mix(1.0, clamp(mArm.x * 1.10, 0.30, 1.0), armFade * 0.78);
-                rockArm.y = mix(rockArm.y, mArm.y, armFade * 0.55);
+              if (isMountainBiome > 0.5) {
+                sampleTriplanarHexAlbedoNormal(
+                  uCaprockDiff, uCaprockDiff,
+                  uCaprockNor, uCaprockNor,
+                  mPos, triW, scMicro,
+                  mCol, mOff
+                );
               } else {
-                if (isMountainBiome > 0.5) {
-                  sampleTriplanarHexAlbedoNormal(
-                    uCaprockDiff, uCaprockDiff,
-                    uCaprockNor, uCaprockNor,
-                    mPos, triW, scMicro,
-                    mCol, mOff
-                  );
-                } else {
-                  sampleTriplanarHexAlbedoNormal(
-                    uCliffDiff, uCaprockDiff,
-                    uCliffNor, uCaprockNor,
-                    mPos, triW, scMicro,
-                    mCol, mOff
-                  );
-                }
+                sampleTriplanarHexAlbedoNormal(
+                  uCliffDiff, uCaprockDiff,
+                  uCliffNor, uCaprockNor,
+                  mPos, triW, scMicro,
+                  mCol, mOff
+                );
               }
 
               rockPhotoCol = mix(rockPhotoCol, rockPhotoCol * 0.54 + mCol * 0.46, microFade * 0.72);
@@ -1491,13 +1476,13 @@ export function createCanyonRockMaterial(
             // Aperiodic multi-harmonic sedimentary bedding ledges (irregular thickness 1.2m..14m, zero cinder-block periodicity!)
             float bA = canyonNoise2(vec2(hStrat * 0.145, 1.7 + macroNoise * 0.45));
             float bB = canyonNoise2(vec2(hStrat * 0.365, 6.1 + midNoise * 0.35));
-            float bC = canyonNoise2(vec2(hStrat * 0.740, 11.3));
+            float bC = nearChiselW > 0.01 ? canyonNoise2(vec2(hStrat * 0.740, 11.3)) : 0.5;
             float bedField = bA * 0.52 + bB * 0.32 + bC * 0.16 * nearChiselW;
 
             // Finite-difference vertical slope of aperiodic bedding + sharp occasional undercut seams
             float bA2 = canyonNoise2(vec2((hStrat + 0.55) * 0.145, 1.7 + macroNoise * 0.45));
             float bB2 = canyonNoise2(vec2((hStrat + 0.55) * 0.365, 6.1 + midNoise * 0.35));
-            float bC2 = canyonNoise2(vec2((hStrat + 0.55) * 0.740, 11.3));
+            float bC2 = nearChiselW > 0.01 ? canyonNoise2(vec2((hStrat + 0.55) * 0.740, 11.3)) : 0.5;
             float bedFieldUp = bA2 * 0.52 + bB2 * 0.32 + bC2 * 0.16 * nearChiselW;
             float bedSlopeY = clamp((bedFieldUp - bedField) * 4.4, -0.85, 0.85);
             float bedUndercut = smoothstep(0.32, 0.14, bedField) * bedScaleMix * (1.0 - isMountainBiome);
@@ -1766,32 +1751,35 @@ export function createCanyonRockMaterial(
         }
 
         // --- BROAD VERTICAL DESERT VARNISH TAPESTRIES & FRESH ROCKFALL FRACTURE SCARS ---
-        // Dramatic dark manganese water-runoff drapes & pale exposed fresh-sheared cliff scars cut vertically
-        // across horizontal sedimentary strata (preserving full photoscanned rock grain!)
-        float warpV = canyonNoise2(wPos.xz * 0.022 + wPos.y * 0.009);
-        float broadCurtain = canyonFbm2(vec2((wPos.x - wPos.z) * 0.028 + warpV * 2.6, wPos.y * 0.0042));
-        float fineStreak = canyonFbm2(vec2((wPos.x + wPos.z) * 0.075 + warpV * 1.9, wPos.y * 0.0085));
-        float hardCliff = smoothstep(0.42, 0.85, formationHardness);
-        float varnishMask =
-          cliffVertical *
-          hardCliff *
-          (1.0 - rubbleMask * 0.75) *
-          (1.0 - uBiomeGeoStyle.y) *
-          smoothstep(0.14, 0.28, strataCoord) *
-          smoothstep(0.48, 0.78, broadCurtain * 0.62 + fineStreak * 0.38);
-        rockAlbedo = mix(rockAlbedo, vec3(0.058, 0.040, 0.038) * mix(vec3(1.0), rockDetailMult, 0.78), varnishMask * 0.64);
+        // Guarded to vertical non-mountain non-rubble rock faces on desktop so flat trail & far mesas skip ~40 hashes/px
+        #ifndef CANYON_MOBILE_LITE
+        if (cliffVertical > 0.01 && uBiomeGeoStyle.y < 0.99 && rubbleMask < 0.98) {
+          float warpV = canyonNoise2(wPos.xz * 0.022 + wPos.y * 0.009);
+          float broadCurtain = canyonFbm2(vec2((wPos.x - wPos.z) * 0.028 + warpV * 2.6, wPos.y * 0.0042));
+          float fineStreak = canyonFbm2(vec2((wPos.x + wPos.z) * 0.075 + warpV * 1.9, wPos.y * 0.0085));
+          float hardCliff = smoothstep(0.42, 0.85, formationHardness);
+          float varnishMask =
+            cliffVertical *
+            hardCliff *
+            (1.0 - rubbleMask * 0.75) *
+            (1.0 - uBiomeGeoStyle.y) *
+            smoothstep(0.14, 0.28, strataCoord) *
+            smoothstep(0.48, 0.78, broadCurtain * 0.62 + fineStreak * 0.38);
+          rockAlbedo = mix(rockAlbedo, vec3(0.058, 0.040, 0.038) * mix(vec3(1.0), rockDetailMult, 0.78), varnishMask * 0.64);
 
-        // Freshly sheared rockfall scars expose brighter unweathered stone between dark varnish drapes
-        float scarNoise = canyonFbm2(vec2((wPos.x - wPos.z) * 0.019 + 11.4, wPos.y * 0.008 + 5.2));
-        float scarMask =
-          cliffVertical *
-          (1.0 - varnishMask) *
-          (1.0 - rubbleMask * 0.65) *
-          (1.0 - uBiomeGeoStyle.y * 0.75) *
-          smoothstep(0.64, 0.84, scarNoise) *
-          smoothstep(0.16, 0.34, strataCoord);
-        vec3 freshRockCol = (strataSample.rgb * 1.28 + vec3(0.048, 0.032, 0.020)) * mix(vec3(1.0), rockDetailMult, 0.82);
-        rockAlbedo = mix(rockAlbedo, freshRockCol, scarMask * 0.50);
+          // Freshly sheared rockfall scars expose brighter unweathered stone between dark varnish drapes
+          float scarNoise = canyonFbm2(vec2((wPos.x - wPos.z) * 0.019 + 11.4, wPos.y * 0.008 + 5.2));
+          float scarMask =
+            cliffVertical *
+            (1.0 - varnishMask) *
+            (1.0 - rubbleMask * 0.65) *
+            (1.0 - uBiomeGeoStyle.y * 0.75) *
+            smoothstep(0.64, 0.84, scarNoise) *
+            smoothstep(0.16, 0.34, strataCoord);
+          vec3 freshRockCol = (strataSample.rgb * 1.28 + vec3(0.048, 0.032, 0.020)) * mix(vec3(1.0), rockDetailMult, 0.82);
+          rockAlbedo = mix(rockAlbedo, freshRockCol, scarMask * 0.50);
+        }
+        #endif
 
         // --- ALPINE MEADOW GRASS & MOSS, HIGH-ALTITUDE SNOWPACK & BLUE GLACIAL ICE (WORLD-Y ZONATION) ---
         if (uBiomeSurfaceParams.z > 0.01 || uBiomeSurfaceParams.y > 0.01 || uBiomeSurfaceParams.w > 0.01) {
@@ -2492,7 +2480,7 @@ export function createDynamicRockMaterial(
         vec2 dUvX = dynSamplePos.zy * 0.52;
         vec2 dUvY = (DYN_TOP_ROT * dynSamplePos.xz) * 0.46 + vec2(0.31, 0.17);
         vec2 dUvZ = dynSamplePos.xy * 0.52;
-        float dynLodBias = mix(0.0, -0.65, uTexSharpness);
+        float dynLodBias = mix(0.0, -0.35, uTexSharpness);
 
         vec3 dynPhotoCol =
           texture2D(uCaprockDiff, dUvX, dynLodBias).rgb * dynTriW.x +
@@ -2510,22 +2498,27 @@ export function createDynamicRockMaterial(
           vec3(dNy.x, 0.0, dNy.y) * dynTriW.y +
           vec3(dNz.x, dNz.y, 0.0) * dynTriW.z;
 
-        // Per-biome geological micro-detail (quartz veins, calcite swirls, chalk flutes, basalt/gneiss cleavage)
-        vec2 bUvX = dynSamplePos.zy * 0.38;
-        vec2 bUvY = (DYN_TOP_ROT * dynSamplePos.xz) * 0.35;
-        vec2 bUvZ = dynSamplePos.xy * 0.38;
-        vec4 bSx = texture2D(uBiomeRockDetail, bUvX, dynLodBias);
-        vec4 bSy = texture2D(uBiomeRockDetail, bUvY, dynLodBias);
-        vec4 bSz = texture2D(uBiomeRockDetail, bUvZ, dynLodBias);
-        vec2 bNx = (bSx.rg * 2.0 - 1.0) * uBiomeParams.w;
-        vec2 bNy = ((bSy.rg * 2.0 - 1.0) * uBiomeParams.w) * DYN_TOP_ROT;
-        vec2 bNz = (bSz.rg * 2.0 - 1.0) * uBiomeParams.w;
-        vec3 dynBioOff =
-          vec3(0.0, bNx.y, bNx.x) * dynTriW.x +
-          vec3(bNy.x, 0.0, bNy.y) * dynTriW.y +
-          vec3(bNz.x, bNz.y, 0.0) * dynTriW.z;
-        float dynBioHeight = bSx.b * dynTriW.x + bSy.b * dynTriW.y + bSz.b * dynTriW.z;
-        float dynBioFeat = bSx.a * dynTriW.x + bSy.a * dynTriW.y + bSz.a * dynTriW.z;
+        // Per-biome geological micro-detail (skip triplanar taps on mobile lite for performance)
+        vec3 dynBioOff = vec3(0.0);
+        float dynBioHeight = 0.5;
+        float dynBioFeat = 0.0;
+        #ifndef CANYON_MOBILE_LITE
+          vec2 bUvX = dynSamplePos.zy * 0.38;
+          vec2 bUvY = (DYN_TOP_ROT * dynSamplePos.xz) * 0.35;
+          vec2 bUvZ = dynSamplePos.xy * 0.38;
+          vec4 bSx = texture2D(uBiomeRockDetail, bUvX, dynLodBias);
+          vec4 bSy = texture2D(uBiomeRockDetail, bUvY, dynLodBias);
+          vec4 bSz = texture2D(uBiomeRockDetail, bUvZ, dynLodBias);
+          vec2 bNx = (bSx.rg * 2.0 - 1.0) * uBiomeParams.w;
+          vec2 bNy = ((bSy.rg * 2.0 - 1.0) * uBiomeParams.w) * DYN_TOP_ROT;
+          vec2 bNz = (bSz.rg * 2.0 - 1.0) * uBiomeParams.w;
+          dynBioOff =
+            vec3(0.0, bNx.y, bNx.x) * dynTriW.x +
+            vec3(bNy.x, 0.0, bNy.y) * dynTriW.y +
+            vec3(bNz.x, bNz.y, 0.0) * dynTriW.z;
+          dynBioHeight = bSx.b * dynTriW.x + bSy.b * dynTriW.y + bSz.b * dynTriW.z;
+          dynBioFeat = bSx.a * dynTriW.x + bSy.a * dynTriW.y + bSz.a * dynTriW.z;
+        #endif
 
         vec3 dynPerturbedObjN = normalize(dynObjN + dynObjOff * 0.78 + dynBioOff * 0.42);
         vec3 dynWorldNormal = normalize(

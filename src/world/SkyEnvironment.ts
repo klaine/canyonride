@@ -465,8 +465,8 @@ void main() {
 }
 `;
 
-/** Pixels per cube face. Faces are drawn one at a time, so no single draw is long enough to stall a slow GPU. */
-const SKY_CUBE_SIZE = 1024;
+/** Pixels per cube face. Live volumetric sky is active on desktop, so the cube only feeds PMREMGenerator. */
+const SKY_CUBE_SIZE = 256;
 
 export function createSkyEnvironment(
   scene: THREE.Scene,

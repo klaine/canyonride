@@ -64,8 +64,8 @@ void main() {
   float maxRayLen = clamp(linZ * 0.32, 3.2, 34.0);
   float thickness = clamp(linZ * 0.075, 0.35, 5.5);
 
-  const int RAYS = 5;
-  const int STEPS = 7;
+  const int RAYS = 4;
+  const int STEPS = 5;
   vec3 giAccum = vec3(0.0);
 
   vec2 baseSeed = gl_FragCoord.xy + vec2(uFrameSeed * 13.7, uFrameSeed * 29.3);

@@ -690,7 +690,7 @@ function createProceduralRockTexturesFromBuffers(
   const targetAnisoFor = (quality: TextureQuality): number => {
     if (fastMode) return 1;
     if (isMobileLite) return Math.min(2, hwMaxAniso);
-    if (quality === 'ultra') return Math.min(16, hwMaxAniso);
+    if (quality === 'ultra') return Math.min(8, hwMaxAniso);
     if (quality === 'high') return Math.min(8, hwMaxAniso);
     return Math.min(4, hwMaxAniso);
   };

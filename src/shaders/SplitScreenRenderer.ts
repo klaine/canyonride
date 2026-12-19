@@ -29,6 +29,8 @@ export class SplitScreenRenderer {
   private readonly quad: FullScreenQuad;
   private readonly quadClearColor = new THREE.Color(0x120c09);
   private readonly prevClearColor = new THREE.Color();
+  private readonly tmpPrevViewport = new THREE.Vector4();
+  private readonly tmpPrevScissor = new THREE.Vector4();
   private curW = 1;
   private curH = 1;
   private curPr = 1;
@@ -218,8 +220,9 @@ export class SplitScreenRenderer {
 
     const oldAutoClear = this.renderer.autoClear;
     const oldScissorTest = this.renderer.getScissorTest();
-    const prevViewport = new THREE.Vector4();
-    const prevScissor = new THREE.Vector4();
+    const prevViewport = this.tmpPrevViewport;
+    const prevScissor = this.tmpPrevScissor;
+    const oldShadowAuto = this.renderer.shadowMap.autoUpdate;
     this.renderer.getViewport(prevViewport);
     this.renderer.getScissor(prevScissor);
 
@@ -241,6 +244,8 @@ export class SplitScreenRenderer {
         const glW = css.width;
         const glH = css.height;
 
+        // Render shadow maps once per frame (viewport 0) instead of 2-4x per frame across split-screen panes
+        this.renderer.shadowMap.autoUpdate = i === 0 ? oldShadowAuto : false;
         if (this.useMsaaBlit && this.target) {
           // 1. Render 3D scene into shared half/quarter-screen 4x MSAA HDR target
           this.renderer.setScissorTest(false);
@@ -292,6 +297,7 @@ export class SplitScreenRenderer {
       }
     } finally {
       this.renderer.setRenderTarget(null);
+      this.renderer.shadowMap.autoUpdate = oldShadowAuto;
       this.renderer.setScissorTest(oldScissorTest);
       this.renderer.setViewport(prevViewport);
       this.renderer.setScissor(prevScissor);

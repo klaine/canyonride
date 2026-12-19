@@ -2437,16 +2437,17 @@ function createCanyonPropsBuilder(
       chunkGroup.add(inst);
     };
 
-    addPlantInstances(grassGeo, grassMat, grassEntries, !isSoftware, 'near');
-    addPlantInstances(agaveGeo, agaveMat, agaveEntries, !isSoftware, 'both');
+    const castFloraShadow = !isSoftware && !isMobileLite;
+    addPlantInstances(grassGeo, grassMat, grassEntries, false, 'near');
+    addPlantInstances(agaveGeo, agaveMat, agaveEntries, castFloraShadow, 'both');
     addPlantInstances(cactusGeo, cactusMat, cactusEntries, !isSoftware, 'both');
-    addPlantInstances(driftwoodGeo, shrubWoodMat, driftwoodEntries, !isSoftware, 'both');
+    addPlantInstances(driftwoodGeo, shrubWoodMat, driftwoodEntries, castFloraShadow, 'both');
     addPlantInstances(trunkGeo, trunkMat, trunkEntries, true, 'both');
-    addPlantInstances(sageRig.woodGeo, shrubWoodMat, sageEntries, !isSoftware, 'near');
-    addPlantInstances(sageRig.foliageGeo, sageFoliageMat, sageEntries, !isSoftware, 'near');
+    addPlantInstances(sageRig.woodGeo, shrubWoodMat, sageEntries, castFloraShadow, 'near');
+    addPlantInstances(sageRig.foliageGeo, sageFoliageMat, sageEntries, castFloraShadow, 'near');
     addPlantInstances(sageFarFoliageGeo, sageFoliageMat, sageEntries, false, 'far');
-    addPlantInstances(willowRig.woodGeo, shrubWoodMat, willowEntries, !isSoftware, 'near');
-    addPlantInstances(willowRig.foliageGeo, willowFoliageMat, willowEntries, !isSoftware, 'near');
+    addPlantInstances(willowRig.woodGeo, shrubWoodMat, willowEntries, castFloraShadow, 'near');
+    addPlantInstances(willowRig.foliageGeo, willowFoliageMat, willowEntries, castFloraShadow, 'near');
     addPlantInstances(willowFarFoliageGeo, willowFoliageMat, willowEntries, false, 'far');
   };
 

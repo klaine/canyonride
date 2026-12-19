@@ -140,7 +140,7 @@ void main() {
   float sideScatter = 0.22 + 0.28 * max(0.0, cosTheta);
 
   float jitter = temporalBlueNoise(gl_FragCoord.xy, uFrameSeed);
-  const int STEPS = 20;
+  const int STEPS = 12;
   float ratio = marchFar / marchNear;
 
   vec3 scatterAccum = vec3(0.0);

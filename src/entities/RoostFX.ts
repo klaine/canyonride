@@ -148,7 +148,13 @@ export class RoostFX {
     this.owed = Math.min(this.owed, 2);
     for (const attr of [this.start, this.launch, this.clod]) {
       attr.clearUpdateRanges();
-      if (first + count <= MAX_CLODS) attr.addUpdateRange(first * attr.itemSize, count * attr.itemSize);
+      if (first + count <= MAX_CLODS) {
+        attr.addUpdateRange(first * attr.itemSize, count * attr.itemSize);
+      } else {
+        const tail = MAX_CLODS - first;
+        attr.addUpdateRange(first * attr.itemSize, tail * attr.itemSize);
+        attr.addUpdateRange(0, (count - tail) * attr.itemSize);
+      }
       attr.needsUpdate = true;
     }
   }

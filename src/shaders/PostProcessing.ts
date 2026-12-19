@@ -5,7 +5,6 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { FullScreenQuad, Pass } from 'three/examples/jsm/postprocessing/Pass.js';
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { VolumetricFogPass } from './VolumetricFogPass';
 import { EyeAdaptationPass, getTaaJitterNdc, TaaResolvePass } from './TemporalAAPass';
@@ -651,7 +650,7 @@ const CanyonDepthCinematicShader = {
               ? smoothstep(0.02, 0.25, texture2D(tBikeMask, tapUv).r)
               : 0.0;
             float w = mix(0.25, 1.0, depthOk) * (1.0 - tapBike);
-            float tapAo = tapSky ? 1.0 : mix(1.0, texture2D(tAo, tapUv).r, uAoIntensity);
+            float tapAo = tapSky ? 1.0 : centerAo;
             dofSum += texture2D(tDiffuse, tapUv).rgb * tapAo * w;
             dofW += w;
           }
@@ -706,7 +705,7 @@ const CanyonDepthCinematicShader = {
               ? smoothstep(0.02, 0.25, texture2D(tBikeMask, sUv).r)
               : 0.0;
             float w = (1.0 - smoothstep(0.12, 0.55, relDiff) * 0.65) * (1.0 - sBike);
-            float tapAo = sSky ? 1.0 : mix(1.0, texture2D(tAo, sUv).r, uAoIntensity);
+            float tapAo = sSky ? 1.0 : centerAo;
             mbSum += texture2D(tDiffuse, sUv).rgb * tapAo * w;
             mbW += w;
           }
@@ -724,13 +723,13 @@ const CanyonDepthCinematicShader = {
       if (uVolumetricEnabled > 0.5 && uSunShaftStrength > 0.004) {
         vec2 toSunUv = uSunScreenPos - vUv;
         float distToSun = length(toSunUv);
-        vec2 rayStep = toSunUv * min(0.54 / max(distToSun, 0.15), 1.0) / 10.0;
+        vec2 rayStep = toSunUv * min(0.54 / max(distToSun, 0.15), 1.0) / 5.0;
         float dither = temporalBlueNoise(gl_FragCoord.xy, uFrameSeed);
         vec2 sampleUv = vUv + rayStep * dither;
 
         float shaftOcc = 0.0;
         float decay = 1.0;
-        for (int i = 0; i < 10; i++) {
+        for (int i = 0; i < 5; i++) {
           if (sampleUv.x >= 0.0 && sampleUv.x <= 1.0 && sampleUv.y >= 0.0 && sampleUv.y <= 1.0) {
             float sd = texture2D(tDepth, sampleUv).r;
             float sLin = linearizeDepth(sd);
@@ -738,9 +737,9 @@ const CanyonDepthCinematicShader = {
             shaftOcc += openSky * decay;
           }
           sampleUv += rayStep;
-          decay *= 0.885;
+          decay *= 0.78;
         }
-        shaftOcc /= 6.0;
+        shaftOcc /= 3.4;
 
         float sunAlign = max(dot(viewRay, normalize(uSunDir)), 0.0);
         float scatterPhase = pow(sunAlign, 4.2) * 0.55 + pow(sunAlign, 14.0) * 0.45;
@@ -768,6 +767,7 @@ const CanyonDepthCinematicShader = {
 const CanyonGradeVignetteShader = {
   uniforms: {
     tDiffuse: { value: null as THREE.Texture | null },
+    uExposure: { value: 1.0 },
     uTexelSize: { value: new THREE.Vector2(1 / 1280, 1 / 720) },
     uSharpenStrength: { value: 1.0 },
     uSpeedNorm: { value: 0 },
@@ -787,6 +787,7 @@ const CanyonGradeVignetteShader = {
   `,
   fragmentShader: /* glsl */ `
     uniform sampler2D tDiffuse;
+    uniform float uExposure;
     uniform vec2 uTexelSize;
     uniform float uSharpenStrength;
     uniform float uSpeedNorm;
@@ -797,6 +798,27 @@ const CanyonGradeVignetteShader = {
     uniform float uShockStrength;
     uniform float uAspect;
     varying vec2 vUv;
+
+    vec3 neutralToneMapSRGB(vec3 hdr) {
+      const float startCompression = 0.8 - 0.04;
+      const float desaturation = 0.15;
+      vec3 color = max(hdr * uExposure, vec3(0.0));
+      float x = min(color.r, min(color.g, color.b));
+      float offset = x < 0.08 ? x - 6.25 * x * x : 0.04;
+      color -= offset;
+      float peak = max(color.r, max(color.g, color.b));
+      if (peak >= startCompression) {
+        float d = 1.0 - startCompression;
+        float newPeak = 1.0 - d * d / (peak + d - startCompression);
+        color *= newPeak / peak;
+        float g = 1.0 - 1.0 / (desaturation * (peak - newPeak) + 1.0);
+        color = mix(color, vec3(newPeak), g);
+      }
+      color = clamp(color, 0.0, 1.0);
+      vec3 lo = color * 12.92;
+      vec3 hi = 1.055 * pow(color, vec3(1.0 / 2.4)) - 0.055;
+      return mix(lo, hi, step(vec3(0.0031308), color));
+    }
 
     float filmHash(vec2 p) {
       vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -834,17 +856,18 @@ const CanyonGradeVignetteShader = {
       // Micro optical lens chromatic dispersion at outer edges at high speed + shockwave prismatic split
       float caAmt = smoothstep(0.36, 0.92, r) * (0.0005 + uSpeedNorm * uSpeedNorm * 0.0024) + shockChroma;
       vec2 caOff = centered * caAmt;
+      // Fused Khronos PBR Neutral tone map + sRGB encoding (eliminates standalone OutputPass full-res blit)
       vec3 col;
-      col.r = texture2D(tDiffuse, clamp(sampleUv + caOff, 0.001, 0.999)).r;
-      col.g = texture2D(tDiffuse, sampleUv).g;
-      col.b = texture2D(tDiffuse, clamp(sampleUv - caOff, 0.001, 0.999)).b;
+      col.r = neutralToneMapSRGB(texture2D(tDiffuse, clamp(sampleUv + caOff, 0.001, 0.999)).rgb).r;
+      col.g = neutralToneMapSRGB(texture2D(tDiffuse, sampleUv).rgb).g;
+      col.b = neutralToneMapSRGB(texture2D(tDiffuse, clamp(sampleUv - caOff, 0.001, 0.999)).rgb).b;
 
       // Contrast-Adaptive Sharpening (FidelityFX CAS 5-tap): restores fine rock, gravel, plank & decal detail with zero edge ringing
       if (uSharpenStrength > 0.005) {
-        vec3 sN = texture2D(tDiffuse, clamp(sampleUv + vec2(0.0, -uTexelSize.y), 0.001, 0.999)).rgb;
-        vec3 sS = texture2D(tDiffuse, clamp(sampleUv + vec2(0.0,  uTexelSize.y), 0.001, 0.999)).rgb;
-        vec3 sW = texture2D(tDiffuse, clamp(sampleUv + vec2(-uTexelSize.x, 0.0), 0.001, 0.999)).rgb;
-        vec3 sE = texture2D(tDiffuse, clamp(sampleUv + vec2( uTexelSize.x, 0.0), 0.001, 0.999)).rgb;
+        vec3 sN = neutralToneMapSRGB(texture2D(tDiffuse, clamp(sampleUv + vec2(0.0, -uTexelSize.y), 0.001, 0.999)).rgb);
+        vec3 sS = neutralToneMapSRGB(texture2D(tDiffuse, clamp(sampleUv + vec2(0.0,  uTexelSize.y), 0.001, 0.999)).rgb);
+        vec3 sW = neutralToneMapSRGB(texture2D(tDiffuse, clamp(sampleUv + vec2(-uTexelSize.x, 0.0), 0.001, 0.999)).rgb);
+        vec3 sE = neutralToneMapSRGB(texture2D(tDiffuse, clamp(sampleUv + vec2( uTexelSize.x, 0.0), 0.001, 0.999)).rgb);
         vec3 mn = min(col, min(min(sN, sS), min(sW, sE)));
         vec3 mx = max(col, max(max(sN, sS), max(sW, sE)));
         vec3 amp = sqrt(clamp(min(mn, 2.0 - mx) / max(mx, vec3(1e-4)), 0.0, 1.0));
@@ -1121,9 +1144,6 @@ export function createPostProcessing(
   );
   composer.addPass(bloomPass);
 
-  const outputPass = new OutputPass();
-  composer.addPass(outputPass);
-
   const gradePass = new ShaderPass(CanyonGradeVignetteShader);
   composer.addPass(gradePass);
 
@@ -1144,7 +1164,6 @@ export function createPostProcessing(
     depthCinematicPass.dispose();
     taaPass.dispose();
     bloomPass.dispose();
-    outputPass.dispose();
     gradePass.dispose();
     composer.dispose();
   };
@@ -1203,14 +1222,16 @@ export function createPostProcessing(
     setSceneSamples(sceneSamplesFor(next));
 
     const gtaoOn = next.gtao !== 'off';
-    const nextAoScale = next.gtao === 'high' ? 1.0 : 0.5;
-    const nextNormalScale = next.gtao === 'high' || next.reflections ? 1.0 : 0.5;
+    // Half-res GTAO & DepthNormal cuts 75% of horizon/normal pixels on High/Ultra with TAA + denoise smoothing
+    const nextAoScale = 0.5;
+    const nextNormalScale = 0.5;
 
     depthNormalPass.enabled = gtaoOn || next.ssgi || next.reflections;
     gtaoPass.enabled = gtaoOn;
     ssgiPass.enabled = next.ssgi;
     volumetricFogPass.enabled = next.volumetricFog;
     taaPass.enabled = next.taa;
+    bloomPass.enabled = gtaoOn || next.volumetricFog || next.taa;
 
     if (depthNormalPass.resScale !== nextNormalScale) {
       depthNormalPass.resScale = nextNormalScale;
@@ -1505,6 +1526,7 @@ export function createPostProcessing(
 
         depthCinematicPass.uniforms.uFrameSeed.value = frameCounter;
         gradePass.uniforms.uGrainSeed.value = frameCounter;
+        gradePass.uniforms.uExposure.value = renderer.toneMappingExposure;
 
         composer.render();
 
@@ -1525,8 +1547,7 @@ export function createPostProcessing(
         [depthCinematicPass, 'cinematic composite (AO, SSR, DoF, motion blur)'],
         [taaPass, 'TAA resolve'],
         [bloomPass, 'bloom'],
-        [outputPass, 'tone map (output)'],
-        [gradePass, 'grade + sharpen'],
+        [gradePass, 'tone map + grade + sharpen'],
       ];
       for (const [pass, label] of passes) profiler.wrap(pass, 'render', label);
     },

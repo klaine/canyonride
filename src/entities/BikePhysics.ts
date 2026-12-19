@@ -239,6 +239,8 @@ export class BikePhysics {
   private shotSpinReason: 'shot' | 'barrel' = 'shot';
   /** Set when a damaging log bounce kicks the bike airborne so Auto-Trick does not fire off a stumble. */
   private suppressAirTrick = false;
+  /** Reusable per-step event object to avoid allocating 120-480 objects/sec in fixed-timestep physics. */
+  private readonly stepEvents: PhysicsEvents = {};
   /** Ground height under each wheel as the sprung bike body has settled to it (suspension reference). */
   private frontBodyH = 0;
   private rearBodyH = 0;
@@ -530,7 +532,21 @@ export class BikePhysics {
   }
 
   step(dt: number, input: PlayerInput, sideScrollerMode = false, elapsedTime = 0): PhysicsEvents {
-    const events: PhysicsEvents = {};
+    const events = this.stepEvents;
+    events.landed = undefined;
+    events.scrapedWall = undefined;
+    events.fellOffCliff = undefined;
+    events.crashed = undefined;
+    events.finished = undefined;
+    events.completedLap = undefined;
+    events.clearedMultiJump = undefined;
+    events.switchedBranch = undefined;
+    events.hitHazard = undefined;
+    events.cleanSection = undefined;
+    events.riskLine = undefined;
+    events.thermalBoost = undefined;
+    events.clearedStunt = undefined;
+    events.enteredSection = undefined;
     if (this.finished) return events;
 
     if (this.ventCooldowns.size > 0) {
@@ -755,9 +771,14 @@ export class BikePhysics {
     }
 
     // 2. Steering & Drift Dynamics: Guided (Side-Scroller / Auto Steering) vs True Manual Drift Physics (default!)
-    const bridgeNear = this.path.bridges.some(
-      (br) => br.branch === this.branch && this.s > br.sStart - 18 && this.s < br.sEnd + 18
-    );
+    let bridgeNear = false;
+    for (let bi = 0; bi < this.path.bridges.length; bi++) {
+      const br = this.path.bridges[bi];
+      if (br.branch === this.branch && this.s > br.sStart - 18 && this.s < br.sEnd + 18) {
+        bridgeNear = true;
+        break;
+      }
+    }
     if (this.grounded) {
       if (sideScrollerMode) {
         // Side-Scroller Smart Lane Assist: keeps bike safely centered on narrow cliff shelves & bridges

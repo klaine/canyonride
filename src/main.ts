@@ -3309,9 +3309,15 @@ class CanyonRideApp {
       if (this.world?.riverMesh) {
         syncRiverSceneDepth(this.world.riverMesh, null);
       }
+      // Update atmosphere & cloud lighting once per frame (instead of 2-4x inside beforeRender!)
+      const p0Slot = activeSplitSlots[0];
+      const p0Sn = Math.min(1, p0Slot.physics.speed / 35);
+      const p0Tc = this.world.path.tunnelCover(p0Slot.physics.s, p0Slot.physics.branch);
+      this.world.atmosphere.update(p0Slot.cameraRig.camera.position, this.elapsed, p0Sn, p0Tc);
+      this.updateCloudLighting();
+
       const viewports: SplitViewportInput[] = activeSplitSlots.map((slot, slotIdx) => {
         const sn = Math.min(1, slot.physics.speed / 35);
-        const tc = this.world.path.tunnelCover(slot.physics.s, slot.physics.branch);
         return {
           camera: slot.cameraRig.camera,
           speedNorm: sn,
@@ -3327,9 +3333,7 @@ class CanyonRideApp {
               slot.cameraRig.mode === 'third' || slot.cameraRig.mode === 'first'
             );
             this.world.props.updateVisibility(slot.physics.s, slot.physics.renderPos);
-            this.world.atmosphere.update(slot.cameraRig.camera.position, this.elapsed, sn, tc);
             this.skyRig.update(slot.physics.renderPos, slot.physics.renderForwardDir, this.elapsed);
-            if (slotIdx === 0) this.updateCloudLighting();
           },
         };
       });

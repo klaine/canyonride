@@ -140,6 +140,7 @@ export class GliderPhysics {
   private readonly tmpPrevPos = new THREE.Vector3();
   private readonly tmpSeg = new THREE.Vector3();
   private readonly tmpToRing = new THREE.Vector3();
+  private readonly tmpGorgeMidLook = new THREE.Vector3();
 
   private readonly path: CanyonPath;
   private readonly course: GliderCourseRig;
@@ -372,7 +373,7 @@ export class GliderPhysics {
     const dwNow = this.path.sampleDualWall(this.s);
     const dwLook = this.path.sampleDualWall(Math.min(this.path.canyonLength, this.s + 68));
     const gorgeMidNow = this.tmpToRing.addVectors(dwNow.leftPos, dwNow.rightPos).multiplyScalar(0.5);
-    const gorgeMidLook = new THREE.Vector3().addVectors(dwLook.leftPos, dwLook.rightPos).multiplyScalar(0.5);
+    const gorgeMidLook = this.tmpGorgeMidLook.addVectors(dwLook.leftPos, dwLook.rightPos).multiplyScalar(0.5);
     const gorgeFwd = this.tmpSeg.set(gorgeMidLook.x - gorgeMidNow.x, 0, gorgeMidLook.z - gorgeMidNow.z);
     if (gorgeFwd.lengthSq() > 1e-4) gorgeFwd.normalize();
     else gorgeFwd.set(0, 0, -1);
@@ -690,8 +691,9 @@ export class GliderPhysics {
   private projectOntoPath(): void {
     let bestS = this.s;
     let bestDistSq = Infinity;
-    const minS = Math.max(0, this.s - 28);
-    const maxS = Math.min(this.path.totalLength, this.s + 42);
+    // Narrow local bracket around current s (~6-8 dual-wall samples/tick instead of ~43)
+    const minS = Math.max(0, this.s - 8);
+    const maxS = Math.min(this.path.totalLength, this.s + 14);
     for (let testS = minS; testS <= maxS; testS += 2.0) {
       const dw = this.path.sampleDualWall(testS);
       const cx = (dw.leftPos.x + dw.rightPos.x) * 0.5;

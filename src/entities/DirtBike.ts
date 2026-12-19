@@ -1817,20 +1817,22 @@ export class DirtBike {
     this.torsoGroup.rotation.x = 0.30 + this.superBlend * 0.95 * fpStuntScale;
     this.torsoGroup.rotation.z = (-steerVisual * 0.24 + this.nacBlend * 0.22) * (this.isFirstPerson ? 0.45 : 1.0);
 
-    // Live vertex-rippling wind cloth on bandana tails & split gunslinger jacket coattails
-    const windSpeed = 0.25 + Math.min(1.0, speed / 26.0);
-    const flutterA = Math.sin(this.windClock * (11.0 + windSpeed * 12.0)) * 0.18 * windSpeed;
-    const flutterB = Math.cos(this.windClock * (13.5 + windSpeed * 11.0) + 1.1) * 0.20 * windSpeed;
-    // Negative pitch swings hanging cloth out behind the rider
-    this.scarfTailA.rotation.set(-(0.62 + windSpeed * 0.56 + flutterA), flutterB * 0.45 - steerVisual * 0.22, -0.16);
-    this.scarfTailB.rotation.set(-(0.68 + windSpeed * 0.52 - flutterB), flutterA * 0.45 - steerVisual * 0.22, 0.16);
-    this.deformClothRibbon(this.scarfGeoA, this.scarfBasePosA, 0.40, windSpeed, steerVisual, 0.0, 0.046);
-    this.deformClothRibbon(this.scarfGeoB, this.scarfBasePosB, 0.36, windSpeed, steerVisual, 1.9, 0.042);
+    // Live vertex-rippling wind cloth on bandana tails & split gunslinger jacket coattails (skip when hidden in Helmet Cam)
+    if (!this.isFirstPerson) {
+      const windSpeed = 0.25 + Math.min(1.0, speed / 26.0);
+      const flutterA = Math.sin(this.windClock * (11.0 + windSpeed * 12.0)) * 0.18 * windSpeed;
+      const flutterB = Math.cos(this.windClock * (13.5 + windSpeed * 11.0) + 1.1) * 0.20 * windSpeed;
+      // Negative pitch swings hanging cloth out behind the rider
+      this.scarfTailA.rotation.set(-(0.62 + windSpeed * 0.56 + flutterA), flutterB * 0.45 - steerVisual * 0.22, -0.16);
+      this.scarfTailB.rotation.set(-(0.68 + windSpeed * 0.52 - flutterB), flutterA * 0.45 - steerVisual * 0.22, 0.16);
+      this.deformClothRibbon(this.scarfGeoA, this.scarfBasePosA, 0.40, windSpeed, steerVisual, 0.0, 0.046);
+      this.deformClothRibbon(this.scarfGeoB, this.scarfBasePosB, 0.36, windSpeed, steerVisual, 1.9, 0.042);
 
-    const coatLift = 0.36 + windSpeed * 0.44 + (grounded ? 0 : 0.18);
-    this.jacketTailL.rotation.set(-(coatLift + flutterA * 0.4), -0.14 - steerVisual * 0.16, 0.08 + windSpeed * 0.08);
-    this.jacketTailR.rotation.set(-(coatLift - flutterB * 0.4), 0.14 - steerVisual * 0.16, -0.08 - windSpeed * 0.08);
-    this.deformClothRibbon(this.jacketTailGeo, this.jacketTailBasePos, 0.26, windSpeed, steerVisual, 0.8, 0.026);
+      const coatLift = 0.36 + windSpeed * 0.44 + (grounded ? 0 : 0.18);
+      this.jacketTailL.rotation.set(-(coatLift + flutterA * 0.4), -0.14 - steerVisual * 0.16, 0.08 + windSpeed * 0.08);
+      this.jacketTailR.rotation.set(-(coatLift - flutterB * 0.4), 0.14 - steerVisual * 0.16, -0.08 - windSpeed * 0.08);
+      this.deformClothRibbon(this.jacketTailGeo, this.jacketTailBasePos, 0.26, windSpeed, steerVisual, 0.8, 0.026);
+    }
 
     // Legs stretch back in Superman or swing right leg across seat in Nac-Nac
     this.leftLegGroup.rotation.x = this.superBlend * 1.25;
