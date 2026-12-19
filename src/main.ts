@@ -111,6 +111,20 @@ const TOUCH_LINE_HOLD_KEY = 'canyonride_touch_linehold_v1';
 const TOUCH_AUTO_FIRE_KEY = 'canyonride_touch_autofire_v1';
 const TOUCH_SWAP_KEY = 'canyonride_touch_swap_v1';
 const CONTROL_SENSITIVITY_KEY = 'canyonride_control_sensitivity_v1';
+
+/**
+ * True when this page load is a refresh of the tab rather than a link being followed. The dev server keeps
+ * refreshes on the same seed, because the `?shot=` and `?startS=` capture hooks rely on reloading a canyon.
+ */
+function openedByRefresh(): boolean {
+  if (import.meta.env.DEV) return false;
+  try {
+    const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+    return nav?.type === 'reload';
+  } catch {
+    return false;
+  }
+}
 const FORGIVING_GAPS_KEY = 'canyonride_forgiving_gaps_v1';
 const CIRCUIT_MODE_KEY = 'canyonride_circuit_mode_v1';
 const TWO_PLAYER_KEY = 'canyonride_two_player_v1';
@@ -390,12 +404,14 @@ class CanyonRideApp {
     // Allow sharing canyon seeds & custom biome/time/weather via URL query parameters
     const params = new URLSearchParams(window.location.search);
     const urlSeed = params.get('seed');
+    // Every visit opens on a fresh random canyon. Only a link that names one (`?seed=`, `?daily`) overrides
+    // that, and a plain refresh is a new visit, not the link again.
     if (params.has('daily')) {
       this.setSeed(dailySeed(new Date()));
-    } else if (urlSeed && urlSeed.trim().length > 0) {
+    } else if (urlSeed && urlSeed.trim().length > 0 && !openedByRefresh()) {
       this.setSeed(urlSeed);
     } else {
-      this.setSeed(this.seed);
+      this.setSeed(generateRandomSeedString());
     }
 
     const validBiomes: readonly string[] = [
@@ -1134,16 +1150,22 @@ class CanyonRideApp {
     return cleanSeed;
   }
 
+  /**
+   * Keeps the address bar honest without ever putting a seed there itself: a `?seed=` or `?daily` that the
+   * visitor arrived with stays only while it is the canyon on screen. Were the game to write its own seed
+   * into the URL, every refresh and bookmark would reopen that canyon instead of a random one.
+   */
   private syncSeedUrl(seedStr: string): void {
     try {
       const url = new URL(window.location.href);
       const params = url.searchParams;
-      const hadDaily = params.has('daily');
-      if (hadDaily) params.delete('daily');
-      if (!hadDaily && params.get('seed') === seedStr && params.getAll('seed').length === 1) {
-        return;
-      }
-      params.set('seed', seedStr);
+      const staleDaily = params.has('daily') && seedStr !== dailySeed(new Date());
+      const linked = params.getAll('seed');
+      const staleSeed =
+        linked.length > 0 && (params.has('daily') || linked.length > 1 || this.normalizeSeed(linked[0]) !== seedStr);
+      if (!staleDaily && !staleSeed) return;
+      if (staleDaily) params.delete('daily');
+      if (staleSeed) params.delete('seed');
       const nextUrl = `${url.pathname}${url.search}${url.hash}`;
       window.history.replaceState(window.history.state, '', nextUrl);
     } catch {

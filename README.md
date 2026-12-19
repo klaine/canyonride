@@ -69,4 +69,4 @@ This repository includes `.github/workflows/deploy.yml` and configures Vite with
 1. Push the repository to GitHub on the `main` branch.
 2. In your GitHub repository, go to **Settings → Pages**.
 3. Under **Build and deployment**, set **Source** to **GitHub Actions**.
-4. The workflow will automatically build `dist/` and publish the game to your GitHub Pages URL. You can also append `?seed=YOURSEED` to share specific canyon runs, `?daily` for today's canyon, or `?assist=on` to start with Assist.
+4. The workflow will automatically build `dist/` and publish the game to your GitHub Pages URL. The game opens on a new random canyon every visit. You can append `?seed=YOURSEED` to share a specific canyon (the link opens it; refreshing rolls a new one), `?daily` for today's canyon, or `?assist=on` to start with Assist.
