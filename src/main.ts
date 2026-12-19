@@ -270,6 +270,8 @@ class CanyonRideApp {
   private physicsAccum = 0;
   private fpsAvg = 60;
   private slowFrameStreak = 0;
+  private frameErrorStreak = 0;
+  private frameErrorHalted = false;
   private adaptiveFastMode = false;
   /** Desktop only, and off for deterministic ?shot= captures. */
   private dynamicResolution: DynamicResolution | null = null;
@@ -680,6 +682,12 @@ class CanyonRideApp {
     this.hud.setPhase('title');
 
     window.addEventListener('resize', () => this.handleResize());
+    window.addEventListener('pagehide', () => {
+      this.terrainWorker?.terminate();
+      this.dynamicResolution?.dispose();
+      this.audio.dispose();
+      this.input.dispose();
+    });
     window.addEventListener('hashchange', () => this.applyFreeCamHash());
     window.addEventListener('popstate', () => {
       const urlSeed = new URLSearchParams(window.location.search).get('seed');
@@ -3388,12 +3396,27 @@ class CanyonRideApp {
       }
     }
       this.input.endFrame();
+      this.frameErrorStreak = 0;
+    } catch (err) {
+      this.input.endFrame();
+      this.frameErrorStreak++;
+      if (this.frameErrorStreak <= 3) {
+        console.error('[CanyonRide] Render loop error:', err);
+      }
+      if (this.frameErrorStreak >= 10 && !this.frameErrorHalted) {
+        this.frameErrorHalted = true;
+        console.error('[CanyonRide] Halting repeated frame errors; pausing run.');
+        if (this.phase === 'playing') this.setPhase('paused');
+        this.hud.showToast('Render error encountered — check console / F9', 'info');
+      }
     } finally {
       // Always reschedule next frame in finally so an unexpected error can never hard-freeze the render loop!
-      if (this.isSoftware || this.adaptiveFastMode) {
-        window.setTimeout(() => requestAnimationFrame((t) => this.loop(t)), 30);
-      } else {
-        requestAnimationFrame((t) => this.loop(t));
+      if (!this.frameErrorHalted) {
+        if (this.isSoftware || this.adaptiveFastMode) {
+          window.setTimeout(() => requestAnimationFrame((t) => this.loop(t)), 30);
+        } else {
+          requestAnimationFrame((t) => this.loop(t));
+        }
       }
     }
   }

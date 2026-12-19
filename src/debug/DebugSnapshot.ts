@@ -48,14 +48,16 @@ export function installDebugErrorRecorder(): void {
 
   const origError = console.error.bind(console);
   console.error = (...args: unknown[]) => {
-    try {
-      const msg = args
-        .map((a) => (a instanceof Error ? a.message : typeof a === 'string' ? a : JSON.stringify(a)))
-        .join(' ');
-      push('console.error', msg);
-    } catch {
-      push('console.error', String(args[0] ?? 'Error'));
-    }
+    const safeFormat = (a: unknown): string => {
+      if (a instanceof Error) return a.message;
+      if (typeof a === 'string') return a;
+      try {
+        return JSON.stringify(a);
+      } catch {
+        return String(a);
+      }
+    };
+    push('console.error', args.map(safeFormat).join(' '));
     origError(...args);
   };
 }
@@ -380,6 +382,11 @@ function buildReproUrl(ctx: DebugSnapshotContext): string {
     if (arch) p.set('circuit', arch);
     p.set('circuitMode', ctx.circuitMode);
     p.set('gaps', ctx.forgivingGaps ? 'forgiving' : 'strict');
+  } else if (ctx.route === 'descent' || ctx.route === 'climb') {
+    if (ctx.customOptions.linearArchetype && ctx.customOptions.linearArchetype !== 'auto') {
+      p.set('style', ctx.customOptions.linearArchetype);
+    }
+    p.set('gaps', ctx.forgivingGaps ? 'forgiving' : 'strict');
   }
   if (ctx.customOptions.biome && ctx.customOptions.biome !== 'auto') p.set('biome', ctx.customOptions.biome);
   if (ctx.customOptions.timeOfDay && ctx.customOptions.timeOfDay !== 'auto') p.set('time', ctx.customOptions.timeOfDay);
@@ -388,6 +395,7 @@ function buildReproUrl(ctx: DebugSnapshotContext): string {
   if (ctx.assist) p.set('autosteering', 'on');
   if (ctx.autoThrottle) p.set('autothrottle', 'on');
   if (!ctx.autoTricks) p.set('autotricks', 'off');
+  if (!ctx.autoAim) p.set('autoaim', 'off');
   if (!ctx.enemiesEnabled) p.set('enemies', 'off');
   if (ctx.physics && ctx.path) {
     p.set('startS', String(Math.round(ctx.physics.s * 10) / 10));
