@@ -260,7 +260,7 @@ class WingtipTrail {
       opacity: 0.0,
       side: THREE.DoubleSide,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
+      blending: THREE.NormalBlending,
     });
 
     this.mesh = new THREE.Mesh(geo, this.mat);
@@ -288,8 +288,8 @@ class WingtipTrail {
     }
 
     this.sampleAccum += dt;
-    if (this.sampleAccum >= 0.016) {
-      this.sampleAccum = 0;
+    while (this.sampleAccum >= 0.016) {
+      this.sampleAccum -= 0.016;
       for (let i = TRAIL_SEGMENTS - 1; i > 0; i--) {
         this.points[i].copy(this.points[i - 1]);
         this.rights[i].copy(this.rights[i - 1]);

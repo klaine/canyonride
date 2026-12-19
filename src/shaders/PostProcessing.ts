@@ -994,6 +994,8 @@ export function createPostProcessing(
   canyonUniforms?: CanyonShaderUniforms
 ): PostPipeline {
   if (isSoftware || isMobileLite) {
+    let savedFogColor: THREE.Color | null = null;
+    let savedFogDensity = 0;
     return {
       isSoftware,
       setLighting() {},
@@ -1001,7 +1003,23 @@ export function createPostProcessing(
       setGraphicsSettings() {},
       triggerShockwave() {},
       resetTemporal() {},
-      setDust() {},
+      setDust(volume, color) {
+        if (scene.fog instanceof THREE.FogExp2) {
+          if (volume && volume.opacity > 0.01) {
+            if (!savedFogColor) {
+              savedFogColor = scene.fog.color.clone();
+              savedFogDensity = scene.fog.density;
+            }
+            const t = THREE.MathUtils.clamp(volume.opacity * 0.78, 0, 0.85);
+            if (color) scene.fog.color.copy(savedFogColor).lerp(color, t);
+            scene.fog.density = savedFogDensity + t * 0.018;
+          } else if (savedFogColor) {
+            scene.fog.color.copy(savedFogColor);
+            scene.fog.density = savedFogDensity;
+            savedFogColor = null;
+          }
+        }
+      },
       setEffects() {},
       getSceneDepthState() {
         return null;
@@ -1190,6 +1208,8 @@ export function createPostProcessing(
   let hasPrevMatrix = false;
   let frameCounter = 0;
   let directFallback = false;
+  let savedDirectFogColor: THREE.Color | null = null;
+  let savedDirectFogDensity = 0;
   // Motion-blur temporal stability state
   let lastSimDt = 1 / 60;
   let motionStrengthSmoothed = 0;
@@ -1283,6 +1303,9 @@ export function createPostProcessing(
       depthCinematicPass.uniforms.uSunDir.value.copy(sunDirRef);
       depthCinematicPass.uniforms.uSunShaftColor.value.copy(shaftColor);
       depthCinematicPass.uniforms.uHeatShimmer.value = THREE.MathUtils.clamp(heatShimmer, 0, 1.5);
+      // Slightly boost crevice AO under overcast/stormy/dusty skies for readable rocky depth
+      const weatherAoBoost = shaftScale < 0.55 || dustIntensity > 1.3 ? 0.74 : 0.68;
+      depthCinematicPass.uniforms.uAoIntensity.value = currentGfx.gtao !== 'off' ? weatherAoBoost : 0.0;
       volumetricFogPass.setAtmosphere(sunDirRef, shaftColor, sunShaftScaleRef, dustIntensity);
     },
     resetTemporal() {
@@ -1305,6 +1328,24 @@ export function createPostProcessing(
       }
     },
     setDust(volume: DustVolume | null, color?: THREE.Color) {
+      if (directFallback) {
+        if (scene.fog instanceof THREE.FogExp2) {
+          if (volume && volume.opacity > 0.01) {
+            if (!savedDirectFogColor) {
+              savedDirectFogColor = scene.fog.color.clone();
+              savedDirectFogDensity = scene.fog.density;
+            }
+            const t = THREE.MathUtils.clamp(volume.opacity * 0.78, 0, 0.85);
+            if (color) scene.fog.color.copy(savedDirectFogColor).lerp(color, t);
+            scene.fog.density = savedDirectFogDensity + t * 0.018;
+          } else if (savedDirectFogColor) {
+            scene.fog.color.copy(savedDirectFogColor);
+            scene.fog.density = savedDirectFogDensity;
+            savedDirectFogColor = null;
+          }
+        }
+        return;
+      }
       const u = depthCinematicPass.uniforms;
       u.uDustDepth.value = volume ? volume.depth : 0;
       u.uDustOpacity.value = volume ? volume.opacity : 0;
@@ -1390,7 +1431,8 @@ export function createPostProcessing(
       if (directFallback || !hasPrevMatrix) return null;
       return {
         depthTexture: sceneDepthTexture,
-        colorTexture: currentGfx.reflections && taaPass.enabled ? taaPass.currentHistoryTexture : null,
+        // Use pre-exposure scene target so RiverMesh SSR never double-applies Eye Adaptation exiting tunnels
+        colorTexture: currentGfx.reflections ? msaaSceneTarget.texture : null,
         prevViewProj,
         near: camera.near,
         far: camera.far,
@@ -1412,7 +1454,7 @@ export function createPostProcessing(
         gradePass.uniforms.uTexelSize.value.set(1 / Math.max(1, pw), 1 / Math.max(1, ph));
         depthCinematicPass.uniforms.uResolution.value.set(pw, ph);
         hasPrevMatrix = false;
-        eyeAdaptPass.reset();
+        // Preserve iris exposure across Dynamic Resolution steps to prevent 1-frame exposure pop
       }
     },
     forceDirectRender() {

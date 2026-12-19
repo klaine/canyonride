@@ -1362,6 +1362,11 @@ export function createCanyonRockMaterial(
                 vec3 mOff = sampleTriplanarWorldNormalOffset(uCliffNor, uCaprockNor, mPos, triW, 0.235);
                 rockPhotoCol = mix(rockPhotoCol, rockPhotoCol * 0.54 + mCol * 0.46, microFade * 0.70);
                 microOffW = mOff * microFade;
+                // Single dominant-axis biome geological tap on mobile so basalt/marble/bryce/painted stay distinct
+                vec2 mBioUv = triW.y > 0.5 ? (rockSamplePos.xz * 0.12) : (triW.x > triW.z ? rockSamplePos.zy * 0.12 : rockSamplePos.xy * 0.12);
+                vec4 mBio = texture2D(uBiomeRockDetail, mBioUv);
+                biomeFeatureMask = clamp(mBio.a * uBiomeParams.z * microFade, 0.0, 1.0);
+                biomeDetailAO = mix(1.0, 0.76 + mBio.b * 0.34, microFade * 0.45);
               }
             #endif
             #ifdef CANYON_PROP_ROCK

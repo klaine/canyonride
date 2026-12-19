@@ -50,6 +50,7 @@ export class SplitScreenRenderer {
     this.blitMat = new THREE.ShaderMaterial({
       uniforms: {
         tDiffuse: { value: null as THREE.Texture | null },
+        uTexelSize: { value: new THREE.Vector2(1 / 640, 1 / 720) },
         uExposure: { value: 0.92 },
         uSpeedNorm: { value: 0 },
         uDamageFlash: { value: 0 },
@@ -64,6 +65,7 @@ export class SplitScreenRenderer {
       `,
       fragmentShader: /* glsl */ `
         uniform sampler2D tDiffuse;
+        uniform vec2 uTexelSize;
         uniform float uExposure;
         uniform float uSpeedNorm;
         uniform float uDamageFlash;
@@ -98,6 +100,17 @@ export class SplitScreenRenderer {
           float r = length(centered);
           vec3 hdr = texture2D(tDiffuse, vUv).rgb;
           vec3 col = linearToSRGB(clamp(neutralToneMapping(hdr), 0.0, 1.0));
+
+          // Lightweight 5-tap CAS sharpening for crisp split-screen rock & trail detail
+          vec3 sN = linearToSRGB(clamp(neutralToneMapping(texture2D(tDiffuse, clamp(vUv + vec2(0.0, -uTexelSize.y), 0.001, 0.999)).rgb), 0.0, 1.0));
+          vec3 sS = linearToSRGB(clamp(neutralToneMapping(texture2D(tDiffuse, clamp(vUv + vec2(0.0,  uTexelSize.y), 0.001, 0.999)).rgb), 0.0, 1.0));
+          vec3 sW = linearToSRGB(clamp(neutralToneMapping(texture2D(tDiffuse, clamp(vUv + vec2(-uTexelSize.x, 0.0), 0.001, 0.999)).rgb), 0.0, 1.0));
+          vec3 sE = linearToSRGB(clamp(neutralToneMapping(texture2D(tDiffuse, clamp(vUv + vec2( uTexelSize.x, 0.0), 0.001, 0.999)).rgb), 0.0, 1.0));
+          vec3 mn = min(col, min(min(sN, sS), min(sW, sE)));
+          vec3 mx = max(col, max(max(sN, sS), max(sW, sE)));
+          vec3 amp = sqrt(clamp(min(mn, 2.0 - mx) / max(mx, vec3(1e-4)), 0.0, 1.0));
+          vec3 weight = amp * -0.135;
+          col = clamp((col + (sN + sS + sW + sE) * weight) / (1.0 + 4.0 * weight), 0.0, 1.0);
 
           // Gentle desert cinematic split-tone & micro-contrast
           float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
@@ -262,6 +275,7 @@ export class SplitScreenRenderer {
           this.renderer.setScissorTest(true);
 
           this.blitMat.uniforms.tDiffuse.value = this.target.texture;
+          this.blitMat.uniforms.uTexelSize.value.set(1 / Math.max(1, this.target.width), 1 / Math.max(1, this.target.height));
           this.blitMat.uniforms.uExposure.value = this.renderer.toneMappingExposure;
           this.blitMat.uniforms.uSpeedNorm.value = THREE.MathUtils.clamp(item.speedNorm, 0, 1);
           this.blitMat.uniforms.uDamageFlash.value = THREE.MathUtils.clamp(item.damageFlash, 0, 1);
