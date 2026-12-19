@@ -105,6 +105,8 @@ export class TouchControls {
   private prevAmmoLow: boolean | null = null;
   private prevReloading: boolean | null = null;
   private prevAimLocked: boolean | null = null;
+  private cachedSteerTrackRect: DOMRect | null = null;
+  private cachedStickZoneRect: DOMRect | null = null;
 
   constructor(input: InputManager, canvas: HTMLCanvasElement) {
     this.input = input;
@@ -212,6 +214,7 @@ export class TouchControls {
 
       this.stickPointerId = e.pointerId;
       const zoneRect = this.stickZone.getBoundingClientRect();
+      this.cachedStickZoneRect = zoneRect;
       const pad = 60;
       this.stickOriginX = THREE.MathUtils.clamp(
         e.clientX,
@@ -240,6 +243,7 @@ export class TouchControls {
 
       this.steerBarPointerId = e.pointerId;
       const rect = this.steerTrack.getBoundingClientRect();
+      this.cachedSteerTrackRect = rect;
       this.steerOriginX = THREE.MathUtils.clamp(e.clientX, rect.left + 8, Math.max(rect.left + 8, rect.right - 8));
       this.steerOriginY = e.clientY;
       this.steerBar.classList.add('active');
@@ -428,7 +432,7 @@ export class TouchControls {
   }
 
   private updateSteerBarFromPoint(clientX: number, clientY: number): void {
-    const rect = this.steerTrack.getBoundingClientRect();
+    const rect = this.cachedSteerTrackRect ?? this.steerTrack.getBoundingClientRect();
     const trackW = Math.max(120, rect.width);
     const baseThrow = THREE.MathUtils.clamp(trackW * 0.22, 64, 96);
 
@@ -542,7 +546,7 @@ export class TouchControls {
       const excess = dist - followLimit;
       const ux = rawDx / dist;
       const uy = rawDy / dist;
-      const zoneRect = this.stickZone.getBoundingClientRect();
+      const zoneRect = this.cachedStickZoneRect ?? this.stickZone.getBoundingClientRect();
       const pad = 54;
       this.stickOriginX = THREE.MathUtils.clamp(
         this.stickOriginX + ux * excess,

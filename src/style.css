@@ -2657,13 +2657,13 @@ body.touch-active .drop-alert {
 
 body.touch-active .hud-toast {
   bottom: auto;
-  top: calc(92px + env(safe-area-inset-top, 0px));
+  top: calc(102px + env(safe-area-inset-top, 0px));
   font-size: 0.68rem;
   padding: 5px 11px;
 }
 
 body.touch-active .section-banner {
-  top: calc(114px + env(safe-area-inset-top, 0px));
+  top: calc(144px + env(safe-area-inset-top, 0px));
 }
 
 body.touch-active .reticle {
@@ -4776,5 +4776,21 @@ body.mode-two-player #finish-overlay .rank-badge {
   .controls-modal-footer {
     flex-direction: column;
     align-items: stretch;
+  }
+}
+
+/* Keyboard focus indicators & reduced motion accessibility */
+:focus-visible {
+  outline: 2px solid #f4c15d;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }

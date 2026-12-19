@@ -232,7 +232,7 @@
           type="button"
           id="touch-fire-btn"
           class="touch-btn touch-fire-btn"
-          aria-label="Attack with pistol (auto-aim enabled, drag to fine aim)"
+          aria-label="Attack with pistol (drag to fine aim)"
         >
           <svg viewBox="0 0 76 76" class="touch-ring-svg" aria-hidden="true">
             <circle cx="38" cy="38" r="34" class="touch-ring-bg" />
@@ -810,9 +810,9 @@
     </section>
 
     <!-- Pause Overlay -->
-    <section id="pause-overlay" class="overlay-screen hidden">
+    <section id="pause-overlay" class="overlay-screen hidden" role="dialog" aria-modal="true" aria-labelledby="pause-title">
       <div class="overlay-card compact-card">
-        <h2 class="modal-heading">RUN PAUSED</h2>
+        <h2 id="pause-title" class="modal-heading">RUN PAUSED</h2>
         <p class="subtitle">Take a breather on the ledge, outlaw.</p>
         <ul class="goal-list goal-list-card"></ul>
         <div class="blur-params-grid pause-blur-grid">
@@ -1076,7 +1076,7 @@
     </section>
 
     <!-- Finish / Game Over Summary Overlay -->
-    <section id="finish-overlay" class="overlay-screen hidden">
+    <section id="finish-overlay" class="overlay-screen hidden" role="dialog" aria-modal="true" aria-labelledby="finish-title">
       <div class="overlay-card finish-card">
         <div class="finish-top">
           <div>
@@ -1129,13 +1129,6 @@
           <div class="enemies-pills" role="group" aria-label="Toggle auto-tricks">
             <button type="button" class="enemy-pill autotricks-pill active" data-autotricks="on">ON</button>
             <button type="button" class="enemy-pill autotricks-pill" data-autotricks="off">OFF</button>
-          </div>
-        </div>
-        <div id="finish-gaps-row" class="assist-inline hidden">
-          <span class="param-label">MULTI-LEVEL GAPS · STRICT VS BAILOUT</span>
-          <div class="enemies-pills" role="group" aria-label="Toggle forgiving multi-level gap jumps">
-            <button type="button" class="enemy-pill gap-pill active" data-gaps="strict">STRICT</button>
-            <button type="button" class="enemy-pill gap-pill" data-gaps="forgiving">FORGIVING</button>
           </div>
         </div>
         <div class="modal-buttons">

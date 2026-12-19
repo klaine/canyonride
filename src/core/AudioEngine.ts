@@ -218,6 +218,7 @@ export class AudioEngine {
     if (!this.ctx || !this.engineOscA || !this.engineOscB || !this.engineFilter || !this.engineGain) {
       return;
     }
+    if (this.muted || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     if (!active) {
       this.engineGain.gain.setTargetAtTime(0, now, 0.08);
@@ -320,6 +321,7 @@ export class AudioEngine {
 
   playReloadClick(fastTrickReload = false): void {
     if (!this.ctx || !this.masterGain) return;
+    if (this.muted || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
@@ -430,6 +432,7 @@ export class AudioEngine {
 
   playTrickChime(multiplier: number): void {
     if (!this.ctx || !this.masterGain) return;
+    if (this.muted || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     const scale = [293.66, 329.63, 392.0, 440.0, 523.25, 587.33, 659.25, 783.99];
     const base = scale[Math.min(scale.length - 1, Math.max(0, multiplier - 1))];
@@ -506,6 +509,7 @@ export class AudioEngine {
   /** Warm 3-note triumph arpeggio when a run goal flips to complete mid-run. */
   playGoalDone(): void {
     if (!this.ctx || !this.masterGain) return;
+    if (this.muted || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     const notes = [587.33, 739.99, 880.0];
     notes.forEach((freq, idx) => {
@@ -527,6 +531,7 @@ export class AudioEngine {
   /** Crisp subtle iron-sight tick when Auto-Aim locks onto a new target. */
   playLockOnTick(): void {
     if (!this.ctx || !this.masterGain) return;
+    if (this.muted || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
@@ -551,6 +556,7 @@ export class AudioEngine {
     proximity: number
   ): void {
     if (!this.ctx || !this.masterGain) return;
+    if (this.muted || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     // Keep dirt-bike engine & gravel completely silent in glider flight
     this.engineGain?.gain.setTargetAtTime(0, now, 0.06);
@@ -683,6 +689,7 @@ export class AudioEngine {
   /** Solid bar-banging thud + metallic clack when two dirt bikes collide. */
   playBikeBump(intensity = 0.6): void {
     if (!this.ctx || !this.masterGain) return;
+    if (this.muted || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     const amp = Math.min(1, Math.max(0.2, intensity));
 

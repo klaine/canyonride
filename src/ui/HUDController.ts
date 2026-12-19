@@ -401,6 +401,10 @@ export class HUDController {
   private readonly splitQuadTelemetry = document.getElementById('split-quad-telemetry');
   private readonly splitQuadStandings = document.getElementById('split-quad-standings');
   private readonly splitQuadRules = document.getElementById('split-quad-rules');
+  private prevSplitTimerStr = '';
+  private prevSplitCountdownStr = '';
+  private prevSplitQuadKey = '';
+  private prevSplitQuadRules = '';
   readonly splitMuteBtn = document.getElementById('split-mute-btn') as HTMLButtonElement | null;
   readonly splitPauseBtn = document.getElementById('split-pause-btn') as HTMLButtonElement | null;
   readonly titleControlsBtn = document.getElementById('title-controls-btn') as HTMLButtonElement | null;
@@ -838,6 +842,12 @@ export class HUDController {
     for (const btn of this.routePills) btn.classList.toggle('active', btn.dataset.route === route);
     this.linearOptionsRow?.classList.toggle('hidden', isCircuit || isGlider);
     this.circuitOptionsRow?.classList.toggle('hidden', !isCircuit);
+    const gapsLabel = this.pauseGapsRow?.querySelector('.param-label');
+    if (gapsLabel) {
+      gapsLabel.textContent = isCircuit
+        ? 'MULTI-LEVEL GAPS · STRICT VS BAILOUT'
+        : 'LINEAR GAPS · STRICT VS BAILOUT';
+    }
     this.pauseGapsRow?.classList.toggle('hidden', isGlider);
     this.pauseFinishHotlapBtn?.classList.toggle('hidden', !isHotLap);
     this.circuitMinimap?.classList.toggle('hidden', !isCircuit);
@@ -1398,14 +1408,22 @@ export class HUDController {
 
   updateSplitHud(snap: SplitHudSnapshot): void {
     if (this.splitTimer) {
-      this.splitTimer.textContent = formatTime(snap.runTime);
+      const tStr = formatTime(snap.runTime);
+      if (tStr !== this.prevSplitTimerStr) {
+        this.prevSplitTimerStr = tStr;
+        this.splitTimer.textContent = tStr;
+      }
     }
     if (this.splitCountdown) {
-      if (snap.finishCountdown !== null) {
-        this.splitCountdown.textContent = `FINISH IN ${Math.max(0, snap.finishCountdown).toFixed(1)}S`;
-        this.splitCountdown.classList.remove('hidden');
-      } else {
-        this.splitCountdown.classList.add('hidden');
+      const cStr = snap.finishCountdown !== null ? `FINISH IN ${Math.max(0, snap.finishCountdown).toFixed(1)}S` : '';
+      if (cStr !== this.prevSplitCountdownStr) {
+        this.prevSplitCountdownStr = cStr;
+        if (cStr) {
+          this.splitCountdown.textContent = cStr;
+          this.splitCountdown.classList.remove('hidden');
+        } else {
+          this.splitCountdown.classList.add('hidden');
+        }
       }
     }
     if (this.splitRuleCollide) {
@@ -1536,30 +1554,40 @@ export class HUDController {
       }
     }
 
-    // Update 3-Player Mode live standings board in bottom-right quadrant
+    // Update 3-Player Mode live standings board in bottom-right quadrant (dirty-checked to avoid per-frame DOM thrash)
     if (count === 3 && this.splitQuadStandings) {
       const ranked = snap.players
         .map((p, idx) => ({ p, idx }))
         .sort((a, b) => a.p.place - b.p.place || a.idx - b.idx);
-      this.splitQuadStandings.innerHTML = ranked
-        .map(({ p, idx }) => {
-          const meta = PLAYER_META[idx];
-          const pct = Math.max(0, Math.min(100, p.progress * 100));
-          return `
-            <div class="split-quad-row">
-              <span class="split-quad-row-place">${this.formatPlaceLabel(p.place)}</span>
-              <span class="split-player-tag ${meta.tagClass}">${meta.shortLabel} · ${meta.plateNumber}</span>
-              <div class="split-quad-row-bar"><div class="split-fill-${meta.tagClass}" style="width:${pct.toFixed(1)}%"></div></div>
-              <div class="split-quad-row-stats">
-                <span>${Math.round(pct)}%</span>
-                <span>${Math.round(p.score).toLocaleString()}</span>
+      const quadKey = ranked
+        .map(({ p, idx }) => `${idx}:${p.place}:${Math.round(p.progress * 200)}:${Math.round(p.score)}`)
+        .join('|');
+      if (quadKey !== this.prevSplitQuadKey) {
+        this.prevSplitQuadKey = quadKey;
+        this.splitQuadStandings.innerHTML = ranked
+          .map(({ p, idx }) => {
+            const meta = PLAYER_META[idx];
+            const pct = Math.max(0, Math.min(100, p.progress * 100));
+            return `
+              <div class="split-quad-row">
+                <span class="split-quad-row-place">${this.formatPlaceLabel(p.place)}</span>
+                <span class="split-player-tag ${meta.tagClass}">${meta.shortLabel} · ${meta.plateNumber}</span>
+                <div class="split-quad-row-bar"><div class="split-fill-${meta.tagClass}" style="width:${pct.toFixed(1)}%"></div></div>
+                <div class="split-quad-row-stats">
+                  <span>${Math.round(pct)}%</span>
+                  <span>${Math.round(p.score).toLocaleString()}</span>
+                </div>
               </div>
-            </div>
-          `;
-        })
-        .join('');
+            `;
+          })
+          .join('');
+      }
       if (this.splitQuadRules) {
-        this.splitQuadRules.textContent = `${snap.collideOn ? 'COLLIDE ON' : 'COLLIDE OFF'} · ${snap.shootOn ? 'PVP SHOT ON' : 'PVP SHOT OFF'} · BARREL BLASTS`;
+        const rulesStr = `${snap.collideOn ? 'COLLIDE ON' : 'COLLIDE OFF'} · ${snap.shootOn ? 'PVP SHOT ON' : 'PVP SHOT OFF'} · BARREL BLASTS`;
+        if (rulesStr !== this.prevSplitQuadRules) {
+          this.prevSplitQuadRules = rulesStr;
+          this.splitQuadRules.textContent = rulesStr;
+        }
       }
     }
   }
@@ -2158,6 +2186,10 @@ export class HUDController {
     this.statScore.textContent = Math.round(summary.score).toLocaleString();
     this.statTime.textContent = formatTime(effectiveTime);
     this.statCombo.textContent = `x${summary.bestMultiplier}`;
+    const tricksLbl = this.statTricks.previousElementSibling;
+    if (tricksLbl) tricksLbl.textContent = summary.isGlider ? 'ROLLS / SKIMS / BRIDGES' : 'TRICKS LANDED';
+    const killsLbl = this.statKills.previousElementSibling;
+    if (killsLbl) killsLbl.textContent = summary.isGlider ? 'TARGETS & RINGS' : 'OUTLAWS & TARGETS';
     this.statTricks.textContent = `${summary.tricksLanded}`;
     this.statKills.textContent = `${summary.eliminations}`;
     this.statAcc.textContent = `${summary.accuracyPct}%`;
