@@ -295,7 +295,15 @@ export class TouchControls {
             ? 'PRESS AN ARROW TO STEER'
             : 'DRAG TO STEER';
       this.coachSteerBody.textContent =
-        this.liveStyle === 'tilt' ? 'Hold it level to follow the trail' : 'Let go and the bike follows the trail';
+        this.liveStyle === 'tilt'
+          ? this.input.touchLineHold
+            ? 'Hold it level to follow the trail'
+            : 'Lean further to turn harder'
+          : this.input.touchLineHold
+            ? 'Let go and the bike follows the trail'
+            : this.liveStyle === 'arrows'
+              ? 'Tap for a nudge, hold for a turn'
+              : 'Slide further to turn harder';
       this.coachActTitle.textContent = 'HOLD JUMP, RELEASE TO POP';
       this.coachActBody.textContent = 'Brake before tight turns';
     }

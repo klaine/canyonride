@@ -288,8 +288,8 @@ export class InputManager implements PlayerInput {
   /** True when playing on a phone/tablet coarse pointer, ?touch=1, or after any touch event. */
   isTouchActive = false;
 
-  /** Touch steering holds a line along the trail instead of commanding a raw turn rate (see `steerHold`). */
-  touchLineHold = true;
+  /** Touch option: steering holds a line along the trail instead of commanding a raw turn rate (see `steerHold`). */
+  touchLineHold = false;
 
   // Continuous & discrete virtual touch control states (updated by TouchControls)
   touchSteerAxis = 0;

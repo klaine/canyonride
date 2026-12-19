@@ -36,12 +36,12 @@ Works the same upright or sideways. Throttle, aiming, firing and reloading are a
 
 | Touch | Action |
 | :--- | :--- |
-| One thumb, anywhere on its side | Drag sideways to pick a line across the trail · let go and the bike follows the trail |
+| One thumb, anywhere on its side | Drag sideways to steer · further turns harder |
 | `JUMP` | Hold to preload · release to pop |
 | `BRAKE` | Hold before tight turns · brake while steering to slide |
 | Tap the open view | Aim and fire at that spot |
 
-Under **Customize** (and in the pause menu): steer with left/right **arrows** or by **tilting** the phone instead of dragging, swap the buttons to the left thumb, turn **Line Hold** off for raw handlebar steering, or turn **Auto Fire** off for a `FIRE` button.
+Under **Customize** (and in the pause menu): steer with left/right **arrows** or by **tilting** the phone instead of dragging, swap the buttons to the left thumb, turn **Line Hold** on so the bike follows the trail whenever you let go, or turn **Auto Fire** off for a `FIRE` button.
 
 ## Local Development
 

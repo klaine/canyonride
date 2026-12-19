@@ -48,6 +48,7 @@ export interface SplitPlayerHudSnap {
   hitMarkerCritical: boolean;
   cameraMode: CameraMode;
   aimLocked: boolean;
+  sightHidden?: boolean;
   reticleX: number;
   reticleY: number;
   isRespawning: boolean;
@@ -123,6 +124,8 @@ export interface HudSnapshot {
   damageFlash?: number;
   /** Auto-aim has the sight on a target. */
   aimLocked: boolean;
+  /** Auto-aim is doing the pointing, so the sight itself stays off screen (hit markers still show). */
+  sightHidden?: boolean;
   reticleX: number;
   reticleY: number;
   overdrive?: boolean;
@@ -495,6 +498,7 @@ export class HUDController {
   private prevTrailNote: string | null = null;
   private prevGoals = '';
   private prevAimLocked = false;
+  private prevSightHidden: boolean | null = null;
   private prevGhostDelta = '';
   private prevRespawnHidden: boolean | null = null;
   private prevReticleX = -9999;
@@ -1558,6 +1562,7 @@ export class HUDController {
       if (pane.reticle) {
         pane.reticle.style.transform = `translate3d(${p.reticleX}px, ${p.reticleY}px, 0)`;
         pane.reticle.classList.toggle('locked', p.aimLocked);
+        pane.reticle.classList.toggle('auto-aimed', Boolean(p.sightHidden));
         pane.reticle.classList.toggle('reloading', p.isReloading);
         if (p.isReloading && pane.reloadArc) {
           pane.reloadArc.style.strokeDashoffset = (132 * (1 - Math.max(0, Math.min(1, p.reloadProgress)))).toFixed(1);
@@ -2063,6 +2068,12 @@ export class HUDController {
       this.prevReticleX = snap.reticleX;
       this.prevReticleY = snap.reticleY;
       this.reticle.style.transform = `translate3d(${snap.reticleX}px, ${snap.reticleY}px, 0)`;
+    }
+
+    const sightHidden = Boolean(snap.sightHidden);
+    if (sightHidden !== this.prevSightHidden) {
+      this.prevSightHidden = sightHidden;
+      this.reticle.classList.toggle('auto-aimed', sightHidden);
     }
 
     if (snap.aimLocked !== this.prevAimLocked) {

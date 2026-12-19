@@ -104,6 +104,8 @@ const ASSIST_KEY = 'canyonride_assist_v1';
 const AUTO_AIM_KEY = 'canyonride_autoaim_v1';
 const AUTO_GAS_KEY = 'canyonride_autothrottle_v2';
 const AUTO_TRICKS_KEY = 'canyonride_autotricks_v1';
+/** With auto-aim on, the sight only shows while the rider aims by hand, and for this long after (s). */
+const SIGHT_LINGER = 0.9;
 const TOUCH_STEER_KEY = 'canyonride_touch_steer_v1';
 const TOUCH_LINE_HOLD_KEY = 'canyonride_touch_linehold_v1';
 const TOUCH_AUTO_FIRE_KEY = 'canyonride_touch_autofire_v1';
@@ -255,7 +257,7 @@ class CanyonRideApp {
   private autoFullscreen = true;
   /** Touch screens: how the steering thumb steers, and what the other thumb is spared. */
   private touchSteerStyle: TouchSteerStyle = 'drag';
-  private touchLineHold = true;
+  private touchLineHold = false;
   private touchAutoFire = true;
   private touchSwapSides = false;
   /** User-configurable steering & flight sensitivity percentage (25..200, default 100). */
@@ -437,7 +439,7 @@ class CanyonRideApp {
     this.touchSteerStyle = (TOUCH_STEER_STYLES as readonly string[]).includes(steerPick)
       ? (steerPick as TouchSteerStyle)
       : 'drag';
-    this.touchLineHold = this.loadSwitch(TOUCH_LINE_HOLD_KEY, params.get('linehold'), true);
+    this.touchLineHold = this.loadSwitch(TOUCH_LINE_HOLD_KEY, params.get('linehold'), false);
     this.touchAutoFire = this.loadSwitch(TOUCH_AUTO_FIRE_KEY, params.get('autofire'), true);
     this.touchSwapSides = this.loadSwitch(TOUCH_SWAP_KEY, params.get('lefty'), false);
     this.autoFullscreen = !['off', 'false', '0'].includes(params.get('fullscreen')?.toLowerCase() ?? '');
@@ -4013,6 +4015,7 @@ class CanyonRideApp {
       isRespawning: this.physics.isRespawning,
       damageFlash: this.damageFlash,
       aimLocked: this.autoAim.locked,
+      sightHidden: this.autoAim.enabled && this.input.sinceManualAim > SIGHT_LINGER,
       reticleX: this.input.mouseScreen.x,
       reticleY: this.input.mouseScreen.y,
       overdrive: this.physics.isOverdrive,
@@ -4621,6 +4624,7 @@ class CanyonRideApp {
         hitMarkerCritical: sl.combat.hitMarkerCritical,
         cameraMode: sl.cameraRig.mode,
         aimLocked: sl.autoAim.locked,
+        sightHidden: sl.autoAim.enabled && sl.input.sinceManualAim > SIGHT_LINGER,
         reticleX: sl.input.mouseScreen.x,
         reticleY: sl.input.mouseScreen.y,
         isRespawning: sl.physics.isRespawning,
@@ -4993,6 +4997,7 @@ class CanyonRideApp {
       isRespawning: gp.isRespawning,
       damageFlash: this.damageFlash,
       aimLocked: this.autoAim.locked,
+      sightHidden: this.autoAim.enabled && this.input.sinceManualAim > SIGHT_LINGER,
       reticleX: this.input.mouseScreen.x,
       reticleY: this.input.mouseScreen.y,
       overdrive: gp.isOverdrive,

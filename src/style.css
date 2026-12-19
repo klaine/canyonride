@@ -178,6 +178,16 @@ body.touch-active.playing-cursor {
   stroke: var(--sun-gold);
 }
 
+/* Auto-aim is doing the pointing: the sight goes, and only the hit marker flashes where shots land.
+   It comes back while the rider aims by hand (mouse, right stick, a tap or drag on the view). */
+.reticle.auto-aimed .reticle-ring,
+.reticle.auto-aimed .reticle-tick,
+.reticle.auto-aimed .reticle-dot,
+.reticle.auto-aimed .reticle-reload-arc,
+.reticle.auto-aimed .reticle-preload-arc {
+  opacity: 0;
+}
+
 /* --- HUD Panels --- */
 .hud-panel {
   background: rgba(18, 12, 9, 0.84);
@@ -2686,6 +2696,7 @@ body.touch-active .reticle {
   transition: opacity 0.14s ease;
 }
 
+body.touch-active .reticle.auto-aimed,
 body.touch-active .reticle.locked,
 body.touch-active .reticle.reloading,
 body.touch-active .reticle.recoil {

@@ -108,8 +108,8 @@ Violating any of these causes subtle, hard-to-diagnose bugs:
    - Never allocate `THREE.Vector3` / `Matrix4` / `Quaternion` or geometries inside per-frame or 120 Hz physics loops; use pre-allocated scratch objects and pooled FX (`BarrelExplosionFX`, `PistolCombat`, `RoostFX`).
    - Any new world geometry, materials, or textures created per-seed **must** be disposed in `disposeCurrentWorld()` (`src/main.ts`) / the owning rig's `dispose()`.
 
-7. **Touch Steering Is Line Hold, Not a Turn Rate (`PlayerInput.steerHold`):**
-   - On touch screens `steerAxis` means "heading relative to the trail" (0 = ride parallel to it). `BikePhysics.lineHoldSteer` turns that into the ordinary handlebar command, capped at full lock, and the manual drift physics below it is untouched: do not give touch its own tyre model. In the air (Auto Tricks on) the same target is chased at `AIR_STEER_RATE`.
+7. **Touch Line Hold Is a Heading, Not a Turn Rate (`PlayerInput.steerHold`, a touch option that is OFF by default):**
+   - With Line Hold on, `steerAxis` means "heading relative to the trail" (0 = ride parallel to it). `BikePhysics.lineHoldSteer` turns that into the ordinary handlebar command, capped at full lock, and the manual drift physics below it is untouched: do not give touch its own tyre model. In the air (Auto Tricks on) the same target is chased at `AIR_STEER_RATE`.
    - It relies on `roadYawRate`, measured where the trail's bend is added to `headingOffset`. Anything new that rotates `headingOffset` with the trail must feed it too, or the bike will lag every bend.
    - Keyboards, gamepads and split-screen players stay on raw turn-rate steering (`steerHold` false). Touch sensitivity changes the pad's throw in `TouchControls`, never the axis in `InputManager`.
    - `TouchControls` places everything with `inset-inline-start/-end`; left-handed mode is just `direction: rtl` on `#touch-controls`, so use logical properties for anything added there. Tune against a simulated thumb (reaction delay + tremor + an off-centre anchor), not by feel on a desktop: `tests/invariants.test.ts` shows how to drive `BikePhysics` headless.
@@ -142,7 +142,7 @@ Use these when reproducing bugs or verifying visual/physics changes in a browser
 ### URL Query Parameters
 - **World & Mode:** `?seed=KAIBAB-402`, `?daily`, `?route=descent|climb|circuit|glider`, `?biome=kaibab|vermilion|black_gorge|bryce|painted|marble|alpine_gorge|himalaya`, `?time=dawn|morning|noon|golden|sunset`, `?weather=clear|partly_cloudy|overcast|dust_storm|monsoon|snowfall`, `?style=<LinearArchetype>`, `?circuit=<CircuitArchetype>`, `?circuitMode=race|hotlap`, `?gaps=strict|forgiving`, `?enemies=on|off`.
 - **Players & Camera:** `?players=1|2|3|4`, `?splitLayout=side|stack`, `?collide=on|off`, `?pvpShoot=on|off`, `?cam=third|side|top|first`, `?zoom=<dist>`, `?assist=on|off`, `?autoaim=on|off`, `?autogas=on|off`, `?autotricks=on|off`.
-- **Touch Controls:** `?steer=drag|arrows|tilt`, `?linehold=on|off`, `?autofire=on|off`, `?lefty=on|off`, `?fullscreen=off` (Android otherwise goes full screen when a ride starts). Combine with `?touch=1&quality=mobile` to see the phone UI on a desktop.
+- **Touch Controls:** `?steer=drag|arrows|tilt`, `?linehold=on|off` (default off), `?autofire=on|off`, `?lefty=on|off`, `?fullscreen=off` (Android otherwise goes full screen when a ride starts). Combine with `?touch=1&quality=mobile` to see the phone UI on a desktop.
 - **Graphics & Device Emulation:** `?preset=ultra|balanced|fast`, `?dynamicRes=on|off`, `?motionBlur=0..200`, `?depthBlur=0..200`, `?quality=mobile|high` (forces `IS_MOBILE_LITE` on/off), `?touch=1|0`, `?msaa=0|2|4` (pins the scene's MSAA sample count for cost/quality comparison; default 4).
 - **DEV-Only Start / Capture Hooks (`import.meta.env.DEV`):**
   - `?startS=680&branch=main|alt&d=0&lap=1|2|3` — teleport start position/lap.
