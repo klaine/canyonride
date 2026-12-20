@@ -1534,9 +1534,11 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
             float crackGate = smoothstep(0.32, 0.70, canyonNoise2(wPos.xz * 0.025 + vec2(wPos.y * 0.011, 4.4)));
             float vertJointOcc = clamp((crackA * 0.42 + crackB * 0.34) * crackGate, 0.0, 0.55);
 
+            // Dihedral joint tilt, continuous through each zero crossing (f / (|f| + 0.04) rounds the old sign() flip
+            // that drew straight-edged light/dark panels) and fading with distance instead of growing.
             float lateralTilt =
-              (sign(fluteA) * (1.0 - abs(fluteA) * 2.0) * (0.45 + 0.35 * farChiselW) +
-               sign(fluteB) * (1.0 - abs(fluteB) * 2.0) * 0.38 * crackGate) *
+              ((fluteA / (abs(fluteA) + 0.04)) * (1.0 - abs(fluteA) * 2.0) * (0.8 - 0.45 * farChiselW) +
+               (fluteB / (abs(fluteB) + 0.04)) * (1.0 - abs(fluteB) * 2.0) * 0.38 * crackGate) *
               mix(0.85, 1.45, wallMonolith);
 
             float seamOcc = clamp(bedUndercut * 0.42 + vertJointOcc, 0.0, 0.68);
