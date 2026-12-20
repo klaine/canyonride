@@ -131,7 +131,7 @@ export class BridgeCollapse implements Moment {
 
     if (!rider.isRespawning) {
       this.elapsed += dt;
-      this.front += Math.min(TOP_SPEED, START_SPEED + SPEED_UP * this.elapsed) * dt;
+      this.front += (Math.min(TOP_SPEED, START_SPEED + SPEED_UP * this.elapsed) * dt) / path.arcScaleAt(this.front, 'main');
       if (rider.assist && on) this.front = Math.min(this.front, rider.s - 7);
       // On circuits the bridge stays broken for later laps and riders further back. Open that gap (and its launch
       // ramp) in physics only once the break has run past it: until then its planks still stand, and the rider who

@@ -210,7 +210,8 @@ test('A respawn after hitting a hazard lines the bike up beside it, not in line 
       if (h.kind === 'washout' || (h.minLap ?? 1) > 1) continue;
       const bike = new BikePhysics(path, new TrickSystem());
       bike.resetToStart();
-      bike.teleportTo(h.s - 25, 'main', h.d);
+      // Inside the 24 m pillar spacing, so the crash is into this hazard and not the one before it
+      bike.teleportTo(h.s - 20, 'main', h.d);
       bike.speed = 15;
       let crashed = false;
       let respawned = false;
@@ -304,5 +305,159 @@ test('Reused path samples and surface queries match the allocating lookups field
         );
       }
     }
+  }
+});
+
+/**
+ * Rides `sFrom`..`sTo` hands-off and returns the worst |horizontal world speed / speed - 1| over 0.1 s grounded
+ * windows there (only windows on a bridge deck when `deckOnly`), and the mean gap (rad) between the slope physics
+ * reports under the bike (what its pitch and grounded vy follow) and the gradient it really climbs in those windows.
+ */
+function worstWorldSpeedError(
+  path: CanyonPath,
+  sFrom: number,
+  sTo: number,
+  branch: 'main' | 'alt',
+  deckOnly = true
+): { speed: number; slope: number } {
+  const bike = new BikePhysics(path, new TrickSystem());
+  bike.assist = true;
+  bike.autoThrottle = true;
+  bike.resetToStart();
+  bike.teleportTo(path.advanceS(sFrom, -20), branch, 0);
+  bike.speed = 20;
+  const input = handsOffInput();
+  let worst = 0;
+  let slopeErr = 0;
+  let windows = 0;
+  let px = bike.worldPos.x;
+  let py = bike.y;
+  let pz = bike.worldPos.z;
+  let travelled = 0;
+  let slopeSum = 0;
+  let windowOk = true;
+  for (let i = 0; i < 120 * 20; i++) {
+    bike.step(1 / 120, input, false, i / 120);
+    if (bike.isRespawning) break;
+    travelled += bike.speed / 120;
+    slopeSum += Math.atan(path.getSurfaceInfo(bike.s, bike.d, bike.y, branch).slopeTan);
+    const ps = path.samplePath(bike.s, branch);
+    const inside = path.wrapDelta(bike.s, sFrom) >= 0 && path.wrapDelta(bike.s, sTo) <= 0;
+    if (!bike.grounded || bike.branch !== branch || !inside || (deckOnly && !ps.onBridge)) windowOk = false;
+    if (i % 12 === 11) {
+      const moved = Math.hypot(bike.worldPos.x - px, bike.worldPos.z - pz);
+      if (windowOk && travelled > 1) {
+        worst = Math.max(worst, Math.abs(moved / travelled - 1));
+        slopeErr += Math.abs(slopeSum / 12 - Math.atan((bike.y - py) / moved));
+        windows++;
+      }
+      px = bike.worldPos.x;
+      py = bike.y;
+      pz = bike.worldPos.z;
+      travelled = 0;
+      slopeSum = 0;
+      windowOk = true;
+      if (path.wrapDelta(bike.s, sTo) > 0) break;
+    }
+  }
+  return { speed: worst, slope: slopeErr / Math.max(1, windows) };
+}
+
+test('Bikes cross bridges at their speedometer speed: s is not metres there, the path says how far it runs', () => {
+  let spans = 0;
+  const check = (where: string, err: { speed: number; slope: number }, speedTol = 0.05) => {
+    assert.ok(err.speed < speedTol, `${where}: world speed off by ${(err.speed * 100).toFixed(1)}%`);
+    // The deck's real gradient, not one steepened by the s span being shorter than the deck
+    assert.ok(err.slope < 0.02, `${where}: slope ${err.slope.toFixed(3)} rad off the deck on average`);
+    spans++;
+  };
+  for (const seed of ['KAIBAB-402', 'BRYCE-33', 'ALPHA-5', 'ZION-9']) {
+    for (const route of ['descent', 'climb'] as const) {
+      const path = new CanyonPath(seed, createCanyonTheme(seed), route, {});
+      for (const br of path.bridges) {
+        if (path.collapsedBridgeIds.has(br.id)) continue;
+        const branch = br.branch ?? 'main';
+        check(`${seed} ${route} ${br.style} ${branch} bridge at ${br.sStart.toFixed(0)}`, worstWorldSpeedError(path, br.sStart, br.sEnd, branch));
+      }
+    }
+  }
+  assert.ok(spans >= 12, `only ${spans} bridge spans ridden`);
+  // The stunt bowl's Sky Terrace alt line is laid out on main's s but runs ~1.8x as far
+  for (const seed of ['ALPHA-5', 'LOOP-41']) {
+    const opts = { archetype: 'stunt_bowl' } as const;
+    const path = new CanyonPath(seed, createCanyonTheme(seed, opts), 'circuit', opts);
+    for (const br of path.bridges) {
+      if (br.branch === 'alt') check(`${seed} stunt bowl alt ${br.style} at ${br.sStart}`, worstWorldSpeedError(path, br.sStart, br.sEnd, 'alt'));
+    }
+  }
+});
+
+test('Broken bridge gaps are about 20 m of real deck, clear at normal speed and wipe out when taken too slow', () => {
+  let checked = 0;
+  for (const [seed, route] of [['ZION-9', 'descent'], ['OWL-8', 'climb'], ['DUST-12', 'climb']] as const) {
+    const path = new CanyonPath(seed, createCanyonTheme(seed), route, { forgivingGaps: false });
+    for (const br of path.bridges) {
+      if (!path.collapsedBridgeIds.has(br.id)) continue;
+      const gap = path.getCollapsedBridgeGap(br);
+      const branch = br.branch ?? 'main';
+      const a = path.samplePath(gap.sGapStart, branch).trailPos;
+      const b = path.samplePath(gap.sGapEnd, branch).trailPos;
+      const width = Math.hypot(b.x - a.x, b.z - a.z);
+      assert.ok(width > 12 && width < 21, `${seed} ${route}: gap is ${width.toFixed(1)} m across`);
+      for (const v0 of [20, 22, 26]) {
+        const ride = rideGap(path, gap.sRampStart - 30, gap.sGapEnd, branch, v0);
+        assert.ok(ride.landed && !ride.wipedOut, `${seed} ${route} broken bridge at ${v0} m/s: ${ride.labels.join('|')}`);
+      }
+      const slow = rideGap(path, gap.sRampStart - 30, gap.sGapEnd, branch, 12);
+      assert.ok(slow.wipedOut, `${seed} ${route} broken bridge at 12 m/s should come up short: ${slow.labels.join('|')}`);
+      checked++;
+    }
+  }
+  // A bridge that collapses during the run opens the same gap
+  const path = new CanyonPath('KAIBAB-402', createCanyonTheme('KAIBAB-402'), 'descent', { forgivingGaps: false });
+  const br = path.bridges.find((b) => (b.branch ?? 'main') === 'main' && !path.collapsedBridgeIds.has(b.id));
+  assert.ok(br, 'KAIBAB-402 should have a standing main bridge');
+  path.collapsedBridgeIds.add(br.id);
+  const gap = path.getCollapsedBridgeGap(br);
+  for (const v0 of [20, 22, 26]) {
+    const ride = rideGap(path, gap.sRampStart - 30, gap.sGapEnd, 'main', v0);
+    assert.ok(ride.landed && !ride.wipedOut, `collapsed KAIBAB-402 bridge at ${v0} m/s: ${ride.labels.join('|')}`);
+  }
+  assert.ok(rideGap(path, gap.sRampStart - 30, gap.sGapEnd, 'main', 12).wipedOut, 'collapsed KAIBAB-402 bridge at 12 m/s');
+  assert.ok(checked > 0, 'the seeds should have broken bridges');
+});
+
+test('Assisted hands-off riders finish linear runs and lap every circuit without a wipe-out loop', () => {
+  const ride = (path: CanyonPath, laps: number, maxSeconds: number) => {
+    const bike = new BikePhysics(path, new TrickSystem());
+    bike.assist = true;
+    bike.autoThrottle = true;
+    bike.resetToStart();
+    const input = handsOffInput();
+    let wipeOuts = 0;
+    let wasRespawning = false;
+    let lapsDone = 0;
+    for (let i = 0; i < maxSeconds * 120; i++) {
+      const ev = bike.step(1 / 120, input, false, i / 120);
+      if (bike.isRespawning && !wasRespawning) wipeOuts++;
+      wasRespawning = bike.isRespawning;
+      if (ev.completedLap) lapsDone++;
+      if (bike.finished || lapsDone >= laps || bike.hp <= 0) break;
+    }
+    return { done: bike.finished || lapsDone >= laps, wipeOuts, at: bike.s.toFixed(0) };
+  };
+  for (const seed of ['KAIBAB-402', 'RIM-77', 'ZION-9', 'ALPHA-5', 'OWL-8', 'DUST-12']) {
+    for (const route of ['descent', 'climb'] as const) {
+      // Strict gaps: every jump and broken bridge has to be cleared, none bypassed
+      const path = new CanyonPath(seed, createCanyonTheme(seed), route, { forgivingGaps: false });
+      const r = ride(path, 1, 600);
+      assert.ok(r.done && r.wipeOuts <= 1, `${seed} ${route}: finished ${r.done}, ${r.wipeOuts} wipe-outs, stopped at s=${r.at}`);
+    }
+  }
+  for (const archetype of ['stacked_gorge', 'figure_eight', 'mesa_ring', 'corkscrew_mine', 'stunt_bowl'] as const) {
+    const opts = { archetype, forgivingGaps: false } as const;
+    const path = new CanyonPath('LOOP-3', createCanyonTheme('LOOP-3', opts), 'circuit', opts);
+    const r = ride(path, 2, 400);
+    assert.ok(r.done && r.wipeOuts <= 1, `LOOP-3 ${archetype}: lapped ${r.done}, ${r.wipeOuts} wipe-outs, stopped at s=${r.at}`);
   }
 });

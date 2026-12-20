@@ -472,7 +472,7 @@ export class BikePhysics {
       t += stepDt;
       vy -= gravity * stepDt;
       y += vy * stepDt;
-      s = this.path.advanceS(s, fwdSpeed * stepDt);
+      s = this.path.advanceS(s, (fwdSpeed * stepDt) / this.path.arcScaleAt(s, this.branch));
       const nextSurf = this.path.getSurfaceInfoInto(s, this.d, y, this.branch, this.predictSurface);
       if (nextSurf.isGapAir) continue;
       const groundVy = fwdSpeed * nextSurf.slopeTan;
@@ -1499,7 +1499,7 @@ export class BikePhysics {
 
       const lookAheadDist = Math.max(3, Math.min(10, this.speed * 0.14));
       const aheadSurf = this.path.getSurfaceInfoInto(
-        this.path.advanceS(this.s, lookAheadDist),
+        this.path.advanceS(this.s, lookAheadDist / Math.max(0.45, ps.arcScale ?? 1.0)),
         this.d,
         undefined,
         this.branch,
@@ -2264,8 +2264,9 @@ export class BikePhysics {
   /** Heading that follows the safe line: its own direction, plus a correction for being off it. */
   private headingToSafeLine(): number {
     if (this.branch !== 'main') return THREE.MathUtils.clamp(-this.d * 0.24, -0.34, 0.34);
-    const ahead = this.s + this.speed * 0.12;
-    const slope = (this.path.safeLine(ahead + 3, this.lap) - this.path.safeLine(ahead - 3, this.lap)) / 6;
+    const arc = this.path.arcScaleAt(this.s, 'main');
+    const ahead = this.s + (this.speed * 0.12) / arc;
+    const slope = (this.path.safeLine(ahead + 3, this.lap) - this.path.safeLine(ahead - 3, this.lap)) / (6 * arc);
     const error = this.path.safeLine(this.s, this.lap) - this.d;
     return THREE.MathUtils.clamp(Math.atan(slope) + error * 0.22, -0.4, 0.4);
   }

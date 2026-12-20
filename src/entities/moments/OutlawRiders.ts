@@ -226,7 +226,7 @@ export class OutlawRiders implements Moment {
 
     const ps = path.samplePath(o.s, 'main');
     const hazardNear = path.layout.hazards.some((h) => Math.abs(path.wrapDelta(h.s, o.s)) < h.length / 2 + 16);
-    let lane = path.safeLine(path.advanceS(o.s, o.speed * 0.25), rider.lap) + o.side * (hazardNear ? 0 : 1.6);
+    let lane = path.safeLine(path.advanceS(o.s, (o.speed * 0.25) / (ps.arcScale ?? 1)), rider.lap) + o.side * (hazardNear ? 0 : 1.6);
     if (passing && gap > -9) {
       // Alongside: hold a bike's width away, then swing in for a shove
       o.ramIn -= dt;
@@ -238,7 +238,8 @@ export class OutlawRiders implements Moment {
     lane = THREE.MathUtils.clamp(lane, -reach, reach);
     const sideways = THREE.MathUtils.clamp((lane - o.d) * 4, -6.5, 6.5);
     o.d += sideways * dt;
-    o.s = path.isCircuit ? path.wrapS(o.s + o.speed * dt) : Math.min(path.totalLength - 4, o.s + o.speed * dt);
+    const dsOut = (o.speed * dt) / path.arcScaleAt(o.s, 'main');
+    o.s = path.isCircuit ? path.wrapS(o.s + dsOut) : Math.min(path.totalLength - 4, o.s + dsOut);
     o.heading += (Math.atan2(sideways, o.speed) - o.heading) * Math.min(1, dt * 9);
 
     const surf = path.getSurfaceInfo(o.s, o.d, o.y, 'main');
@@ -300,7 +301,8 @@ export class OutlawRiders implements Moment {
     const { path } = this.stage;
     o.tumble += dt;
     o.speed *= Math.exp(-0.9 * dt);
-    o.s = path.isCircuit ? path.wrapS(o.s + o.speed * dt) : Math.min(path.totalLength - 4, o.s + o.speed * dt);
+    const dsOut = (o.speed * dt) / path.arcScaleAt(o.s, 'main');
+    o.s = path.isCircuit ? path.wrapS(o.s + dsOut) : Math.min(path.totalLength - 4, o.s + dsOut);
     o.d -= (path.samplePath(o.s, 'main').wallSide || o.side) * 6.5 * dt;
     o.vy -= GRAVITY * dt;
     o.y += o.vy * dt;
@@ -315,7 +317,7 @@ export class OutlawRiders implements Moment {
 
   private throwDynamite(o: Outlaw, rider: BikePhysics): void {
     const { path } = this.stage;
-    const s = path.advanceS(rider.s, rider.speed * FUSE + this.rng.range(-1, 5));
+    const s = path.advanceS(rider.s, (rider.speed * FUSE) / path.arcScaleAt(rider.s, 'main') + this.rng.range(-1, 5));
     const ps = path.samplePath(s, 'main');
     if (ps.onBridge || (!path.isCircuit && s > path.totalLength - 60)) return;
     if (path.wrapDelta(s, this.stretch.sEnd) > 0) return;

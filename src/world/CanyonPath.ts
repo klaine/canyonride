@@ -41,12 +41,16 @@ export function gapLaunchVy(kind: JumpCrossingKind | null, speed: number): numbe
 /** Gravity of the bike's ballistic flight in `BikePhysics`. */
 export const BIKE_GRAVITY = 23.5;
 
+/** Fastest a run-up boost pad is set to: the bike's ordinary top speed (`MAX_SPEED` in `BikePhysics`). */
+const MAX_RUN_UP_SPEED = 36.15;
+
 /**
- * Slowest grounded speed that carries a bike from a jump's lip (at `lipSlope`, the lip's true gradient) to the
- * landing deck's height at `sLand`, with no pre-load pop. Infinity when even `maxSpeed` falls short.
+ * Slowest grounded speed that carries a bike from a jump's lip (at `lipSlope`, the lip's true gradient per world
+ * metre) across `gapMetres` of world distance to the landing deck's height at `sLand`, with no pre-load pop. Infinity
+ * when even `maxSpeed` falls short. `CanyonPath.jumpClearSpeedOf` fills in the slope and distance from the baked path.
  */
-export function jumpClearSpeed(jc: JumpCrossingDef, lipSlope: number, maxSpeed = 40): number {
-  const gap = Math.max(0.5, jc.sLand - jc.sTakeoff);
+export function jumpClearSpeed(jc: JumpCrossingDef, lipSlope: number, maxSpeed = 40, gapMetres = jc.sLand - jc.sTakeoff): number {
+  const gap = Math.max(0.5, gapMetres);
   const clears = (v: number): boolean => {
     const vy = Math.max(v * lipSlope, gapLaunchVy(jc.kind, v));
     const t = gap / v;
@@ -112,7 +116,7 @@ export interface ForkZoneDef {
   returnBridge?: BridgeDef | null;
   /** Cliff-bore tunnel span on tunnel_shortcut forks. */
   tunnelZone?: { sStart: number; sEnd: number } | null;
-  /** Effective arc-length speed scale inside a tunnel_shortcut chord (< 1 = genuine shortcut!). */
+  /** Chord length over s span of a tunnel_shortcut (< 1 = genuine shortcut). A layout figure: physics reads `PathSample.arcScale`. */
   arcScale?: number;
 }
 
@@ -172,11 +176,16 @@ export interface PathSample {
   rightBound: BoundaryType;
   onBridge: BridgeDef | null;
   bridgeU: number;
-  /** Circuit metadata: canyon spine coordinate u, world wall side, vertical tier (0=low, 1=high), travel direction, arc scale. */
+  /** Circuit metadata: canyon spine coordinate u, world wall side, vertical tier (0=low, 1=high), travel direction. */
   canyonU?: number;
   canyonSide?: -1 | 0 | 1;
   tier?: 0 | 1;
   travelDir?: 1 | -1;
+  /**
+   * World metres of trail per unit of s here (floored at 0.45). On linear runs s follows the canyon, so a bridge's
+   * deck can run 2-3.7x its s span; anything that moves or measures in metres along s divides by this. Baked as the
+   * centred difference of `trailPos` and interpolated linearly between samples.
+   */
   arcScale?: number;
 }
 
@@ -531,6 +540,7 @@ export class CanyonPath {
   readonly stunts: StuntDef[] = [];
   /** Scratch samples owned by `getSurfaceInfo` and `toWorld` (neither calls the other). */
   private readonly surfaceSample = createPathSample();
+  private readonly collapsedGapCache = new Map<BridgeDef, { sRampStart: number; sGapStart: number; sGapEnd: number }>();
   private readonly toWorldSample = createPathSample();
   private readonly shelfFlare: ShelfFlare = {
     leftPosX: 0,
@@ -2713,9 +2723,14 @@ export class CanyonPath {
       // The landing's height comes from the baked trail (elevation waves and undulation on top of the step), so the
       // layout's nominal speed can be well short of what the gap really takes. Store the real figure plus a margin:
       // respawns resume at it.
-      const lipSlope = (jc.kickerHeight * 1.6) / Math.max(1, jc.kickerLength) + this.samplePath(jc.sTakeoff, 'main').slopeTan;
-      const need = jumpClearSpeed(jc, lipSlope);
+      const need = this.jumpClearSpeedOf(jc);
       if (Number.isFinite(need)) jc.minClearSpeed = Math.round((need + 1.5) * 10) / 10;
+      // The layout sizes gaps along s before the trail exists; where it runs long (a gap across a bend's outside) the
+      // run-up's boost pad has to carry the bike to the real figure, plus the speed the kicker's climb takes off it
+      for (const bp of this.boostPads) {
+        if (bp.branch !== 'main' || bp.sEnd > jc.sTakeoff || bp.sEnd < jc.sTakeoff - jc.kickerLength - 10) continue;
+        bp.targetSpeed = Math.max(bp.targetSpeed, Math.min(MAX_RUN_UP_SPEED, jc.minClearSpeed + 1.5));
+      }
       this.jumpCrossings.push(jc);
     }
 
@@ -3191,6 +3206,13 @@ export class CanyonPath {
       const tLen = Math.hypot(tx, tz) || 1;
       const tangent2D = new THREE.Vector3(tx / tLen, 0, tz / tLen);
       const right2D = new THREE.Vector3(-tangent2D.z, 0, tangent2D.x);
+      // World metres per unit of s. On linear runs s follows the canyon, so where the trail swings across the gorge
+      // (every bridge) or hugs the outside of a bend it covers far more ground than its s span: BikePhysics divides
+      // its s advance by this so the bike moves at its speedometer speed.
+      const pA = posArr[Math.max(0, i - 1)];
+      const pB = posArr[Math.min(count - 1, i + 1)];
+      const arcSpan = (Math.min(count - 1, i + 1) - Math.max(0, i - 1)) * this.sampleStep || 1;
+      const sampleArcScale = Math.max(0.45, Math.hypot(pB.x - pA.x, pB.z - pA.z) / arcSpan);
 
       const dw = this.dualWallRows[i];
 
@@ -3199,7 +3221,6 @@ export class CanyonPath {
       let bridgeU = 0;
       let wallSide: -1 | 0 | 1 = -1;
       let inAltTunnel = false;
-      let sampleArcScale: number | undefined;
 
       const activeTunnelFork =
         branch === 'alt'
@@ -3211,7 +3232,6 @@ export class CanyonPath {
       if (activeTunnelFork) {
         inAltTunnel = true;
         wallSide = 0;
-        sampleArcScale = activeTunnelFork.arcScale ?? 0.85;
       } else {
         const activeBridgeFork =
           branch === 'alt'
@@ -3294,7 +3314,7 @@ export class CanyonPath {
       const yPrev = yArr[Math.max(0, i - 1)];
       const yNext = yArr[Math.min(count - 1, i + 1)];
       const dsSpan = (Math.min(count - 1, i + 1) - Math.max(0, i - 1)) * this.sampleStep || 1;
-      const slopeTan = (yNext - yPrev) / (dsSpan * (sampleArcScale ?? 1));
+      const slopeTan = (yNext - yPrev) / (dsSpan * sampleArcScale);
 
       const curvature = curvatureAt(posArr, i);
 
@@ -3501,6 +3521,31 @@ export class CanyonPath {
     return out;
   }
 
+  /** World metres per unit of s at `s` (see `PathSample.arcScale`), interpolated like `samplePath` but without a sample. */
+  arcScaleAt(s: number, branch: PathBranch = 'main'): number {
+    const arr = branch === 'alt' ? this.altSamples : this.samples;
+    const lastIdx = arr.length - 1;
+    const clamped = this.isCircuit ? this.wrapS(s) : Math.max(0, Math.min(this.totalLength, s));
+    const idx1 = Math.min(lastIdx, Math.floor(clamped / this.sampleStep));
+    const idx2 = this.isCircuit ? (idx1 + 1) % this.totalLength : Math.min(lastIdx, idx1 + 1);
+    const t = clamped / this.sampleStep - idx1;
+    const a = arr[idx1].arcScale ?? 1;
+    const b = arr[idx2].arcScale ?? 1;
+    return Math.max(0.45, a + (b - a) * t);
+  }
+
+  /** The s reached after `metres` of world travel from `s` (negative goes back), integrating `arcScaleAt`. */
+  advanceWorldS(s: number, metres: number, branch: PathBranch = 'main'): number {
+    const steps = Math.max(1, Math.ceil(Math.abs(metres) / 0.5));
+    const stepM = metres / steps;
+    let cur = s;
+    for (let i = 0; i < steps; i++) {
+      const mid = this.advanceS(cur, (stepM * 0.5) / this.arcScaleAt(cur, branch));
+      cur = this.advanceS(cur, stepM / this.arcScaleAt(mid, branch));
+    }
+    return cur;
+  }
+
   samplePath(s: number, branch: PathBranch = 'main'): PathSample {
     return this.pathSampleAt(s, branch, null);
   }
@@ -3567,7 +3612,7 @@ export class CanyonPath {
     out.canyonSide = pick.canyonSide;
     out.tier = pick.tier;
     out.travelDir = pick.travelDir;
-    out.arcScale = pick.arcScale;
+    out.arcScale = a.arcScale !== undefined && b.arcScale !== undefined ? a.arcScale + (b.arcScale - a.arcScale) * t : pick.arcScale;
     return out;
   }
 
@@ -3603,26 +3648,57 @@ export class CanyonPath {
   ): { y: number; slopeTan: number } {
     const kickLen = Math.max(1, jc.kickerLength);
     const lipRampSlope = (jc.kickerHeight * 1.6) / kickLen;
+    // y is shaped along s; `slopeTan` (like `trailSlopeTan`) is per world metre, so s gradients divide by arcScale
+    const arc = this.arcScaleAt(ws, jc.branch);
     if (ws > jc.sTakeoff) {
-      const lipSlope = lipRampSlope + (this.isCircuit ? 0 : this.samplePath(jc.sTakeoff, jc.branch).slopeTan);
-      return { y: jc.yTakeoff + jc.kickerHeight + lipSlope * (ws - jc.sTakeoff), slopeTan: lipSlope };
+      const trailSlopeS = this.isCircuit ? 0 : this.samplePath(jc.sTakeoff, jc.branch).slopeTan * this.arcScaleAt(jc.sTakeoff, jc.branch);
+      const lipSlope = lipRampSlope + trailSlopeS;
+      return { y: jc.yTakeoff + jc.kickerHeight + lipSlope * (ws - jc.sTakeoff), slopeTan: lipSlope / arc };
     }
     const u = Math.max(0, (ws - (jc.sTakeoff - jc.kickerLength)) / kickLen);
     return {
       y: (this.isCircuit ? jc.yTakeoff : trailY) + jc.kickerHeight * Math.pow(u, 1.6),
-      slopeTan: (this.isCircuit ? 0 : trailSlopeTan) + lipRampSlope * Math.pow(u, 0.6),
+      slopeTan: (this.isCircuit ? 0 : trailSlopeTan) + (lipRampSlope * Math.pow(u, 0.6)) / arc,
     };
   }
 
   /** Computes the exact 20m blown-out center gap & emergency launch ramp on a Lap-3 collapsed bridge. */
   getCollapsedBridgeGap(br: BridgeDef): { sRampStart: number; sGapStart: number; sGapEnd: number } {
-    const span = br.sEnd - br.sStart;
+    // Sized in world metres: a bridge's s span is much shorter than its deck (see `PathSample.arcScale`)
+    const cached = this.collapsedGapCache.get(br);
+    if (cached) return cached;
     const mid = (br.sStart + br.sEnd) * 0.5;
-    const halfGap = Math.min(10.0, Math.max(6.5, span * 0.24));
-    const sGapStart = mid - halfGap;
-    const sGapEnd = mid + halfGap;
-    const sRampStart = Math.max(br.sStart + 2, sGapStart - 11.0);
-    return { sRampStart, sGapStart, sGapEnd };
+    const deckLen = this.worldLengthBetween(br.sStart, br.sEnd, br.branch);
+    const halfGap = Math.min(10.0, Math.max(6.5, deckLen * 0.24));
+    const sGapStart = this.advanceWorldS(mid, -halfGap, br.branch);
+    const sGapEnd = this.advanceWorldS(mid, halfGap, br.branch);
+    const sRampStart = Math.max(br.sStart + 2, this.advanceWorldS(sGapStart, -11.0, br.branch));
+    const gap = { sRampStart, sGapStart, sGapEnd };
+    this.collapsedGapCache.set(br, gap);
+    return gap;
+  }
+
+  /** World metres of trail from `sA` forward to `sB` (wrapping on circuits). */
+  worldLengthBetween(sA: number, sB: number, branch: PathBranch = 'main'): number {
+    const span = this.isCircuit ? (this.wrapDelta(sB, sA) + this.totalLength) % this.totalLength : sB - sA;
+    let len = 0;
+    for (let u = 0; u < span; u += 0.5) {
+      const step = Math.min(0.5, span - u);
+      len += step * this.arcScaleAt(sA + u + step * 0.5, branch);
+    }
+    return len;
+  }
+
+  /**
+   * `jumpClearSpeed` for a jump on this path: the gap measured in world metres and the lip's gradient per world metre,
+   * as `jumpKickerProfile` hands it to the bike (the kicker is shaped along s, which can be shorter or longer than the
+   * ground it covers).
+   */
+  jumpClearSpeedOf(jc: JumpCrossingDef, maxSpeed = 40): number {
+    const lipRampSlope = (jc.kickerHeight * 1.6) / Math.max(1, jc.kickerLength);
+    const trailSlope = this.isCircuit ? 0 : this.samplePath(jc.sTakeoff, jc.branch).slopeTan;
+    const lipSlope = trailSlope + lipRampSlope / this.arcScaleAt(jc.sTakeoff, jc.branch);
+    return jumpClearSpeed(jc, lipSlope, maxSpeed, this.worldLengthBetween(jc.sTakeoff, jc.sLand, jc.branch));
   }
 
   /**
@@ -3639,6 +3715,8 @@ export class CanyonPath {
     const ws = this.wrapS(s);
     const ps = this.samplePathInto(ws, branch, this.surfaceSample);
     const hw = ps.halfWidth;
+    // `ps.slopeTan` is per world metre; gradients measured along s below divide by this to match it
+    const arc = Math.max(0.45, ps.arcScale ?? 1);
     // Match the exact visual shelf width on BOTH main & alt branches (including Y-fork spur and merge terrace!)
     let extraLeft = 0;
     let extraRight = 0;
@@ -3809,7 +3887,7 @@ export class CanyonPath {
       const span = Math.max(1, activeJump.sLand - activeJump.sTakeoff);
       const uCat = Math.max(0, Math.min(1, (ws - activeJump.sTakeoff) / span));
       groundY = activeJump.yTakeoff + (activeJump.yLand - activeJump.yTakeoff) * uCat;
-      slopeTan = (activeJump.yLand - activeJump.yTakeoff) / span;
+      slopeTan = (activeJump.yLand - activeJump.yTakeoff) / (span * arc);
     } else if (takeoffJump && !takeoffJump.hasBailout) {
       // Dedicated clean upward kicker ramp leading into a multi-level jump (immune to chord plunge past sTakeoff!)
       const kick = this.jumpKickerProfile(takeoffJump, ws, ps.ledgeY, ps.slopeTan);
@@ -3818,11 +3896,11 @@ export class CanyonPath {
       isKicker = true;
     } else if (collapsedEmergencyRamp && collapsedGap) {
       // Torn timber launch ramp right before the 20m Lap-3 broken-bridge gap!
-      const rampLen = Math.max(6, collapsedGap.sGapStart - collapsedGap.sRampStart);
+      const rampLen = Math.max(0.5, collapsedGap.sGapStart - collapsedGap.sRampStart);
       const uRamp = Math.max(0, Math.min(1, (ws - collapsedGap.sRampStart) / rampLen));
       groundY += 2.8 * Math.pow(uRamp, 1.6);
       // The ramp's real gradient, with no minimum: see `jumpKickerProfile` for why a floor launches the bike early
-      slopeTan = ps.slopeTan + (2.8 * 1.6 * Math.pow(uRamp, 0.6)) / rampLen;
+      slopeTan = ps.slopeTan + (2.8 * 1.6 * Math.pow(uRamp, 0.6)) / (rampLen * arc);
       isKicker = true;
     } else if (ps.onBridge) {
       if (ps.onBridge.style === 'rope_suspension') {
@@ -3848,10 +3926,10 @@ export class CanyonPath {
         const edgeFrac = Math.min(1.1, Math.abs(d) / Math.max(1, effHW));
         groundY += this.noise.noise2D(ws * 0.35, d * 0.4) * 0.06 * edgeFrac;
         groundY += this.relief.height(ws, d, effHW, branch);
-        slopeTan += (this.relief.height(ws + 0.6, d, effHW, branch) - this.relief.height(ws - 0.6, d, effHW, branch)) / 1.2;
+        slopeTan += (this.relief.height(ws + 0.6, d, effHW, branch) - this.relief.height(ws - 0.6, d, effHW, branch)) / (1.2 * arc);
         if (branch === 'main' && (this.layout.banks.length > 0 || this.layout.fords.length > 0)) {
           groundY += this.trailShape(ws, d);
-          slopeTan += (this.trailShape(ws + 0.5, d) - this.trailShape(ws - 0.5, d)) / 1;
+          slopeTan += (this.trailShape(ws + 0.5, d) - this.trailShape(ws - 0.5, d)) / arc;
         }
         // Match visual inner cliff-toe dirt berm 1:1 with CanyonTerrainKernel via evalInnerBerm
         if (boreBlend < 0.5 && ps.wallSide === -1) {
@@ -3888,7 +3966,7 @@ export class CanyonPath {
           const rampY = k.height * Math.pow(u, 1.68);
           const rampSlope = (k.height * 1.68 * Math.pow(Math.max(u, 0.02), 0.68)) / k.length;
           groundY += rampY;
-          slopeTan += rampSlope;
+          slopeTan += rampSlope / arc;
           isKicker = true;
           break;
         }

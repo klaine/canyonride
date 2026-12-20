@@ -78,7 +78,10 @@ function groundSpot(path: CanyonPath, s: number, d: number, branch: PathBranch):
   return { d: dc, y: at.groundY + NUGGET_HOVER };
 }
 
-/** The flight a grounded bike gets off this crossing's lip at `speed` (mirrors the launch in `BikePhysics`). */
+/**
+ * The flight a grounded bike gets off this crossing's lip at `speed`, `x` world metres past it (mirrors the launch in
+ * `BikePhysics`).
+ */
 function jumpArcY(jc: JumpCrossingDef, x: number, speed: number): number {
   const launchTan = jc.kind === 'step_up' ? 0.56 : jc.kind === 'gorge_gap' ? 0.36 : jc.kind === 'tier_drop' ? 0.25 : 0.42;
   const lipBoost = jc.kind === 'step_up' ? 2.4 : 0.8;
@@ -138,7 +141,8 @@ export function placeNuggets(path: CanyonPath): NuggetSpot[] {
       spots.push({
         s: path.wrapS(jc.sTakeoff + x),
         d: dClamped,
-        y: jumpArcY(jc, x, speed) + NUGGET_HOVER,
+        // x is along s; the flight covers world metres, which can be a fifth more or less (see `PathSample.arcScale`)
+        y: jumpArcY(jc, path.worldLengthBetween(jc.sTakeoff, jc.sTakeoff + x, jc.branch), speed) + NUGGET_HOVER,
         branch: jc.branch,
         kind: 'jump',
         points: NUGGET_POINTS * 2,

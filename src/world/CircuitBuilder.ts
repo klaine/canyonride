@@ -3339,10 +3339,15 @@ function buildStuntBowl(
       const tl = Math.hypot(tx, tz) || 1;
       const tang = new THREE.Vector3(tx / tl, 0, tz / tl);
       const right = new THREE.Vector3(-tang.z, 0, tang.x);
+      // The Sky Terrace is laid out on main's s but runs much further: world metres per unit s (see PathSample)
+      const pA = altSamples[Math.max(0, s - 1)].trailPos;
+      const pB = altSamples[Math.min(totalLength, s + 1)].trailPos;
+      const arcScale = Math.max(0.45, Math.hypot(pB.x - pA.x, pB.z - pA.z) / (Math.min(totalLength, s + 1) - Math.max(0, s - 1)));
       altSamples[s].tangent2D = tang;
       altSamples[s].right2D = right;
+      altSamples[s].arcScale = arcScale;
       altSamples[s].slopeTan =
-        (altSamples[Math.min(totalLength, s + 1)].ledgeY - altSamples[Math.max(0, s - 1)].ledgeY) * 0.5;
+        ((altSamples[Math.min(totalLength, s + 1)].ledgeY - altSamples[Math.max(0, s - 1)].ledgeY) * 0.5) / arcScale;
     }
 
     const sTerrMid = Math.round((sBrEnd + sDropStart) * 0.5);

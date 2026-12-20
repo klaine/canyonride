@@ -2078,7 +2078,9 @@ function buildLapMutationProps(
       const br = path.bridges.find((b) => b.id === brId);
       if (!br) continue;
       const { sRampStart, sGapStart, sGapEnd } = path.getCollapsedBridgeGap(br);
-      const rampLen = Math.max(6, sGapStart - sRampStart);
+      // The gap is laid out along s, which runs far shorter than the deck on a bridge: size the meshes in world metres
+      const worldDist = (sA: number, sB: number) => path.samplePath(sA, br.branch).trailPos.distanceTo(path.samplePath(sB, br.branch).trailPos);
+      const rampLen = Math.max(1, worldDist(sRampStart, sGapStart));
       const psRamp = path.samplePath((sRampStart + sGapStart) * 0.5, br.branch);
       const rampGeo = new THREE.BoxGeometry(br.deckHalfWidth * 1.9, 0.35, rampLen);
       disposables.push(rampGeo);
@@ -2092,7 +2094,7 @@ function buildLapMutationProps(
         lap3Group.add(ramp);
       } else {
         // Forgiving mode: narrow 2.6m center timber catwalk spanning the 20m blown-out center hole
-        const catLen = Math.max(4, sGapEnd - sGapStart + 1.2);
+        const catLen = Math.max(4, worldDist(sGapStart, sGapEnd) + 1.2);
         const psMid = path.samplePath((sGapStart + sGapEnd) * 0.5, br.branch);
         const catGeo = new THREE.BoxGeometry(2.6, 0.24, catLen);
         disposables.push(catGeo);

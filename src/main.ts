@@ -4782,7 +4782,8 @@ class CanyonRideApp {
           if (j === i) continue;
           const lead = slots[j].physics;
           if (lead.branch !== me.branch || !lead.grounded || lead.isRespawning || lead.finished) continue;
-          const ahead = this.world.path.wrapDelta(lead.s, me.s);
+          // In metres: on a bridge 14 units of s can be 50 m of deck
+          const ahead = this.world.path.wrapDelta(lead.s, me.s) * this.world.path.arcScaleAt(me.s, me.branch);
           if (ahead < 2.5 || ahead > 14 || Math.abs(lead.d - me.d) > 1.3) continue;
           me.grantOverdrive(0.9);
           const idx = slots[i].idx;

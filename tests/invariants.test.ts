@@ -169,8 +169,10 @@ function rideFor(seconds: number, input: PlayerInput): BikePhysics {
 }
 
 test('Touch line hold follows the trail hands-off where raw steering runs straight off it', () => {
-  const held = rideFor(3, steadyInput(0, true));
-  const raw = rideFor(3, steadyInput(0, false));
+  // 2.5 s ends on the straight before the bend at s 95-110 (the opening ~90 units of s are only ~70 m of trail, so a
+  // longer ride reaches it); line hold drifts there by the same d whether or not s is true distance
+  const held = rideFor(2.5, steadyInput(0, true));
+  const raw = rideFor(2.5, steadyInput(0, false));
   assert.ok(Math.abs(held.d) < 2, `line hold should stay near its lane, got d=${held.d.toFixed(2)}`);
   assert.ok(Math.abs(held.headingOffset) < 0.06, `line hold should ride parallel, got ${held.headingOffset.toFixed(3)}`);
   assert.ok(Math.abs(raw.d) > 3, `raw steering with no input should have left its lane, got d=${raw.d.toFixed(2)}`);

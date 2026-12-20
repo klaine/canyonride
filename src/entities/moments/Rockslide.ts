@@ -165,9 +165,10 @@ export class Rockslide implements Moment {
     // Where the rider will be by the time this rock has bounded across to their line
     const here = path.samplePath(rider.s, 'main');
     const crossing = (here.halfWidth + START_INSIDE_CLIFF - this.wallAt(rider.s) * rider.d) / bounding;
+    const ahead = (rider.speed * crossing) / (here.arcScale ?? 1);
     const s = path.isCircuit
-      ? path.wrapS(rider.s + rider.speed * crossing + miss)
-      : Math.min(this.stretch.sEnd + 10, rider.s + rider.speed * crossing + miss);
+      ? path.wrapS(rider.s + ahead + miss)
+      : Math.min(this.stretch.sEnd + 10, rider.s + ahead + miss);
     const ps = path.samplePath(s, 'main');
     const wall = this.wallAt(s);
     rock.alive = true;

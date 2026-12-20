@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { createCanyonTheme } from '../src/world/CanyonTheme';
-import { CanyonPath, jumpClearSpeed } from '../src/world/CanyonPath';
+import { CanyonPath } from '../src/world/CanyonPath';
 import { BikePhysics } from '../src/entities/BikePhysics';
 import { TrickSystem } from '../src/entities/TrickSystem';
 import type { PlayerInput } from '../src/core/InputManager';
@@ -89,8 +89,7 @@ test('Linear gap jumps state the speed they really take and are fed a boost pad 
       const path = new CanyonPath(seed, createCanyonTheme(seed), route, {});
       for (const jc of path.jumpCrossings) {
         jumps++;
-        const lipSlope = (jc.kickerHeight * 1.6) / Math.max(1, jc.kickerLength) + path.samplePath(jc.sTakeoff, jc.branch).slopeTan;
-        const need = jumpClearSpeed(jc, lipSlope);
+        const need = path.jumpClearSpeedOf(jc);
         const where = `${seed} ${route} ${jc.kind} at s=${jc.sTakeoff}`;
         assert.ok(need <= 36.15, `${where} needs ${need.toFixed(1)} m/s, beyond top speed`);
         assert.ok(jc.minClearSpeed >= need, `${where} states ${jc.minClearSpeed} but needs ${need.toFixed(1)}`);
@@ -120,7 +119,7 @@ test('Circuit jumps are reachable below top speed and their decks match the surf
       for (const jc of path.jumpCrossings) {
         jumps++;
         const where = `${seed} ${archetype} ${jc.kind} at s=${jc.sTakeoff.toFixed(0)}`;
-        const need = jumpClearSpeed(jc, (jc.kickerHeight * 1.6) / Math.max(1, jc.kickerLength));
+        const need = path.jumpClearSpeedOf(jc);
         assert.ok(need <= 36.15, `${where} needs ${need.toFixed(1)} m/s`);
         const lip = path.getSurfaceInfo(jc.sTakeoff, 0, undefined, jc.branch);
         assert.ok(Math.abs(lip.groundY - (jc.yTakeoff + jc.kickerHeight)) < 0.5, `${where} lip at ${lip.groundY.toFixed(2)}`);
@@ -178,7 +177,7 @@ test('Circuit jumps change size from seed to seed, stay clearable at their state
       }
       for (const jc of path.jumpCrossings) {
         const where = `${seed} ${archetype} ${jc.kind} at s=${jc.sTakeoff}`;
-        const need = jumpClearSpeed(jc, (jc.kickerHeight * 1.6) / Math.max(1, jc.kickerLength));
+        const need = path.jumpClearSpeedOf(jc);
         assert.ok(need <= jc.minClearSpeed, `${where} states ${jc.minClearSpeed} but needs ${need.toFixed(1)}`);
         const pad = path.boostPads.find((bp) => bp.sEnd <= jc.sTakeoff && bp.sEnd >= jc.sTakeoff - jc.kickerLength - 10);
         assert.ok(pad && pad.targetSpeed >= jc.minClearSpeed, `${where} has no boost rails reaching its speed`);
