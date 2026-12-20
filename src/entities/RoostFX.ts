@@ -11,6 +11,7 @@ uniform float uTime;
 uniform float uPixelsPerUnit;
 attribute vec4 aLaunch;   // xyz = launch velocity, w = birth time
 attribute vec3 aClod;     // x = diameter (m), y = seed, z = ground height
+attribute vec2 aSlope;    // ground gradient (dY/dX, dY/dZ) at the tyre
 varying float vSeed;
 varying vec3 vWorldPos;
 varying float vSpin;
@@ -19,12 +20,16 @@ void main() {
   float age = uTime - aLaunch.w;
   vec3 p = position + aLaunch.xyz * age;
   p.y -= 0.5 * ${GRAVITY.toFixed(1)} * age * age;
-  float floorY = aClod.z + aClod.x * 0.3;
+  float floorY = aClod.z + aClod.x * 0.3 + dot(aSlope, aLaunch.xz * age);
   float airborne = step(floorY, p.y);
   if (airborne < 0.5) {
     // Landed: solve for the touchdown time and stay where it came down
-    float land = (aLaunch.y + sqrt(max(0.0, aLaunch.y * aLaunch.y + 2.0 * ${GRAVITY.toFixed(1)} * (position.y - floorY)))) / ${GRAVITY.toFixed(1)};
-    p = vec3(position.x + aLaunch.x * land, floorY, position.z + aLaunch.z * land);
+    // The floor is a plane tilted along the travel direction, so it rises or falls with the clod's own horizontal run
+    float floor0 = aClod.z + aClod.x * 0.3;
+    float rise = dot(aSlope, aLaunch.xz);
+    float vy = aLaunch.y - rise;
+    float land = (vy + sqrt(max(0.0, vy * vy + 2.0 * ${GRAVITY.toFixed(1)} * (position.y - floor0)))) / ${GRAVITY.toFixed(1)};
+    p = vec3(position.x + aLaunch.x * land, floor0 + rise * land, position.z + aLaunch.z * land);
   }
   vSeed = aClod.y;
   vSpin = aClod.y * 6.28 + min(age, 0.8) * (aClod.y - 0.5) * 30.0;
@@ -73,6 +78,7 @@ export class RoostFX {
   private readonly start: THREE.BufferAttribute;
   private readonly launch: THREE.BufferAttribute;
   private readonly clod: THREE.BufferAttribute;
+  private readonly slope: THREE.BufferAttribute;
   private cursor = 0;
   private owed = 0;
   private lastSpawn = -Infinity;
@@ -83,10 +89,12 @@ export class RoostFX {
     this.start = attribute(3);
     this.launch = attribute(4);
     this.clod = attribute(3);
+    this.slope = attribute(2);
     (this.launch.array as Float32Array).fill(-1e6);
     this.geo.setAttribute('position', this.start);
     this.geo.setAttribute('aLaunch', this.launch);
     this.geo.setAttribute('aClod', this.clod);
+    this.geo.setAttribute('aSlope', this.slope);
     this.mat = new THREE.ShaderMaterial({
       vertexShader: CLOD_VERT,
       fragmentShader: CLOD_FRAG,
@@ -120,6 +128,8 @@ export class RoostFX {
     const speed = Math.max(0.1, Math.hypot(velocity.x, velocity.z));
     const fx = velocity.x / speed;
     const fz = velocity.z / speed;
+    // Grounded bikes ride the surface (vy = speed * slopeTan), so velocity gives the slope along the travel direction
+    const slope = THREE.MathUtils.clamp(velocity.y / speed, -1.5, 1.5);
     this.owed += dt * 380 * power;
     if (this.owed < 1) return;
     this.points.visible = true;
@@ -144,9 +154,10 @@ export class RoostFX {
       );
       // Mostly crumbs, with the odd proper clod
       this.clod.setXYZ(i, 0.03 + Math.pow(Math.random(), 3) * 0.1, Math.random(), tyre.y);
+      this.slope.setXY(i, slope * fx, slope * fz);
     }
     this.owed = Math.min(this.owed, 2);
-    for (const attr of [this.start, this.launch, this.clod]) {
+    for (const attr of [this.start, this.launch, this.clod, this.slope]) {
       attr.clearUpdateRanges();
       if (first + count <= MAX_CLODS) {
         attr.addUpdateRange(first * attr.itemSize, count * attr.itemSize);
