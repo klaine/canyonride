@@ -9,6 +9,7 @@ import { CanyonPath } from '../src/world/CanyonPath';
 import { createCanyonTheme } from '../src/world/CanyonTheme';
 import type { PlayerInput } from '../src/core/InputManager';
 import { TiltSteering } from '../src/core/TiltSteering';
+import { saveRun } from '../src/core/RunRecords';
 import { compareSplitStanding, type SplitStanding } from '../src/core/SplitStandings';
 import { FastModeFallback, FAST_MODE_SETTLE_MS } from '../src/core/FastModeFallback';
 
@@ -219,3 +220,26 @@ test('glider ring arrow: hidden when the ring is in view and near, edge-clamped 
   ringArrow(0, 0, 1.5, 80, out); // dead behind: point down
   assert.ok(out.show && out.fy > 0.5);
 });
+
+function useStorage(on = true): void {
+  const m = new Map<string, string>();
+  const w = globalThis as unknown as { window?: unknown };
+  if (on) w.window = { localStorage: { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) } };
+  else delete w.window;
+}
+
+test('a 3-lap race with a better total but a slower best lap keeps the stored best lap', () => {
+  useStorage();
+  try {
+    saveRun('c', { time: 200, bestLap: 60, score: 0, medal: 'bronze' }, 1);
+    const r = saveRun('c', { time: 180, bestLap: 62, score: 0, medal: 'bronze' }, 2);
+    assert.equal(r.newBestTime, true);
+    assert.equal(r.newBestLap, false);
+    assert.equal(r.record.bestLap, 60);
+    // Hot Lap sessions have no finish time but can still set a lap record
+    const hot = saveRun('h', { time: null, bestLap: 55, score: 10, medal: 'none' }, 3);
+    assert.equal(hot.newBestLap, true);
+    assert.equal(hot.newBestTime, false);
+  } finally { useStorage(false); }
+});
+
