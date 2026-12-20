@@ -559,3 +559,26 @@ test('Bandit rounds hit the rider for their damage once, and spent rounds are re
     if (!hadDocument) delete g.document;
   }
 });
+
+test('A wipe-out anywhere on a circuit or a linear run respawns the bike on solid ground', () => {
+  const input = handsOffInput();
+  let checked = 0;
+  for (const [seed, route] of [['KAIBAB-402', 'circuit'], ['ZION-9', 'circuit'], ['ALPHA-5', 'descent']] as const) {
+    const path = new CanyonPath(seed, createCanyonTheme(seed), route, {});
+    const branches = path.isCircuit ? (['main', 'alt'] as const) : (['main'] as const);
+    for (const branch of branches) {
+      for (let s0 = 40; s0 < path.totalLength - 20; s0 += 37) {
+        const bike = new BikePhysics(path, new TrickSystem());
+        bike.resetToStart();
+        bike.teleportTo(s0, branch, 0);
+        bike.wipeOut('X', 0);
+        for (let i = 0; i < 400 && bike.isRespawning; i++) bike.step(1 / 120, input, false, 0);
+        const surf = path.getSurfaceInfo(bike.s, bike.d, undefined, bike.branch);
+        assert.ok(!surf.isGapAir, `${seed} ${route}/${branch}: crash at ${s0} respawned over open air at s=${bike.s.toFixed(1)}`);
+        assert.ok(Number.isFinite(bike.y), `${seed}: non-finite respawn height`);
+        checked++;
+      }
+    }
+  }
+  assert.ok(checked > 40);
+});
