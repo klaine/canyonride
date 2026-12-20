@@ -4004,6 +4004,7 @@ class CanyonRideApp {
       });
       this.splitRenderer.render(this.playerCount as SplitPlayerCount, this.splitLayout, viewports);
     } else {
+      this.cameraRig.portraitFov = true;
       if (this.phase === 'title' || this.isSoloResults()) {
         const aspect = window.innerWidth / Math.max(1, window.innerHeight);
         if (Math.abs(this.cameraRig.camera.aspect - aspect) > 1e-4) {
@@ -4895,6 +4896,7 @@ class CanyonRideApp {
       const vp = cssVps[i];
       if (vp) {
         const asp = vp.width / Math.max(1, vp.height);
+        sl.cameraRig.portraitFov = false;
         if (Math.abs(sl.cameraRig.camera.aspect - asp) > 1e-4) {
           sl.cameraRig.camera.aspect = asp;
           sl.cameraRig.camera.updateProjectionMatrix();
