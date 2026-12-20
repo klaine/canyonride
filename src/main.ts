@@ -1178,6 +1178,19 @@ class CanyonRideApp {
     }
   }
 
+  /**
+   * The worker sculpts synchronously and cannot see a newer request, so a superseded sculpt would still run
+   * to the end ahead of it: replace the worker instead of letting quick seed/option changes queue up.
+   */
+  private cancelTerrainSculpt(): void {
+    if (this.activeTerrainReqId === 0) return;
+    this.activeTerrainReqId = 0;
+    if (!this.terrainWorker) return;
+    this.terrainWorker.terminate();
+    this.terrainWorker = null;
+    this.initTerrainWorker();
+  }
+
   private normalizeSeed(seedStr: string): string {
     return seedStr.trim().toUpperCase().slice(0, 20) || 'KAIBAB-402';
   }
@@ -1248,6 +1261,19 @@ class CanyonRideApp {
       return;
     }
 
+    if (this.world && this.worldReady && this.loadedWorldKey === expectedKey && this.activeTerrainReqId !== 0) {
+      // Changed back to the canyon on screen while another one was still sculpting: assembly has not
+      // started (worldReady), so the loaded world is intact and only the sculpt needs to go
+      this.loadGeneration++;
+      this.cancelTerrainSculpt();
+      this.pendingTerrainDoneCb = null;
+      this.finishLoadingSession();
+      this.updateBiomePreviewTag(preview, cleanSeed);
+      this.restartCurrentSeed();
+      if (onComplete) onComplete();
+      return;
+    }
+
     const gen = ++this.loadGeneration;
     const queuedLaunch = Boolean(onComplete);
     this.pendingTerrainDoneCb = onComplete ?? null;
@@ -1263,6 +1289,7 @@ class CanyonRideApp {
       this.reportLoadingProgress(2, 'TRACING CANYON PATH');
     }
 
+    this.cancelTerrainSculpt();
     if (!this.terrainWorker) {
       this.activeTerrainReqId = 0;
       void this.loadSeedWorldAsync(cleanSeed, undefined, gen, this.loadingIsBoot);
