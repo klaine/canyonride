@@ -1870,6 +1870,8 @@ export function createCanyonRockMaterial(
               }
               rockAlbedo = mix(rockAlbedo, snowBase + vec3(0.28, 0.30, 0.34) * sparkle, snowMask * 0.95);
               rockCavityAO = mix(rockCavityAO, mix(0.84, 1.0, mtnMicro), snowMask * 0.72);
+              // Crack horizon-shadow was evaluated before the snowline: drifted snow fills those joints
+              microSunShadow = mix(microSunShadow, 1.0, snowMask * 0.80);
             }
           }
         }
@@ -2279,11 +2281,13 @@ export function createCanyonRockMaterial(
 
           // Boost normal map relief slightly at mid-distance (60..320m) to counteract mipmap smoothing
           float midNormalBoost = 1.0 + smoothstep(50.0, 190.0, camDist) * 0.35;
+          // Snow blankets the rock's crack/facet relief (the gneiss hex pattern would otherwise read through powder)
+          float snowSmooth = 1.0 - snowMask * 0.78;
           vec3 rockPerturbedW = normalize(
             rockBaseW +
-            (macroOffW * ((1.22 - rubbleMask * 0.40) * midNormalBoost) +
-             microOffW * (0.85 - rubbleMask * 0.28) +
-             chiselFacetOffW +
+            ((macroOffW * ((1.22 - rubbleMask * 0.40) * midNormalBoost) +
+              microOffW * (0.85 - rubbleMask * 0.28) +
+              chiselFacetOffW) * snowSmooth +
              rubbleOffW * rubbleMask +
              shrubNormOff +
              sandWorldOff * (slickrockMask * 0.34)) * (1.0 - propContactSoften * 0.52)
