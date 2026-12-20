@@ -748,11 +748,21 @@ class CanyonRideApp {
     this.hud.setPhase('title');
 
     window.addEventListener('resize', () => this.handleResize());
-    window.addEventListener('pagehide', () => {
+    window.addEventListener('pagehide', (ev) => {
+      // persisted: frozen for the back/forward cache and may be restored, so keep everything alive
+      this.touchControls.resetAllPointers();
+      if (this.phase === 'playing') this.setPhase('paused');
+      if (ev.persisted) return;
       this.terrainWorker?.terminate();
+      this.terrainWorker = null;
       this.dynamicResolution?.dispose();
       this.audio.dispose();
       this.input.dispose();
+    });
+    window.addEventListener('pageshow', (ev) => {
+      if (!ev.persisted) return;
+      this.lastFrameMs = performance.now();
+      if (!this.terrainWorker) this.initTerrainWorker();
     });
     window.addEventListener('hashchange', () => this.applyFreeCamHash());
     window.addEventListener('popstate', () => {
