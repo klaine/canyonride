@@ -40,6 +40,8 @@ const THUMB_ROW_TOP = 0.66;
 const FIRE_PAD_SENSITIVITY = 1.45;
 /** A thumb holding FIRE always wobbles; it only overrides auto-aim once dragged past this threshold (px). */
 const FIRE_PAD_SLOP = 16;
+/** A drag this far (px) on GRAB picks the pose; shorter touches keep the tap alternation */
+const GRAB_SWIPE = 28;
 /** Auto fire waits this long on a lock (s) so the lock-on tick is heard before the shot. */
 const AUTO_FIRE_DELAY = 0.12;
 const RING_CIRCUMFERENCE = 213.6; // 2 * PI * 34
@@ -128,6 +130,9 @@ export class TouchControls {
   private jumpIsWhip = false;
   private brakeIsGrab = false;
   private grabFlip = false;
+  private grabPointerId = -1;
+  private grabStartX = 0;
+  private grabStartY = 0;
   private gliderBoostDownMs = 0;
   private gliderBoostTimer = 0;
   private gliderBoostActive = false;
@@ -432,7 +437,7 @@ export class TouchControls {
 
     // 3. BRAKE (bike) / FLARE (glider) / GRAB (air, manual tricks)
     this.brakeBtn.addEventListener('pointerdown', (e) => {
-      if (this.claim(e)) this.pressBrake(e.pointerId);
+      if (this.claim(e)) this.pressBrake(e.pointerId, e.clientX, e.clientY);
     });
 
     // 4. JUMP (hold to load, release to pop) / BOOST·ROLL (glider) / WHIP (air, manual tricks)
@@ -476,6 +481,8 @@ export class TouchControls {
       if (e.pointerId === this.steerPointerId) {
         if (this.liveStyle === 'arrows') this.pressArrow(e.clientX);
         else this.steerFromPoint(e.clientX, e.clientY);
+      } else if (e.pointerId === this.grabPointerId && this.brakeIsGrab) {
+        this.swipeGrab(e.clientX, e.clientY);
       } else if (e.pointerId === this.gasPointerId) {
         this.slideGasThumb(e.clientX, e.clientY);
       } else if (e.pointerId === this.firePadPointerId) {
@@ -527,7 +534,7 @@ export class TouchControls {
     window.addEventListener('pointercancel', onPointerFinish);
   }
 
-  private pressBrake(pointerId: number): void {
+  private pressBrake(pointerId: number, x?: number, y?: number): void {
     const first = this.brakePointers.size === 0;
     this.brakePointers.add(pointerId);
     if (!first) return;
@@ -539,12 +546,30 @@ export class TouchControls {
     } else if (!this.grounded && !this.autoTricks) {
       // One-handed poses alternate so both are reachable from a single button
       this.brakeIsGrab = true;
+      // Only a press that began on the button can swipe (a thumb sliding on from GAS cannot)
+      this.grabPointerId = x === undefined || y === undefined ? -1 : pointerId;
+      this.grabStartX = x ?? 0;
+      this.grabStartY = y ?? 0;
       this.grabFlip = !this.grabFlip;
       this.input.touchNacHeld = this.grabFlip;
       this.input.touchSuperHeld = !this.grabFlip;
     } else {
       this.input.touchBrake = true;
     }
+  }
+
+  /** Swipe left = Nac-Nac, right = Superman, up = the other pose; down is ignored. Writes the same held flags as a tap. */
+  private swipeGrab(x: number, y: number): void {
+    const dx = x - this.grabStartX;
+    const dy = y - this.grabStartY;
+    if (Math.hypot(dx, dy) < GRAB_SWIPE) return;
+    if (Math.abs(dx) >= Math.abs(dy)) this.grabFlip = dx < 0;
+    else if (dy < 0) this.grabFlip = !this.grabFlip;
+    else return;
+    this.grabPointerId = -1;
+    this.input.touchNacHeld = this.grabFlip;
+    this.input.touchSuperHeld = !this.grabFlip;
+    this.vibrate(5);
   }
 
   private liftBrake(pointerId: number): void {

@@ -6247,6 +6247,8 @@ class CanyonRideApp {
           brake: this.input.touchBrake,
           throttle: this.input.touchThrottle,
           jumpHeld: this.input.touchJumpHeld,
+          nacHeld: this.input.touchNacHeld,
+          superHeld: this.input.touchSuperHeld,
           fireHeld: this.input.touchFireHeld,
         },
         controlSensitivityPct: this.controlSensitivityPct,
