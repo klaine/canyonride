@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { DamageSmokeFX } from './DamageSmokeFX';
 import type { CanyonShaderUniforms } from '../shaders/CanyonRockMaterial';
 import {
   applyDynamicMacroShadowProbe,
@@ -422,6 +423,8 @@ export class DirtBike {
   private contactShadow!: THREE.Mesh;
   private contactShadowMat!: THREE.MeshBasicMaterial;
   private tailLightMat!: THREE.MeshStandardMaterial;
+  private smoke: DamageSmokeFX | null = null;
+  private readonly tmpExhaust = new THREE.Vector3();
 
   /** Body parts that would block the Helmet Cam. */
   private readonly torsoBody = new THREE.Group();
@@ -1802,7 +1805,8 @@ export class DirtBike {
     onWoodBridge = false,
     wheelSpin = 0,
     rearLock = 0,
-    driftAngle = 0
+    driftAngle = 0,
+    health01 = 1
   ): void {
     this.windClock += dt;
 
@@ -1838,6 +1842,7 @@ export class DirtBike {
 
     // Brake light intensifies cleanly when braking
     this.tailLightMat.emissiveIntensity = braking ? 3.8 : 1.3;
+    this.updateDamage(dt, health01);
 
     // Smoothly blend stunt limb poses
     const targetNac = stuntPose === 'nacnac' ? 1 : 0;
@@ -2042,7 +2047,25 @@ export class DirtBike {
     outQuat.multiply(this.helmetPitchQuat);
   }
 
+  /** Smoke below half health (thicker as it drops) and a failing tail light below a quarter. */
+  private updateDamage(dt: number, health01: number): void {
+    const severity = THREE.MathUtils.clamp((0.5 - health01) / 0.5, 0, 1);
+    if (severity <= 0 && !this.smoke) return;
+    const smoke = (this.smoke ??= new DamageSmokeFX());
+    if (!smoke.points.parent && this.root.parent) this.root.parent.add(smoke.points);
+    if (severity > 0) {
+      this.exhaustAnchor.updateWorldMatrix(true, false);
+      this.tmpExhaust.setFromMatrixPosition(this.exhaustAnchor.matrixWorld);
+    }
+    smoke.update(dt, severity, this.tmpExhaust.x, this.tmpExhaust.y, this.tmpExhaust.z);
+    if (health01 < 0.25) {
+      const flicker = Math.sin(this.windClock * 37) * Math.sin(this.windClock * 11.3);
+      this.tailLightMat.emissiveIntensity *= flicker > 0.15 ? 1 : 0.15;
+    }
+  }
+
   dispose(): void {
+    this.smoke?.dispose();
     for (const g of this.geometries) g.dispose();
     for (const m of this.materials) m.dispose();
     for (const t of this.textures) {

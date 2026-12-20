@@ -4354,7 +4354,8 @@ class CanyonRideApp {
       onWoodBridge,
       this.physics.wheelSpin,
       this.physics.rearLock,
-      this.physics.renderDriftAngle
+      this.physics.renderDriftAngle,
+      this.physics.hp / this.physics.maxHp
     );
 
     // Update Camera BEFORE aiming/shooting so raycaster uses current view matrix
@@ -4868,7 +4869,8 @@ class CanyonRideApp {
         onWood,
         sl.physics.wheelSpin,
         sl.physics.rearLock,
-        sl.physics.renderDriftAngle
+        sl.physics.renderDriftAngle,
+        sl.physics.hp / sl.physics.maxHp
       );
     }
 
