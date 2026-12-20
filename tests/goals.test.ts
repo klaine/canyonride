@@ -46,3 +46,30 @@ test('glider grazes are not crashes', () => {
   call(t, 'CLIFF IMPACT', 'crash');
   assert.equal(t.crashes, 1);
 });
+
+test('tally keeps per-moment and high line counts for the new goals', () => {
+  const t = createTally();
+  call(t, 'OUTRAN THE ROCKSLIDE', 'bonus');
+  call(t, 'SURVIVED THE ROCKSLIDE', 'bonus');
+  call(t, 'BEAT THE FLOOD', 'bonus');
+  call(t, 'RODE OUT THE STORM', 'bonus');
+  call(t, 'CLIFF TUNNEL SHORTCUT!', 'bonus');
+  call(t, 'GORGE BRIDGE HIGH LINE!', 'bonus');
+  assert.equal(t.bigMomentsSurvived, 4);
+  assert.equal(t.rockslidesOutrun, 1);
+  assert.equal(t.floodsBeaten, 1);
+  assert.equal(t.stormsRidden, 1);
+  assert.equal(t.highLines, 2);
+});
+
+test('goal choice stays deterministic and offers the new goals across seeds', () => {
+  const seen = new Set<string>();
+  for (let i = 0; i < 40; i++) {
+    const seed = `MOMENT-${i}`;
+    const path = new CanyonPath(seed, createCanyonTheme(seed), 'descent', {});
+    const a = chooseGoals(path, 200, true).map((g) => g.id);
+    assert.deepEqual(a, chooseGoals(path, 200, true).map((g) => g.id));
+    a.forEach((id) => seen.add(id));
+  }
+  assert.ok(['moment_rockslide', 'moment_flood', 'moment_storm', 'wallride', 'high_line', 'dynamite'].some((id) => seen.has(id)), [...seen].join());
+});

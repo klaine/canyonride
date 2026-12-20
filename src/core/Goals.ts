@@ -42,6 +42,10 @@ export interface RunTally {
   thermalBoosts: number;
   dynamiteShots: number;
   bigMomentsSurvived: number;
+  rockslidesOutrun: number;
+  floodsBeaten: number;
+  stormsRidden: number;
+  highLines: number;
   finishTime: number | null;
   nuggets: number;
 }
@@ -83,6 +87,10 @@ export function createTally(): RunTally {
     thermalBoosts: 0,
     dynamiteShots: 0,
     bigMomentsSurvived: 0,
+    rockslidesOutrun: 0,
+    floodsBeaten: 0,
+    stormsRidden: 0,
+    highLines: 0,
     finishTime: null,
     nuggets: 0,
   };
@@ -144,7 +152,10 @@ export function tallyCallout(tally: RunTally, { label, kind }: CalloutItem): voi
     label === 'BRIDGE OUT BEHIND YOU'
   ) {
     tally.bigMomentsSurvived++;
-  }
+    if (label === 'OUTRAN THE ROCKSLIDE') tally.rockslidesOutrun++;
+    else if (label === 'BEAT THE FLOOD') tally.floodsBeaten++;
+    else if (label === 'RODE OUT THE STORM') tally.stormsRidden++;
+  } else if (label.endsWith('HIGH LINE!') || label.endsWith('SHORTCUT!')) tally.highLines++;
   else if (label === 'BARREL ROLL' || label === 'PROXIMITY BARREL ROLL!') {
     tally.barrelRolls++;
     tally.tricksLanded++;
@@ -298,6 +309,26 @@ const RIDING: readonly GoalMaker[] = [
     path.layout.hazards.filter((h) => h.kind === 'log').length >= 3
       ? atLeast('logs', 'Hop 2 fallen logs', 2, (t) => t.logHops)
       : null,
+  ({ path }) =>
+    path.layout.sections.some((s) => s.type === 'rockslide')
+      ? atLeast('moment_rockslide', 'Outrun the rockslide', 1, (t) => t.rockslidesOutrun)
+      : null,
+  ({ path }) =>
+    path.layout.sections.some((s) => s.type === 'flood')
+      ? atLeast('moment_flood', 'Beat the flash flood', 1, (t) => t.floodsBeaten)
+      : null,
+  ({ path }) =>
+    path.layout.sections.some((s) => s.type === 'storm')
+      ? atLeast('moment_storm', 'Ride out the dust wall', 1, (t) => t.stormsRidden)
+      : null,
+  ({ path }) =>
+    path.layout.hazards.some((h) => h.kind === 'washout' && h.length >= WALL_RIDE_LENGTH)
+      ? atLeast('wallride', 'Ride the wall past a washout', 1, (t) => t.wallRides)
+      : null,
+  ({ path }) =>
+    !path.isCircuit && path.forkZones.length > 0
+      ? atLeast('high_line', 'Take a high line', 1, (t) => t.highLines)
+      : null,
 ];
 
 const STYLE: readonly GoalMaker[] = [
@@ -335,6 +366,10 @@ const mainLine = (path: CanyonPath) => path.encounters.filter((e) => e.branch ==
 const chaseRiders = (path: CanyonPath) => (path.layout.sections.some((s) => s.type === 'chase') ? 2 : 0);
 
 const GUNS: readonly GoalMaker[] = [
+  ({ path, enemies }) =>
+    enemies && path.layout.sections.some((s) => s.type === 'chase')
+      ? atLeast('dynamite', 'Shoot a dynamite stick out of the air', 1, (t) => t.dynamiteShots)
+      : null,
   ({ path, scale }) => {
     const mult = path.isCircuit ? (path.infiniteLaps ? 3 : path.totalLaps) : 1;
     const available =
@@ -418,7 +453,7 @@ const GLIDER_SKY: readonly GoalMaker[] = [
 /** Three goals for this canyon: one for riding, one for style, one for shooting. The same seed always sets the same three. */
 export function chooseGoals(path: CanyonPath, parTime: number, enemies: boolean, totalRings = 0): Goal[] {
   const rng = new SeededRandom(
-    `${path.seed}${path.isGlider ? '-glider' : path.infiniteLaps ? '-hotlap' : ''}-goals-v1`
+    `${path.seed}${path.isGlider ? '-glider' : path.infiniteLaps ? '-hotlap' : ''}-goals-v2`
   );
   const effectiveLen = path.isCircuit
     ? path.infiniteLaps
