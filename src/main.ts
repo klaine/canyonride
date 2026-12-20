@@ -378,6 +378,8 @@ class CanyonRideApp {
   private terrainReqKey = '';
   /** A sculpt that finished before the engine was up, kept for bootEngineAsync to assemble */
   private bootTerrainPayload: CanyonTerrainPayload | null = null;
+  /** engineReady is set but bootEngineAsync has not yet looked for the boot sculpt: it still owns the result. */
+  private bootHandoffPending = false;
   private activeTerrainReqId = 0;
   private pendingTerrainDoneCb: (() => void) | null = null;
   private readonly tmpTitleAim = new THREE.Vector3();
@@ -1132,12 +1134,14 @@ class CanyonRideApp {
       );
     }
 
+    this.bootHandoffPending = true;
     this.engineReady = true;
     this.initTerrainWorker();
     this.startLoop();
 
     this.reportLoadingProgress(24, 'SCULPTING CANYON TERRAIN');
     await yieldToPaint();
+    this.bootHandoffPending = false;
     const payload = this.bootTerrainPayload;
     this.bootTerrainPayload = null;
     if (!this.worldReady) {
@@ -1238,8 +1242,9 @@ class CanyonRideApp {
       this.terrainWorker.onmessage = (ev: MessageEvent<TerrainWorkerResponse>) => {
         const msg = ev.data;
         if (msg.reqId !== this.activeTerrainReqId) return;
-        if (!this.engineReady) {
-          // The engine-init stages own the loading bar until bootEngineAsync takes over the sculpt
+        if (!this.engineReady || this.bootHandoffPending) {
+          // The engine-init stages own the loading bar until bootEngineAsync takes over the sculpt; a result
+          // landing in its hand-off frame is kept for it too, or it would start a second sculpt
           if (msg.kind === 'progress') return;
           this.activeTerrainReqId = 0;
           if (msg.kind === 'done') this.bootTerrainPayload = msg.payload;
@@ -1268,7 +1273,7 @@ class CanyonRideApp {
         if (this.activeTerrainReqId !== 0) {
           this.activeTerrainReqId = 0;
           // During boot, bootEngineAsync finds no sculpt and no worker and builds on the main thread
-          if (!this.engineReady) return;
+          if (!this.engineReady || this.bootHandoffPending) return;
           const gen = this.loadGeneration;
           const isBoot = this.loadingIsBoot;
           void this.loadSeedWorldAsync(this.seed, undefined, gen, isBoot);
