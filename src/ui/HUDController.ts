@@ -154,6 +154,8 @@ export interface HudSnapshot {
   bestLapTime?: number | null;
   forgivingGaps?: boolean;
   mutationBadge?: string | null;
+  /** Active run mutators and the Time Attack clock. */
+  mutatorBadge?: string;
   playerPos?: { x: number; z: number };
   playerFwd?: { x: number; z: number };
   ghostPos?: { x: number; z: number };
@@ -205,6 +207,8 @@ export interface FinishSummary {
   isGlider?: boolean;
   ringsPassed?: number;
   totalRings?: number;
+  /** Mutators the run was played under, with the score multiplier. */
+  mutators?: string;
   /** Labels of bike liveries this run unlocked. */
   liveriesUnlocked?: string[];
   /** The score this run was up against, before it was saved. */
@@ -328,6 +332,8 @@ export class HUDController {
   readonly weatherSelect = document.getElementById('weather-select') as HTMLSelectElement;
   readonly camPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.cam-pill'));
   readonly enemyPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.enemy-pill[data-enemies]'));
+  readonly mutatorPills = Array.from(document.querySelectorAll<HTMLButtonElement>('.mutator-pill'));
+  readonly mutatorRow = document.getElementById('mutator-row');
   readonly routePills = Array.from(document.querySelectorAll<HTMLButtonElement>('.route-pill'));
   readonly linearOptionsRow = document.getElementById('linear-options-row');
   readonly linearSelect = document.getElementById('linear-select') as HTMLSelectElement | null;
@@ -867,6 +873,11 @@ export class HUDController {
     for (const btn of this.enemyPills) {
       btn.classList.toggle('active', btn.dataset.enemies === val);
     }
+  }
+
+  setMutatorUI(active: readonly string[], unavailable = false): void {
+    for (const btn of this.mutatorPills) btn.classList.toggle('active', active.includes(btn.dataset.mutator ?? ''));
+    this.mutatorRow?.classList.toggle('hidden', unavailable);
   }
 
   setAssistUI(enabled: boolean): void {
@@ -2126,6 +2137,7 @@ export class HUDController {
       if (snap.isCircuit && snap.mutationBadge) {
         badges.push({ text: snap.mutationBadge, cls: 'mode-badge mutation' });
       }
+      if (snap.mutatorBadge) badges.push({ text: snap.mutatorBadge, cls: 'mode-badge mutation' });
       if (!snap.isGlider && snap.forgivingGaps) {
         badges.push({ text: 'FORGIVING GAPS', cls: 'mode-badge forgiving' });
       }
@@ -2406,6 +2418,7 @@ export class HUDController {
       }
       lines.push(list);
     }
+    if (summary.mutators) lines.push(line(`MUTATORS · ${summary.mutators}`, 'faster'));
     if (summary.liveriesUnlocked?.length) {
       lines.push(line(`LIVERY UNLOCKED · ${summary.liveriesUnlocked.join(', ').toUpperCase()}`, 'faster'));
     }

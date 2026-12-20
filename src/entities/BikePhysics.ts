@@ -106,6 +106,8 @@ export class BikePhysics {
   readonly maxHp = 100;
 
   isRespawning = false;
+  /** Run mutator hook: scales the gravity constant (1 = normal). Not reset between runs. */
+  gravityScale = 1;
   respawnTimer = 0;
   finished = false;
   offCliff = false;
@@ -1306,7 +1308,7 @@ export class BikePhysics {
     }
 
     // 6. Vertical Motion, Launch Detection, Real-Mesh Shoulder Grounding & Gorge Plunge
-    const GRAVITY = 23.5;
+    const GRAVITY = 23.5 * this.gravityScale;
 
     // Helper: probe exact 3D rendered terrain triangle (height + surface normal) ONLY when off the analytic ledge
     const queryRealMeshSurface = (): { hit: TerrainSurfaceSample; rightX: number; rightZ: number; tangX: number; tangZ: number } | null => {
@@ -1828,7 +1830,7 @@ export class BikePhysics {
    */
   private stepActiveStunt(dt: number, input: PlayerInput, events: PhysicsEvents): void {
     const st = this.activeStunt!;
-    const GRAVITY = 23.5;
+    const GRAVITY = 23.5 * this.gravityScale;
 
     if (this.stuntDetached) {
       this.stuntDetachTimer += dt;

@@ -71,6 +71,10 @@ import { BigMoments } from './entities/BigMoments';
 import { GhostRecorder, GhostRider } from './entities/GhostRider';
 import { chooseGoals, createTally, Goal, goalState, Medal, medalFor, nuggetGoal, tallyCallout } from './core/Goals';
 import { GoldNuggetRig } from './world/GoldNuggets';
+import {
+  LOW_GRAVITY_SCALE, MUTATORS_KEY, TIME_ATTACK_SECONDS, TIME_ATTACK_SECTION_BONUS, mutatorDef, mutatorSuffix,
+  mutatorSummary, parseMutators, scoreMultiplier, type MutatorId,
+} from './core/Mutators';
 import { dailySeed, finishDaily, getDaily, getRecord, loadGhost, saveGhost, saveRun, type RunRecord } from './core/RunRecords';
 import { FORGIVING_LAYOUT_REVISION, LAYOUT_VERSION } from './world/RunLayout';
 import { GpuProfiler, type GpuProfileResult } from './debug/GpuProfiler';
@@ -274,6 +278,13 @@ class CanyonRideApp {
     weather: 'auto',
   };
   private enemiesEnabled = true;
+  /** Run mutators the player switched on (solo bike only; see activeMutators). */
+  private mutators: MutatorId[] = [];
+  private mutGlass = false;
+  private mutTimeAttack = false;
+  private timeAttackLeft = 0;
+  private mutatorBadgeText = '';
+  private mutatorBadgeSecond = -1;
   private motionBlurPct = 100;
   private depthBlurPct = 100;
   private graphicsSettings: GraphicsSettings = { ...DEFAULT_GRAPHICS_SETTINGS };
@@ -530,6 +541,12 @@ class CanyonRideApp {
     this.controlSensitivityPct = THREE.MathUtils.clamp(Math.round(initSens / 5) * 5, 25, 200);
     this.input.controlSensitivity = this.controlSensitivityPct / 100;
     this.enemiesEnabled = this.loadSwitch(ENEMIES_KEY, urlEnemies ?? null, true);
+    try {
+      this.mutators = parseMutators(params.get('mutator') ?? window.localStorage.getItem(MUTATORS_KEY));
+    } catch {
+      this.mutators = parseMutators(params.get('mutator'));
+    }
+    this.hud.setMutatorUI(this.mutators);
     // Sound stays off until a player has switched it on once; after that the choice is remembered.
     this.audio.setMuted(!this.loadSwitch(AUDIO_KEY, params.get('audio'), false));
 
@@ -1701,7 +1718,7 @@ class CanyonRideApp {
     }
     const atmosphere = buildCanyonAtmosphere(path, this.shaderUniforms, theme);
     partials.push(() => atmosphere.dispose());
-    const encounters = new EncounterManager(path, this.shaderUniforms, this.tricks, this.enemiesEnabled);
+    const encounters = new EncounterManager(path, this.shaderUniforms, this.tricks, this.enemiesOn());
     partials.push(() => encounters.dispose());
     encounters.onBarricadeBreach = (id, breachTricks, ownerPlayerIdx) => {
       this.world?.worldGeo.setBarricadeBreached(id, true);
@@ -1733,7 +1750,7 @@ class CanyonRideApp {
       boulder: props.rockVariantGeos[0],
       cliffAt: createCliffProbe(path, worldGeo.terrainColliders),
       encounters: () => this.world.encounters,
-      enemiesEnabled: () => this.enemiesEnabled,
+      enemiesEnabled: () => this.enemiesOn(),
     });
     partials.push(() => moments.dispose());
     const ghost = new GhostRider(path, this.isGliderMode ? this.glider : this.bike);
@@ -1981,7 +1998,7 @@ class CanyonRideApp {
       this.isMobileLite
     );
     const atmosphere = buildCanyonAtmosphere(path, this.shaderUniforms, theme);
-    const encounters = new EncounterManager(path, this.shaderUniforms, this.tricks, this.enemiesEnabled);
+    const encounters = new EncounterManager(path, this.shaderUniforms, this.tricks, this.enemiesOn());
     encounters.onBarricadeBreach = (id, breachTricks, ownerPlayerIdx) => {
       this.world?.worldGeo.setBarricadeBreached(id, true);
       if (this.playerCount > 1) {
@@ -2006,7 +2023,7 @@ class CanyonRideApp {
       boulder: props.rockVariantGeos[0],
       cliffAt: createCliffProbe(path, worldGeo.terrainColliders),
       encounters: () => this.world.encounters,
-      enemiesEnabled: () => this.enemiesEnabled,
+      enemiesEnabled: () => this.enemiesOn(),
     });
     const ghost = new GhostRider(path, this.isGliderMode ? this.glider : this.bike);
     const gliderCourse = this.isGliderMode ? buildGliderCourse(path, this.shaderUniforms) : null;
@@ -2225,6 +2242,14 @@ class CanyonRideApp {
         if (mode === 'third' || mode === 'side' || mode === 'top' || mode === 'first') {
           this.setCameraMode(mode);
         }
+      });
+    }
+
+    for (const pill of this.hud.mutatorPills) {
+      pill.addEventListener('click', () => {
+        pill.blur();
+        const id = pill.dataset.mutator as MutatorId | undefined;
+        if (id) this.toggleMutator(id);
       });
     }
 
@@ -2684,11 +2709,66 @@ class CanyonRideApp {
     if (persist) this.persistGraphicsStorage();
   }
 
+  /** Mutators in force for this run: none in split-screen or the glider. */
+  private activeMutators(): MutatorId[] {
+    if (this.isSplitScreen || this.isGliderMode) return [];
+    return this.mutators;
+  }
+
+  /** Pacifist counts as enemies off, without touching the player's own enemies switch. */
+  private enemiesOn(): boolean {
+    return this.enemiesEnabled && !this.activeMutators().includes('pacifist');
+  }
+
+  /** Re-reads the mutators at the start of a run: clock, gravity and the title card's chips. */
+  private syncMutators(): void {
+    const active = this.activeMutators();
+    this.mutGlass = active.includes('glass');
+    this.mutTimeAttack = active.includes('timeattack');
+    this.timeAttackLeft = TIME_ATTACK_SECONDS;
+    this.mutatorBadgeText = '';
+    this.mutatorBadgeSecond = -1;
+    if (this.physics) this.physics.gravityScale = active.includes('lowgrav') ? LOW_GRAVITY_SCALE : 1;
+    this.hud.setMutatorUI(this.mutators, this.isSplitScreen || this.isGliderMode);
+  }
+
+  private toggleMutator(id: MutatorId): void {
+    const next = this.mutators.includes(id) ? this.mutators.filter((m) => m !== id) : [...this.mutators, id];
+    this.mutators = parseMutators(next.join(','));
+    try {
+      window.localStorage.setItem(MUTATORS_KEY, JSON.stringify(this.mutators));
+    } catch {
+      // ignore storage errors
+    }
+    if (!this.worldReady) {
+      this.hud.setMutatorUI(this.mutators);
+      return;
+    }
+    if (id === 'pacifist') this.reloadEncounters();
+    this.refreshChallenge();
+  }
+
+  /** Mutator text for the HUD badge row; the Time Attack clock only rebuilds the string once a second. */
+  private mutatorBadge(): string {
+    if (!this.runMutatorsActive()) return '';
+    const left = this.mutTimeAttack ? Math.max(0, Math.ceil(this.timeAttackLeft)) : -2;
+    if (left !== this.mutatorBadgeSecond) {
+      this.mutatorBadgeSecond = left;
+      const parts = this.activeMutators().map((id) => mutatorDef(id).label.toUpperCase());
+      this.mutatorBadgeText = parts.join(' · ') + (left >= 0 ? ` ${left}S` : '');
+    }
+    return this.mutatorBadgeText;
+  }
+
+  private runMutatorsActive(): boolean {
+    return this.mutGlass || this.mutTimeAttack || this.activeMutators().length > 0;
+  }
+
   /** Best times, medals & ghosts are kept per canyon, and apart for Assist/Side-guided & Peaceful (no-enemy) runs. */
   private recordKey(): string {
     const forgivingLinear = this.forgivingGaps && (this.route === 'descent' || this.route === 'climb');
     const layout = forgivingLinear ? `${LAYOUT_VERSION}.f${FORGIVING_LAYOUT_REVISION}` : `${LAYOUT_VERSION}`;
-    return `${layout}|${this.loadedWorldKey}${this.runAssisted ? '|assist' : ''}${this.enemiesEnabled ? '' : '|peaceful'}`;
+    return `${layout}|${this.loadedWorldKey}${this.runAssisted ? '|assist' : ''}${this.enemiesEnabled ? '' : '|peaceful'}${mutatorSuffix(this.activeMutators())}`;
   }
 
   private parTime(): number {
@@ -2706,12 +2786,13 @@ class CanyonRideApp {
 
   /** Sets up goals, record and ghost for the canyon that's loaded, and starts the tally over. */
   private refreshChallenge(): void {
+    this.syncMutators();
     this.runAssisted = this.assist || (!this.isGliderMode && this.cameraRig.mode === 'side');
     const key = this.recordKey();
     this.goals = chooseGoals(
       this.world.path,
       this.parTime(),
-      this.enemiesEnabled,
+      this.enemiesOn(),
       this.gliderPhysics?.totalRings ?? 0
     );
     const bonus = this.nuggets ? nuggetGoal(this.world.path, this.nuggets.collector.spots.length) : null;
@@ -3246,7 +3327,7 @@ class CanyonRideApp {
       this.world.path,
       this.shaderUniforms,
       this.tricks,
-      this.enemiesEnabled
+      this.enemiesOn()
     );
     encounters.onBarricadeBreach = (id, breachTricks, ownerPlayerIdx) => {
       this.world?.worldGeo.setBarricadeBreached(id, true);
@@ -3980,6 +4061,15 @@ class CanyonRideApp {
     }
     this.runTime += dt;
     this.damageFlash = Math.max(0, this.damageFlash - dt * 2.6);
+    if (this.mutTimeAttack) {
+      this.timeAttackLeft -= dt;
+      if (this.timeAttackLeft <= 0) {
+        this.timeAttackLeft = 0;
+        this.hud.showSection('TIME UP', 'THE CLOCK RAN OUT');
+        this.finishRun(false);
+        return;
+      }
+    }
 
     // Fixed-timestep bike physics (120Hz)
     const fixedStep = 1 / 120;
@@ -4032,13 +4122,24 @@ class CanyonRideApp {
 
       if (pEvents.enteredSection) {
         const { id, name, finale, type } = pEvents.enteredSection;
-        if (type !== 'chase' || this.enemiesEnabled) {
+        if (type !== 'chase' || this.enemiesOn()) {
           const total = this.world.path.layout.sections.length;
           this.hud.showSection(name, finale ? 'FINALE' : `SECTION ${id + 1} OF ${total}`);
         }
       }
 
-      if (pEvents.cleanSection) this.audio.playTrickChime(this.tricks.multiplier);
+      if (pEvents.cleanSection) {
+        this.audio.playTrickChime(this.tricks.multiplier);
+        if (this.mutTimeAttack) this.timeAttackLeft = TIME_ATTACK_SECONDS;
+      }
+      if (pEvents.enteredSection && this.mutTimeAttack) {
+        this.timeAttackLeft = Math.min(TIME_ATTACK_SECONDS, this.timeAttackLeft + TIME_ATTACK_SECTION_BONUS);
+      }
+      if (this.mutGlass && this.physics.isRespawning) {
+        this.hud.showSection('SHATTERED', 'GLASS CANNON · ONE CRASH ENDS THE RUN');
+        this.finishRun(false);
+        return;
+      }
 
       if (pEvents.thermalBoost) {
         this.audio.playTrickChime(this.tricks.multiplier + 1);
@@ -4446,6 +4547,7 @@ class CanyonRideApp {
         (!isCircuit && this.world.path.runModifier !== 'none'
           ? RUN_MODIFIER_LABELS[this.world.path.runModifier]
           : ''),
+      mutatorBadge: this.mutatorBadge(),
       playerPos: this.physics.renderPos,
       playerFwd: this.physics.renderForwardDir,
       ghostPos: this.world.ghost.mapPos,
@@ -5527,7 +5629,8 @@ class CanyonRideApp {
           : 0
         : Math.max(0, Math.round((parTime * 1.4 - this.runTime) * 45))
       : 0;
-    const finalScore = this.tricks.score + timeBonus;
+    const mutators = this.activeMutators();
+    const finalScore = Math.round((this.tricks.score + timeBonus) * scoreMultiplier(mutators));
     const acc =
       this.combat.shotsFired > 0
         ? Math.round((this.combat.shotsHit / this.combat.shotsFired) * 100)
@@ -5584,6 +5687,7 @@ class CanyonRideApp {
       ringsPassed: this.gliderPhysics?.ringsPassed,
       totalRings: this.gliderPhysics?.totalRings,
       liveriesUnlocked: unlocked,
+      mutators: mutators.length ? `${mutatorSummary(mutators)} · SCORE ×${scoreMultiplier(mutators).toFixed(2).replace(/0$/, '')}` : undefined,
       prevBestScore: prevRecord?.bestScore ?? null,
       stats: this.runStatRows(isGlider),
       goals: this.goals.map((g) => ({ text: g.text, state: goalState(g, this.tally) })),
@@ -5780,6 +5884,8 @@ class CanyonRideApp {
         weather: this.currentTheme.weatherId,
         weatherLabel: this.currentTheme.weatherLabel,
         enemiesEnabled: this.enemiesEnabled,
+        mutators: this.activeMutators(),
+        timeAttackLeft: this.mutTimeAttack ? Math.round(this.timeAttackLeft * 10) / 10 : null,
         playerCount: this.playerCount,
         twoPlayerMode: this.isSplitScreen,
         pvpCollide: this.pvpCollide,

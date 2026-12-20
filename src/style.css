@@ -1206,6 +1206,20 @@ body.mode-glider.touch-active .glider-only-controls.controls-grid-touch {
   grid-column: 1 / -1;
 }
 
+#mutator-row {
+  grid-column: 1 / -1;
+}
+
+#mutator-row .enemies-pills {
+  grid-template-columns: repeat(4, 1fr);
+}
+
+@media (max-width: 560px) {
+  #mutator-row .enemies-pills {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
 .camera-mode-pills {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
