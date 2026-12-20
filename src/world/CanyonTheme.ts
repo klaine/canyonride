@@ -575,6 +575,8 @@ const TIME_OF_DAY_PRESETS: Record<TimeOfDayId, TimeOfDayPreset> = {
   },
 };
 
+const TIME_OF_DAY_IDS: readonly TimeOfDayId[] = ['dawn', 'morning', 'noon', 'golden', 'sunset'];
+
 function applyTimeOfDayOverride(
   theme: CanyonTheme,
   timeId: TimeOfDayId,
@@ -827,7 +829,7 @@ export function createCanyonTheme(seedStr: string, custom?: CanyonCustomOptions)
         biomeId,
         timeOfDayId: 'sunset',
         weatherId: 'partly_cloudy',
-        displayName: 'ZION SUNSET',
+        displayName: 'ZION CANYON',
         timeLabel: 'CRIMSON SUNSET',
         weatherLabel: 'PARTLY CLOUDY',
         formations: jitterFormations(VERMILION_FORMATIONS, rng, false),
@@ -963,7 +965,7 @@ export function createCanyonTheme(seedStr: string, custom?: CanyonCustomOptions)
         biomeId,
         timeOfDayId: 'dawn',
         weatherId: 'clear',
-        displayName: 'BRYCE DAWN',
+        displayName: 'BRYCE HOODOOS',
         timeLabel: 'APRICOT DAWN',
         weatherLabel: 'CLEAR SKIES',
         formations: jitterFormations(BRYCE_FORMATIONS, rng, false),
@@ -1372,6 +1374,17 @@ export function createCanyonTheme(seedStr: string, custom?: CanyonCustomOptions)
   if (hasExplicitTime && custom?.timeOfDay && custom.timeOfDay !== 'auto') {
     const todRng = new SeededRandom(`${cleanSeed}-tod-${custom.timeOfDay}`);
     applyTimeOfDayOverride(theme, custom.timeOfDay, todRng, false);
+  } else if (!isCanonical) {
+    // Separate salted stream: must not shift the draws that feed layout or terrain. About 55% of seeds
+    // keep the biome's signature time; the rest roll another one.
+    const autoRng = new SeededRandom(`${cleanSeed}-tod-auto-v1`);
+    const roll = autoRng.range(0, 1);
+    const pick = autoRng.range(0, 1);
+    if (roll >= 0.55) {
+      const others = TIME_OF_DAY_IDS.filter((id) => id !== theme.timeOfDayId);
+      const id = others[Math.min(others.length - 1, Math.floor(pick * others.length))];
+      applyTimeOfDayOverride(theme, id, autoRng, false);
+    }
   }
 
   // Resolve and apply Weather (explicit override or biome/seed-appropriate weather)
