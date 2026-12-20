@@ -172,10 +172,15 @@ Use these when reproducing bugs or verifying visual/physics changes in a browser
 
 ### Runtime Console API (`window.__CANYON_RIDE__`)
 Exposed in `src/main.ts` (`exposeTelemetry()`):
-- `getState()` — full snapshot of phase, `worldReady`, seed/route/biome/weather, rider `(s, d, y, branch, speedKmh, grounded, hp)`, score, `drops`, `bridges`, `jumpCrossings`, split-screen `players[]`, `glider` stats, `touch` (options plus the live `steerAxis` / `throttle` / `brake` / `jumpHeld` the on-screen controls are sending), `shotDice` (rolls, hits, crits and the last roll for auto-aimed shots), `nuggets` (`collected` / `total` / `spots` for P1; per-player `nuggets` in `players[]`), FPS, `renderScale`, and `graphicsSettings`.
+- `getState()` — full snapshot of phase, `worldReady`, seed/route/biome/weather, rider `(s, d, y, branch, speedKmh, grounded, hp)`, score, `runTime`, `drops`, `bridges`, `jumpCrossings`, split-screen `players[]`, `glider` stats, `touch` (options plus the live `steerAxis` / `throttle` / `brake` / `jumpHeld` the on-screen controls are sending), `shotDice` (rolls, hits, crits and the last roll for auto-aimed shots), `nuggets` (`collected` / `total` / `spots` for P1; per-player `nuggets` in `players[]`), FPS, `renderScale`, and `graphicsSettings`.
 - `startRun()`, `setCameraMode(mode)`, `toggleCamera()`, `setTopDistance(dist)`, `setTouchMode(bool)`, `setGraphicsSettings(patch)`, `setSplitScreenOptions(opts)`.
 - `setFreeCam(enabled, { x, y, z, yawDeg, pitchDeg, lookAt, showRoofs, hideHud })`, `getFreeCamState()`.
 - `openDebugSnapshot()`, `closeDebugSnapshot()`, `openControlsModal(player)`, `getControlProfile()`.
+- `await fastForward(seconds)` (dev server only) — runs `seconds` of game time through the loop's own step code (`stepPlaying` in 20 fps frames, so solo, glider and split-screen alike) without rendering, stops early when the phase leaves `playing`, then renders and resolves with `getState()`. Keys held with `page.keyboard.down` keep applying. Software WebGL rides a whole descent in ~10 s:
+  ```js
+  await page.evaluate(() => window.__CANYON_RIDE__.startRun());
+  const st = await page.evaluate(() => window.__CANYON_RIDE__.fastForward(120)); // st.phase === 'finished'
+  ```
 - `await profileGpu({ frames?: 180, splitScene?: false })` — mean GPU milliseconds per frame by render pass, shadow map and (with `splitScene: true`) by what the scene pass draws (`src/debug/GpuProfiler.ts`, needs `EXT_disjoint_timer_query_webgl2`). Labels are exclusive and add up to the frame. Timing every draw call has overhead of its own, so use `splitScene` runs for proportions and plain runs for absolute pass costs. Keep the Browser pane visible while measuring, raise the viewport until the frame rate drops below the display's refresh rate, and use `?shot=ride&t=40&s=<start>` for a repeatable ride.
 
 ### Measured GPU Costs (Radeon RX 6800, 2560x1440, seed `KAIBAB-402`; re-measure with `profileGpu` before optimizing)

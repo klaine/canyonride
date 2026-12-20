@@ -360,6 +360,8 @@ class CanyonRideApp {
   /** Desktop only, and off for deterministic ?shot= captures. */
   private dynamicResolution: DynamicResolution | null = null;
   private devShotFreezeAt = -1;
+  /** DEV `fastForward` is stepping the run itself: the frame loop stands by meanwhile */
+  private devFastForwarding = false;
   private stormNextAt = -1;
   private stormThunderAt = -1;
   private stormThunderPower = 0;
@@ -3723,6 +3725,8 @@ class CanyonRideApp {
 
   private loop(nowMs: number): void {
     try {
+      // DEV fastForward steps the run itself and renders once when it is done
+      if (this.devFastForwarding) return;
       const frameWallMs = nowMs - this.lastFrameMs;
     const rawDt = Math.min(0.05, Math.max(0.001, frameWallMs / 1000));
     this.lastFrameMs = nowMs;
@@ -6080,6 +6084,7 @@ class CanyonRideApp {
         airTime: this.worldReady ? Math.round((this.gliderPhysics ? this.gliderPhysics.flightTime : this.physics.airTime) * 100) / 100 : 0,
         hp: this.worldReady ? (this.gliderPhysics ?? this.physics).hp : 100,
         score: this.tricks.score,
+        runTime: Math.round(this.runTime * 100) / 100,
         multiplier: this.tricks.multiplier,
         tricksLanded: this.tricks.tricksLanded,
         ammo: this.combat?.ammo ?? 8,
@@ -6243,7 +6248,46 @@ class CanyonRideApp {
       getFreeCamState: () => this.freeCam.getState(),
       profileGpu: (opts?: { frames?: number; splitScene?: boolean }) =>
         this.profileGpu(opts?.frames, opts?.splitScene),
+      ...(import.meta.env.DEV ? { fastForward: (seconds: number) => this.devFastForward(seconds) } : {}),
     };
+  }
+
+  /**
+   * DEV: run `seconds` of game time through the frame loop's own step code without rendering between
+   * steps, so software-WebGL browsers (2-10 fps, steps clamped to 20 fps) can ride whole runs.
+   */
+  private async devFastForward(seconds: number): Promise<unknown> {
+    if (this.devFastForwarding) throw new Error('fastForward is already running');
+    this.devFastForwarding = true;
+    try {
+      // One frame at the loop's 20 fps clamp: 6 physics steps, then the per-frame updates
+      const frameDt = 0.05;
+      let left = Math.max(0, seconds);
+      let sinceYield = 0;
+      while (left > 1e-6 && this.phase === 'playing' && this.worldReady) {
+        const dt = Math.min(frameDt, left);
+        this.elapsed += dt;
+        this.shaderUniforms.uTime.value = this.elapsed;
+        this.input.pollGamepad(dt);
+        this.input.autoThrottle = this.autoThrottlePref;
+        if (this.startHold > 0 || this.startGoTimer > 0) this.stepStartHold(dt);
+        else this.stepPlaying(dt);
+        this.input.endFrame();
+        left -= dt;
+        sinceYield += dt;
+        if (sinceYield >= 0.25) {
+          sinceYield = 0;
+          // Lets held keys and page.evaluate through
+          await new Promise((r) => setTimeout(r, 0));
+        }
+      }
+    } finally {
+      this.devFastForwarding = false;
+      this.lastFrameMs = performance.now();
+    }
+    // Two frames, so the loop has rendered the final pose whichever callback runs first
+    for (let i = 0; i < 2; i++) await new Promise((r) => requestAnimationFrame(() => r(null)));
+    return (window as unknown as { __CANYON_RIDE__: { getState: () => unknown } }).__CANYON_RIDE__.getState();
   }
 
   private applyFreeCamHash(): void {
