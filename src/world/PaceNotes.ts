@@ -192,6 +192,11 @@ export function buildPaceNotes(path: CanyonPath): PaceNote[] {
 export function buildAltPaceNotes(path: CanyonPath): PaceNote[] {
   const notes: PaceNote[] = [];
   if (path.isCircuit) return notes;
+  // The high line's kickers are its reason to exist: call each one like a main-line bend
+  for (const k of path.kickers) {
+    if (k.branch !== 'alt') continue;
+    notes.push({ sStart: Math.max(0, k.sStart - 26), sEnd: k.sStart + 2, text: 'KICKER · PIN IT FOR AIR', priority: 3 });
+  }
   for (const fz of path.forkZones) {
     const br = fz.returnBridge;
     if (br) notes.push({ sStart: Math.max(0, br.sStart - 24), sEnd: br.sStart, text: 'BRIDGE · BACK ACROSS', priority: 4 });

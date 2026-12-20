@@ -103,3 +103,17 @@ test('manual tricks pay their premium on clean landings only', async () => {
   // Half of the plain 250: a sketchy landing is not paid the manual premium
   assert.equal(sketchy.pointsAwarded, 125);
 });
+
+test('the high line calls each of its kickers', async () => {
+  const { buildAltPaceNotes } = await import('../src/world/PaceNotes');
+  let checked = 0;
+  for (const seed of ['KAIBAB-402', 'SEED-11', 'SEED-48', 'BRYCE-77']) {
+    const path = new CanyonPath(seed, createCanyonTheme(seed), 'descent', {});
+    const notes = buildAltPaceNotes(path);
+    for (const k of path.kickers.filter((x) => x.branch === 'alt')) {
+      checked++;
+      assert.ok(notes.some((n) => n.text.startsWith('KICKER') && n.sEnd > k.sStart && n.sStart < k.sStart), `${seed} kicker ${k.id}`);
+    }
+  }
+  assert.ok(checked > 0);
+});
