@@ -1336,6 +1336,21 @@ export function createCanyonRockMaterial(
           const float rockMask = 1.0;
         #endif
 
+        // Horizontal wall tangent and strata height (metres up the dipping column, plus a slow warp), shared by
+        // the chisel bedding, the cross-bed sets and the varnish curtains. hStrat is only needed on walls.
+        vec2 wallTan = normalize(vec2(-wNorm.z, wNorm.x) + vec2(1e-4));
+        // Coconino Sandstone (~0.78..0.88) / Wingate fossil-dune cross-bedding (none on non-canyon mountain rock)
+        float isVermilion = uBiomeParams.x > 0.5 && uBiomeParams.x < 1.5 ? 1.0 : 0.0;
+        float coconinoMask = max(
+          smoothstep(0.775, 0.795, strataCoord) * (1.0 - smoothstep(0.865, 0.885, strataCoord)),
+          isVermilion * smoothstep(0.24, 0.38, strataCoord) * 0.85
+        ) * cliffVertical * (1.0 - uBiomeGeoStyle.y);
+        float hStrat = wPos.y;
+        if (cliffVertical > 0.02 && (formationHardness > 0.24 || coconinoMask > 0.01)) {
+          float hWarp = canyonFbm2(wPos.xz * 0.018 + vec2(wPos.y * 0.004, 2.3)) * 5.2 + (midNoise - 0.5) * 1.8;
+          hStrat = wPos.y + canyonStrataDipOffset(wPos.xz) + hWarp;
+        }
+
         // --- PHOTOSCAN ROCK & CLIFF SAMPLING + ANALYTIC MID-DISTANCE CLIFF CHISELING ---
         vec3 rockPhotoCol = vec3(0.24, 0.15, 0.09);
         vec2 rockArm = vec2(0.85, 0.84);
@@ -1489,10 +1504,6 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
           float farChiselW = smoothstep(32.0, 115.0, camDist);
           float cliffHardMask = cliffVertical * smoothstep(0.24, 0.70, formationHardness) * (1.0 - rubbleMask * 0.62);
           if (cliffHardMask > 0.02) {
-            vec2 wallTan = normalize(vec2(-wNorm.z, wNorm.x) + vec2(1e-4));
-            float hWarp = canyonFbm2(wPos.xz * 0.018 + vec2(wPos.y * 0.004, 2.3)) * 5.2 + (midNoise - 0.5) * 1.8;
-            float hStrat = rockSamplePos.y + canyonStrataDipOffset(wPos.xz) + hWarp;
-
             // Macro monolith vs finely-bedded variation so beds organically pinch out across massive walls
             float wallMonolith = smoothstep(0.26, 0.76, canyonFbm2(wPos.xz * 0.012 + vec2(wPos.y * 0.0045, 1.9)));
             float bedScaleMix = mix(1.0, 0.32, wallMonolith);
@@ -1675,17 +1686,32 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
           if (RDBG(512)) rockDetailMult /= mix(vec3(0.86, 0.82, 0.80), vec3(1.14, 1.06, 0.96), macroWeather);
         #endif`)}
 
-        // Coconino Sandstone (~0.78..0.88) fossil sand-dune diagonal cross-bedding (disabled on non-canyon mountain rock!)
-        float isVermilion = uBiomeParams.x > 0.5 && uBiomeParams.x < 1.5 ? 1.0 : 0.0;
-        float coconinoMask = max(
-          smoothstep(0.775, 0.795, strataCoord) * (1.0 - smoothstep(0.865, 0.885, strataCoord)),
-          isVermilion * smoothstep(0.24, 0.38, strataCoord) * 0.85
-        ) * cliffVertical * (1.0 - uBiomeGeoStyle.y);
+        // Cross-bed sets in the Coconino / Wingate dune units. Set boundaries are a 1D jittered-cell lookup on the
+        // warped strata height: nominal every 9 m, each moved +-0.4 T by hash, so sets run ~2-16 m with no lattice.
+        // Each set hashes its own foreset dip (12-28 deg), dip azimuth and laminae spacing (0.25-0.6 m). Laminae fade
+        // by footprint (gone by ~120 m); the darker set bases fade by footprint further out (~400 m).
         if (coconinoMask > 0.01${rockDbg(' && !RDBG(256)')}) {
-          float xbedPhase = (wPos.x * 0.52 + wPos.z * 0.44) * 0.48 + wPos.y * 1.35 + macroNoise * 4.2;
-          float xbed = sin(xbedPhase);
-          rockDetailMult *= 1.0 + xbed * (0.09 + isVermilion * 0.05) * coconinoMask;
-          macroOffW.y += cos(xbedPhase) * (0.16 + isVermilion * 0.10) * coconinoMask;
+          float setH = hStrat + (canyonNoise2(wPos.xz * 0.034 + vec2(wPos.y * 0.021, 5.3)) - 0.5) * 4.0;
+          float xbCell = floor(setH * (1.0 / 9.0));
+          float xbU = setH * (1.0 / 9.0) - xbCell;
+          float xbJ0 = (canyonHash21(vec2(xbCell, 3.7)) - 0.5) * 0.8;
+          float xbJ1 = (canyonHash21(vec2(xbCell + 1.0, 3.7)) - 0.5) * 0.8;
+          float xbId = xbU < xbJ0 ? xbCell - 1.0 : (xbU >= 1.0 + xbJ1 ? xbCell + 1.0 : xbCell);
+          // Height above the set's base; a set from cell - 1 starts >= 5 m lower, so its base seam is out of reach.
+          float xbAbove = xbId > xbCell ? (xbU - 1.0 - xbJ1) * 9.0 : (xbId < xbCell ? 9.0 : (xbU - xbJ0) * 9.0);
+          vec2 xbHa = canyonHash22(vec2(xbId, 11.9));
+          vec2 xbDir = normalize(canyonHash22(vec2(xbId, 27.3)) * 2.0 - 1.0 + vec2(1e-3));
+          float xbDip = tan(radians(12.0 + 16.0 * xbHa.x));
+          float xbPhase = (setH + dot(wPos.xz, xbDir) * xbDip) / mix(0.25, 0.6, xbHa.y) + xbHa.x * 17.0;
+          float xbLamW = 1.0 - smoothstep(0.25, 0.5, fwidth(xbPhase));
+          float xbT = fract(xbPhase);
+          float xbLamAmp = (0.55 + 0.45 * canyonHash21(vec2(floor(xbPhase), xbId * 1.37 + 5.1))) * xbLamW;
+          float xbLam = (xbT * (1.0 - xbT) * 4.0 - 0.667) * xbLamAmp;
+          float xbSeam = (1.0 - smoothstep(0.0, 0.6, xbAbove)) * (1.0 - smoothstep(0.3, 0.6, fwidth(setH)));
+          float xbTone = (fract(xbHa.x * 7.31 + xbHa.y * 3.17) - 0.5) * 0.06;
+          rockDetailMult *= 1.0 + (xbLam * (0.13 + isVermilion * 0.07) + xbTone - xbSeam * 0.10) * coconinoMask;
+          macroOffW.y += (1.0 - 2.0 * xbT) * xbLamAmp * (1.0 - smoothstep(35.0, 60.0, camDist)) *
+            (0.10 + isVermilion * 0.06) * coconinoMask;
         }
 
         float rockCavityAO = clamp(mix(0.24, 1.0, rockArm.x) * chiselJointAO * biomeDetailAO, 0.16, 1.0);
