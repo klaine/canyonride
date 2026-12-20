@@ -184,7 +184,8 @@ export interface PathSample {
   /**
    * World metres of trail per unit of s here (floored at 0.45). On linear runs s follows the canyon, so a bridge's
    * deck can run 2-3.7x its s span; anything that moves or measures in metres along s divides by this. Baked as the
-   * centred difference of `trailPos` and interpolated linearly between samples.
+   * centred difference of `trailPos`; between samples it is the Catmull-Rom pace of the interpolated position, so the
+   * bike's world speed matches `speed` exactly.
    */
   arcScale?: number;
 }
@@ -498,6 +499,14 @@ function catmullRom(v0: number, v1: number, v2: number, v3: number, t: number, t
 
 function catmullRomDeriv(v0: number, v1: number, v2: number, v3: number, t: number, t2: number): number {
   return 0.5 * (-v0 + v2 + 2 * (2 * v0 - 5 * v1 + 4 * v2 - v3) * t + 3 * (-v0 + 3 * v1 - 3 * v2 + v3) * t2);
+}
+
+/** World metres per unit s of the Catmull-Rom trail between samples `a` and `b` (see `PathSample.arcScale`). */
+function catmullPace(p0: PathSample, a: PathSample, b: PathSample, p3: PathSample, t: number, step: number): number {
+  const t2 = t * t;
+  const dx = catmullRomDeriv(p0.trailPos.x, a.trailPos.x, b.trailPos.x, p3.trailPos.x, t, t2);
+  const dz = catmullRomDeriv(p0.trailPos.z, a.trailPos.z, b.trailPos.z, p3.trailPos.z, t, t2);
+  return Math.max(0.45, Math.hypot(dx, dz) / step);
 }
 
 export class CanyonPath {
@@ -3527,11 +3536,13 @@ export class CanyonPath {
     const lastIdx = arr.length - 1;
     const clamped = this.isCircuit ? this.wrapS(s) : Math.max(0, Math.min(this.totalLength, s));
     const idx1 = Math.min(lastIdx, Math.floor(clamped / this.sampleStep));
-    const idx2 = this.isCircuit ? (idx1 + 1) % this.totalLength : Math.min(lastIdx, idx1 + 1);
+    const loopN = this.isCircuit ? this.totalLength : lastIdx;
+    const idx2 = this.isCircuit ? (idx1 + 1) % loopN : Math.min(lastIdx, idx1 + 1);
     const t = clamped / this.sampleStep - idx1;
-    const a = arr[idx1].arcScale ?? 1;
-    const b = arr[idx2].arcScale ?? 1;
-    return Math.max(0.45, a + (b - a) * t);
+    if (idx1 === idx2 || t <= 0.00001) return Math.max(0.45, arr[idx1].arcScale ?? 1);
+    const idx0 = this.isCircuit ? (idx1 - 1 + loopN) % loopN : Math.max(0, idx1 - 1);
+    const idx3 = this.isCircuit ? (idx2 + 1) % loopN : Math.min(lastIdx, idx2 + 1);
+    return catmullPace(arr[idx0], arr[idx1], arr[idx2], arr[idx3], t, this.sampleStep);
   }
 
   /** The s reached after `metres` of world travel from `s` (negative goes back), integrating `arcScaleAt`. */
@@ -3612,7 +3623,7 @@ export class CanyonPath {
     out.canyonSide = pick.canyonSide;
     out.tier = pick.tier;
     out.travelDir = pick.travelDir;
-    out.arcScale = a.arcScale !== undefined && b.arcScale !== undefined ? a.arcScale + (b.arcScale - a.arcScale) * t : pick.arcScale;
+    out.arcScale = a.arcScale !== undefined ? Math.max(0.45, dLen / this.sampleStep) : undefined;
     return out;
   }
 

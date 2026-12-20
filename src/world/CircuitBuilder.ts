@@ -1362,9 +1362,11 @@ function finalizeClosedLoop(
     const tangent2D = new THREE.Vector3(tx / tLen, 0, tz / tLen);
     const right2D = new THREE.Vector3(-tangent2D.z, 0, tangent2D.x);
 
-    const yPrev = posArr[(idx - 1 + totalLength) % totalLength].y;
-    const yNext = posArr[(idx + 1) % totalLength].y;
-    const slopeTan = (yNext - yPrev) * 0.5;
+    const p1Prev = posArr[(idx - 1 + totalLength) % totalLength];
+    const p1Next = posArr[(idx + 1) % totalLength];
+    // Resampled by 3D distance, so slopes run a little short of a metre of ground per unit s (see PathSample.arcScale)
+    const arcScale = Math.max(0.45, Math.hypot(p1Next.x - p1Prev.x, p1Next.z - p1Prev.z) * 0.5);
+    const slopeTan = ((p1Next.y - p1Prev.y) * 0.5) / arcScale;
     const curvature = cyclicCurvature(posArr, idx);
 
     const uClamped = isRingCanyon
@@ -1399,7 +1401,7 @@ function finalizeClosedLoop(
       canyonSide: rp.canyonSide,
       tier: rp.tier,
       travelDir: rp.travelDir,
-      arcScale: 1,
+      arcScale,
     });
   }
 

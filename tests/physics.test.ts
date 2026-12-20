@@ -389,6 +389,10 @@ test('Bikes cross bridges at their speedometer speed: s is not metres there, the
     for (const br of path.bridges) {
       if (br.branch === 'alt') check(`${seed} stunt bowl alt ${br.style} at ${br.sStart}`, worstWorldSpeedError(path, br.sStart, br.sEnd, 'alt'));
     }
+    // ...and the whole line, through the kinks where its arches meet the terrace
+    for (const fz of path.forkZones) {
+      check(`${seed} stunt bowl alt line`, worstWorldSpeedError(path, fz.sSplitDecision + 4, fz.sMergeEnd - 4, 'alt', false));
+    }
   }
   // The mesa ring's bore cuts a chord through the mesa: shorter than main's s span, at the Hermite's uneven pace
   for (const seed of ['ALPHA-5', 'LOOP-41']) {
