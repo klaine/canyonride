@@ -2661,8 +2661,8 @@ body.touch-active .mobile-hud-bar {
 
 /* --- Menus: the button that gets you riding never scrolls out of reach --- */
 #start-run-btn,
-body.touch-active #pause-overlay .modal-buttons,
-body.touch-active #finish-overlay .modal-buttons {
+#pause-overlay .modal-buttons,
+#finish-overlay .modal-buttons {
   position: sticky;
   bottom: max(8px, env(safe-area-inset-bottom, 0px));
   z-index: 4;
@@ -2682,8 +2682,8 @@ body.touch-active #start-run-btn {
   font-size: 1rem;
 }
 
-body.touch-active #pause-overlay .modal-buttons,
-body.touch-active #finish-overlay .modal-buttons {
+#pause-overlay .modal-buttons,
+#finish-overlay .modal-buttons {
   margin: 0 -9px;
   padding: 9px;
   border-radius: 8px;
