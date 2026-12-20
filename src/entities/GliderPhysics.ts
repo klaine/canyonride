@@ -84,6 +84,8 @@ export class GliderPhysics {
   /** Plain barrel rolls done since the last other scoring move (ring, thermal, skim, bridge). */
   private rollChain = 0;
   private crashY = 0;
+  /** Metres above the river at the glider's current position. */
+  heightAboveRiver = 0;
   private proxRollChain = 0;
   private rollKeyWasHeld = false;
   private rollQueuedDir: -1 | 0 | 1 = 0;
@@ -232,6 +234,7 @@ export class GliderPhysics {
     this.visitedBridges.clear();
 
     this.projectOntoPath();
+    this.heightAboveRiver = this.worldPos.y - this.path.sampleDualWall(this.s).riverY;
     this.syncOrientationAndVelocity();
     this.snapInterpolationToCurrent();
   }
@@ -528,6 +531,7 @@ export class GliderPhysics {
 
     // Ground-effect cushion when skimming low over the river
     const heightAboveRiver = this.worldPos.y - dwNow.riverY;
+    this.heightAboveRiver = heightAboveRiver;
     this.nearWater = heightAboveRiver < 9.5 && Math.abs(lateralFromGorge) < canyonHalfSpan * 0.72;
     const groundEffectLift =
       this.nearWater && heightAboveRiver > 1.2 && heightAboveRiver < 7.0

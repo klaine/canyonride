@@ -5639,6 +5639,8 @@ class CanyonRideApp {
       ringsPassed: gp.ringsPassed,
       totalRings: gp.totalRings,
       climbRate: gp.climbRate,
+      agl: gp.heightAboveRiver,
+      pitch: gp.pitch,
       inThermal: gp.inThermal,
       flaring: gp.flaring,
       tucking: gp.tucking,

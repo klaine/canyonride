@@ -164,6 +164,9 @@ export interface HudSnapshot {
   ringsPassed?: number;
   totalRings?: number;
   climbRate?: number;
+  /** Glider: metres above the river and nose pitch in radians. */
+  agl?: number;
+  pitch?: number;
   inThermal?: boolean;
   flaring?: boolean;
   tucking?: boolean;
@@ -260,6 +263,7 @@ export class HUDController {
   private readonly hudBottom = document.getElementById('hud-bottom')!;
 
   private readonly hudElev = document.getElementById('hud-elev')!;
+  private readonly hudElevLabel = document.getElementById('hud-elev-label')!;
   private readonly hudTimer = document.getElementById('hud-timer')!;
   private readonly descentFill = document.getElementById('descent-fill')!;
   private readonly descentMarker = document.getElementById('descent-marker')!;
@@ -520,6 +524,7 @@ export class HUDController {
 
   // Dirty-value cache eliminates redundant 60-144Hz DOM text/style/class mutations & layout reflows
   private prevElev = '';
+  private prevElevLabel = 'ALT';
   private prevTimer = '';
   private prevPctBar = '';
   private prevSeedBadge = '';
@@ -1914,7 +1919,13 @@ export class HUDController {
   }
 
   update(snap: HudSnapshot): void {
-    const elevStr = `${Math.round(snap.elevation)}m`;
+    // Glider pilots need room to the river, not absolute elevation
+    const elevStr = `${Math.round(snap.isGlider && snap.agl !== undefined ? snap.agl : snap.elevation)}m`;
+    const elevLabel = snap.isGlider && snap.agl !== undefined ? 'AGL' : 'ALT';
+    if (elevLabel !== this.prevElevLabel) {
+      this.prevElevLabel = elevLabel;
+      this.hudElevLabel.textContent = elevLabel;
+    }
     if (elevStr !== this.prevElev) {
       this.prevElev = elevStr;
       this.hudElev.textContent = elevStr;
@@ -2101,7 +2112,7 @@ export class HUDController {
               ? 'SPEED TUCK'
               : snap.flaring
                 ? 'FLARING'
-                : (snap.climbRate ?? 0) < -7
+                : (snap.pitch ?? 0) < -0.45 && (snap.climbRate ?? 0) < -7
                   ? `DIVING ${Math.round(snap.climbRate ?? 0)}M/S`
                   : `VARIO ${(snap.climbRate ?? 0) >= 0 ? '+' : ''}${Math.round(snap.climbRate ?? 0)}M/S`
       : snap.grounded
