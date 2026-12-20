@@ -2444,12 +2444,14 @@ export class HUDController {
       const prev = summary.prevBestTime;
       if (prev != null) {
         const delta = effectiveTime - prev;
+        // Two decimals for photo finishes, so a new best never reads "-0.0 S"
+        const places = Math.abs(delta) < 0.1 ? 2 : 1;
         parts.push(`BEST ${formatTime(prev)}`);
         parts.push(
           // prev is the best lap only in Hot Lap; a race's lap record says nothing about its total time
           (summary.infiniteLaps ? summary.newBestLap : summary.newBestTime)
-            ? `NEW BEST ${delta.toFixed(1)} S`
-            : `${delta >= 0 ? '+' : '-'}${Math.abs(delta).toFixed(1)} S`
+            ? `NEW BEST ${delta.toFixed(places)} S`
+            : `${delta >= 0 ? '+' : '-'}${Math.abs(delta).toFixed(places)} S`
         );
       }
       const faster = prev != null && effectiveTime < prev;
