@@ -283,7 +283,7 @@ export class TouchControls {
   private syncLabels(): void {
     const air = this.airborne;
     if (this.isGlider) {
-      this.steerHint.textContent = this.liveStyle === 'tilt' ? 'DIVE · CLIMB' : 'BANK · DIVE · CLIMB';
+      this.steerHint.textContent = this.liveStyle === 'tilt' ? 'DIVE · CLIMB' : 'BANK · PITCH';
       this.brakeLabel.textContent = 'FLARE';
       this.brakeSubLabel.textContent = 'HOLD';
       this.jumpLabel.textContent = 'BOOST';

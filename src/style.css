@@ -2240,6 +2240,7 @@ body.touch-active .mobile-hud-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: calc(8 * var(--u));
   padding: 0 calc(16 * var(--u));
   border-radius: calc(29 * var(--u));
   border: 1.5px solid rgba(245, 239, 230, 0.26);
