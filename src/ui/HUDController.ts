@@ -2398,7 +2398,8 @@ export class HUDController {
         const delta = effectiveTime - prev;
         parts.push(`BEST ${formatTime(prev)}`);
         parts.push(
-          summary.newBestTime || summary.newBestLap
+          // prev is the best lap only in Hot Lap; a race's lap record says nothing about its total time
+          (summary.infiniteLaps ? summary.newBestLap : summary.newBestTime)
             ? `NEW BEST ${delta.toFixed(1)} S`
             : `${delta >= 0 ? '+' : '-'}${Math.abs(delta).toFixed(1)} S`
         );
