@@ -2467,7 +2467,7 @@ export class BikePhysics {
     this.stuntEntryPosErr.set(0, 0, 0);
     this.stuntEntryQuatErr.identity();
     this.activeStuntNormal.set(0, 1, 0);
-    const resumeSpeed = this.pendingResumeSpeed ?? 15;
+    let resumeSpeed = this.pendingResumeSpeed ?? 15;
     this.pendingResumeSpeed = null;
     if (this.pendingResumeS !== null) {
       this.s = this.path.isCircuit ? this.path.wrapS(this.pendingResumeS) : Math.max(16, this.pendingResumeS);
@@ -2494,6 +2494,20 @@ export class BikePhysics {
         this.s = this.path.isCircuit ? this.path.advanceS(dr.sLipStart, -16) : Math.max(16, dr.sLipStart - 16);
       }
     }
+    // A broken bridge's gap is open air: strict gaps back up to a run-up, forgiving ones restart on the catwalk
+    let onCatwalk = false;
+    for (const br of this.path.bridges) {
+      if ((br.branch ?? 'main') !== this.branch || !this.path.collapsedBridgeIds.has(br.id)) continue;
+      const gap = this.path.getCollapsedBridgeGap(br);
+      const into = this.path.wrapDelta(this.s, gap.sRampStart);
+      if (into < -4 || into > gap.sGapEnd - gap.sRampStart + 3) continue;
+      if (this.path.forgivingGaps) {
+        onCatwalk = true;
+      } else {
+        this.s = this.path.isCircuit ? this.path.advanceS(gap.sRampStart, -38) : Math.max(16, gap.sRampStart - 38);
+        resumeSpeed = Math.max(resumeSpeed, 22);
+      }
+    }
     if (this.branch === 'main') {
       // Back far enough to see what's coming: a run-up for gaps, a bike length or two for the rest
       for (const h of [...this.path.layout.hazards].sort((a, b) => b.s - a.s)) {
@@ -2508,7 +2522,7 @@ export class BikePhysics {
       }
     }
     const ps = this.path.samplePath(this.s, this.branch);
-    this.d = this.branch === 'main' ? this.respawnLaneD() : 0;
+    this.d = this.branch === 'main' && !onCatwalk ? this.respawnLaneD() : 0;
     this.slideVel = 0;
     this.slideYaw = 0;
     this.wheelSpin = 0;

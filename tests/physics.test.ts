@@ -230,3 +230,39 @@ test('A respawn after hitting a hazard lines the bike up beside it, not in line 
   assert.ok(tried >= 10, `only ${tried} hazards crashed into and respawned from`);
   assert.deepEqual(again, [], `crashed again after respawning from ${again.length} of ${tried}`);
 });
+
+test('A wipe-out just past a broken bridge never respawns the bike in the open gap', () => {
+  const input = handsOffInput();
+  let checked = 0;
+  for (const [seed, route] of [['ZION-9', 'descent'], ['ZION-9', 'climb'], ['DUST-12', 'climb']] as const) {
+    for (const forgivingGaps of [false, true]) {
+      const path = new CanyonPath(seed, createCanyonTheme(seed), route, { forgivingGaps });
+      for (const br of path.bridges) {
+        if (!path.collapsedBridgeIds.has(br.id)) continue;
+        const gap = path.getCollapsedBridgeGap(br);
+        for (let s0 = gap.sRampStart - 4; s0 <= gap.sGapEnd + 14; s0 += 2) {
+          const bike = new BikePhysics(path, new TrickSystem());
+          bike.resetToStart();
+          bike.teleportTo(s0, br.branch ?? 'main', 0);
+          bike.wipeOut('X', 0);
+          for (let i = 0; i < 400 && bike.isRespawning; i++) bike.step(1 / 120, input, false, 0);
+          const surf = path.getSurfaceInfo(bike.s, bike.d, undefined, bike.branch);
+          assert.ok(!surf.isGapAir, `${seed} ${route} ${forgivingGaps ? 'forgiving' : 'strict'}: crash at ${s0.toFixed(1)} respawned in the gap at s=${bike.s.toFixed(1)} d=${bike.d.toFixed(2)}`);
+          if (!forgivingGaps && path.wrapDelta(bike.s, gap.sRampStart) < 0) {
+            // Backed up to a run-up: the resume speed has to carry it over
+            bike.assist = true;
+            bike.autoThrottle = true;
+            let wiped = false;
+            for (let i = 0; i < 120 * 8 && path.wrapDelta(bike.s, gap.sGapEnd + 5) < 0; i++) {
+              bike.step(1 / 120, input, false, i / 120);
+              if (bike.isRespawning) wiped = true;
+            }
+            assert.ok(!wiped, `${seed} ${route}: the run-up after a respawn at ${s0.toFixed(1)} fell short of the gap`);
+          }
+          checked++;
+        }
+      }
+    }
+  }
+  assert.ok(checked > 0, 'the seeds should have broken bridges');
+});
