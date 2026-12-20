@@ -10,6 +10,7 @@ import { createCanyonTheme } from '../src/world/CanyonTheme';
 import type { PlayerInput } from '../src/core/InputManager';
 import { TiltSteering } from '../src/core/TiltSteering';
 import { compareSplitStanding, type SplitStanding } from '../src/core/SplitStandings';
+import { FastModeFallback, FAST_MODE_SETTLE_MS } from '../src/core/FastModeFallback';
 
 test('BigMoments clears shove and flooded on a rider it stops following', () => {
   const noop = () => {};
@@ -150,4 +151,40 @@ test('A DEV ?startS= drop-in near the end of a circuit still counts the lap at t
   }
   assert.ok(finished, `final lap never counted (s=${bike.s.toFixed(1)} of ${path.totalLength.toFixed(0)})`);
   assert.equal(bike.lapTimes.length, 1);
+});
+
+test('Adaptive fast mode waits out passing stalls and lets dynamic resolution try first', () => {
+  // Feeds frames of `ms` each for `forMs`; returns the time at which the fallback engaged, or -1
+  const run = (fb: FastModeFallback, t0: number, ms: number, forMs: number, room = false, quickEvery = 0): number => {
+    let t = t0;
+    for (let i = 1; t < t0 + forMs; i++) {
+      const frame = quickEvery && i % quickEvery === 0 ? 16 : ms;
+      t += frame;
+      if (fb.sample(t, frame, true, room)) return t;
+    }
+    return -1;
+  };
+  // A 1.5 s stall (the old 12-frame trigger fired here) is not enough
+  assert.equal(run(new FastModeFallback(), 0, 125, 1500), -1);
+  // Sustained 8 fps engages after ~2.5 s, a stray quick frame does not start the count over
+  const at = run(new FastModeFallback(), 0, 125, 10000, false, 7);
+  assert.ok(at > 2400 && at < 3400, `engaged at ${at}`);
+  // While dynamic resolution can still step down it gets its chance first
+  assert.ok(run(new FastModeFallback(), 0, 125, 10000, true) > 5900);
+  // Steady quick frames reset the stretch; hitches over 1.5 s neither count nor reset
+  const fb = new FastModeFallback();
+  assert.equal(run(fb, 0, 125, 2000), -1);
+  assert.equal(run(fb, 2000, 16, 100), -1);
+  assert.equal(run(fb, 2100, 125, 2000), -1);
+  assert.equal(fb.sample(6000, 5000, true, false), false);
+  // Nothing counts inside the settle window after a change to the rendering cost
+  const settled = new FastModeFallback();
+  settled.settle(0);
+  const late = run(settled, 0, 125, 10000);
+  assert.ok(late > FAST_MODE_SETTLE_MS + 2200, `engaged at ${late}`);
+  // Loading or a hidden tab breaks the stretch
+  const gated = new FastModeFallback();
+  assert.equal(run(gated, 0, 125, 2000), -1);
+  assert.equal(gated.sample(2100, 125, false, false), false);
+  assert.equal(run(gated, 2100, 125, 2000), -1);
 });

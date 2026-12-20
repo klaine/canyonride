@@ -1345,6 +1345,23 @@ body.mode-glider.touch-active .glider-only-controls.controls-grid-touch {
   color: var(--bone-cream);
 }
 
+.gfx-lock-note {
+  margin: 0;
+  font-family: var(--font-hud);
+  font-size: 0.6rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #ffd8a8;
+}
+
+.gfx-lock-note[hidden] {
+  display: none;
+}
+
+.enemy-pill.gfx-deferred {
+  opacity: 0.55;
+}
+
 .gfx-res-badge.is-scaled {
   border-color: rgba(240, 109, 46, 0.65);
   background: rgba(217, 93, 36, 0.25);

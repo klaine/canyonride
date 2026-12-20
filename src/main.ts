@@ -97,6 +97,7 @@ import {
 import { IS_MOBILE_LITE } from './core/DeviceProfile';
 import { bindInstallButton, registerServiceWorker } from './core/Pwa';
 import { DynamicResolution } from './core/DynamicResolution';
+import { FastModeFallback } from './core/FastModeFallback';
 import { worldKey } from './core/WorldKey';
 import {
   DEFAULT_GRAPHICS_SETTINGS,
@@ -350,7 +351,7 @@ class CanyonRideApp {
   private lastFrameMs = performance.now();
   private physicsAccum = 0;
   private fpsAvg = 60;
-  private slowFrameStreak = 0;
+  private readonly fastModeFallback = new FastModeFallback();
   private frameErrorStreak = 0;
   private frameErrorHalted = false;
   /** Retries made since the error breaker tripped; each waits twice as long (1 s, 2 s, 4 s, then 5 s) */
@@ -1943,6 +1944,7 @@ class CanyonRideApp {
     this.worldReady = true;
     this.resumeLoopIfHalted();
     this.dynamicResolution?.pause(performance.now(), 2500);
+    this.fastModeFallback.settle(performance.now());
     // Pre-compile explosion shaders asynchronously on desktop
     encounters.prewarm(this.renderer, this.cameraRig.camera, this.scene);
 
@@ -2185,6 +2187,7 @@ class CanyonRideApp {
     this.worldReady = true;
     this.resumeLoopIfHalted();
     this.dynamicResolution?.pause(performance.now(), 2500);
+    this.fastModeFallback.settle(performance.now());
     this.finishLoadingSession();
     // Pre-compile explosion shaders asynchronously on desktop (skipped on mobile where NUM_POINT_LIGHTS is 0!)
     encounters.prewarm(this.renderer, this.cameraRig.camera, this.scene);
@@ -2711,6 +2714,7 @@ class CanyonRideApp {
 
     this.graphicsSettings = { ...next };
     this.hud.setGraphicsSettingsUI(this.graphicsSettings);
+    if (visualChanged || prev.dynamicRes !== next.dynamicRes) this.fastModeFallback.settle(performance.now());
 
     // Fast mode keeps its cut-down shadows, filtering & sharpness until a reload; the choice is still saved for then
     if (!this.isSoftware && !this.isMobileLite && !this.adaptiveFastMode && this.engineReady) {
@@ -3733,6 +3737,7 @@ class CanyonRideApp {
     }
     this.handleResize();
     this.lastFrameMs = performance.now();
+    this.fastModeFallback.settle(this.lastFrameMs);
   }
 
   /** Solo finish / game-over: the title orbit keeps the scene alive behind the card, minus the last frame's effects. */
@@ -4043,39 +4048,35 @@ class CanyonRideApp {
     if (this.dynamicResolution?.endFrame(nowMs, frameWallMs, dynActive)) {
       this.handleResize();
       this.hud.setRenderScaleUI(this.dynamicResolution.scale, this.graphicsSettings.dynamicRes);
-      this.slowFrameStreak = 0;
+      this.fastModeFallback.settle(nowMs, 1500);
     }
     if (!this.isSoftware && !this.adaptiveFastMode) {
-      // Only fall back to the direct (no post-processing) path on SUSTAINED very low frame rates
-      // (~1.2s below ~10 fps). Short hitches from shader compiles / chunk streaming / world loading
-      // never falsely trigger adaptive fast mode.
-      if (this.worldReady && !this.isLoadingWorld && frameWallMs > 100 && frameWallMs < 1500 && !document.hidden) {
-        this.slowFrameStreak++;
-        if (this.slowFrameStreak >= 12) {
-          console.warn('[CanyonRide] Sustained low frame rate: switching to fast direct-render mode');
-          this.adaptiveFastMode = true;
-          this.dynamicResolution?.dispose();
-          this.dynamicResolution = null;
-          this.post.forceDirectRender();
-          this.skyRig.setLiveVolumetricClouds(false);
-          this.rockTextures.setFastFilterMode();
-          setCanyonTextureSharpness(this.shaderUniforms, 'med');
-          this.renderer.setPixelRatio(1.0);
-          this.renderer.setSize(window.innerWidth, Math.max(1, window.innerHeight));
-          this.renderer.shadowMap.type = THREE.BasicShadowMap;
-          this.skyRig.sunLight.shadow.mapSize.set(512, 512);
-          this.skyRig.sunLight.shadow.bias = -0.0008;
-          this.skyRig.sunLight.shadow.normalBias = 0.24;
-          this.skyRig.sunLight.shadow.map?.dispose();
-          this.skyRig.sunLight.shadow.map = null;
-          if (this.world) {
-            this.world.worldGeo.rockMaterial.envMapIntensity = 0.25;
-            this.world.worldGeo.mesaMaterial.envMapIntensity = 0.25;
-          }
-          this.hud.showToast('PERFORMANCE MODE · RELOAD TO RESTORE EFFECTS', 'info');
+      // Only fall back to the direct (no post-processing) path on SUSTAINED very low frame rates (see FastModeFallback)
+      const eligible = this.worldReady && !this.isLoadingWorld && !document.hidden;
+      const scalerHasRoom = !!this.dynamicResolution?.enabled && !this.dynamicResolution.atMinimum;
+      if (this.fastModeFallback.sample(nowMs, frameWallMs, eligible, scalerHasRoom)) {
+        console.warn('[CanyonRide] Sustained low frame rate: switching to fast direct-render mode');
+        this.adaptiveFastMode = true;
+        this.dynamicResolution?.dispose();
+        this.dynamicResolution = null;
+        this.post.forceDirectRender();
+        this.skyRig.setLiveVolumetricClouds(false);
+        this.rockTextures.setFastFilterMode();
+        setCanyonTextureSharpness(this.shaderUniforms, 'med');
+        this.renderer.setPixelRatio(1.0);
+        this.renderer.setSize(window.innerWidth, Math.max(1, window.innerHeight));
+        this.renderer.shadowMap.type = THREE.BasicShadowMap;
+        this.skyRig.sunLight.shadow.mapSize.set(512, 512);
+        this.skyRig.sunLight.shadow.bias = -0.0008;
+        this.skyRig.sunLight.shadow.normalBias = 0.24;
+        this.skyRig.sunLight.shadow.map?.dispose();
+        this.skyRig.sunLight.shadow.map = null;
+        if (this.world) {
+          this.world.worldGeo.rockMaterial.envMapIntensity = 0.25;
+          this.world.worldGeo.mesaMaterial.envMapIntensity = 0.25;
         }
-      } else {
-        this.slowFrameStreak = 0;
+        this.hud.showToast('PERFORMANCE MODE · RELOAD TO RESTORE EFFECTS', 'info');
+        this.hud.setGraphicsLocked(true);
       }
     }
       this.input.endFrame();

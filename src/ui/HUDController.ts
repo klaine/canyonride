@@ -427,6 +427,8 @@ export class HUDController {
     document.querySelectorAll<HTMLElement>('[data-gfx-res-badge]')
   );
   private prevResBadgeKey = '';
+  private readonly gfxLockNotes = Array.from(document.querySelectorAll<HTMLElement>('[data-gfx-lock-note]'));
+  private graphicsLocked = false;
   readonly startBtn = document.getElementById('start-run-btn') as HTMLButtonElement;
   readonly dailyBtn = document.getElementById('daily-btn') as HTMLButtonElement;
   readonly randomSeedBtn = document.getElementById('random-seed-btn') as HTMLButtonElement;
@@ -1298,13 +1300,28 @@ export class HUDController {
     }
   }
 
+  /** Adaptive fast mode: the graphics choices are still saved but only take effect after a reload. */
+  setGraphicsLocked(locked: boolean): void {
+    this.graphicsLocked = locked;
+    for (const note of this.gfxLockNotes) note.hidden = !locked;
+    for (const btn of [...this.gfxPresetPills, ...this.gfxSettingPills]) btn.classList.toggle('gfx-deferred', locked);
+    this.prevResBadgeKey = '';
+    this.setRenderScaleUI(1, false);
+  }
+
   setRenderScaleUI(scale: number, dynamicEnabled: boolean): void {
     const pct = Math.round(scale * 100);
-    const key = `${pct}|${dynamicEnabled ? 1 : 0}`;
+    const key = `${pct}|${dynamicEnabled ? 1 : 0}|${this.graphicsLocked ? 1 : 0}`;
     if (key === this.prevResBadgeKey) return;
     this.prevResBadgeKey = key;
-    const isScaled = pct < 100;
-    const label = isScaled ? `RES ${pct}% (DYN)` : dynamicEnabled ? 'RES 100%' : 'RES 100% LOCK';
+    const isScaled = pct < 100 || this.graphicsLocked;
+    const label = this.graphicsLocked
+      ? 'PERF MODE'
+      : pct < 100
+        ? `RES ${pct}% (DYN)`
+        : dynamicEnabled
+          ? 'RES 100%'
+          : 'RES 100% LOCK';
     for (const badge of this.gfxResBadges) {
       badge.textContent = label;
       badge.classList.toggle('is-scaled', isScaled);
