@@ -281,7 +281,11 @@ interface TumbleweedTrack {
   radius: number;
   rollSpeed: number;
   phase: number;
+  /** Baked world x, z and ground y at TUMBLE_BAKE_STEPS + 1 evenly spaced points of the roll cycle. */
+  path: Float32Array;
 }
+
+const TUMBLE_BAKE_STEPS = 8;
 
 /**
  * Tangled 3D desert tumbleweed (Salsola tragus) composed of intertwined organic thorny dry stems.
@@ -737,7 +741,7 @@ export function buildCanyonAtmosphere(
       const nearDrop = path.drops.some((dr) => s > dr.sLipStart - 24 && s < dr.sSlopeEnd + 20);
       if (nearDrop) continue;
       const wallSign = ps.wallSide === 1 ? -1 : 1;
-      tumbleTracks.push({
+      const track: TumbleweedTrack = {
         sBase: s,
         sSpan: rng.range(14, 24),
         dStart: -wallSign * ps.halfWidth * rng.range(0.55, 0.85),
@@ -745,7 +749,25 @@ export function buildCanyonAtmosphere(
         radius: rng.range(0.30, 0.48),
         rollSpeed: rng.range(2.6, 4.8) * Math.max(0.65, windStrength),
         phase: rng.range(0, 100),
-      });
+        path: new Float32Array((TUMBLE_BAKE_STEPS + 1) * 3),
+      };
+      // Skip spans that cross a gap jump, stunt or roofed tunnel, then bake the real ground under the roll.
+      let blocked = false;
+      for (let k = 0; k <= TUMBLE_BAKE_STEPS && !blocked; k++) {
+        const f = k / TUMBLE_BAKE_STEPS;
+        const sk = track.sBase + (f - 0.5) * track.sSpan;
+        if (path.linearJumpChasmDrop(sk) > 0 || path.tunnelCover(sk) > 0.5 || path.stuntAt(sk)) blocked = true;
+        else if (path.jumpCrossings.some((jc) => sk > jc.sTakeoff - jc.kickerLength - 6 && sk < jc.sLand + 10)) blocked = true;
+        if (blocked) break;
+        const pk = path.samplePath(sk, 'main');
+        const dk = track.dStart + (track.dEnd - track.dStart) * f;
+        const wx = pk.trailPos.x + pk.right2D.x * dk;
+        const wz = pk.trailPos.z + pk.right2D.z * dk;
+        track.path[k * 3] = wx;
+        track.path[k * 3 + 1] = wz;
+        track.path[k * 3 + 2] = path.getSurfaceInfo(sk, dk, undefined, 'main').groundY;
+      }
+      if (!blocked) tumbleTracks.push(track);
     }
   }
   const tumbleInst = new THREE.InstancedMesh(tumbleGeo, tumbleMat, Math.max(1, tumbleTracks.length));
@@ -806,22 +828,24 @@ export function buildCanyonAtmosphere(
         for (let i = 0; i < tumbleTracks.length; i++) {
           const tr = tumbleTracks[i];
           const cycle = ((time * tr.rollSpeed * 0.14 + tr.phase) % 1 + 1) % 1;
-          const sCur = tr.sBase + (cycle - 0.5) * tr.sSpan;
-          const ps = path.samplePath(sCur, 'main');
-          const dx0 = ps.trailPos.x - cameraPos.x;
-          const dz0 = ps.trailPos.z - cameraPos.z;
+          const fk = cycle * TUMBLE_BAKE_STEPS;
+          const k0 = Math.min(TUMBLE_BAKE_STEPS - 1, Math.floor(fk));
+          const kf = fk - k0;
+          const b0 = k0 * 3;
+          const wx = tr.path[b0] + (tr.path[b0 + 3] - tr.path[b0]) * kf;
+          const wz = tr.path[b0 + 1] + (tr.path[b0 + 4] - tr.path[b0 + 1]) * kf;
+          const gy = tr.path[b0 + 2] + (tr.path[b0 + 5] - tr.path[b0 + 2]) * kf;
+          const dx0 = wx - cameraPos.x;
+          const dz0 = wz - cameraPos.z;
           if (dx0 * dx0 + dz0 * dz0 > maxTumbleDistSq) continue;
 
-          const dCur = tr.dStart + (tr.dEnd - tr.dStart) * cycle;
           const travel = cycle * Math.hypot(tr.sSpan, tr.dEnd - tr.dStart);
           const hop = Math.abs(Math.sin(travel * 1.65 + tr.phase)) * tr.radius * 0.58;
           const edgeFade = Math.min(1, Math.min(cycle, 1 - cycle) * 7.5);
           const rad = tr.radius * edgeFade;
           if (rad < 0.04) continue;
 
-          const wx = ps.trailPos.x + ps.right2D.x * dCur;
-          const wz = ps.trailPos.z + ps.right2D.z * dCur;
-          const wy = ps.ledgeY + rad * 0.88 + hop * edgeFade;
+          const wy = gy + rad * 0.88 + hop * edgeFade;
 
           dummy.position.set(wx, wy, wz);
           dummy.rotation.set(travel / Math.max(0.15, tr.radius), tr.phase, travel * 0.45);
