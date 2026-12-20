@@ -94,7 +94,8 @@ export function createTally(): RunTally {
  */
 export function tallyCallout(tally: RunTally, { label, kind }: CalloutItem): void {
   if (kind === 'crash') {
-    tally.crashes++;
+    // Glider grazes deflect off rock without breaking the run, so they are not a crash.
+    if (!label.includes('GRAZE')) tally.crashes++;
     return;
   }
   if (label.startsWith('STOMPED ')) {

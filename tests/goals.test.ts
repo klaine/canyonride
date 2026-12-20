@@ -37,3 +37,12 @@ test('shooting goals never ask for more than the main trail offers', () => {
   }
   assert.ok(checked > 0);
 });
+
+test('glider grazes are not crashes', () => {
+  const t = createTally();
+  call(t, 'WING GRAZE!', 'crash');
+  call(t, 'BELLY GRAZE', 'crash');
+  assert.equal(t.crashes, 0);
+  call(t, 'CLIFF IMPACT', 'crash');
+  assert.equal(t.crashes, 1);
+});
