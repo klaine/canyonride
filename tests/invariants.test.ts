@@ -240,6 +240,18 @@ test('HitDice: range, speed and air cost a shot; a steady sight and a bigger tar
   }
 });
 
+test('HitDice: a clay pigeon in flight is harder than a still board, yet still a hit most of the time', () => {
+  const board: ShotCheck = { ...easyShot, targetKind: 'bullseye' };
+  const clay: ShotCheck = { ...board, targetMoving: true };
+  assert.ok(hitChance(clay) < hitChance(board));
+  assert.ok(hitChance(clay) >= 0.6, `got ${hitChance(clay)}`);
+  // At range, flat out and mid-air it still lands now and then
+  assert.ok(hitChance({ ...clay, distance: 90, shooterSpeed: 36, airborne: true }) >= 0.15);
+  const dice = new HitDice(() => 0.25);
+  assert.equal(dice.roll(clay).defence, TARGET_DEFENCE.bullseye + 3);
+  assert.equal(dice.roll(board).defence, TARGET_DEFENCE.bullseye);
+});
+
 test('HitDice: rolls every face fairly and keeps count', () => {
   // A stand-in for Math.random that walks the die's faces in order
   let turn = 0;

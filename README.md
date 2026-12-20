@@ -48,7 +48,7 @@ Under **Customize** (and in the pause menu): steer with left/right **arrows** or
 
 ### Auto-aim and the dice
 
-When auto-aim does the pointing, a hit is no longer a sure thing: each shot rolls a d20, adds the rider's modifiers and has to beat the target's defence. Fuel drums and bullseyes are easy, bandits harder, heads hardest. Long range, high speed and shooting mid-air cost points; point-blank range and a sight held steady on its target add them. A natural 1 always misses and a natural 20 is a critical hit, which pays a body shot as a headshot. Shots you aim yourself are never rolled for: the sight decides.
+When auto-aim does the pointing, a hit is no longer a sure thing: each shot rolls a d20, adds the rider's modifiers and has to beat the target's defence. Fuel drums and bullseyes are easy, clay pigeons in flight less so, bandits harder, heads hardest. Long range, high speed and shooting mid-air cost points; point-blank range and a sight held steady on its target add them. A natural 1 always misses and a natural 20 is a critical hit, which pays a body shot as a headshot. Shots you aim yourself are never rolled for: the sight decides.
 
 ## Install as an app
 

@@ -23,6 +23,8 @@ export interface ShotCheck {
   airborne: boolean;
   /** How long the sight has been settled on this target (s). */
   steadyFor: number;
+  /** The target is flying across the sight (a clay pigeon), which raises its defence. */
+  targetMoving?: boolean;
 }
 
 export interface ShotRoll {
@@ -42,6 +44,14 @@ export const TARGET_DEFENCE: Record<DiceTargetKind, number> = {
   rival_rider: 13, // another bike, weaving
   bandit_head: 15,
 };
+
+/** Added to the defence of a target in flight: harder than a board, still a hit most of the time. */
+export const MOVING_TARGET_DEFENCE = 3;
+
+/** The number this shot's roll has to reach. */
+export function shotDefence(check: ShotCheck): number {
+  return TARGET_DEFENCE[check.targetKind] + (check.targetMoving ? MOVING_TARGET_DEFENCE : 0);
+}
 
 /** The gunslinger's own skill, added to every roll. */
 const PROFICIENCY = 5;
@@ -90,7 +100,7 @@ export function shotModifier(check: ShotCheck): number {
 export function resolveShot(natural: number, check: ShotCheck): ShotOutcome {
   if (natural <= 1) return 'fumble';
   if (natural >= 20) return 'crit';
-  if (natural + shotModifier(check) < TARGET_DEFENCE[check.targetKind]) return 'miss';
+  if (natural + shotModifier(check) < shotDefence(check)) return 'miss';
   return natural === 19 && steadyBonus(check.steadyFor) >= STEADY_CAP ? 'crit' : 'hit';
 }
 
@@ -124,7 +134,7 @@ export class HitDice {
     const roll = this.last;
     roll.natural = natural;
     roll.modifier = shotModifier(check);
-    roll.defence = TARGET_DEFENCE[check.targetKind];
+    roll.defence = shotDefence(check);
     roll.outcome = resolveShot(natural, check);
     this.rolls++;
     if (roll.outcome === 'hit' || roll.outcome === 'crit') this.hits++;

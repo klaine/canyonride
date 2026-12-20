@@ -17,6 +17,8 @@ export interface ShootableTarget {
   active: boolean;
   /** Auto-aim preference overriding the per-kind default (higher is picked first). */
   priority?: number;
+  /** In flight across the sight right now (a clay pigeon): harder for the dice to hit. */
+  moving?: boolean;
 }
 
 export interface ShotHitResult {
@@ -323,6 +325,7 @@ export class PistolCombat {
           shooterSpeed: this.shooterSpeed,
           airborne: isAirborne,
           steadyFor: this.steadyFor,
+          targetMoving: hit.hitTarget.moving === true,
         });
         if (roll.outcome === 'crit') {
           hit.critical = true;

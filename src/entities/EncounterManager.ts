@@ -1401,7 +1401,10 @@ export class EncounterManager {
     const sk = b.skeet;
     if (!sk || !b.alive) return;
     if (sk.phase === 0) {
-      if (riderDelta > 55 && riderDelta < 95) sk.phase = 1;
+      if (riderDelta > 55 && riderDelta < 95) {
+        sk.phase = 1;
+        b.target.moving = true;
+      }
       return;
     }
     if (sk.phase === 2) return;
@@ -1414,6 +1417,7 @@ export class EncounterManager {
     b.plate.rotation.z = time * 14;
     if (sk.t >= 1) {
       sk.phase = 2;
+      b.target.moving = false;
       b.target.active = false;
       b.group.visible = false;
     }
@@ -1633,6 +1637,7 @@ export class EncounterManager {
       if (b.skeet) {
         b.skeet.phase = 0;
         b.skeet.t = 0;
+        b.target.moving = false;
         b.group.position.copy(b.skeet.from);
         b.target.worldPos.copy(b.skeet.from);
       }
