@@ -1659,7 +1659,8 @@ export class BikePhysics {
           this.offCliff = true;
         } else {
           const impactSpeed = Math.max(0, slopeVy - this.vy);
-          const impactIntensity = THREE.MathUtils.clamp((impactSpeed - 1.5) / 11.0, 0.18, 1.0);
+          // Saturates near the 90th-percentile closing speed so a hop, a jump and a tier drop each land differently
+          const impactIntensity = THREE.MathUtils.clamp((impactSpeed - 1.5) / 26.0, 0.12, 1.0);
           this.y = effectiveGroundY;
           this.grounded = true;
           this.offCliff = false;
@@ -1683,6 +1684,12 @@ export class BikePhysics {
             events.clearedMultiJump = cleared;
           } else {
             this.inMultiJump = null;
+          }
+
+          // Matching a long flight to the downslope is a skill: reward a landing slope that soaks up a third of the fall
+          if (report.grade === 'clean' && this.airTime > 0.9 && impactSpeed < 0.65 * -this.vy) {
+            this.tricks.pushCallout('BUTTER LANDING!', 150, 'bonus', true);
+            this.grantOverdrive(2.0, 1.5);
           }
 
           // Blend landing pitch/roll partially instead of hard-teleporting upright in one 8.3ms tick

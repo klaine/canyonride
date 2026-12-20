@@ -131,3 +131,24 @@ test('Coming up short on a broken bridge wipes out instead of lifting the bike o
   }
   assert.ok(checked > 0, 'DUST-12 climb should have a broken bridge');
 });
+
+test('Landing impact grows with closing speed instead of saturating on ordinary jumps', () => {
+  const input = handsOffInput();
+  const impacts: number[] = [];
+  for (const seed of ['KAIBAB-402', 'SEED-11', 'SEED-48']) {
+    const path = new CanyonPath(seed, createCanyonTheme(seed), 'descent', {});
+    const bike = new BikePhysics(path, new TrickSystem());
+    bike.assist = true;
+    bike.autoThrottle = true;
+    bike.resetToStart();
+    for (let i = 0; i < 120 * 120; i++) {
+      const ev = bike.step(1 / 120, input, false, i / 120);
+      if (ev.landed) impacts.push(ev.landed.impact);
+      if (ev.finished || bike.hp <= 0) break;
+    }
+  }
+  assert.ok(impacts.length >= 8, `expected several landings, got ${impacts.length}`);
+  const saturated = impacts.filter((x) => x >= 0.999).length;
+  assert.ok(saturated / impacts.length < 0.4, `${saturated} of ${impacts.length} landings hit full impact`);
+  assert.ok(new Set(impacts.map((x) => x.toFixed(1))).size >= 4, 'impacts should spread across the range');
+});
