@@ -772,6 +772,10 @@ class CanyonRideApp {
     this.hud.setPhase('title');
 
     window.addEventListener('resize', () => this.handleResize());
+    // Phones drop the WebGL context of a backgrounded tab; nothing draws until it is restored, so stop the clock
+    this.canvas.addEventListener('webglcontextlost', () => {
+      if (this.phase === 'playing') this.setPhase('paused');
+    });
     window.addEventListener('pagehide', (ev) => {
       // persisted: frozen for the back/forward cache and may be restored, so keep everything alive
       this.touchControls.resetAllPointers();
