@@ -25,7 +25,7 @@ import {
   resolveLinearArchetype,
 } from './world/CanyonTheme';
 import { CanyonPath } from './world/CanyonPath';
-import { buildPaceNotes, currentPaceNote, PaceNote } from './world/PaceNotes';
+import { buildAltPaceNotes, buildPaceNotes, currentPaceNote, PaceNote } from './world/PaceNotes';
 import {
   createProceduralRockTextures,
   createProceduralRockTexturesAsync,
@@ -315,6 +315,7 @@ class CanyonRideApp {
   private prevGoalDone: boolean[] = [];
   private goalsDueIn = 0;
   private paceNotes: PaceNote[] = [];
+  private altPaceNotes: PaceNote[] = [];
   private route: Route = 'descent';
   private linearArchetype: LinearArchetype | 'auto' = 'auto';
   private circuitArchetype: CircuitArchetype | 'auto' = 'auto';
@@ -1877,6 +1878,7 @@ class CanyonRideApp {
     this.bestLapGhostSamples = null;
     this.bestLapGhostEncoded = null;
     this.paceNotes = buildPaceNotes(path);
+    this.altPaceNotes = buildAltPaceNotes(path);
     this.refreshChallenge();
     this.applyDevStartOffset();
     this.tricks.resetRun();
@@ -2089,6 +2091,7 @@ class CanyonRideApp {
       this.gliderPhysics = null;
     }
     this.paceNotes = buildPaceNotes(path);
+    this.altPaceNotes = buildAltPaceNotes(path);
     this.refreshChallenge();
     this.applyDevStartOffset();
     this.tricks.resetRun();
@@ -5644,7 +5647,6 @@ class CanyonRideApp {
 
   private currentTrailNote(): { text: string; warning: boolean } | null {
     const { s, speed, branch, assist, grip, wetTyreTimer } = this.physics;
-    if (branch !== 'main') return null;
     const guided = assist || this.cameraRig.mode === 'side';
     const isOverspeedTurn = (note: PaceNote) =>
       !guided &&
@@ -5655,7 +5657,7 @@ class CanyonRideApp {
           note.turnRadius,
           wetTyreTimer > 0 ? Math.min(1, wetTyreTimer / 2.2) : 0
         );
-    const note = currentPaceNote(this.paceNotes, s, speed, isOverspeedTurn, this.world.path);
+    const note = currentPaceNote(branch === 'main' ? this.paceNotes : this.altPaceNotes, s, speed, isOverspeedTurn, this.world.path);
     if (!note) return null;
     return { text: note.text, warning: isOverspeedTurn(note) };
   }

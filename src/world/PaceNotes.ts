@@ -99,6 +99,18 @@ export function buildPaceNotes(path: CanyonPath): PaceNote[] {
       });
     }
   }
+  if (!path.isCircuit) {
+    for (const fz of path.forkZones) {
+      const side = fz.forkSide ?? (fz.fromSide === -1 ? 1 : -1);
+      const call = fz.kind === 'tunnel_shortcut' ? 'CLIFF TUNNEL SHORTCUT' : 'HIGH LINE · KICKERS & TARGETS';
+      notes.push({
+        sStart: Math.max(0, fz.sWidenStart - 10),
+        sEnd: fz.sSplitDecision + 4,
+        text: side > 0 ? `${call} ▶` : `◀ ${call}`,
+        priority: 4,
+      });
+    }
+  }
   for (const dr of path.drops) {
     const huge = dr.dropHeight > BIG_DROP;
     const text = huge ? 'HUGE DROP · HIT IT STRAIGHT' : 'LEDGE DROP AHEAD';
@@ -171,6 +183,23 @@ export function buildPaceNotes(path: CanyonPath): PaceNote[] {
       text: turn.dir > 0 ? `${call} ▶` : `◀ ${call}`,
       priority: tight ? 4 : 2,
       turnRadius: turn.radius,
+    });
+  }
+  return notes.sort((a, b) => a.sStart - b.sStart);
+}
+
+/** Calls for the high line of a linear run's forks: the bridge back across the gorge and the merge. */
+export function buildAltPaceNotes(path: CanyonPath): PaceNote[] {
+  const notes: PaceNote[] = [];
+  if (path.isCircuit) return notes;
+  for (const fz of path.forkZones) {
+    const br = fz.returnBridge;
+    if (br) notes.push({ sStart: Math.max(0, br.sStart - 24), sEnd: br.sStart, text: 'BRIDGE · BACK ACROSS', priority: 4 });
+    notes.push({
+      sStart: Math.max(0, fz.sMergeEnd - 60),
+      sEnd: fz.sMergeEnd - 10,
+      text: 'REJOINING THE MAIN TRAIL',
+      priority: 2,
     });
   }
   return notes.sort((a, b) => a.sStart - b.sStart);
