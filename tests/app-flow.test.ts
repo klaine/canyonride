@@ -129,3 +129,25 @@ test('TiltSteering.recenter takes the held angle as level', () => {
   for (let i = 0; i < 60; i++) tilt.update(1 / 60, 1);
   assert.ok(tilt.axis < -0.5, 'leaning past the new level steers the other way');
 });
+
+test('A DEV ?startS= drop-in near the end of a circuit still counts the lap at the line', () => {
+  const opts = { archetype: 'figure_eight' as const };
+  const path = new CanyonPath('CIRC-2', createCanyonTheme('CIRC-2', opts), 'circuit', opts);
+  const bike = new BikePhysics(path, new TrickSystem());
+  bike.autoThrottle = true;
+  bike.assist = true;
+  bike.resetToStart();
+  bike.teleportTo(path.totalLength * 0.95);
+  bike.lap = path.totalLaps;
+  const input = gasInput();
+  let finished = false;
+  let wrapped = false;
+  // Stop once past the line the first time round, before a whole lap could fill the sectors by riding
+  for (let i = 0; i < 30 * 120 && !finished; i++) {
+    finished = Boolean(bike.step(1 / 120, input, false, i / 120).finished);
+    if (bike.s < path.totalLength * 0.5) wrapped = true;
+    if (wrapped && bike.s > 120) break;
+  }
+  assert.ok(finished, `final lap never counted (s=${bike.s.toFixed(1)} of ${path.totalLength.toFixed(0)})`);
+  assert.equal(bike.lapTimes.length, 1);
+});

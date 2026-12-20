@@ -386,6 +386,12 @@ export class BikePhysics {
       : THREE.MathUtils.clamp(s, 16, this.path.totalLength - 60);
     this.branch = branch;
     this.d = d;
+    if (this.path.isCircuit) {
+      // Count the sectors behind the drop-in point as ridden, so the start/finish gate (3 of 4) still
+      // counts the lap; bounds mirror the sector tracking in step()
+      const frac = this.s / this.path.totalLength;
+      this.sectorMask = (frac >= 0.36 ? 1 : 0) | (frac >= 0.58 ? 2 : 0) | (frac >= 0.8 ? 4 : 0) | (frac >= 0.98 ? 8 : 0);
+    }
     const surf = this.path.getSurfaceInfo(this.s, this.d, undefined, this.branch);
     this.y = surf.groundY;
     this.vy = surf.slopeTan * 18;

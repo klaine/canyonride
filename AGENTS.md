@@ -165,7 +165,7 @@ Use these when reproducing bugs or verifying visual/physics changes in a browser
 - **Touch Controls:** `?steer=drag|arrows|tilt`, `?linehold=on|off` (default off), `?autofire=on|off`, `?lefty=on|off`, `?fullscreen=off` (Android otherwise goes full screen when a ride starts). Combine with `?touch=1&quality=mobile` to see the phone UI on a desktop.
 - **Graphics & Device Emulation:** `?preset=ultra|balanced|fast`, `?dynamicRes=on|off`, `?motionBlur=0..200`, `?depthBlur=0..200`, `?quality=mobile|high` (forces `IS_MOBILE_LITE` on/off), `?touch=1|0`, `?msaa=0|2|4` (pins the scene's MSAA sample count for cost/quality comparison; default 4).
 - **DEV-Only Start / Capture Hooks (`import.meta.env.DEV`):**
-  - `?startS=680&branch=main|alt&d=0&lap=1|2|3` — teleport start position/lap.
+  - `?startS=680&branch=main|alt&d=0&lap=1|2|3` — teleport start position/lap (on circuits the sectors behind `startS` count as ridden, so the next start/finish crossing completes the lap).
   - `?shot=title` — title vista with all HUD hidden.
   - `?shot=ride&t=4&s=680&branch=alt&d=0&cam=first` — hides HUD, auto-throttles for `t` seconds, then freezes on pause (deterministic screenshot capture, disables dynamic resolution).
   - `?freecam=1&camPos=x,y,z&camTarget=x,y,z` (or `&camYaw=deg&camPitch=deg`, or live hash `#fc=x,y,z,...`) — jump straight into 6-DOF Free-Fly inspection.
