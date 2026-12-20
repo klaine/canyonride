@@ -73,3 +73,11 @@ test('goal choice stays deterministic and offers the new goals across seeds', ()
   }
   assert.ok(['moment_rockslide', 'moment_flood', 'moment_storm', 'wallride', 'high_line', 'dynamite'].some((id) => seen.has(id)), [...seen].join());
 });
+
+test('clay pigeons count as targets, and as mid-air hits when shot airborne', () => {
+  const t = createTally();
+  call(t, 'CLAY PIGEON', 'bonus');
+  call(t, 'AIRBORNE CLAY PIGEON', 'bonus');
+  assert.equal(t.targets, 2);
+  assert.equal(t.airborneHits, 1);
+});

@@ -1729,7 +1729,7 @@ export class EncounterManager {
         tricks.bumpMultiplier(1);
         const clay = b.skeet?.phase === 1;
         const pts = clay ? (isAirborne ? 600 : 250) : isAirborne ? 350 : 150;
-        const label = clay ? 'CLAY PIGEON' : isAirborne ? 'AIRBORNE DEADEYE' : 'BULLSEYE';
+        const label = clay ? (isAirborne ? 'AIRBORNE CLAY PIGEON' : 'CLAY PIGEON') : isAirborne ? 'AIRBORNE DEADEYE' : 'BULLSEYE';
         tricks.pushCallout(label, pts, 'target', true);
         this.spawnBurst(hit.hitPoint, 10, 0xf2522e, 7.5);
         res.targetHitCombo = true;

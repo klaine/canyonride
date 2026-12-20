@@ -135,7 +135,15 @@ export function tallyCallout(tally: RunTally, { label, kind }: CalloutItem): voi
   else if (label === 'WALL RIDE') tally.wallRides++;
   else if (label === 'RISK LINE') tally.riskLines++;
   else if (label === 'BARREL BLAST' || label === 'CHAIN BLAST') tally.barrels++;
-  else if (label === 'BULLSEYE' || label === 'AIRBORNE DEADEYE' || label === 'BLAST TARGET') tally.targets++;
+  else if (
+    label === 'BULLSEYE' ||
+    label === 'AIRBORNE DEADEYE' ||
+    label === 'BLAST TARGET' ||
+    label === 'CLAY PIGEON' ||
+    label === 'AIRBORNE CLAY PIGEON'
+  ) {
+    tally.targets++;
+  }
   else if (label === 'UNDER THE BRIDGE!' || label === 'THREADED ARCH!') tally.bridgesUnder++;
   else if (label === 'THERMAL SOAR') tally.thermalsCaught++;
   else if (label === 'BARRICADE BREACHED') tally.barricadesBreached++;
