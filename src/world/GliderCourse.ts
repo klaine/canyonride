@@ -2,6 +2,18 @@ import * as THREE from 'three';
 import { SeededRandom } from '../core/SeededRandom';
 import { applyCanyonAerialHaze, CanyonShaderUniforms } from '../shaders/CanyonRockMaterial';
 import type { CanyonPath } from './CanyonPath';
+import type { WorldObstacleIndex } from './WorldObstacles';
+
+/** A river gate is laid only where the glide line runs at most this far above the water (m). */
+const RIVER_GATE_MAX_GUIDE_HEIGHT = 110;
+/** Most a gate sits above the ring before it (m); closer gates get 0.2 m per metre between them. */
+const MAX_RING_CLIMB = 22;
+/** Open air a ring needs ahead of and behind its hoop (m). */
+const RING_APPROACH_CLEAR = 20;
+/** Where a ring blocked by a structure is tried next: sideways across the gorge first, then a little higher (m). */
+const RING_NUDGES: readonly (readonly [number, number])[] = [
+  [-6, 0], [6, 0], [-12, 0], [12, 0], [-18, 0], [18, 0], [0, 6], [-8, 6], [8, 6], [0, 12], [-12, 12], [12, 12],
+];
 
 export interface GliderRingDef {
   id: number;
@@ -92,9 +104,18 @@ export interface GliderCourseRig {
   dispose: () => void;
 }
 
+/** True when a ray from `origin` along unit `dir` meets something solid within `maxDist` (the glider's own colliders). */
+export type GliderRayBlocked = (origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number, s: number) => boolean;
+
+export const gliderRayBlocked =
+  (obstacles: Pick<WorldObstacleIndex, 'castRay'>): GliderRayBlocked =>
+  (origin, dir, maxDist, s) =>
+    obstacles.castRay(origin, dir, maxDist, s) !== null;
+
 export function buildGliderCourse(
   path: CanyonPath,
-  uniforms: CanyonShaderUniforms
+  uniforms: CanyonShaderUniforms,
+  rayBlocked?: GliderRayBlocked
 ): GliderCourseRig {
   const group = new THREE.Group();
   const disposables: { dispose: () => void }[] = [];
@@ -259,7 +280,8 @@ export function buildGliderCourse(
     const bridgeDeckY = psBr.ledgeY + br.midVerticalOffset;
     const clearance = bridgeDeckY - g.dw.riverY;
     if (clearance >= 24) {
-      const ringY = Math.max(g.dw.riverY + 11.5, bridgeDeckY - Math.min(18, clearance * 0.36));
+      // At least 13 m under the deck, or the 10.5 m hoop's crown touched the underside of low bridges
+      const ringY = Math.max(g.dw.riverY + 11.5, bridgeDeckY - Math.max(13, Math.min(18, clearance * 0.36)));
       rings.push({
         id: nextRingId++,
         s: midS,
@@ -292,14 +314,19 @@ export function buildGliderCourse(
     const lat = s === 140 ? 0 : rng.range(-maxLat, maxLat);
 
     // Mix high scenic rings and thrilling river-skim gates
-    const isLowRiverGate = frac > 0.25 && rng.chance(0.28);
+    // Only where the glide line already runs low: a river gate under a deep stretch asked for a 300-600 m dive into it
+    // and the same climb out to the next ring. The draw stays, so the rest of the course keeps its stream.
+    const isLowRiverGate = frac > 0.25 && rng.chance(0.28) && glideGuideY - g.dw.riverY < RIVER_GATE_MAX_GUIDE_HEIGHT;
     const minSafeY = g.dw.riverY + 13;
     const maxSafeY = Math.max(g.dw.leftY, g.dw.rightY) + 38;
     const targetY = isLowRiverGate
       ? g.dw.riverY + rng.range(13, 21)
       : THREE.MathUtils.clamp(glideGuideY + rng.range(-22, 26), minSafeY + 14, maxSafeY);
 
-    const pos = g.mid.clone().addScaledVector(g.right, lat);
+    // A low gate hangs over the water: the gorge narrows toward the river, so a ledge-midpoint offset put its hoop in the bank
+    const pos = isLowRiverGate
+      ? g.dw.riverCenter.clone().addScaledVector(g.right, THREE.MathUtils.clamp(lat * 0.25, -2, 2))
+      : g.mid.clone().addScaledVector(g.right, lat);
     pos.y = targetY;
 
     rings.push({
@@ -363,11 +390,68 @@ export function buildGliderCourse(
 
   // Sort rings along canyon progression and append monumental Finish Gate
   rings.sort((a, b) => a.s - b.s);
+  // A glider climbs only by trading speed or finding a thermal. Under-bridge rings hang low under their deck, and a ring
+  // or ribbon right after one sat up to 75 m higher, so the pilot stalled chasing it. Keep each gate within a climb a
+  // glide can make from the ring before it (bridge rings stay where the bridge puts them).
+  for (let i = 1; i < rings.length; i++) {
+    const r = rings[i];
+    if (r.kind === 'under_bridge') continue;
+    const prev = rings[i - 1].position;
+    const run = Math.hypot(r.position.x - prev.x, r.position.z - prev.z);
+    // Gates of one ribbon are flown flared and banked hard: they only ever step down
+    const sameRibbon = r.kind === 'slalom' && rings[i - 1].ribbonId === r.ribbonId;
+    r.position.y = Math.min(r.position.y, prev.y + (sameRibbon ? 0 : Math.min(MAX_RING_CLIMB, run * 0.2)));
+  }
+
+  // The plan above only knows the gorge's outline. Moria halls, chasm and bowl structures and big props stand in it too,
+  // and a ring could hang inside one. Probe each hoop and its approach against the glider's colliders: slide a blocked
+  // ring across the gorge or a little higher, and drop it (a whole ribbon for one of its gates) if nothing is clear.
+  if (rayBlocked) {
+    const side = new THREE.Vector3();
+    const up = new THREE.Vector3();
+    const dir = new THREE.Vector3();
+    const probe = new THREE.Vector3();
+    const hoopClear = (r: GliderRingDef, at: THREE.Vector3) => {
+      side.set(-r.forward.z, 0, r.forward.x).normalize();
+      up.crossVectors(side, r.forward).normalize();
+      for (let k = 0; k < 16; k++) {
+        const a = (k / 16) * Math.PI * 2;
+        dir.copy(side).multiplyScalar(Math.cos(a)).addScaledVector(up, Math.sin(a));
+        if (rayBlocked(at, dir, r.radius + 2, r.s)) return false;
+      }
+      return !rayBlocked(at, dir.copy(r.forward), RING_APPROACH_CLEAR, r.s) &&
+        !rayBlocked(at, dir.copy(r.forward).negate(), RING_APPROACH_CLEAR, r.s);
+    };
+    const dropRibbons = new Set<number>();
+    const dropRings = new Set<GliderRingDef>();
+    for (const r of rings) {
+      if (hoopClear(r, r.position)) continue;
+      side.set(-r.forward.z, 0, r.forward.x).normalize();
+      let moved = false;
+      for (const [lat, lift] of RING_NUDGES) {
+        probe.copy(r.position).addScaledVector(side, lat);
+        probe.y += lift;
+        if (probe.y < path.sampleDualWall(r.s).riverY + r.radius + 2) continue;
+        if (hoopClear(r, probe)) {
+          r.position.copy(probe);
+          moved = true;
+          break;
+        }
+      }
+      if (moved) continue;
+      if (r.kind === 'slalom' && r.ribbonId !== undefined) dropRibbons.add(r.ribbonId);
+      else dropRings.add(r);
+    }
+    for (let i = rings.length - 1; i >= 0; i--) {
+      const r = rings[i];
+      if (dropRings.has(r) || (r.ribbonId !== undefined && dropRibbons.has(r.ribbonId))) rings.splice(i, 1);
+    }
+  }
   const gFin = gorgeAt(finishS);
   rings.push({
     id: nextRingId++,
     s: finishS,
-    position: new THREE.Vector3(gFin.mid.x, gFin.dw.riverY + 26, gFin.mid.z),
+    position: new THREE.Vector3(gFin.dw.riverCenter.x, gFin.dw.riverY + 26, gFin.dw.riverCenter.z),
     forward: gFin.fwd.clone(),
     radius: 20,
     kind: 'finish',

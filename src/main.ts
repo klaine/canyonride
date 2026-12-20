@@ -65,7 +65,7 @@ import { HangGlider } from './entities/HangGlider';
 import { TrickSystem } from './entities/TrickSystem';
 import { BikeCollisionReport, BikePhysics, type PhysicsEvents } from './entities/BikePhysics';
 import { GliderPhysics } from './entities/GliderPhysics';
-import { buildGliderCourse, GliderCourseRig } from './world/GliderCourse';
+import { buildGliderCourse, GliderCourseRig, gliderRayBlocked } from './world/GliderCourse';
 import { AutoAim } from './entities/AutoAim';
 import { BigMoments } from './entities/BigMoments';
 import { GhostRecorder, GhostRider } from './entities/GhostRider';
@@ -1805,21 +1805,16 @@ class CanyonRideApp {
     partials.push(() => moments.dispose());
     const ghost = new GhostRider(path, this.isGliderMode ? this.glider : this.bike);
     partials.push(() => ghost.dispose());
-    const gliderCourse = this.isGliderMode ? buildGliderCourse(path, this.shaderUniforms) : null;
-    if (gliderCourse) partials.push(() => gliderCourse.dispose());
 
     this.reportLoadingProgress(mapPct(0.84), 'BUILDING COLLISION INDEX');
     await yieldToPaint();
     if (isCancelled()) {
-      disposeMidway(atmosphere, encounters, moments, ghost, gliderCourse);
+      disposeMidway(atmosphere, encounters, moments, ghost);
       return;
     }
 
     const stagingGroup = new THREE.Group();
     stagingGroup.add(worldGeo.group, riverMesh, props.group, atmosphere.group, encounters.group, moments.group, ghost.root);
-    if (gliderCourse) {
-      stagingGroup.add(gliderCourse.group);
-    }
     worldGeo.group.updateMatrixWorld(true);
     props.group.updateMatrixWorld(true);
     const obstacles = new WorldObstacleIndex(
@@ -1829,6 +1824,11 @@ class CanyonRideApp {
       [...worldGeo.solidStructures, ...props.solidSigns],
       path.isCircuit
     );
+    const gliderCourse = this.isGliderMode ? buildGliderCourse(path, this.shaderUniforms, gliderRayBlocked(obstacles)) : null;
+    if (gliderCourse) {
+      partials.push(() => gliderCourse.dispose());
+      stagingGroup.add(gliderCourse.group);
+    }
 
     const nextPhysics = new BikePhysics(path, this.tricks, worldGeo.sampleTerrainSurface);
     nextPhysics.assist = this.assist;
@@ -2079,11 +2079,7 @@ class CanyonRideApp {
       tailRidersEnabled: () => this.enemiesOn() && !this.isSplitScreen,
     });
     const ghost = new GhostRider(path, this.isGliderMode ? this.glider : this.bike);
-    const gliderCourse = this.isGliderMode ? buildGliderCourse(path, this.shaderUniforms) : null;
     this.scene.add(worldGeo.group, riverMesh, props.group, atmosphere.group, encounters.group, moments.group, ghost.root);
-    if (gliderCourse) {
-      this.scene.add(gliderCourse.group);
-    }
     worldGeo.group.updateMatrixWorld(true);
     props.group.updateMatrixWorld(true);
     const obstacles = new WorldObstacleIndex(
@@ -2093,6 +2089,10 @@ class CanyonRideApp {
       [...worldGeo.solidStructures, ...props.solidSigns],
       path.isCircuit
     );
+    const gliderCourse = this.isGliderMode ? buildGliderCourse(path, this.shaderUniforms, gliderRayBlocked(obstacles)) : null;
+    if (gliderCourse) {
+      this.scene.add(gliderCourse.group);
+    }
     this.world = { path, worldGeo, riverMesh, props, atmosphere, encounters, moments, ghost, obstacles, gliderCourse };
     this.attachNuggets(path);
     this.hud.setCircuitMap(path);
@@ -2850,8 +2850,9 @@ class CanyonRideApp {
   private recordKey(): string {
     const forgivingLinear = this.forgivingGaps && (this.route === 'descent' || this.route === 'climb');
     const layout = forgivingLinear ? `${LAYOUT_VERSION}.f${FORGIVING_LAYOUT_REVISION}` : `${LAYOUT_VERSION}`;
-    // Glider courses gained boost rings and slalom ribbons (v2), so their old records and ghosts do not apply
-    return `${layout}${this.route === 'glider' ? '.g2' : ''}|${this.loadedWorldKey}${this.runAssisted ? '|assist' : ''}${this.enemiesEnabled ? '' : '|peaceful'}${mutatorSuffix(this.runMutators)}`;
+    // Glider courses gained boost rings and slalom ribbons (g2), then rings moved out of rock and within reach (g3),
+    // so older records and ghosts do not apply
+    return `${layout}${this.route === 'glider' ? '.g3' : ''}|${this.loadedWorldKey}${this.runAssisted ? '|assist' : ''}${this.enemiesEnabled ? '' : '|peaceful'}${mutatorSuffix(this.runMutators)}`;
   }
 
   private parTime(): number {

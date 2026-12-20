@@ -104,3 +104,57 @@ test('glider course mixes in boost rings and slalom ribbons that count once', as
   }
   assert.ok(kinds.has('boost') && kinds.has('slalom'), [...kinds].join());
 });
+
+test('glider rings stay within a glide of the ring before them and river gates hang over the water', async () => {
+  const { buildGliderCourse } = await import('../src/world/GliderCourse');
+  for (const seed of ['GL-0', 'GL-1', 'GL-2', 'GL-4', 'GL-8']) {
+    const path = new CanyonPath(seed, createCanyonTheme(seed, { route: 'glider' }), 'glider', {});
+    const course = buildGliderCourse(path, {} as never);
+    let prev = course.launchOrigin;
+    for (const r of course.rings) {
+      const run = Math.hypot(r.position.x - prev.x, r.position.z - prev.z);
+      // Steepest dive the wing holds is ~54 deg; nothing but a bridge ring sits more than 22 m above the one before
+      assert.ok(prev.y - r.position.y <= run * 1.0, `${seed} ring ${r.id}: drop ${prev.y - r.position.y} in ${run} m`);
+      if (r.kind !== 'under_bridge' && prev !== course.launchOrigin) {
+        assert.ok(r.position.y - prev.y <= 22 + 1e-6, `${seed} ring ${r.id}: climb ${r.position.y - prev.y}`);
+      }
+      if (r.kind === 'river') {
+        const dw = path.sampleDualWall(r.s);
+        assert.ok(Math.hypot(r.position.x - dw.riverCenter.x, r.position.z - dw.riverCenter.z) <= 2.01, `${seed} river gate ${r.id} off the water`);
+      }
+      prev = r.position;
+    }
+    course.dispose();
+  }
+});
+
+test('glider rings blocked by a structure slide clear or drop out, a ribbon as a whole', async () => {
+  const { buildGliderCourse } = await import('../src/world/GliderCourse');
+  const seed = 'GL-2';
+  const path = new CanyonPath(seed, createCanyonTheme(seed, { route: 'glider' }), 'glider', {});
+  const plain = buildGliderCourse(path, {} as never);
+  const sky = plain.rings.find((r) => r.kind === 'sky' && r.s > 600)!;
+  const gate = plain.rings.find((r) => r.kind === 'slalom')!;
+  // A pillar 4 m wide through the sky ring's centre, and a solid block swallowing one ribbon gate and everything near it
+  const pillar = sky.position.clone();
+  const block = gate.position.clone();
+  const blocked = (o: THREE.Vector3, d: THREE.Vector3, max: number) => {
+    for (let t = 0; t <= max; t += 0.5) {
+      const x = o.x + d.x * t;
+      const y = o.y + d.y * t;
+      const z = o.z + d.z * t;
+      if (Math.hypot(x - pillar.x, z - pillar.z) < 2) return true;
+      if (Math.abs(x - block.x) < 60 && Math.abs(y - block.y) < 30 && Math.abs(z - block.z) < 60) return true;
+    }
+    return false;
+  };
+  const course = buildGliderCourse(path, {} as never, blocked);
+  const moved = course.rings.find((r) => r.id === sky.id);
+  assert.ok(!moved || moved.position.distanceTo(pillar) >= sky.radius + 2, 'sky ring still threaded by the pillar');
+  assert.equal(course.rings.filter((r) => r.ribbonId === gate.ribbonId).length, 0, 'blocked ribbon kept some of its gates');
+  for (const r of course.rings) {
+    if (r.kind === 'slalom') assert.equal(course.rings.filter((o) => o.ribbonId === r.ribbonId).length, 5);
+  }
+  plain.dispose();
+  course.dispose();
+});
