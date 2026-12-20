@@ -175,3 +175,23 @@ test('Assisted riders steer round the Lap 2 rockfall instead of crashing into it
   }
   assert.equal(crashes, 0, `crashed ${crashes} times at the rockfall`);
 });
+
+test('Auto Steering keeps to the safe line in flight and clears barricades past crests', () => {
+  const input = handsOffInput() as { -readonly [K in keyof PlayerInput]: PlayerInput[K] };
+  input.steerHold = false;
+  input.isTouchActive = false;
+  const crashes: string[] = [];
+  for (const [seed, route, until] of [['DUST-12', 'climb', 260], ['BRYCE-33', 'climb', 800]] as const) {
+    const path = new CanyonPath(seed, createCanyonTheme(seed), route, {});
+    const bike = new BikePhysics(path, new TrickSystem());
+    bike.assist = true;
+    bike.autoThrottle = true;
+    bike.resetToStart();
+    for (let i = 0; i < 120 * 90 && bike.s < until; i++) {
+      const ev = bike.step(1 / 120, input, false, i / 120);
+      if (ev.hitHazard?.crashed) crashes.push(`${seed} ${route} ${ev.hitHazard.kind}@${bike.s.toFixed(0)}`);
+      if (ev.finished || bike.hp <= 0) break;
+    }
+  }
+  assert.deepEqual(crashes, []);
+});

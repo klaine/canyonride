@@ -1000,14 +1000,16 @@ export class BikePhysics {
       this.slideYaw *= Math.exp(-5 * dt);
       this.driftAngle *= Math.exp(-4.5 * dt);
       this.latAccelVisual *= Math.exp(-6 * dt);
+      // Never air-steer back uphill after dropping off a cliff below the trail deck
+      const fallenOffCliff = this.offCliff && (this.cliffSlideTime > 0 || this.y < ps.ledgeY - 0.45);
       if (guided) {
-        // Guided / Auto Steering gently straightens out heading in flight
-        this.headingOffset *= Math.exp(-1.8 * dt);
+        // Guided / Auto Steering keeps easing onto the safe line in flight: crests often launch the bike
+        // just before a hazard, and straightening out there carries it into the hazard's span.
+        const target = fallenOffCliff ? 0 : this.headingToSafeLine();
+        this.headingOffset += (target - this.headingOffset) * (1 - Math.exp(-(fallenOffCliff ? 1.8 : 4) * dt));
         this.slideVel *= Math.exp(-1.5 * dt);
       } else {
-        // In Auto Tricks mode, A/D stays free for gentle mid-air steering line adjustments on jumps,
-        // but never lets a rider air-steer back uphill after dropping off a cliff below the trail deck!
-        const fallenOffCliff = this.offCliff && (this.cliffSlideTime > 0 || this.y < ps.ledgeY - 0.45);
+        // In Auto Tricks mode, A/D stays free for gentle mid-air steering line adjustments on jumps
         if (this.tricks.autoTricks && !fallenOffCliff) {
           if (input.steerHold) {
             // Line hold keeps working in flight with the same gentle authority, so a jump taken slightly
