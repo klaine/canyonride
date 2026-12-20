@@ -81,3 +81,25 @@ test('clay pigeons count as targets, and as mid-air hits when shot airborne', ()
   assert.equal(t.targets, 2);
   assert.equal(t.airborneHits, 1);
 });
+
+test('manual tricks pay their premium on clean landings only', async () => {
+  const { TrickSystem } = await import('../src/entities/TrickSystem');
+  const land = (auto: boolean, pitchErr: number) => {
+    const t = new TrickSystem();
+    t.autoTricks = auto;
+    const priv = t as unknown as { jumpRawPoints: number; jumpLabels: string[] };
+    priv.jumpRawPoints = 250;
+    priv.jumpLabels = ['BACKFLIP'];
+    return t.evaluateLanding(0.8, pitchErr, 0);
+  };
+  const clean = land(false, 0.3);
+  const perfect = land(false, 0.05);
+  const sketchy = land(false, 0.7);
+  assert.equal(clean.grade, 'clean');
+  // 250 x1.5 (x1.875 near perfect), then x2 for the multiplier the landing just raised
+  assert.equal(clean.pointsAwarded, 750);
+  assert.equal(perfect.pointsAwarded, 938);
+  assert.equal(sketchy.grade, 'sloppy');
+  // Half of the plain 250: a sketchy landing is not paid the manual premium
+  assert.equal(sketchy.pointsAwarded, 125);
+});

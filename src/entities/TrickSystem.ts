@@ -554,8 +554,8 @@ export class TrickSystem {
         impact: 1.0,
       };
     } else if (totalErr > 0.56 && airTime > 0.35) {
-      // Sloppy / sketchy landing
-      const pts = Math.round(rawTotal * 0.5);
+      // Sloppy / sketchy landing: half the base value, without the clean-landing manual premium
+      const pts = Math.round((rawTotal / manualPremium) * 0.5);
       if (pts > 0) {
         this.tricksLanded += Math.max(1, this.jumpLabels.length);
         const awarded = this.pushCallout(`SKETCHY LANDING`, pts, 'trick', true);
