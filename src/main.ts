@@ -827,6 +827,9 @@ class CanyonRideApp {
     this.canvas.addEventListener('webglcontextlost', () => {
       if (this.phase === 'playing') this.setPhase('paused');
     });
+    // three.js rebuilds its own state first (its listener was added when the renderer was made); what the game
+    // drew into render targets once (sky cube, PMREM environment, far shadows, post history) is redrawn here
+    this.canvas.addEventListener('webglcontextrestored', () => this.handleContextRestored());
     window.addEventListener('pagehide', (ev) => {
       // persisted: frozen for the back/forward cache and may be restored, so keep everything alive
       this.touchControls.resetAllPointers();
@@ -3716,6 +3719,20 @@ class CanyonRideApp {
     this.post?.resize(w, h, pr);
     this.input.syncAimOnResize();
     this.syncSplitViewports();
+  }
+
+  private handleContextRestored(): void {
+    if (!this.engineReady) return;
+    this.skyRig.rebakeAfterContextRestore(this.renderer, this.scene);
+    this.post.resetTemporal();
+    // Timer queries belong to the lost context
+    this.gpuProfiler = null;
+    if (this.dynamicResolution) {
+      const enabled = this.dynamicResolution.enabled;
+      this.dynamicResolution = new DynamicResolution(this.renderer.getContext() as WebGL2RenderingContext, enabled);
+    }
+    this.handleResize();
+    this.lastFrameMs = performance.now();
   }
 
   /** Solo finish / game-over: the title orbit keeps the scene alive behind the card, minus the last frame's effects. */

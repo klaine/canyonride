@@ -112,6 +112,7 @@ Violating any of these causes subtle, hard-to-diagnose bugs:
    - Never allocate `THREE.Vector3` / `Matrix4` / `Quaternion` or geometries inside per-frame or 120 Hz physics loops; use pre-allocated scratch objects and pooled FX (`BarrelExplosionFX`, `PistolCombat`, `RoostFX`).
    - In the physics step use `CanyonPath.samplePathInto` / `getSurfaceInfoInto` with a scratch made by `createPathSample` / `createSurfaceQuery`, one per call site: the next call overwrites it, so never store it. `samplePath` / `getSurfaceInfo` still allocate, for build-time callers that keep results.
    - Any new world geometry, materials, or textures created per-seed **must** be disposed in `disposeCurrentWorld()` (`src/main.ts`) / the owning rig's `dispose()`.
+   - A WebGL context restore empties every render target: anything drawn once and kept (sky cube, PMREM `scene.environment`, far shadow cascades, post history) must be redrawn from `handleContextRestored` (`src/main.ts`). CPU-backed textures re-upload by themselves as long as their data is kept.
 
 7. **Touch Line Hold Is a Heading, Not a Turn Rate (`PlayerInput.steerHold`, a touch option that is OFF by default):**
    - With Line Hold on, `steerAxis` means "heading relative to the trail" (0 = ride parallel to it). `BikePhysics.lineHoldSteer` turns that into the ordinary handlebar command, capped at full lock, and the manual drift physics below it is untouched: do not give touch its own tyre model. In the air (Auto Tricks on) the same target is chased at `AIR_STEER_RATE`.

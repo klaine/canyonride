@@ -11,6 +11,8 @@ export interface SkyEnvironmentRig {
   sunDirection: THREE.Vector3;
   baseSunIntensity: number;
   applyTheme: (theme: CanyonTheme, renderer: THREE.WebGLRenderer, scene: THREE.Scene) => void;
+  /** Redraws the sky cube, the PMREM environment and the far cascades after a WebGL context restore emptied them. */
+  rebakeAfterContextRestore: (renderer: THREE.WebGLRenderer, scene: THREE.Scene) => void;
   setElevationScale: (scale: number) => void;
   setLiveVolumetricClouds: (enabled: boolean) => void;
   setShadowQuality: (quality: ShadowQuality, uniforms?: CanyonShaderUniforms) => void;
@@ -786,6 +788,15 @@ export function createSkyEnvironment(
       updateLightBasis(rig.sunDirection);
       bakeSkyCube(targetRenderer);
       bakePMREM(targetRenderer, targetScene);
+    },
+    rebakeAfterContextRestore(targetRenderer: THREE.WebGLRenderer, targetScene: THREE.Scene) {
+      // The cached keys still match, but the render targets they describe were lost with the old context
+      bakedSkyKey = '';
+      bakedPmremKey = '';
+      envRT = null;
+      bakeSkyCube(targetRenderer);
+      bakePMREM(targetRenderer, targetScene);
+      forceNextCascade = true;
     },
     setElevationScale(scale: number) {
       elevationScale = Math.max(1.0, Math.min(2.2, scale));
