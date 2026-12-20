@@ -1036,7 +1036,7 @@ class CanyonRideApp {
     this.combat = new PistolCombat(this.scene);
 
     this.skyRig.applyTheme(this.currentTheme, this.renderer, this.scene);
-    this.skyRig.setLiveVolumetricClouds(this.graphicsSettings.liveClouds);
+    this.skyRig.setLiveVolumetricClouds(this.graphicsSettings.liveClouds && !this.adaptiveFastMode);
 
     const params = new URLSearchParams(window.location.search);
     const isDevShot = import.meta.env.DEV && params.has('shot');
@@ -1116,7 +1116,7 @@ class CanyonRideApp {
     this.currentTheme = createCanyonTheme(this.seed, this.customOptions);
     this.renderer.toneMappingExposure = this.currentTheme.exposure;
     this.skyRig.applyTheme(this.currentTheme, this.renderer, this.scene);
-    this.skyRig.setLiveVolumetricClouds(this.graphicsSettings.liveClouds);
+    this.skyRig.setLiveVolumetricClouds(this.graphicsSettings.liveClouds && !this.adaptiveFastMode);
 
     if (!this.isSoftware && !this.isMobileLite) {
       this.dynamicResolution = new DynamicResolution(
@@ -2701,7 +2701,7 @@ class CanyonRideApp {
     // Fast mode keeps its cut-down shadows, filtering & sharpness until a reload; the choice is still saved for then
     if (!this.isSoftware && !this.isMobileLite && !this.adaptiveFastMode && this.engineReady) {
       this.post.setGraphicsSettings(this.graphicsSettings);
-      this.skyRig.setLiveVolumetricClouds(this.graphicsSettings.liveClouds);
+      this.skyRig.setLiveVolumetricClouds(this.graphicsSettings.liveClouds && !this.adaptiveFastMode);
       this.skyRig.setShadowQuality(this.graphicsSettings.shadows, this.shaderUniforms);
       this.rockTextures.setTextureQuality(this.graphicsSettings.textures);
       setCanyonTextureSharpness(this.shaderUniforms, this.graphicsSettings.textures);
@@ -4020,6 +4020,7 @@ class CanyonRideApp {
           this.dynamicResolution?.dispose();
           this.dynamicResolution = null;
           this.post.forceDirectRender();
+          this.skyRig.setLiveVolumetricClouds(false);
           this.rockTextures.setFastFilterMode();
           setCanyonTextureSharpness(this.shaderUniforms, 'med');
           this.renderer.setPixelRatio(1.0);
