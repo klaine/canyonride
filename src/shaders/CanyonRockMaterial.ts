@@ -1795,7 +1795,19 @@ export function createCanyonRockMaterial(
           // 1. Lush Alpine Meadow Grass & Moss (Alpine Gorge: sweeping green mountain pastures across slopes & valley floor, bare Dolomite rock on sheer walls!)
           if (uBiomeSurfaceParams.z > 0.01) {
             float timberlineFade = 1.0 - smoothstep(uBiomeSurfaceParams.x - 50.0, uBiomeSurfaceParams.x + 95.0, wPos.y + (mtnPatch - 0.5) * 110.0);
-            float grassSlope = smoothstep(0.24, 0.52, slopeUp + (mtnDetail - 0.5) * 0.22);
+            // Near-field tuft/soil breakup on a dominant-axis projection, so steep grass faces are not smeared down the XZ noise
+            float grassNear = 1.0 - smoothstep(10.0, 110.0, camDist);
+            float tuft = 0.5;
+            if (grassNear > 0.01) {
+              vec3 gAbs = abs(wNorm);
+              vec2 gUV = (gAbs.y >= gAbs.x && gAbs.y >= gAbs.z) ? wPos.xz : (gAbs.x > gAbs.z ? wPos.zy : wPos.xy);
+              tuft = mix(canyonNoise2(gUV * 0.16 + vec2(1.7, 5.9)), canyonNoise2(gUV * 0.5 + vec2(7.3, 2.1)), 0.6);
+              #ifndef CANYON_MOBILE_LITE
+              tuft = mix(tuft, canyonNoise2(gUV * 2.4 + vec2(-4.6, 9.8)), 0.45);
+              #endif
+            }
+            // Noise-offset boundary keeps the grass/cliff edge from running as a straight facet line
+            float grassSlope = smoothstep(0.24, 0.52, slopeUp + (mtnDetail - 0.5) * 0.22 + (tuft - 0.5) * 0.16 * grassNear);
             float riverClear = isRiverBank > 0.5 ? smoothstep(0.8, 3.2, hAboveRiver) : 1.0;
             alpineGrassMask = grassSlope * timberlineFade * riverClear * (1.0 - trailPresence * 0.90) * uBiomeSurfaceParams.z;
             // Subtle dark mossy streaks tucked into wet cliff ledges
@@ -1804,7 +1816,9 @@ export function createCanyonRockMaterial(
             vec3 sunMeadow = mix(emeraldGrass, vec3(0.245, 0.325, 0.092), smoothstep(0.52, 0.84, mtnDetail) * (0.45 + 0.55 * mtnMicro));
             vec3 darkMoss = vec3(0.050, 0.115, 0.042) * (0.75 + 0.50 * mtnMicro);
             rockAlbedo = mix(rockAlbedo, darkMoss, ledgeMoss);
-            rockAlbedo = mix(rockAlbedo, sunMeadow * mix(0.85, 1.15, mtnMicro), alpineGrassMask * 0.96);
+            vec3 tuftTint = mix(vec3(0.50, 0.62, 0.42), vec3(1.40, 1.30, 0.95), smoothstep(0.25, 0.75, tuft));
+            rockAlbedo = mix(rockAlbedo, sunMeadow * mix(0.85, 1.15, mtnMicro) * mix(vec3(1.0), tuftTint, grassNear), alpineGrassMask * 0.96);
+            microOffW += vec3(tuft - 0.5, 0.0, 0.5 - tuft) * 0.05 * grassNear * alpineGrassMask;
             rockCavityAO = mix(rockCavityAO, clamp(0.72 + 0.28 * mtnMicro, 0.52, 1.0), alpineGrassMask * 0.60);
           }
 
