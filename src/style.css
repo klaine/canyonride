@@ -736,7 +736,8 @@ body.playing-cursor:not(.touch-active) .weapon-panel {
 .start-countdown {
   position: fixed;
   left: 50%;
-  top: 30%;
+  /* Below the pace-note alert (top 94px) and the split-screen top panels on short screens */
+  top: max(30%, 200px);
   transform: translate(-50%, -50%);
   pointer-events: none;
   z-index: 24;
