@@ -562,7 +562,11 @@ export class BikePhysics {
     events.thermalBoost = undefined;
     events.clearedStunt = undefined;
     events.enteredSection = undefined;
-    if (this.finished) return events;
+    if (this.finished) {
+      // Parked: collapse the interpolation window so a split-screen finisher doesn't shake between frames
+      this.capturePrevState();
+      return events;
+    }
 
     if (this.ventCooldowns.size > 0) {
       for (const [id, cd] of this.ventCooldowns) {

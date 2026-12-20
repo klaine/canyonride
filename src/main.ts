@@ -4173,6 +4173,8 @@ class CanyonRideApp {
       }
       if (ev.finished && this.splitFinishTimes[slot.idx] === null) {
         this.splitFinishTimes[slot.idx] = this.runTime;
+        // Park the bike: a frozen top speed would keep spinning its wheels and its engine in the mix
+        slot.physics.speed = 0;
         this.audio.playGoalDone();
         const anyoneStillRacing = slots.some(
           (s) => this.splitFinishTimes[s.idx] === null && !this.splitWipedOut[s.idx]
@@ -4600,7 +4602,8 @@ class CanyonRideApp {
     // Continuous engine audio driven by the fastest active rider
     let audioSlotIdx = 0;
     for (let i = 1; i < count; i++) {
-      if (!slots[i].physics.isRespawning && slots[i].physics.speed > slots[audioSlotIdx].physics.speed) {
+      const p = slots[i].physics;
+      if (!p.isRespawning && !p.finished && p.speed > slots[audioSlotIdx].physics.speed) {
         audioSlotIdx = i;
       }
     }
