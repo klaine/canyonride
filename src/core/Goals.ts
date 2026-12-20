@@ -329,6 +329,10 @@ const STYLE: readonly GoalMaker[] = [
       : null,
 ];
 
+/** Counts only what the main trail passes: the high line is optional, so a goal may not depend on it. */
+const mainLine = (path: CanyonPath) => path.encounters.filter((e) => e.branch === 'main');
+const chaseRiders = (path: CanyonPath) => (path.layout.sections.some((s) => s.type === 'chase') ? 2 : 0);
+
 const GUNS: readonly GoalMaker[] = [
   ({ path, scale }) => {
     const mult = path.isCircuit ? (path.infiniteLaps ? 3 : path.totalLaps) : 1;
@@ -340,18 +344,16 @@ const GUNS: readonly GoalMaker[] = [
   () => atLeast('airshot', 'Hit 2 targets in mid-air', 2, (t) => t.airborneHits),
   ({ path, enemies }) => {
     const mult = path.isCircuit ? (path.infiniteLaps ? 3 : path.totalLaps) : 1;
-    const available = path.encounters.reduce((n, e) => n + e.banditCount, 0) * mult;
+    const available = mainLine(path).reduce((n, e) => n + e.banditCount, 0) * mult + chaseRiders(path);
     const n = Math.min(6, Math.floor(available * 0.5));
     return enemies && n >= 3 ? atLeast('outlaws', `Take down ${n} outlaws`, n, (t) => t.outlaws) : null;
   },
   ({ path, enemies }) => {
-    const bandits =
-      path.encounters.reduce((n, e) => n + e.banditCount, 0) +
-      (path.layout.sections.some((s) => s.type === 'chase') ? 2 : 0);
+    const bandits = mainLine(path).reduce((n, e) => n + e.banditCount, 0) + chaseRiders(path);
     return enemies && bandits >= 2 ? atLeast('headshots', 'Land 2 headshots', 2, (t) => t.headshots) : null;
   },
   ({ path }) =>
-    path.encounters.reduce((n, e) => n + e.barrelCount, 0) >= 4
+    mainLine(path).reduce((n, e) => n + e.barrelCount, 0) >= 4
       ? atLeast('barrels', 'Blow up 2 barrels', 2, (t) => t.barrels)
       : null,
   ({ path, enemies }) =>
