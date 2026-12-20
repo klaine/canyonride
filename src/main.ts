@@ -4243,7 +4243,16 @@ class CanyonRideApp {
     for (let r = 0; r < count; r++) {
       places[rankedOrder[r]] = r + 1;
     }
-    const leadRider = slots[rankedOrder[0]].physics;
+    // Finished and wiped-out riders rank first but are parked: the moments follow whoever is still racing
+    let leadSlot = slots[rankedOrder[0]];
+    for (let r = 0; r < count; r++) {
+      const sl = slots[rankedOrder[r]];
+      if (this.splitFinishTimes[sl.idx] === null && !this.splitWipedOut[sl.idx]) {
+        leadSlot = sl;
+        break;
+      }
+    }
+    const leadRider = leadSlot.physics;
     this.world.worldGeo.updateLandmarks(this.elapsed);
     this.world.moments.update(dt, this.elapsed, leadRider);
 

@@ -34,6 +34,8 @@ export class BigMoments {
   private bridgeCollapse: BridgeCollapse | null = null;
   private readonly rockMat: THREE.MeshStandardMaterial;
   private readonly hooks: MomentHooks;
+  /** Moments write shove/flooded only on the rider they are handed; split-screen hands over on a lead change. */
+  private lastRider: BikePhysics | null = null;
 
   constructor({ path, uniforms, hooks, bike, decks, boulder, cliffAt, encounters, enemiesEnabled }: BigMomentsInput) {
     this.path = path;
@@ -77,6 +79,10 @@ export class BigMoments {
   }
 
   update(dt: number, time: number, rider: BikePhysics): void {
+    if (this.lastRider !== rider) {
+      this.releaseRider();
+      this.lastRider = rider;
+    }
     // On circuit runs, Lap 1 is a clean sighting lap; Big Moments & bridge collapse fire starting Lap 2!
     if (this.path.isCircuit && rider.lap < 2) return;
     for (const m of this.moments) m.update(dt, time, rider);
@@ -96,8 +102,16 @@ export class BigMoments {
     this.hooks.dustVolume(null);
   }
 
+  private releaseRider(): void {
+    if (!this.lastRider) return;
+    this.lastRider.shove = 0;
+    this.lastRider.flooded = false;
+    this.lastRider = null;
+  }
+
   reset(): void {
     for (const m of this.moments) m.reset();
+    this.releaseRider();
     this.hooks.rumble(0);
     this.hooks.dustVolume(null);
   }
