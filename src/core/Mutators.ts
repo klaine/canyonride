@@ -3,6 +3,8 @@
  * terrain (the worker and the world key know nothing about them). DOM- and three.js-free so node can test it.
  */
 
+import { SeededRandom } from './SeededRandom';
+
 export type MutatorId = 'glass' | 'timeattack' | 'pacifist' | 'lowgrav';
 
 export interface MutatorDef {
@@ -31,6 +33,11 @@ const BY_ID = new Map<string, MutatorDef>(MUTATORS.map((m) => [m.id, m]));
 
 export function mutatorDef(id: MutatorId): MutatorDef {
   return BY_ID.get(id)!;
+}
+
+/** Today's twist: a pure function of the daily seed string, so everyone gets the same one. */
+export function dailyMutator(seed: string): MutatorId {
+  return MUTATORS[new SeededRandom(`${seed}-mutator-v1`).int(0, MUTATORS.length - 1)].id;
 }
 
 /** "glass,pacifist" (URL) or a JSON array (storage) to a de-duplicated list in canonical order. */

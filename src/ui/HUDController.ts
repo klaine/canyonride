@@ -875,9 +875,14 @@ export class HUDController {
     }
   }
 
-  setMutatorUI(active: readonly string[], unavailable = false): void {
-    for (const btn of this.mutatorPills) btn.classList.toggle('active', active.includes(btn.dataset.mutator ?? ''));
+  /** `daily`: today's canyon is showing, which brings its own twist in place of the player's picks. */
+  setMutatorUI(active: readonly string[], unavailable = false, daily = false): void {
+    for (const btn of this.mutatorPills) {
+      btn.classList.toggle('active', !daily && active.includes(btn.dataset.mutator ?? ''));
+      btn.disabled = daily;
+    }
     this.mutatorRow?.classList.toggle('hidden', unavailable);
+    if (this.mutatorRow) this.mutatorRow.dataset.daily = daily ? 'on' : 'off';
   }
 
   setAssistUI(enabled: boolean): void {
@@ -1846,11 +1851,12 @@ export class HUDController {
     this.titleRecord.textContent = text;
   }
 
-  setDailyButton(streak: number, doneToday: boolean): void {
+  setDailyButton(streak: number, doneToday: boolean, twist = ''): void {
     this.dailyBtn.textContent = doneToday ? `DAILY ✓ ${streak}` : streak > 0 ? `DAILY · ${streak}` : 'DAILY';
+    const twistNote = twist ? ` Today's twist: ${twist}.` : '';
     this.dailyBtn.title = doneToday
-      ? `Done for today. Streak: ${streak} day${streak === 1 ? '' : 's'}`
-      : 'A new canyon every day, the same for everyone';
+      ? `Done for today. Streak: ${streak} day${streak === 1 ? '' : 's'}.${twistNote}`
+      : `A new canyon every day, the same for everyone.${twistNote}`;
   }
 
   /** Announces a new section for a couple of seconds. */

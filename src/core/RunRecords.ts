@@ -20,6 +20,10 @@ export interface DailyProgress {
   /** Last day finished (YYYY-MM-DD) and how many days in a row that makes. */
   lastDay: string;
   streak: number;
+  /** Longest streak ever; saves from before it existed start from their current streak. */
+  bestStreak: number;
+  /** Daily canyons finished under that day's mutator. */
+  mutatorsCleared: number;
 }
 
 const MEDAL_ORDER: readonly Medal[] = ['none', 'bronze', 'silver', 'gold'];
@@ -119,18 +123,48 @@ export function dailySeed(now: Date): string {
   return `DAILY-${dayString(now)}`;
 }
 
-export function getDaily(now: Date): DailyProgress & { doneToday: boolean } {
-  const saved = read<DailyProgress>(DAILY_KEY, { lastDay: '', streak: 0 });
+const count = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0);
+
+/** Reads whatever is stored (including saves from before the newer fields) into a complete record. */
+export function sanitizeDaily(raw: unknown): DailyProgress {
+  const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const streak = count(o.streak);
+  return {
+    lastDay: typeof o.lastDay === 'string' ? o.lastDay : '',
+    streak,
+    bestStreak: Math.max(streak, count(o.bestStreak)),
+    mutatorsCleared: count(o.mutatorsCleared),
+  };
+}
+
+/** The saved progress as it stands on `now`: a streak not finished today or yesterday has lapsed. */
+export function dailyStatus(saved: DailyProgress, now: Date): DailyProgress & { doneToday: boolean } {
   const today = dayString(now);
   const yesterday = dayString(new Date(now.getTime() - 86_400_000));
   const alive = saved.lastDay === today || saved.lastDay === yesterday;
-  return { lastDay: saved.lastDay, streak: alive ? saved.streak : 0, doneToday: saved.lastDay === today };
+  return { ...saved, streak: alive ? saved.streak : 0, doneToday: saved.lastDay === today };
 }
 
-export function finishDaily(now: Date): DailyProgress {
-  const { streak, doneToday, lastDay } = getDaily(now);
-  if (doneToday) return { lastDay, streak };
-  const progress: DailyProgress = { lastDay: dayString(now), streak: streak + 1 };
-  write(DAILY_KEY, JSON.stringify(progress));
+/** Banks a finished daily canyon. `cleared` is true when it was ridden under the day's mutator. */
+export function advanceDaily(saved: DailyProgress, now: Date, cleared: boolean): DailyProgress {
+  const status = dailyStatus(saved, now);
+  if (status.doneToday) return saved;
+  const streak = status.streak + 1;
+  return {
+    lastDay: dayString(now),
+    streak,
+    bestStreak: Math.max(saved.bestStreak, streak),
+    mutatorsCleared: saved.mutatorsCleared + (cleared ? 1 : 0),
+  };
+}
+
+export function getDaily(now: Date): DailyProgress & { doneToday: boolean } {
+  return dailyStatus(sanitizeDaily(read<unknown>(DAILY_KEY, null)), now);
+}
+
+export function finishDaily(now: Date, cleared = false): DailyProgress {
+  const saved = sanitizeDaily(read<unknown>(DAILY_KEY, null));
+  const progress = advanceDaily(saved, now, cleared);
+  if (progress !== saved) write(DAILY_KEY, JSON.stringify(progress));
   return progress;
 }

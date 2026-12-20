@@ -73,7 +73,7 @@ import { chooseGoals, createTally, Goal, goalState, Medal, medalFor, nuggetGoal,
 import { GoldNuggetRig } from './world/GoldNuggets';
 import {
   LOW_GRAVITY_SCALE, MUTATORS_KEY, TIME_ATTACK_SECONDS, TIME_ATTACK_SECTION_BONUS, mutatorDef, mutatorSuffix,
-  mutatorSummary, parseMutators, scoreMultiplier, type MutatorId,
+  dailyMutator, mutatorSummary, parseMutators, scoreMultiplier, type MutatorId,
 } from './core/Mutators';
 import { dailySeed, finishDaily, getDaily, getRecord, loadGhost, saveGhost, saveRun, type RunRecord } from './core/RunRecords';
 import { FORGIVING_LAYOUT_REVISION, LAYOUT_VERSION } from './world/RunLayout';
@@ -280,6 +280,8 @@ class CanyonRideApp {
   private enemiesEnabled = true;
   /** Run mutators the player switched on (solo bike only; see activeMutators). */
   private mutators: MutatorId[] = [];
+  /** What this run was set up with (see syncMutators); the per-frame code reads this, not activeMutators. */
+  private runMutators: MutatorId[] = [];
   private mutGlass = false;
   private mutTimeAttack = false;
   private timeAttackLeft = 0;
@@ -2712,7 +2714,17 @@ class CanyonRideApp {
   /** Mutators in force for this run: none in split-screen or the glider. */
   private activeMutators(): MutatorId[] {
     if (this.isSplitScreen || this.isGliderMode) return [];
-    return this.mutators;
+    // Today's canyon comes with today's twist, whatever the player switched on
+    return this.isDailyCanyon(new Date()) ? [dailyMutator(this.seed)] : this.mutators;
+  }
+
+  /** The daily canyon as everyone rides it: today's seed, route and style, with the weather and light the seed deals. */
+  private isDailyCanyon(now: Date): boolean {
+    const defaultEnv =
+      (!this.customOptions.biome || this.customOptions.biome === 'auto') &&
+      (!this.customOptions.timeOfDay || this.customOptions.timeOfDay === 'auto') &&
+      (!this.customOptions.weather || this.customOptions.weather === 'auto');
+    return this.route === 'descent' && this.linearArchetype === 'auto' && this.seed === dailySeed(now) && defaultEnv;
   }
 
   /** Pacifist counts as enemies off, without touching the player's own enemies switch. */
@@ -2723,13 +2735,14 @@ class CanyonRideApp {
   /** Re-reads the mutators at the start of a run: clock, gravity and the title card's chips. */
   private syncMutators(): void {
     const active = this.activeMutators();
+    this.runMutators = active;
     this.mutGlass = active.includes('glass');
     this.mutTimeAttack = active.includes('timeattack');
     this.timeAttackLeft = TIME_ATTACK_SECONDS;
     this.mutatorBadgeText = '';
     this.mutatorBadgeSecond = -1;
     if (this.physics) this.physics.gravityScale = active.includes('lowgrav') ? LOW_GRAVITY_SCALE : 1;
-    this.hud.setMutatorUI(this.mutators, this.isSplitScreen || this.isGliderMode);
+    this.hud.setMutatorUI(this.mutators, this.isSplitScreen || this.isGliderMode, this.isDailyCanyon(new Date()));
   }
 
   private toggleMutator(id: MutatorId): void {
@@ -2748,27 +2761,32 @@ class CanyonRideApp {
     this.refreshChallenge();
   }
 
+  /** The banner at the lights going green; the daily's twist is named as such. */
+  private announceMutators(): void {
+    if (this.runMutators.length === 0 || this.isSplitScreen || this.isGliderMode) return;
+    const daily = this.isDailyCanyon(new Date());
+    const name = daily ? `DAILY TWIST · ${mutatorSummary(this.runMutators)}` : mutatorSummary(this.runMutators);
+    const blurbs = this.runMutators.map((id) => mutatorDef(id).blurb).join(' · ');
+    this.hud.showSection(name, `${blurbs} · SCORE ×${scoreMultiplier(this.runMutators).toFixed(2).replace(/0$/, '')}`);
+  }
+
   /** Mutator text for the HUD badge row; the Time Attack clock only rebuilds the string once a second. */
   private mutatorBadge(): string {
-    if (!this.runMutatorsActive()) return '';
+    if (this.runMutators.length === 0) return '';
     const left = this.mutTimeAttack ? Math.max(0, Math.ceil(this.timeAttackLeft)) : -2;
     if (left !== this.mutatorBadgeSecond) {
       this.mutatorBadgeSecond = left;
-      const parts = this.activeMutators().map((id) => mutatorDef(id).label.toUpperCase());
+      const parts = this.runMutators.map((id) => mutatorDef(id).label.toUpperCase());
       this.mutatorBadgeText = parts.join(' · ') + (left >= 0 ? ` ${left}S` : '');
     }
     return this.mutatorBadgeText;
-  }
-
-  private runMutatorsActive(): boolean {
-    return this.mutGlass || this.mutTimeAttack || this.activeMutators().length > 0;
   }
 
   /** Best times, medals & ghosts are kept per canyon, and apart for Assist/Side-guided & Peaceful (no-enemy) runs. */
   private recordKey(): string {
     const forgivingLinear = this.forgivingGaps && (this.route === 'descent' || this.route === 'climb');
     const layout = forgivingLinear ? `${LAYOUT_VERSION}.f${FORGIVING_LAYOUT_REVISION}` : `${LAYOUT_VERSION}`;
-    return `${layout}|${this.loadedWorldKey}${this.runAssisted ? '|assist' : ''}${this.enemiesEnabled ? '' : '|peaceful'}${mutatorSuffix(this.activeMutators())}`;
+    return `${layout}|${this.loadedWorldKey}${this.runAssisted ? '|assist' : ''}${this.enemiesEnabled ? '' : '|peaceful'}${mutatorSuffix(this.runMutators)}`;
   }
 
   private parTime(): number {
@@ -2815,10 +2833,18 @@ class CanyonRideApp {
       parts.push(`BEST LAP ${formatTime(record.bestLap)}`);
     }
     if (record && record.bestScore > 0) parts.push(`${record.bestScore.toLocaleString()} PTS`);
+    if (this.isDailyCanyon(new Date()) && this.runMutators.length > 0) {
+      parts.unshift(`DAILY TWIST: ${mutatorSummary(this.runMutators)}`);
+    }
     this.hud.setRecordLine(parts.join(' · '));
     const { streak, doneToday } = getDaily(new Date());
-    this.hud.setDailyButton(streak, doneToday);
+    this.hud.setDailyButton(streak, doneToday, this.dailyTwistLabel());
     this.refreshLiveryPicker();
+  }
+
+  /** Today's twist for the Daily button's tooltip, whatever canyon is showing. */
+  private dailyTwistLabel(): string {
+    return this.isSplitScreen || this.route === 'glider' ? '' : mutatorDef(dailyMutator(dailySeed(new Date()))).label;
   }
 
   private attachNuggets(path: CanyonPath): void {
@@ -4042,7 +4068,10 @@ class CanyonRideApp {
         this.hud.setCountdown(label);
         this.audio.playCountdownBeep(label === 'GO!');
       }
-      if (this.startHold <= 0) this.startGoTimer = 0.6;
+      if (this.startHold <= 0) {
+        this.startGoTimer = 0.6;
+        this.announceMutators();
+      }
       return;
     }
     this.startGoTimer -= rawDt;
@@ -5629,7 +5658,7 @@ class CanyonRideApp {
           : 0
         : Math.max(0, Math.round((parTime * 1.4 - this.runTime) * 45))
       : 0;
-    const mutators = this.activeMutators();
+    const mutators = this.runMutators;
     const finalScore = Math.round((this.tricks.score + timeBonus) * scoreMultiplier(mutators));
     const acc =
       this.combat.shotsFired > 0
@@ -5780,19 +5809,8 @@ class CanyonRideApp {
     } else if (result.newBestTime) {
       saveGhost(key, this.recorder.encode());
     }
-    const defaultDailyEnv =
-      (!this.customOptions.biome || this.customOptions.biome === 'auto') &&
-      (!this.customOptions.timeOfDay || this.customOptions.timeOfDay === 'auto') &&
-      (!this.customOptions.weather || this.customOptions.weather === 'auto');
-    if (
-      won &&
-      this.route === 'descent' &&
-      this.linearArchetype === 'auto' &&
-      this.seed === dailySeed(now) &&
-      this.enemiesEnabled &&
-      defaultDailyEnv
-    ) {
-      const { streak } = finishDaily(now);
+    if (won && this.enemiesEnabled && this.isDailyCanyon(now)) {
+      const { streak } = finishDaily(now, this.runMutators.length > 0);
       this.hud.setDailyButton(streak, true);
     }
     return result;
@@ -5884,7 +5902,7 @@ class CanyonRideApp {
         weather: this.currentTheme.weatherId,
         weatherLabel: this.currentTheme.weatherLabel,
         enemiesEnabled: this.enemiesEnabled,
-        mutators: this.activeMutators(),
+        mutators: this.runMutators,
         timeAttackLeft: this.mutTimeAttack ? Math.round(this.timeAttackLeft * 10) / 10 : null,
         playerCount: this.playerCount,
         twoPlayerMode: this.isSplitScreen,

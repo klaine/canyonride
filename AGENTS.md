@@ -136,7 +136,7 @@ Violating any of these causes subtle, hard-to-diagnose bugs:
    - `WorldObstacleIndex.castRay` ignores `Object3D.visible`, because that flag is driven by distance culling, per-viewport culling in split-screen, and roof hiding for the side/top cameras. To remove a structure from bullet/LOS/glider collision, set `userData[COLLIDER_OFF] = true` on it or on a group inside its registered structure (see `QuarryProps.ts` barricades), alongside hiding it.
    - Run-start state of collapsed bridges lives in `CanyonPath.resetCollapsedBridges()`; do not `clear()` `collapsedBridgeIds` directly, or the seed's pre-broken linear bridges become rideable air.
 
-12. **Run Mutators Are Runtime Rules Only (`Mutators.ts`):** they never feed the worker, `computeWorldKey`, path, theme or terrain. They add `mutatorSuffix` to `recordKey()` (empty when none, so old records survive) and are ignored in split-screen and the glider (`activeMutators()` in `src/main.ts`). Low Gravity is `BikePhysics.gravityScale`; Pacifist goes through `enemiesOn()`, never `enemiesEnabled`.
+12. **Run Mutators Are Runtime Rules Only (`Mutators.ts`):** they never feed the worker, `computeWorldKey`, path, theme or terrain. They add `mutatorSuffix` to `recordKey()` (empty when none, so old records survive) and are ignored in split-screen and the glider (`activeMutators()` in `src/main.ts`). On today's daily canyon (`isDailyCanyon`) the date-seeded `dailyMutator(seed)` replaces the player's picks. Low Gravity is `BikePhysics.gravityScale`; Pacifist goes through `enemiesOn()`, never `enemiesEnabled`.
 
 ---
 
@@ -147,7 +147,7 @@ Violating any of these causes subtle, hard-to-diagnose bugs:
 - Career (`src/core/Career.ts`, DOM-free): `canyonride_career_v1` holds lifetime solo totals and the chosen bike livery; unlocked liveries are derived from the totals (`LIVERY_UNLOCKS`). Split-screen riders keep the fixed P1-P4 liveries.
 - Graphics (`GraphicsSettings.ts`): `canyonride_graphics_v2`.
 - Controls (`ControlBindings.ts`): `canyonride_controls_v1`.
-- Records & ghosts (`RunRecords.ts`): `canyonride_records_v1`, `canyonride_ghost_v1:<key>`, `canyonride_daily_v1`.
+- Records & ghosts (`RunRecords.ts`): `canyonride_records_v1`, `canyonride_ghost_v1:<key>`, `canyonride_daily_v1` (`{lastDay, streak, bestStreak, mutatorsCleared}`; `sanitizeDaily` fills fields old saves lack).
 
 ---
 
