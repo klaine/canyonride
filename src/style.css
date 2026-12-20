@@ -230,7 +230,8 @@ body.touch-active.playing-cursor {
 }
 
 .descent-panel {
-  width: min(410px, 44vw);
+  /* 36vw keeps the panel clear of the centred trail banner on 1024-wide screens */
+  width: min(410px, 36vw);
   padding: 10px 14px;
 }
 
@@ -368,6 +369,13 @@ body.touch-active.playing-cursor {
   letter-spacing: 0.06em;
   color: var(--muted-stone);
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+}
+
+#hud-seed-badge {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .descent-sub #hud-progress-pct {
