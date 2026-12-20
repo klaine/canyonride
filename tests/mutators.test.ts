@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MUTATORS, dailyMutator, mutatorSuffix, parseMutators, scoreMultiplier } from '../src/core/Mutators';
-import { advanceDaily, sanitizeDaily } from '../src/core/RunRecords';
+import { advanceDaily, dailyRoute, dailyStatus, sanitizeDaily, type DailyProgress } from '../src/core/RunRecords';
 
 test('the default record key is untouched when no mutator is on', () => {
   assert.equal(mutatorSuffix([]), '');
@@ -31,9 +31,9 @@ test('the daily mutator is a pure function of the date seed', () => {
 
 test('old daily saves load with the new fields filled in', () => {
   assert.deepEqual(sanitizeDaily({ lastDay: '2026-12-19', streak: 4 }), {
-    lastDay: '2026-12-19', streak: 4, bestStreak: 4, mutatorsCleared: 0,
+    lastDay: '2026-12-19', streak: 4, bestStreak: 4, mutatorsCleared: 0, freezes: 0,
   });
-  assert.deepEqual(sanitizeDaily(null), { lastDay: '', streak: 0, bestStreak: 0, mutatorsCleared: 0 });
+  assert.deepEqual(sanitizeDaily(null), { lastDay: '', streak: 0, bestStreak: 0, mutatorsCleared: 0, freezes: 0 });
   assert.equal(sanitizeDaily({ streak: -3, bestStreak: 'x' }).streak, 0);
 });
 
@@ -41,10 +41,42 @@ test('finishing the daily extends the streak, counts the cleared twist, and a re
   const day1 = new Date('2026-12-19T10:00:00Z');
   const day2 = new Date('2026-12-20T23:00:00Z');
   const a = advanceDaily(sanitizeDaily(null), day1, true);
-  assert.deepEqual(a, { lastDay: '2026-12-19', streak: 1, bestStreak: 1, mutatorsCleared: 1 });
+  assert.deepEqual(a, { lastDay: '2026-12-19', streak: 1, bestStreak: 1, mutatorsCleared: 1, freezes: 0 });
   assert.equal(advanceDaily(a, day1, true), a);
   const b = advanceDaily(a, day2, false);
-  assert.deepEqual(b, { lastDay: '2026-12-20', streak: 2, bestStreak: 2, mutatorsCleared: 1 });
+  assert.deepEqual(b, { lastDay: '2026-12-20', streak: 2, bestStreak: 2, mutatorsCleared: 1, freezes: 0 });
   const lapsed = advanceDaily(b, new Date('2026-12-25T08:00:00Z'), true);
-  assert.deepEqual(lapsed, { lastDay: '2026-12-25', streak: 1, bestStreak: 2, mutatorsCleared: 2 });
+  assert.deepEqual(lapsed, { lastDay: '2026-12-25', streak: 1, bestStreak: 2, mutatorsCleared: 2, freezes: 0 });
+});
+
+const prog = (o: Partial<DailyProgress>): DailyProgress => ({
+  lastDay: '2026-12-10', streak: 3, bestStreak: 3, mutatorsCleared: 0, freezes: 0, ...o,
+});
+
+test('one missed day is covered by a freeze, two are not', () => {
+  const missedOne = new Date('2026-12-12T09:00:00Z');
+  assert.equal(dailyStatus(prog({}), missedOne).streak, 0);
+  const held = dailyStatus(prog({ freezes: 1 }), missedOne);
+  assert.equal(held.streak, 3);
+  assert.equal(held.freezePending, true);
+  assert.equal(dailyStatus(prog({ freezes: 2 }), new Date('2026-12-13T09:00:00Z')).streak, 0);
+  const done = advanceDaily(prog({ freezes: 1 }), missedOne, false);
+  assert.equal(done.streak, 4);
+  assert.equal(done.freezes, 0);
+});
+
+test('a seventh straight day earns a freeze, capped at two', () => {
+  const day7 = advanceDaily(prog({ streak: 6, lastDay: '2026-12-19' }), new Date('2026-12-20T09:00:00Z'), false);
+  assert.equal(day7.streak, 7);
+  assert.equal(day7.freezes, 1);
+  const capped = advanceDaily(prog({ streak: 13, lastDay: '2026-12-19', freezes: 2 }), new Date('2026-12-20T09:00:00Z'), false);
+  assert.equal(capped.freezes, 2);
+});
+
+test('the daily route follows the weekday, the same for everyone', () => {
+  const kinds = new Set<string>();
+  for (let d = 13; d <= 19; d++) kinds.add(dailyRoute(new Date(`2026-12-${d}T12:00:00Z`)));
+  assert.deepEqual([...kinds].sort(), ['circuit', 'climb', 'descent', 'glider']);
+  assert.equal(dailyRoute(new Date('2026-12-20T00:00:00Z')), 'descent');
+  assert.equal(dailyRoute(new Date('2026-12-16T23:59:59Z')), 'circuit');
 });

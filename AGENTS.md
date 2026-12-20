@@ -147,7 +147,7 @@ Violating any of these causes subtle, hard-to-diagnose bugs:
 - Career (`src/core/Career.ts`, DOM-free): `canyonride_career_v1` holds lifetime solo totals and the chosen bike livery; unlocked liveries are derived from the totals (`LIVERY_UNLOCKS`). Split-screen riders keep the fixed P1-P4 liveries.
 - Graphics (`GraphicsSettings.ts`): `canyonride_graphics_v2`.
 - Controls (`ControlBindings.ts`): `canyonride_controls_v1`.
-- Records & ghosts (`RunRecords.ts`): `canyonride_records_v1`, `canyonride_ghost_v1:<key>`, `canyonride_daily_v1` (`{lastDay, streak, bestStreak, mutatorsCleared}`; `sanitizeDaily` fills fields old saves lack).
+- Records & ghosts (`RunRecords.ts`): `canyonride_records_v1`, `canyonride_ghost_v1:<key>`, `canyonride_daily_v1` (`{lastDay, streak, bestStreak, mutatorsCleared, freezes}`; `dailyRoute(now)` picks the daily's route from the UTC weekday, and `isDailyCanyon` compares against it; `sanitizeDaily` fills fields old saves lack).
 
 ---
 

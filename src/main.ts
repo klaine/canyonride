@@ -75,7 +75,7 @@ import {
   LOW_GRAVITY_SCALE, MUTATORS_KEY, TIME_ATTACK_SECONDS, TIME_ATTACK_SECTION_BONUS, mutatorDef, mutatorSuffix,
   dailyMutator, mutatorSummary, parseMutators, scoreMultiplier, type MutatorId,
 } from './core/Mutators';
-import { dailySeed, finishDaily, getDaily, getRecord, loadGhost, saveGhost, saveRun, type RunRecord } from './core/RunRecords';
+import { dailyRoute, dailySeed, finishDaily, getDaily, getRecord, loadGhost, saveGhost, saveRun, type RunRecord } from './core/RunRecords';
 import { FORGIVING_LAYOUT_REVISION, LAYOUT_VERSION } from './world/RunLayout';
 import { GpuProfiler, type GpuProfileResult } from './debug/GpuProfiler';
 import type { MomentHooks } from './entities/moments/Moment';
@@ -637,6 +637,10 @@ class CanyonRideApp {
     this.circuitMode = this.loadSwitch(CIRCUIT_MODE_KEY, hotLapFlag, false) ? 'hotlap' : 'race';
     if (urlHotLap && ['on', 'true', '1'].includes(urlHotLap) && !urlRoute) {
       this.route = 'circuit';
+    }
+    if (params.has('daily') && !urlRoute) {
+      this.route = dailyRoute(new Date());
+      if (this.route === 'circuit') this.circuitMode = 'race';
     }
     // setSeed ran before these options were parsed, so write the address again with them
     this.syncSeedUrl(this.seed);
@@ -2203,11 +2207,17 @@ class CanyonRideApp {
       // Everyone rides the same canyon, so it comes with its own weather & light
       this.customOptions = {};
       this.hud.setCustomOptions(this.customOptions);
-      this.route = 'descent';
+      // The route comes round with the week; the glider has no split-screen, so it falls back to the descent
+      const dailyKind = dailyRoute(new Date());
+      this.route = dailyKind === 'glider' && this.isSplitScreen ? 'descent' : dailyKind;
       this.hud.setRouteUI(this.route);
-      this.touchControls.setGliderMode(false);
+      this.touchControls.setGliderMode(this.route === 'glider');
       this.linearArchetype = 'auto';
       this.hud.setLinearArchetypeUI('auto');
+      this.circuitArchetype = 'auto';
+      this.hud.setCircuitArchetypeUI('auto');
+      this.circuitMode = 'race';
+      this.hud.setCircuitModeUI('race');
       this.requestSeedWorldAsync(dailySeed(new Date()));
     });
 
@@ -2724,7 +2734,11 @@ class CanyonRideApp {
       (!this.customOptions.biome || this.customOptions.biome === 'auto') &&
       (!this.customOptions.timeOfDay || this.customOptions.timeOfDay === 'auto') &&
       (!this.customOptions.weather || this.customOptions.weather === 'auto');
-    return this.route === 'descent' && this.linearArchetype === 'auto' && this.seed === dailySeed(now) && defaultEnv;
+    const styleIsDefault =
+      this.route === 'circuit'
+        ? this.circuitArchetype === 'auto' && this.circuitMode === 'race'
+        : this.route === 'glider' || this.linearArchetype === 'auto';
+    return this.route === dailyRoute(now) && styleIsDefault && this.seed === dailySeed(now) && defaultEnv;
   }
 
   /** Pacifist counts as enemies off, without touching the player's own enemies switch. */
@@ -2837,9 +2851,14 @@ class CanyonRideApp {
       parts.unshift(`DAILY TWIST: ${mutatorSummary(this.runMutators)}`);
     }
     this.hud.setRecordLine(parts.join(' · '));
-    const { streak, doneToday } = getDaily(new Date());
-    this.hud.setDailyButton(streak, doneToday, this.dailyTwistLabel());
+    this.refreshDailyButton();
     this.refreshLiveryPicker();
+  }
+
+  private refreshDailyButton(): void {
+    const now = new Date();
+    const { streak, doneToday, freezes, freezePending } = getDaily(now);
+    this.hud.setDailyButton(streak, doneToday, this.dailyTwistLabel(), dailyRoute(now), freezes, freezePending);
   }
 
   /** Today's twist for the Daily button's tooltip, whatever canyon is showing. */
@@ -5810,8 +5829,8 @@ class CanyonRideApp {
       saveGhost(key, this.recorder.encode());
     }
     if (won && this.enemiesEnabled && this.isDailyCanyon(now)) {
-      const { streak } = finishDaily(now, this.runMutators.length > 0);
-      this.hud.setDailyButton(streak, true);
+      finishDaily(now, this.runMutators.length > 0);
+      this.refreshDailyButton();
     }
     return result;
   }

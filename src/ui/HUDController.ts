@@ -1851,12 +1851,26 @@ export class HUDController {
     this.titleRecord.textContent = text;
   }
 
-  setDailyButton(streak: number, doneToday: boolean, twist = ''): void {
-    this.dailyBtn.textContent = doneToday ? `DAILY ✓ ${streak}` : streak > 0 ? `DAILY · ${streak}` : 'DAILY';
-    const twistNote = twist ? ` Today's twist: ${twist}.` : '';
-    this.dailyBtn.title = doneToday
-      ? `Done for today. Streak: ${streak} day${streak === 1 ? '' : 's'}.${twistNote}`
-      : `A new canyon every day, the same for everyone.${twistNote}`;
+  setDailyButton(
+    streak: number,
+    doneToday: boolean,
+    twist = '',
+    route: Route = 'descent',
+    freezes = 0,
+    freezePending = false
+  ): void {
+    const base = doneToday ? `DAILY ✓ ${streak}` : streak > 0 ? `DAILY · ${streak}` : 'DAILY';
+    this.dailyBtn.textContent = freezes > 0 ? `${base} ❄${freezes}` : base;
+    const runName = { descent: 'rim to river', climb: 'climb to rim', circuit: 'circuit', glider: 'glider flight' }[route];
+    const notes = [`Today: ${runName}`];
+    if (twist && route !== 'glider') notes.push(`twist: ${twist}`);
+    if (freezes > 0) notes.push(`${freezes} streak freeze${freezes === 1 ? '' : 's'}`);
+    if (freezePending && !doneToday) notes.push('a freeze covers yesterday');
+    const head = doneToday
+      ? `Done for today. Streak: ${streak} day${streak === 1 ? '' : 's'}`
+      : 'A new canyon every day, the same for everyone';
+    this.dailyBtn.title = `${head}. ${notes.join(' · ')}.`;
+    this.dailyBtn.classList.toggle('has-freeze', freezes > 0);
   }
 
   /** Announces a new section for a couple of seconds. */

@@ -24,6 +24,18 @@ export interface DailyProgress {
   bestStreak: number;
   /** Daily canyons finished under that day's mutator. */
   mutatorsCleared: number;
+  /** Streak freezes in hand (0..MAX_FREEZES): one covers a single missed day. One is earned per 7-day streak. */
+  freezes: number;
+}
+
+export const MAX_FREEZES = 2;
+export type DailyRoute = 'descent' | 'climb' | 'circuit' | 'glider';
+/** Indexed by UTC weekday (Sunday first): the rim-to-river run stays the staple, the others come round weekly. */
+const DAILY_ROUTES: readonly DailyRoute[] = ['descent', 'climb', 'descent', 'circuit', 'descent', 'glider', 'descent'];
+
+/** Which kind of run the daily canyon is today; the seed string stays the same for everyone. */
+export function dailyRoute(now: Date): DailyRoute {
+  return DAILY_ROUTES[now.getUTCDay()];
 }
 
 const MEDAL_ORDER: readonly Medal[] = ['none', 'bronze', 'silver', 'gold'];
@@ -134,15 +146,24 @@ export function sanitizeDaily(raw: unknown): DailyProgress {
     streak,
     bestStreak: Math.max(streak, count(o.bestStreak)),
     mutatorsCleared: count(o.mutatorsCleared),
+    freezes: Math.min(MAX_FREEZES, count(o.freezes)),
   };
 }
 
-/** The saved progress as it stands on `now`: a streak not finished today or yesterday has lapsed. */
-export function dailyStatus(saved: DailyProgress, now: Date): DailyProgress & { doneToday: boolean } {
-  const today = dayString(now);
-  const yesterday = dayString(new Date(now.getTime() - 86_400_000));
-  const alive = saved.lastDay === today || saved.lastDay === yesterday;
-  return { ...saved, streak: alive ? saved.streak : 0, doneToday: saved.lastDay === today };
+const DAY_MS = 86_400_000;
+
+/**
+ * The saved progress as it stands on `now`. A streak not finished today or yesterday has lapsed, unless exactly
+ * one day was missed and a freeze is in hand: then it holds, and `freezePending` says finishing today spends it.
+ */
+export function dailyStatus(
+  saved: DailyProgress,
+  now: Date
+): DailyProgress & { doneToday: boolean; freezePending: boolean } {
+  const gap = Math.round((Date.parse(dayString(now)) - Date.parse(saved.lastDay)) / DAY_MS);
+  const freezePending = gap === 2 && saved.freezes > 0;
+  const alive = gap === 0 || gap === 1 || freezePending;
+  return { ...saved, streak: alive ? saved.streak : 0, doneToday: gap === 0, freezePending };
 }
 
 /** Banks a finished daily canyon. `cleared` is true when it was ridden under the day's mutator. */
@@ -150,15 +171,18 @@ export function advanceDaily(saved: DailyProgress, now: Date, cleared: boolean):
   const status = dailyStatus(saved, now);
   if (status.doneToday) return saved;
   const streak = status.streak + 1;
+  const spent = status.freezePending ? 1 : 0;
+  const earned = streak % 7 === 0 ? 1 : 0;
   return {
     lastDay: dayString(now),
     streak,
     bestStreak: Math.max(saved.bestStreak, streak),
     mutatorsCleared: saved.mutatorsCleared + (cleared ? 1 : 0),
+    freezes: Math.min(MAX_FREEZES, saved.freezes - spent + earned),
   };
 }
 
-export function getDaily(now: Date): DailyProgress & { doneToday: boolean } {
+export function getDaily(now: Date): DailyProgress & { doneToday: boolean; freezePending: boolean } {
   return dailyStatus(sanitizeDaily(read<unknown>(DAILY_KEY, null)), now);
 }
 
