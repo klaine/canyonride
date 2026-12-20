@@ -5072,6 +5072,19 @@ body.mode-two-player #finish-overlay .rank-badge {
   body.touch-active #pause-overlay .goal-list-card {
     display: none;
   }
+  body.touch-active #title-overlay .challenge-panel {
+    padding: 0;
+    margin-block: 0 8px;
+    border: 0;
+    background: none;
+  }
+  body.touch-active #title-overlay .challenge-head {
+    margin-bottom: 0;
+  }
+  body.touch-active #title-overlay .challenge-head .param-label,
+  body.touch-active #title-overlay .challenge-panel:has(#title-record:empty) {
+    display: none;
+  }
   body.touch-active #start-run-btn,
   body.touch-active #pause-overlay .modal-buttons,
   body.touch-active #finish-overlay .modal-buttons {
