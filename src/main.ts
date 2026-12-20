@@ -1714,6 +1714,10 @@ class CanyonRideApp {
     }
 
     this.syncSceneTextureAnisotropy();
+    if (this.adaptiveFastMode && this.world) {
+      this.world.worldGeo.rockMaterial.envMapIntensity = 0.25;
+      this.world.worldGeo.mesaMaterial.envMapIntensity = 0.25;
+    }
     this.worldReady = true;
     this.resumeLoopIfHalted();
     this.dynamicResolution?.pause(performance.now(), 2500);
@@ -1950,6 +1954,10 @@ class CanyonRideApp {
       this.cameraRig.reset(this.physics, path);
     }
     this.syncSceneTextureAnisotropy();
+    if (this.adaptiveFastMode && this.world) {
+      this.world.worldGeo.rockMaterial.envMapIntensity = 0.25;
+      this.world.worldGeo.mesaMaterial.envMapIntensity = 0.25;
+    }
     this.worldReady = true;
     this.resumeLoopIfHalted();
     this.dynamicResolution?.pause(performance.now(), 2500);
@@ -2420,7 +2428,7 @@ class CanyonRideApp {
   }
 
   private syncSceneTextureAnisotropy(): void {
-    if (this.isSoftware || this.isMobileLite || !this.renderer) return;
+    if (this.isSoftware || this.isMobileLite || this.adaptiveFastMode || !this.renderer) return;
     const hwMax = Math.max(1, this.renderer.capabilities.getMaxAnisotropy());
     const q = this.graphicsSettings.textures;
     const target = q === 'ultra' ? Math.min(16, hwMax) : q === 'high' ? Math.min(8, hwMax) : Math.min(4, hwMax);
@@ -2468,7 +2476,8 @@ class CanyonRideApp {
     this.graphicsSettings = { ...next };
     this.hud.setGraphicsSettingsUI(this.graphicsSettings);
 
-    if (!this.isSoftware && !this.isMobileLite && this.engineReady) {
+    // Fast mode keeps its cut-down shadows, filtering & sharpness until a reload; the choice is still saved for then
+    if (!this.isSoftware && !this.isMobileLite && !this.adaptiveFastMode && this.engineReady) {
       this.post.setGraphicsSettings(this.graphicsSettings);
       this.skyRig.setLiveVolumetricClouds(this.graphicsSettings.liveClouds);
       this.skyRig.setShadowQuality(this.graphicsSettings.shadows, this.shaderUniforms);
@@ -3271,7 +3280,7 @@ class CanyonRideApp {
   }
 
   private renderPixelRatio(): number {
-    if (this.isSoftware) return 1.0;
+    if (this.isSoftware || this.adaptiveFastMode) return 1.0;
     const maxPr = this.isMobileLite ? 1.35 : 1.5;
     return Math.min(window.devicePixelRatio || 1, maxPr) * (this.dynamicResolution?.scale ?? 1);
   }
@@ -3599,6 +3608,7 @@ class CanyonRideApp {
             this.world.worldGeo.rockMaterial.envMapIntensity = 0.25;
             this.world.worldGeo.mesaMaterial.envMapIntensity = 0.25;
           }
+          this.hud.showToast('PERFORMANCE MODE · RELOAD TO RESTORE EFFECTS', 'info');
         }
       } else {
         this.slowFrameStreak = 0;
