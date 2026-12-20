@@ -4464,6 +4464,7 @@ class CanyonRideApp {
         sliding: this.physics.sliding,
         wheelSpin: this.physics.wheelSpin,
         surface: this.physics.surface,
+        assist: this.physics.assist,
       }
     );
     if (encRes.enemyFired) {
@@ -5104,6 +5105,7 @@ class CanyonRideApp {
         vel: sl.vel,
         grounded: sl.physics.grounded,
         onWoodBridge: onWoodBridges[i],
+        assist: sl.physics.assist,
         active: !sl.physics.finished && !this.splitWipedOut[sl.idx] && !sl.physics.isRespawning,
         riding: {
           braking: sl.input.brake,
@@ -5130,6 +5132,7 @@ class CanyonRideApp {
         sliding: p1.physics.sliding,
         wheelSpin: p1.physics.wheelSpin,
         surface: p1.physics.surface,
+        assist: p1.physics.assist,
       },
       extraRiders
     );

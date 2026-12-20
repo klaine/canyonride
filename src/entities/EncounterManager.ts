@@ -336,6 +336,8 @@ export interface RidingState {
   /** 0..1 rear-wheel spin excess above ground speed */
   wheelSpin?: number;
   surface: SurfaceId;
+  /** Auto Steering holds a predictable line, so bandit shots are aimed to pass beside it. */
+  assist?: boolean;
 }
 
 const RIDING_IDLE: RidingState = { braking: false, throttle: false, sliding: 0, wheelSpin: 0, surface: 'dirt' };
@@ -349,6 +351,7 @@ export interface ExtraRiderInfo {
   onWoodBridge: boolean;
   riding: RidingState;
   active: boolean;
+  assist?: boolean;
 }
 
 export interface EncounterUpdateResult {
@@ -431,6 +434,8 @@ export class EncounterManager {
   private nextId = 1;
   private readonly path: CanyonPath;
   private readonly rng: SeededRandom;
+  /** Separate stream so runtime shots never disturb the layout stream. */
+  private readonly shotRng: SeededRandom;
   private readonly tricks: TrickSystem;
   private readonly enemiesEnabled: boolean;
 
@@ -479,6 +484,7 @@ export class EncounterManager {
   ) {
     this.path = path;
     this.rng = new SeededRandom(`${path.seed}-encounters-v1`);
+    this.shotRng = new SeededRandom(`${path.seed}-bandit-shots`);
     this.tricks = tricks;
     this.enemiesEnabled = enemiesEnabled;
 
@@ -1571,12 +1577,26 @@ export class EncounterManager {
   }
 
   /** Sends a dodgeable tracer round at the rider, leading them by how far it has to fly. */
-  fireAtRider(muzzle: THREE.Vector3, riderChest: THREE.Vector3, riderVel: THREE.Vector3, originS = 0): void {
+  fireAtRider(
+    muzzle: THREE.Vector3,
+    riderChest: THREE.Vector3,
+    riderVel: THREE.Vector3,
+    originS = 0,
+    assisted = false
+  ): void {
     const projSpeed = 54;
     const travelT = Math.min(0.65, muzzle.distanceTo(riderChest) / projSpeed) * 0.55;
     const aimSpot = this.tmpAimSpot.copy(riderChest).addScaledVector(riderVel, travelT);
     aimSpot.x += (Math.random() - 0.5) * 1.4;
     aimSpot.y += (Math.random() - 0.5) * 0.6;
+    if (assisted) {
+      // An Auto Steering rider cannot dodge, so the round passes 2-3.5 m to one side of the line
+      const dx = aimSpot.x - muzzle.x;
+      const dz = aimSpot.z - muzzle.z;
+      const k = (this.shotRng.chance(0.5) ? 1 : -1) * this.shotRng.range(2, 3.5) / (Math.hypot(dx, dz) || 1);
+      aimSpot.x += -dz * k;
+      aimSpot.z += dx * k;
+    }
     const dir = aimSpot.sub(muzzle).normalize();
 
     const bMesh = new THREE.Mesh(this.bulletGeo, this.bulletMat);
@@ -1989,7 +2009,7 @@ export class EncounterManager {
     grounded = true,
     onWoodBridge = false,
     obstacles?: WorldObstacleIndex,
-    { braking, throttle, sliding, wheelSpin = 0, surface }: RidingState = RIDING_IDLE,
+    { braking, throttle, sliding, wheelSpin = 0, surface, assist = false }: RidingState = RIDING_IDLE,
     extraRiders?: readonly ExtraRiderInfo[]
   ): EncounterUpdateResult {
     const extraCount = extraRiders ? Math.min(extraRiders.length, this.tmpExtraChests.length) : 0;
@@ -2084,6 +2104,7 @@ export class EncounterManager {
       let bestInWin = ds1 >= -10 && ds1 <= 110;
       let targetChest = riderChest;
       let targetVel = playerVel;
+      let targetAssist = assist;
       let ds = ds1;
       let nearCircuit = isCircuit && bandit.group.position.distanceTo(playerPos) < 180;
 
@@ -2098,6 +2119,7 @@ export class EncounterManager {
             bestInWin = true;
             targetChest = this.tmpExtraChests[e];
             targetVel = er.vel;
+            targetAssist = er.assist === true;
             ds = dse;
           }
         }
@@ -2169,7 +2191,7 @@ export class EncounterManager {
             bandit.muzzleFlashTimer = 0.075;
             bandit.muzzleFlash.visible = true;
 
-            this.fireAtRider(bandit.gunMuzzle, targetChest, targetVel, bandit.s);
+            this.fireAtRider(bandit.gunMuzzle, targetChest, targetVel, bandit.s, targetAssist);
             res.enemyFired = true;
           }
         }

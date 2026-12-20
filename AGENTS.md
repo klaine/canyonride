@@ -126,6 +126,7 @@ Violating any of these causes subtle, hard-to-diagnose bugs:
 9. **Adding a New Big Moment or Changing Run Layouts:**
    - New Big Moments implement `Moment` (`src/entities/moments/Moment.ts`), use `MomentHooks` (never reach into `CanyonRideApp`), respect `rider.assist` and `rider.isRespawning`, clean up persistent hooks (`rumble(0)`, `dustVolume(null)`, `rider.shove = 0`, `rider.flooded = false`) on reset/exit, and register in `BigMoments.ts` + `RunLayout.ts`.
    - If you change `RunLayout.ts` in a way that alters track length/layout for existing seeds, bump `LAYOUT_VERSION` so saved records/ghosts stay separated. If only Forgiving-gaps linear layouts change, bump `FORGIVING_LAYOUT_REVISION` instead so Strict records survive.
+   - Standard bandits obey assist too: `RidingState.assist` / `ExtraRiderInfo.assist` make `fireAtRider` aim 2-3.5 m beside the rider (seeded `shotRng`).
    - Strict and Forgiving must lay out the same run for a seed: never skip a `rng` draw based on `forgivingGaps` (draw first, then combine).
 
 10. **The Service Worker Only Knows What the Build Tells It (`pwa/sw.js`, `vite.config.ts`):**
