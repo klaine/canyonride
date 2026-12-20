@@ -28,6 +28,7 @@ export class AudioEngine {
   private noiseBuffer: AudioBuffer | null = null;
   private muted = true;
   private initialized = false;
+  private loopsSilent = true;
 
   get isMuted(): boolean {
     return this.muted;
@@ -208,6 +209,17 @@ export class AudioEngine {
     this.rumbleGain.gain.setTargetAtTime(level * 0.55, this.ctx.currentTime, level > 0 ? 0.15 : 0.4);
   }
 
+  /** Fades every ride loop to 0. Not gated on mute or context state: a gain set on a suspended context lands on resume, so unmuting in a menu stays quiet. */
+  private silenceLoops(): void {
+    if (this.loopsSilent || !this.ctx) return;
+    this.loopsSilent = true;
+    const now = this.ctx.currentTime;
+    this.engineGain?.gain.setTargetAtTime(0, now, 0.08);
+    this.windGain?.gain.setTargetAtTime(0, now, 0.08);
+    this.gravelGain?.gain.setTargetAtTime(0, now, 0.08);
+    this.gliderVarioGain?.gain.setTargetAtTime(0, now, 0.08);
+  }
+
   updateContinuous(
     active: boolean,
     speed: number,
@@ -222,15 +234,13 @@ export class AudioEngine {
     if (!this.ctx || !this.engineOscA || !this.engineOscB || !this.engineFilter || !this.engineGain) {
       return;
     }
-    if (this.muted || this.ctx.state !== 'running') return;
-    const now = this.ctx.currentTime;
     if (!active) {
-      this.engineGain.gain.setTargetAtTime(0, now, 0.08);
-      this.windGain?.gain.setTargetAtTime(0, now, 0.08);
-      this.gravelGain?.gain.setTargetAtTime(0, now, 0.08);
-      this.gliderVarioGain?.gain.setTargetAtTime(0, now, 0.08);
+      this.silenceLoops();
       return;
     }
+    if (this.muted || this.ctx.state !== 'running') return;
+    this.loopsSilent = false;
+    const now = this.ctx.currentTime;
     this.gliderVarioGain?.gain.setTargetAtTime(0, now, 0.08);
 
     const speedNorm = Math.min(1, speed / 34);
@@ -290,6 +300,7 @@ export class AudioEngine {
 
   playPistolShot(): void {
     if (!this.ctx || !this.sfxBus || !this.noiseBuffer) return;
+    if (this.muted || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
 
     // Punchy body transient
@@ -360,6 +371,7 @@ export class AudioEngine {
 
   playTargetPing(comboLevel = 1): void {
     if (!this.ctx || !this.sfxBus) return;
+    if (this.muted || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     const pitchScale = 1 + Math.min(8, comboLevel - 1) * 0.06;
     const osc = this.ctx.createOscillator();
@@ -385,6 +397,7 @@ export class AudioEngine {
 
   playExplosion(): void {
     if (!this.ctx || !this.sfxBus || !this.noiseBuffer) return;
+    if (this.muted || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
 
     // 1. Supersonic shockwave crack transient
@@ -436,6 +449,7 @@ export class AudioEngine {
 
   playLandingThud(intensity: number): void {
     if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    if (this.muted || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     const clamped = Math.max(0.2, Math.min(1.0, intensity));
 
@@ -475,6 +489,7 @@ export class AudioEngine {
 
   playHitDamage(): void {
     if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    if (this.muted || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
@@ -492,6 +507,7 @@ export class AudioEngine {
   /** Distant bandit rifle/revolver crack echoing across the gorge. */
   playEnemyShot(): void {
     if (!this.ctx || !this.sfxBus || !this.noiseBuffer) return;
+    if (this.muted || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
@@ -513,6 +529,7 @@ export class AudioEngine {
   /** Sharp Doppler bullet zip when enemy fire passes close to the rider. */
   playBulletWhiz(): void {
     if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    if (this.muted || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
@@ -578,17 +595,16 @@ export class AudioEngine {
     proximity: number
   ): void {
     if (!this.ctx || !this.masterGain) return;
+    if (!active) {
+      this.silenceLoops();
+      return;
+    }
     if (this.muted || this.ctx.state !== 'running') return;
+    this.loopsSilent = false;
     const now = this.ctx.currentTime;
     // Keep dirt-bike engine & gravel completely silent in glider flight
     this.engineGain?.gain.setTargetAtTime(0, now, 0.06);
     this.gravelGain?.gain.setTargetAtTime(0, now, 0.06);
-
-    if (!active) {
-      this.windGain?.gain.setTargetAtTime(0, now, 0.08);
-      this.gliderVarioGain?.gain.setTargetAtTime(0, now, 0.08);
-      return;
-    }
 
     const speedNorm = Math.max(0, Math.min(1, (speed - 12) / 46));
     const bankIntensity = Math.min(1, Math.abs(bankRad) / 1.1);
@@ -629,6 +645,7 @@ export class AudioEngine {
   /** Bright soaring harmonic chime when flying through a Sky Ring or Under-Bridge Gate. */
   playRingPass(isSpecial: boolean, combo: number): void {
     if (!this.ctx || !this.sfxBus) return;
+    if (this.muted || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     const base = 523.25 * Math.pow(1.06, Math.min(8, combo - 1));
     const ratios = isSpecial ? [1, 1.25, 1.5, 2.0] : [1, 1.5];
@@ -651,6 +668,7 @@ export class AudioEngine {
   /** Airy wing sweep whoosh when completing a glider barrel roll. */
   playBarrelRollWhoosh(): void {
     if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    if (this.muted || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
@@ -674,6 +692,7 @@ export class AudioEngine {
   /** Punchy metallic ping + tire-screech whip when a player shoots the rival bike into a spinout. */
   playSpinoutHit(): void {
     if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    if (this.muted || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
 
     // 1. Metallic rim/frame impact crack
