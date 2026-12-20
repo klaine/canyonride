@@ -376,6 +376,7 @@ class CanyonRideApp {
     sidePlane: { point: new THREE.Vector3(), normal: new THREE.Vector3() },
   }));
   private splitRenderer: SplitScreenRenderer | null = null;
+  private splitSlotCache: ActiveSplitSlot[] = [];
   private splitPhysicsPath: CanyonPath | null = null;
   private p1Input: PlayerInputView | null = null;
   private spinoutFlash1 = 0;
@@ -2821,6 +2822,15 @@ class CanyonRideApp {
 
   private getActiveSplitSlots(): ActiveSplitSlot[] | null {
     if (!this.isSplitScreen || !this.p1Input) return null;
+    // Slots are rebuilt only when the rider set changes; they are read twice a frame.
+    const cache = this.splitSlotCache;
+    let fresh = cache.length === this.playerCount && cache[0].input === this.p1Input;
+    for (let i = 0; fresh && i < this.playerCount - 1; i++) {
+      const ep = this.extraPlayers[i];
+      const sl = cache[i + 1];
+      fresh = sl.bike === ep.bike && sl.physics === ep.physics && sl.combat === ep.combat && sl.input === ep.input;
+    }
+    if (fresh) return cache;
     const slots: ActiveSplitSlot[] = [
       {
         idx: 0,
@@ -2879,7 +2889,13 @@ class CanyonRideApp {
         },
       });
     }
+    this.splitSlotCache = slots;
     return slots;
+  }
+
+  private releaseSplitRenderer(): void {
+    this.splitRenderer?.dispose();
+    this.splitRenderer = null;
   }
 
   private syncSplitViewports(): void {
@@ -2947,6 +2963,7 @@ class CanyonRideApp {
       this.setAutoAim(true);
     }
     this.hud.setSplitScreenUI(this.playerCount, this.pvpCollide, this.pvpShoot, this.splitLayout);
+    if (count === 1) this.releaseSplitRenderer();
 
     if (this.worldReady && this.engineReady && !this.isGliderMode) {
       if (count > 1) {
@@ -3002,6 +3019,7 @@ class CanyonRideApp {
       for (const ep of this.extraPlayers) {
         if (ep.bike) ep.bike.root.visible = false;
       }
+      this.releaseSplitRenderer();
     }
     this.route = route;
     this.hud.setRouteUI(route);
