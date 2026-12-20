@@ -261,11 +261,11 @@ export class TouchControls {
     this.syncLiveStyle();
   }
 
-  /** Tilt needs a live sensor and has no pitch axis for the glider; without either, the drag pad stands in. */
+  /** Tilt needs a live sensor; without one, the drag pad stands in. In the glider tilt banks and the pad only dives and climbs. */
   private syncLiveStyle(): void {
     const wanted = this.options.steerStyle;
     const live: TouchSteerStyle =
-      wanted === 'tilt' ? (this.tilt.active && !this.isGlider ? 'tilt' : 'drag') : this.isGlider ? 'drag' : wanted;
+      wanted === 'tilt' ? (this.tilt.active ? 'tilt' : 'drag') : this.isGlider ? 'drag' : wanted;
     if (live === this.prevLiveStyle) return;
     this.prevLiveStyle = live;
     this.liveStyle = live;
@@ -283,7 +283,7 @@ export class TouchControls {
   private syncLabels(): void {
     const air = this.airborne;
     if (this.isGlider) {
-      this.steerHint.textContent = 'BANK · DIVE · CLIMB';
+      this.steerHint.textContent = this.liveStyle === 'tilt' ? 'DIVE · CLIMB' : 'BANK · DIVE · CLIMB';
       this.brakeLabel.textContent = 'FLARE';
       this.brakeSubLabel.textContent = 'HOLD';
       this.jumpLabel.textContent = 'BOOST';
@@ -299,8 +299,11 @@ export class TouchControls {
     this.fireLabel.textContent = this.prevReloading ? 'RELOAD' : this.options.autoFire ? 'AUTO' : 'FIRE';
 
     if (this.isGlider) {
-      this.coachSteerTitle.textContent = 'DRAG TO FLY';
-      this.coachSteerBody.textContent = 'Sideways banks · up dives · down climbs';
+      const tilted = this.liveStyle === 'tilt';
+      this.coachSteerTitle.textContent = tilted ? 'TILT TO BANK · DRAG TO DIVE/CLIMB' : 'DRAG TO FLY';
+      this.coachSteerBody.textContent = tilted
+        ? 'Up dives · down climbs'
+        : 'Sideways banks · up dives · down climbs';
       this.coachActTitle.textContent = 'HOLD BOOST · TAP TO ROLL';
       this.coachActBody.textContent = 'Flare to slow down and float';
     } else {
@@ -380,7 +383,7 @@ export class TouchControls {
     // 1. Steering thumb
     this.steerZone.addEventListener('pointerdown', (e) => {
       if (!this.claim(e)) return;
-      if (this.liveStyle === 'tilt') {
+      if (this.liveStyle === 'tilt' && !this.isGlider) {
         // A tap on the steering side takes the way the phone is held as straight ahead
         this.tilt.recenter();
         this.vibrate(8);
@@ -674,7 +677,9 @@ export class TouchControls {
     const ny = THREE.MathUtils.clamp(dy / reach, -1, 1);
     const curve = this.input.touchLineHold && !this.isGlider ? STEER_CURVE_HOLD : STEER_CURVE_RAW;
     const steer = shapeAxis(nx, curve);
-    this.input.touchSteerAxis = steer;
+    // Tilt owns the bank axis in the glider; the thumb only pitches
+    const tiltBanks = this.isGlider && this.liveStyle === 'tilt';
+    if (!tiltBanks) this.input.touchSteerAxis = steer;
 
     if (this.isGlider) {
       // Pull down to climb, push up to dive
@@ -689,8 +694,8 @@ export class TouchControls {
     const knobX = nx * reach;
     const knobY = stick ? ny * reach : 0;
     this.steerKnob.style.transform = `translate3d(${knobX.toFixed(1)}px, ${knobY.toFixed(1)}px, 0)`;
-    this.steerFill.style.transform = `scaleX(${nx.toFixed(3)})`;
-    this.noteSteer(steer);
+    this.steerFill.style.transform = `scaleX(${tiltBanks ? 0 : nx.toFixed(3)})`;
+    if (!tiltBanks) this.noteSteer(steer);
   }
 
   private pressArrow(clientX: number): void {
@@ -713,7 +718,9 @@ export class TouchControls {
     this.steerPointerId = null;
     this.arrowTarget = 0;
     this.arrowHeldFor = 0;
-    this.input.touchSteerAxis = this.liveStyle === 'arrows' ? this.arrowAxis : 0;
+    if (!(this.liveStyle === 'tilt' && this.isGlider)) {
+      this.input.touchSteerAxis = this.liveStyle === 'arrows' ? this.arrowAxis : 0;
+    }
     this.input.touchPitchAxis = 0;
     this.input.touchAirFrontflip = false;
     this.input.touchAirBackflip = false;

@@ -2209,7 +2209,7 @@ body.touch-active .mobile-hud-bar {
   touch-action: none;
 }
 
-.touch-controls.steer-tilt .touch-steer-zone {
+.touch-controls.steer-tilt:not(.is-glider) .touch-steer-zone {
   display: none;
 }
 
@@ -2541,7 +2541,7 @@ body.touch-active .mobile-hud-bar {
 }
 
 /* Tilt steering leaves the other thumb free, so the brake moves under it and grows */
-.touch-controls.steer-tilt .touch-brake-btn {
+.touch-controls.steer-tilt:not(.is-glider) .touch-brake-btn {
   inset-inline-end: auto;
   inset-inline-start: calc(var(--edge-start) + 4 * var(--u));
   bottom: calc(var(--edge-b) + 8 * var(--u));
@@ -2549,7 +2549,7 @@ body.touch-active .mobile-hud-bar {
   height: var(--jump);
 }
 
-.touch-controls.steer-tilt .touch-brake-btn strong {
+.touch-controls.steer-tilt:not(.is-glider) .touch-brake-btn strong {
   font-size: calc(20 * var(--u));
 }
 
