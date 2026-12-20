@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BANDIT_VARIANTS, banditWeights, pickBanditVariant, type BanditVariant } from '../src/entities/BanditVariants';
+import { BANDIT_VARIANTS, banditWeights, mixedHash, pickBanditVariant, type BanditVariant } from '../src/entities/BanditVariants';
 
 test('bandit variant pick is deterministic and starts with a rifleman', () => {
   for (let i = 0; i < 40; i++) {
@@ -24,4 +24,10 @@ test('bandit variants are weighted per biome and weather', () => {
   assert.ok(banditWeights('kaibab', 'clear').every((w) => w > 0));
   assert.ok(BANDIT_VARIANTS.sniper.range > BANDIT_VARIANTS.rifle.range);
   assert.ok(BANDIT_VARIANTS.shotgun.range < BANDIT_VARIANTS.rifle.range);
+});
+
+test('mixedHash spreads sequential keys', () => {
+  let low = 0;
+  for (let i = 0; i < 200; i++) if (mixedHash('S-skeet-' + i) < 0.5) low++;
+  assert.ok(low > 70 && low < 130, `got ${low}`);
 });

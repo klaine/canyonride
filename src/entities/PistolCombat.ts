@@ -15,6 +15,8 @@ export interface ShootableTarget {
   worldPos: THREE.Vector3;
   radius: number;
   active: boolean;
+  /** Auto-aim preference overriding the per-kind default (higher is picked first). */
+  priority?: number;
 }
 
 export interface ShotHitResult {

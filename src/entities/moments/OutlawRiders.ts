@@ -336,8 +336,9 @@ export class OutlawRiders implements Moment {
     const from = o.bike.root.position.clone().setY(o.y + 1.5);
     const target: ShootableTarget = {
       id: this.nextStickId--,
-      // Prioritize live thrown dynamite above static barrels so players can intercept mid-air
+      // A stick in flight is the most dangerous thing on the trail: auto-aim takes it over bandits (0.5)
       kind: 'bullseye',
+      priority: 0.9,
       worldPos: from.clone(),
       radius: 0.68,
       active: true,

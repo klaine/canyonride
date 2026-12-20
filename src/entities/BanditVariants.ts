@@ -37,17 +37,21 @@ export function banditWeights(biomeId: string, weatherId: string): [number, numb
   return [1, sniper, shotgun];
 }
 
+/** 0..1 hash of a string. FNV barely moves the high bits when only the last character changes, so finish with an avalanche mix. */
+export function mixedHash(key: string): number {
+  let h = hashSeed(key);
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  h = (h ^ (h >>> 16)) >>> 0;
+  return h / 4294967296;
+}
+
 export function pickBanditVariant(seed: string, index: number, biomeId: string, weatherId: string): BanditVariant {
   const w = banditWeights(biomeId, weatherId);
   const total = w[0] + w[1] + w[2];
   // Index 0 stays a plain rifleman so the first outpost teaches the basic telegraph.
   if (index === 0) return 'rifle';
-  // FNV barely moves the high bits when only the last character changes, so finish with an avalanche mix.
-  let h = hashSeed(`${seed}-bandit-kind-${index}`);
-  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
-  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
-  h = (h ^ (h >>> 16)) >>> 0;
-  let r = (h / 4294967296) * total;
+  let r = mixedHash(`${seed}-bandit-kind-${index}`) * total;
   if ((r -= w[0]) < 0) return 'rifle';
   if ((r -= w[1]) < 0) return 'sniper';
   return 'shotgun';

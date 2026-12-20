@@ -19,8 +19,12 @@ import {
 } from './EntityMaterials';
 import { ShootableTarget, ShotHitResult } from './PistolCombat';
 import { TrickSystem } from './TrickSystem';
-import { BANDIT_VARIANTS, pickBanditVariant, type BanditVariant, type BanditVariantConfig } from './BanditVariants';
+import { BANDIT_VARIANTS, mixedHash, pickBanditVariant, type BanditVariant, type BanditVariantConfig } from './BanditVariants';
 import { BarrelExplosionFX } from './BarrelExplosionFX';
+
+/** Clay-pigeon flight time (s) and extra apex height (m). */
+const SKEET_FLIGHT = 2.6;
+const SKEET_APEX = 3.5;
 
 interface BullseyeEntity {
   id: number;
@@ -33,6 +37,8 @@ interface BullseyeEntity {
   alive: boolean;
   isAerial: boolean;
   swayPhase: number;
+  /** Clay pigeon: 0 hanging, 1 in flight, 2 landed. Null for ordinary targets. */
+  skeet: { phase: 0 | 1 | 2; t: number; from: THREE.Vector3; to: THREE.Vector3 } | null;
 }
 
 interface BarrelEntity {
@@ -1118,7 +1124,9 @@ export class EncounterManager {
       this.path.jumpCrossings.some((jc) => sCheck > jc.sTakeoff - 4 && sCheck < jc.sLand + 4);
 
     let banditIdx = 0;
+    let encIdx = 0;
     for (const enc of this.path.encounters) {
+      const encHash = mixedHash(`${this.path.seed}-skeet-${encIdx++}`);
       // 1. Aerial Hanging Target for mid-jump / mid-drop / bridge shooting (hangs 5m up, so don't shove past ground washouts/spines!)
       if (enc.hasAerialTarget) {
         const sTarget = THREE.MathUtils.clamp(
@@ -1133,7 +1141,9 @@ export class EncounterManager {
             ? -ps.halfWidth * 0.72
             : ps.halfWidth * 0.88;
         const heightOffset = ps.onBridge ? this.rng.range(3.2, 4.8) : this.rng.range(4.2, 6.8);
-        this.spawnBullseye(sTarget, sideD, ps.ledgeY + heightOffset, true, ps);
+        // Gallery encounters launch the plate across the trail as the rider closes in (hash, not rng: draw order is untouched)
+        const skeet = enc.targetCount >= 2 && !ps.onBridge && encHash < 0.5;
+        this.spawnBullseye(sTarget, sideD, ps.ledgeY + heightOffset, true, ps, skeet ? -sideD : undefined);
       }
 
       // 2. Roadside Bullseye Targets
@@ -1196,7 +1206,8 @@ export class EncounterManager {
     d: number,
     y: number,
     isAerial: boolean,
-    ps: ReturnType<CanyonPath['samplePath']>
+    ps: ReturnType<CanyonPath['samplePath']>,
+    skeetToD?: number
   ): void {
     const id = this.nextId++;
     const g = new THREE.Group();
@@ -1335,7 +1346,43 @@ export class EncounterManager {
       alive: true,
       isAerial,
       swayPhase: this.path.rng.range(0, Math.PI * 2),
+      skeet:
+        skeetToD === undefined
+          ? null
+          : {
+              phase: 0,
+              t: 0,
+              from: g.position.clone(),
+              to: new THREE.Vector3(
+                ps.trailPos.x + ps.right2D.x * skeetToD,
+                y - 2.5,
+                ps.trailPos.z + ps.right2D.z * skeetToD
+              ),
+            },
     });
+  }
+
+  /** Launches, flies and retires clay-pigeon plates; allocation free. */
+  private stepSkeet(b: BullseyeEntity, riderDelta: number, dt: number, time: number): void {
+    const sk = b.skeet;
+    if (!sk || !b.alive) return;
+    if (sk.phase === 0) {
+      if (riderDelta > 55 && riderDelta < 95) sk.phase = 1;
+      return;
+    }
+    if (sk.phase === 2) return;
+    sk.t += dt / SKEET_FLIGHT;
+    const u = Math.min(1, sk.t);
+    const pos = b.group.position;
+    pos.lerpVectors(sk.from, sk.to, u);
+    pos.y += SKEET_APEX * 4 * u * (1 - u);
+    b.target.worldPos.copy(pos);
+    b.plate.rotation.z = time * 14;
+    if (sk.t >= 1) {
+      sk.phase = 2;
+      b.target.active = false;
+      b.group.visible = false;
+    }
   }
 
   private spawnBarrel(
@@ -1551,6 +1598,12 @@ export class EncounterManager {
       b.alive = true;
       b.target.active = true;
       b.group.visible = true;
+      if (b.skeet) {
+        b.skeet.phase = 0;
+        b.skeet.t = 0;
+        b.group.position.copy(b.skeet.from);
+        b.target.worldPos.copy(b.skeet.from);
+      }
     }
     for (const br of this.barrels) {
       br.alive = true;
@@ -1674,8 +1727,9 @@ export class EncounterManager {
         b.group.visible = false;
         this.targetsHit++;
         tricks.bumpMultiplier(1);
-        const pts = isAirborne ? 350 : 150;
-        const label = isAirborne ? 'AIRBORNE DEADEYE' : 'BULLSEYE';
+        const clay = b.skeet?.phase === 1;
+        const pts = clay ? (isAirborne ? 600 : 250) : isAirborne ? 350 : 150;
+        const label = clay ? 'CLAY PIGEON' : isAirborne ? 'AIRBORNE DEADEYE' : 'BULLSEYE';
         tricks.pushCallout(label, pts, 'target', true);
         this.spawnBurst(hit.hitPoint, 10, 0xf2522e, 7.5);
         res.targetHitCombo = true;
@@ -2098,7 +2152,7 @@ export class EncounterManager {
         if (isCircuit && !nearCircuit && b.group.position.distanceTo(er.pos) < 180) nearCircuit = true;
       }
       const inRange = absDs < 220 || nearCircuit;
-      b.group.visible = inRange;
+      b.group.visible = inRange && b.skeet?.phase !== 2;
       const wantShadow = inRange && absDs < 82;
       if (wantShadow !== b.inShadow) {
         b.inShadow = wantShadow;
@@ -2106,7 +2160,15 @@ export class EncounterManager {
           b.shadowCasters[j].castShadow = wantShadow;
         }
       }
-      if (inRange && b.isAerial) {
+      if (b.skeet) {
+        let ahead = this.path.wrapDelta(b.s, playerS);
+        for (let e = 0; e < extraCount; e++) {
+          const de = this.path.wrapDelta(b.s, extraRiders![e].s);
+          if (de > 0 && (ahead <= 0 || de < ahead)) ahead = de;
+        }
+        this.stepSkeet(b, ahead, dt, time);
+      }
+      if (inRange && b.isAerial && b.skeet?.phase !== 1) {
         b.plate.rotation.z = Math.sin(time * 2.2 + b.swayPhase) * 0.14;
       }
     }

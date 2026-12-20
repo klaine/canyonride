@@ -181,12 +181,13 @@ export class AutoAim {
   private choose({ camera, targets, obstacles, riderS, aim, muzzlePos }: AutoAimView): ShootableTarget | null {
     const options: { target: ShootableTarget; score: number }[] = [];
     for (const target of targets) {
-      if (!target.active || PRIORITY[target.kind] === -Infinity) continue;
+      const priority = target.priority ?? PRIORITY[target.kind];
+      if (!target.active || priority === -Infinity) continue;
       if (!this.project(target.worldPos, camera, 1)) continue;
       const swing = Math.hypot((this.screen.x - aim.x) * camera.aspect, this.screen.y - aim.y);
       const range = target.worldPos.distanceTo(camera.position);
       const score =
-        swing * 0.8 + (range / MAX_RANGE) * 0.9 - PRIORITY[target.kind] - (target === this.target ? LOYALTY : 0);
+        swing * 0.8 + (range / MAX_RANGE) * 0.9 - priority - (target === this.target ? LOYALTY : 0);
       options.push({ target, score });
     }
     options.sort((a, b) => a.score - b.score);
