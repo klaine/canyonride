@@ -2113,6 +2113,7 @@ export class EncounterManager {
 
       if (!bestInWin) {
         bandit.aimLine.visible = false;
+        bandit.aimTimer = Math.max(0, bandit.aimTimer - dt * 1.6);
         bandit.group.visible = absDs < 220 || nearCircuit;
         continue;
       }
@@ -2173,7 +2174,9 @@ export class EncounterManager {
           }
         }
       } else {
+        // Leaving range drops the telegraph too, so re-entry always gets the full dodge window.
         bandit.aimLine.visible = false;
+        bandit.aimTimer = Math.max(0, bandit.aimTimer - dt * 1.6);
       }
     }
 
