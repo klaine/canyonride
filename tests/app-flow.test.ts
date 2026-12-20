@@ -105,6 +105,10 @@ test('Split-screen results follow the live standings and Hot Lap is decided by t
   assert.deepEqual(order(race, false, false), [1, 0, 2, 3]);
   // On a circuit a later lap beats more metres on an earlier one
   assert.deepEqual(order([rider({ lap: 2, s: 1500 }), rider({ lap: 3, s: 100 })], true, false), [1, 0]);
+  // A photo finish two physics steps apart goes to the first across the line, not the higher score
+  assert.deepEqual(order([rider({ finishTime: 68.9 + 2 / 120, score: 9000 }), rider({ finishTime: 68.9, score: 10 })], false, false), [1, 0]);
+  // Only a crossing in the same step is a dead heat that trick score settles
+  assert.deepEqual(order([rider({ finishTime: 68.9, score: 10 }), rider({ finishTime: 68.9 + 1e-9, score: 9000 })], false, false), [1, 0]);
   // Hot Lap: fastest best lap wins, riders with no lap go last, score breaks ties
   const hot = [
     rider({ bestLap: 62, score: 100 }),

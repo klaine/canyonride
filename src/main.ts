@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { generateRandomSeedString } from './core/SeededRandom';
 import { InputManager, type PlayerInputView, type ViewportRect } from './core/InputManager';
 import { installZoomGuard } from './core/ZoomGuard';
-import { compareSplitStanding, type SplitStanding } from './core/SplitStandings';
+import { compareSplitStanding, FINISH_TIE_S, type SplitStanding } from './core/SplitStandings';
 import { AudioEngine } from './core/AudioEngine';
 import { createStrataColumn, createStrataLUTTexture } from './world/StrataProfile';
 import {
@@ -4824,7 +4824,9 @@ class CanyonRideApp {
         this.audio.playGoalDone();
       }
       if (ev.finished && this.splitFinishTimes[slot.idx] === null) {
-        this.splitFinishTimes[slot.idx] = this.runTime;
+        // The clock at the end of this physics step: runTime has already taken the whole frame, so
+        // riders crossing in the same frame would tie and a photo finish would go to trick score
+        this.splitFinishTimes[slot.idx] = this.runTime - this.physicsAccum;
         // Park the bike: a frozen top speed would keep spinning its wheels and its engine in the mix
         slot.physics.speed = 0;
         this.audio.playGoalDone();
@@ -5407,7 +5409,7 @@ class CanyonRideApp {
     const ta = this.splitFinishTimes[a.idx];
     const tb = this.splitFinishTimes[b.idx];
     if (ta !== null && tb !== null) {
-      if (Math.abs(ta - tb) > 0.05) return ta - tb;
+      if (Math.abs(ta - tb) > FINISH_TIE_S) return ta - tb;
       return b.tricks.score - a.tricks.score;
     }
     if (ta !== null) return -1;

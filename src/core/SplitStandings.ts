@@ -8,6 +8,9 @@ export interface SplitStanding {
   score: number;
 }
 
+/** Finish times are kept per 120 Hz physics step: closer than half a step is a dead heat. */
+export const FINISH_TIE_S = 1 / 240;
+
 /**
  * Results order, < 0 when `a` places ahead of `b`. Races follow the live place badges
  * (finish time, then still riding, then lap, then distance) with score only as the last
@@ -25,7 +28,7 @@ export function compareSplitStanding(a: SplitStanding, b: SplitStanding, circuit
     return b.score - a.score;
   }
   if (a.finishTime !== null && b.finishTime !== null) {
-    if (Math.abs(a.finishTime - b.finishTime) > 0.05) return a.finishTime - b.finishTime;
+    if (Math.abs(a.finishTime - b.finishTime) > FINISH_TIE_S) return a.finishTime - b.finishTime;
     return b.score - a.score;
   }
   if (a.finishTime !== null) return -1;
