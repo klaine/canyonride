@@ -4905,3 +4905,38 @@ body.mode-two-player #finish-overlay .rank-badge {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Short landscape phones: the menus keep only what a thumb needs above the fold */
+@media (orientation: landscape) and (max-height: 480px) {
+  body.touch-active .overlay-screen {
+    padding-block: max(8px, env(safe-area-inset-top, 0px)) max(8px, env(safe-area-inset-bottom, 0px));
+  }
+  body.touch-active .overlay-card {
+    padding: 14px 22px;
+  }
+  body.touch-active #title-overlay .game-title {
+    font-size: 2rem;
+  }
+  body.touch-active #title-overlay .subtitle,
+  body.touch-active #title-overlay .goal-list,
+  body.touch-active #pause-overlay .subtitle,
+  body.touch-active #pause-overlay .goal-list-card {
+    display: none;
+  }
+  body.touch-active #start-run-btn,
+  body.touch-active #pause-overlay .modal-buttons,
+  body.touch-active #finish-overlay .modal-buttons {
+    bottom: 0;
+  }
+  body.touch-active #start-run-btn {
+    min-height: 44px;
+  }
+  body.touch-active .modal-buttons .primary-btn,
+  body.touch-active .modal-buttons .secondary-btn {
+    min-height: 44px;
+  }
+  body.touch-active #pause-overlay .modal-buttons {
+    margin-block: 0;
+    padding-block: 6px;
+  }
+}
