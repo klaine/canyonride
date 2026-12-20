@@ -139,6 +139,70 @@ export function buildGliderCourse(
   deckPlank.userData.nonBlocking = true;
   deckGroup.add(deckPlank);
 
+  // Timber trestle under the deck: legs stand on the gorge side, braced in two tiers, with a short back span and rails
+  // toward the nearer wall so the overlook reads as a built structure rather than a floating plank.
+  const LEG_DROP = 70;
+  const beamOf = (len: number, w: number, h: number) => track(new THREE.BoxGeometry(w, h, len));
+  const nearLeft =
+    dwStart.leftPos.distanceToSquared(launchOrigin) < dwStart.rightPos.distanceToSquared(launchOrigin);
+  const wallDir = new THREE.Vector3(
+    (nearLeft ? dwStart.leftPos.x : dwStart.rightPos.x) - launchOrigin.x,
+    0,
+    (nearLeft ? dwStart.leftPos.z : dwStart.rightPos.z) - launchOrigin.z
+  ).normalize();
+  const wallLocal = wallDir.clone().applyQuaternion(deckGroup.quaternion.clone().invert());
+  const legGeo = beamOf(LEG_DROP, 0.5, 0.5);
+  const addBeam = (geo: THREE.BufferGeometry, from: THREE.Vector3, to: THREE.Vector3) => {
+    const m = new THREE.Mesh(geo, woodMat);
+    m.position.copy(from).add(to).multiplyScalar(0.5);
+    m.lookAt(to);
+    m.userData.nonBlocking = true;
+    m.castShadow = true;
+    deckGroup.add(m);
+  };
+  for (const x of [-3.2, 3.2]) {
+    for (const z of [-5.6, 5.6]) {
+      const leg = new THREE.Mesh(legGeo, woodMat);
+      leg.rotation.x = Math.PI * 0.5;
+      leg.position.set(x, -0.2 - LEG_DROP * 0.5, z);
+      leg.userData.nonBlocking = true;
+      leg.castShadow = true;
+      deckGroup.add(leg);
+    }
+  }
+  for (const drop of [14, 38]) {
+    const ring = [
+      new THREE.Vector3(-3.2, -drop, -5.6),
+      new THREE.Vector3(3.2, -drop, -5.6),
+      new THREE.Vector3(3.2, -drop, 5.6),
+      new THREE.Vector3(-3.2, -drop, 5.6),
+    ];
+    for (let i = 0; i < 4; i++) {
+      const a = ring[i];
+      const b = ring[(i + 1) % 4];
+      addBeam(beamOf(a.distanceTo(b), 0.3, 0.3), a, b);
+      const up = i < 2 ? drop - 24 : drop + 24;
+      const c = new THREE.Vector3(b.x, -Math.max(0.4, up), b.z);
+      addBeam(beamOf(a.distanceTo(c), 0.22, 0.22), a, c);
+    }
+  }
+  // Back span toward the rock with rails
+  const spanLen = 13;
+  const spanC = new THREE.Vector3(wallLocal.x * (spanLen * 0.5 + 3.6), -0.05, wallLocal.z * (spanLen * 0.5 + 3.6));
+  const span = new THREE.Mesh(beamOf(spanLen, 3.4, 0.34), woodMat);
+  span.position.copy(spanC);
+  span.rotation.y = Math.atan2(wallLocal.x, wallLocal.z);
+  span.userData.nonBlocking = true;
+  span.receiveShadow = true;
+  deckGroup.add(span);
+  for (const side of [-1, 1]) {
+    const rail = new THREE.Mesh(beamOf(spanLen, 0.12, 0.12), woodMat);
+    rail.rotation.y = span.rotation.y;
+    rail.position.copy(spanC).add(new THREE.Vector3(Math.cos(span.rotation.y) * side * 1.65, 1.0, -Math.sin(span.rotation.y) * side * 1.65));
+    rail.userData.nonBlocking = true;
+    deckGroup.add(rail);
+  }
+
   const pennantMat = track(
     new THREE.MeshStandardMaterial({
       color: 0xe65322,
