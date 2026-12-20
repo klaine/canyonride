@@ -11,6 +11,8 @@ const GRAVITY = 23.5;
 const MAX_SPEED = 41;
 /** They give up this far past the end of their stretch (m). */
 const PURSUIT = 170;
+/** Metres past the open stage an outlaw may ride before it is retired. */
+const STAGE_GRACE = 12;
 /** Dynamite: seconds in the air, seconds until it goes off, and how far the blast reaches (m). */
 const THROW_FLIGHT = 0.6;
 const FUSE = 1.05;
@@ -268,7 +270,9 @@ export class OutlawRiders implements Moment {
     }
 
     o.throwIn -= dt;
-    if (o.throwIn <= 0 && !leaving && gap > 13 && gap < 42 && !rider.isRespawning) {
+    // The stage is a hazard-free straight; past its end outlaws stop throwing and are retired shortly after
+    const pastStage = this.stage.path.wrapDelta(o.s, this.stretch.sEnd);
+    if (o.throwIn <= 0 && !leaving && pastStage < 0 && gap > 13 && gap < 42 && !rider.isRespawning) {
       o.throwIn = this.rng.range(2.4, 3.6);
       this.throwDynamite(o, rider);
     }
@@ -279,7 +283,7 @@ export class OutlawRiders implements Moment {
     o.head.worldPos.set(x, y + 1.62, z);
     o.body.worldPos.set(x, y + 1.05, z);
     // Out of sight ahead, or hopelessly left behind
-    if ((leaving && gap > 130) || gap < -70) this.retire(o);
+    if ((leaving && gap > 130) || gap < -70 || pastStage > STAGE_GRACE) this.retire(o);
   }
 
   private pose(o: Outlaw, pitch: number, roll: number, dt: number): void {
@@ -314,6 +318,7 @@ export class OutlawRiders implements Moment {
     const s = path.advanceS(rider.s, rider.speed * FUSE + this.rng.range(-1, 5));
     const ps = path.samplePath(s, 'main');
     if (ps.onBridge || (!path.isCircuit && s > path.totalLength - 60)) return;
+    if (path.wrapDelta(s, this.stretch.sEnd) > 0) return;
     const reach = ps.halfWidth - 0.8;
     // Assist holds its own line, so never aim at it
     const line = path.safeLine(s, rider.lap);
