@@ -359,6 +359,13 @@ class CanyonRideApp {
   /** Desktop only, and off for deterministic ?shot= captures. */
   private dynamicResolution: DynamicResolution | null = null;
   private devShotFreezeAt = -1;
+  private stormNextAt = -1;
+  private stormThunderAt = -1;
+  private stormThunderPower = 0;
+  private stormIndex = 0;
+  private stormSeedHash = 0;
+  private readonly reducedMotion =
+    typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
   private worldReady = false;
   private loadedWorldKey = '';
   private terrainWorker: Worker | null = null;
@@ -3600,6 +3607,7 @@ class CanyonRideApp {
       this.audio.updateContinuous(false, 0, false, true, 0);
       this.audio.updateGliderContinuous(false, 0, 0, false, 0, 0);
       this.audio.setRumble(0);
+      this.audio.setWeatherBed(0, 0, 0);
     }
   }
 
@@ -5666,6 +5674,53 @@ class CanyonRideApp {
     );
     this.shaderUniforms.uCloudSunScale.value = scale;
     this.skyRig.sunLight.intensity = this.skyRig.baseSunIntensity * scale;
+    this.updateStorm();
+  }
+
+  /** Weather sound bed every frame, plus a lightning strike every 8-25 s (thunder trails it) in monsoon and overcast. */
+  private updateStorm(): void {
+    const theme = this.currentTheme;
+    if (!theme || this.phase !== 'playing') return;
+    const cover = this.gliderPhysics ? 0 : this.world.path.tunnelCover(this.physics.s, this.physics.branch);
+    this.audio.setWeatherBed(theme.rainIntensity, theme.windStrength, cover);
+    const stormy = theme.weatherId === 'monsoon' || theme.weatherId === 'overcast';
+    if (!stormy || this.devShotFreezeAt >= 0) {
+      this.stormNextAt = -1;
+      return;
+    }
+    const t = this.elapsed;
+    if (this.stormNextAt < 0 || t < this.stormNextAt - 26) {
+      this.stormIndex = 0;
+      this.stormNextAt = t + this.stormGap(0);
+      this.stormThunderAt = -1;
+    }
+    if (t >= this.stormNextAt) {
+      const k = ++this.stormIndex;
+      const power = 0.55 + 0.45 * this.stormRand(k, 3);
+      if (!this.reducedMotion) this.skyRig.flash(power, t);
+      this.stormThunderAt = t + 0.3 + 2.2 * this.stormRand(k, 5);
+      this.stormThunderPower = power * (1 - 0.7 * cover);
+      this.stormNextAt = t + this.stormGap(k);
+    }
+    if (this.stormThunderAt >= 0 && t >= this.stormThunderAt) {
+      this.stormThunderAt = -1;
+      this.audio.playThunder(this.stormThunderPower);
+    }
+  }
+
+  /** Allocation-free hash noise in 0..1, stable per seed so a canyon's storm keeps its rhythm. */
+  private stormRand(index: number, salt: number): number {
+    let h = this.stormSeedHash ^ Math.imul(index + 1, 0x9e3779b1) ^ Math.imul(salt, 0x85ebca6b);
+    h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
+    h = Math.imul(h ^ (h >>> 12), 0x297a2d39);
+    return ((h ^ (h >>> 15)) >>> 0) / 4294967296;
+  }
+
+  private stormGap(index: number): number {
+    let h = 0;
+    for (let i = 0; i < this.seed.length; i++) h = Math.imul(h ^ this.seed.charCodeAt(i), 0x01000193);
+    this.stormSeedHash = h;
+    return 8 + 17 * this.stormRand(index, 1);
   }
 
   private finishRun(won: boolean): void {

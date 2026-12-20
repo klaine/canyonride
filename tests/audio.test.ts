@@ -108,3 +108,25 @@ test('run result sting plays only when audible and differs for win and wipe-out'
   audio.playRunResult(true, 'gold', true);
   assert.equal(created, 0);
 });
+
+test('weather bed and thunder are gated by mute, and the bed fades out ungated', () => {
+  const { audio, ctx } = makeEngine();
+  created = 0;
+  audio.setWeatherBed(1, 2.1, 0);
+  audio.playThunder(0.8);
+  assert.equal(created, 0, 'muted builds nothing');
+  audio.toggleMute();
+  audio.setWeatherBed(1, 2.1, 0);
+  const bedNodes = created;
+  assert.ok(bedNodes > 0);
+  audio.setWeatherBed(1, 2.1, 0.005); // unchanged within tolerance: no work
+  assert.equal(created, bedNodes);
+  audio.playThunder(0.8);
+  assert.ok(created > bedNodes);
+  const before = gains.filter((g) => g.gain.target > 0 && g.gain.target < 0.2).length;
+  audio.toggleMute();
+  ctx.state = 'suspended';
+  audio.setWeatherBed(0, 0, 0);
+  const after = gains.filter((g) => g.gain.target > 0 && g.gain.target < 0.2).length;
+  assert.ok(after < before, 'bed gains fade to zero even while muted');
+});

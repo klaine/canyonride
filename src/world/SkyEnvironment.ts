@@ -26,6 +26,8 @@ export interface SkyEnvironmentRig {
     extraCastersGroup?: THREE.Object3D
   ) => void;
   update: (playerPos: THREE.Vector3, forwardDir: THREE.Vector3, time: number) => void;
+  /** Starts a double-pulse lightning flash at `time` (the same clock update() receives). Sky uniform and hemi light only. */
+  flash: (strength: number, time: number) => void;
   dispose: () => void;
 }
 
@@ -88,6 +90,7 @@ uniform vec3 uGroundBounce;
 uniform float uCloudCoverage;
 uniform vec3 uCloudTint;
 uniform float uSunDiscScale;
+uniform float uLightning;
 varying vec3 vWorldDir;
 
 float hash21(vec2 p) {
@@ -161,6 +164,8 @@ void main() {
   if (dir.y < 0.0) {
     skyCol = mix(horizonPale * 0.82, uGroundBounce, smoothstep(0.0, -0.28, dir.y));
   }
+
+  skyCol += vec3(0.66, 0.74, 1.0) * uLightning * (0.45 + 0.55 * smoothstep(-0.1, 0.6, dir.y));
 
   gl_FragColor = vec4(skyCol, 1.0);
   #include <tonemapping_fragment>
@@ -319,6 +324,7 @@ uniform vec3 uGroundBounce;
 uniform float uCloudCoverage;
 uniform vec3 uCloudTint;
 uniform float uSunDiscScale;
+uniform float uLightning;
 varying vec3 vWorldDir;
 
 const float CLOUD_BASE = 1500.0;
@@ -440,6 +446,8 @@ void main() {
   float disc = smoothstep(0.9982, 0.9994, sunDot) * 4.4 * uSunDiscScale;
   skyCol += uSunGlowColor * (glow * mix(0.45, 1.0, sunThrough) + disc * sunThrough * sunThrough);
 
+  skyCol += vec3(0.66, 0.74, 1.0) * uLightning * (0.45 + 0.55 * smoothstep(-0.1, 0.6, dir.y));
+
   gl_FragColor = vec4(skyCol, 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -452,6 +460,7 @@ uniform samplerCube uSkyCube;
 uniform vec3 uSunDir;
 uniform vec3 uSunGlowColor;
 uniform float uSunDiscScale;
+uniform float uLightning;
 varying vec3 vWorldDir;
 void main() {
   vec3 dir = normalize(vWorldDir);
@@ -459,7 +468,7 @@ void main() {
   float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
   float glow = (pow(sunDot, 9.0) * 0.26 + pow(sunDot, 64.0) * 0.76) * (0.20 + 0.80 * uSunDiscScale);
   float disc = smoothstep(0.9982, 0.9994, sunDot) * 4.4 * uSunDiscScale;
-  gl_FragColor = vec4(sky.rgb + uSunGlowColor * (glow * mix(0.45, 1.0, sky.a) + disc * sky.a * sky.a), 1.0);
+  gl_FragColor = vec4(sky.rgb + uSunGlowColor * (glow * mix(0.45, 1.0, sky.a) + disc * sky.a * sky.a) + vec3(0.66, 0.74, 1.0) * uLightning * (0.45 + 0.55 * smoothstep(-0.1, 0.6, dir.y)), 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
@@ -487,6 +496,7 @@ export function createSkyEnvironment(
     uCloudCoverage: { value: 0.56 },
     uCloudTint: { value: new THREE.Color(1.0, 0.98, 0.95) },
     uSunDiscScale: { value: 1.0 },
+    uLightning: { value: 0 },
   };
 
   const skyGeo = new THREE.SphereGeometry(9500, 48, 32);
@@ -534,7 +544,7 @@ export function createSkyEnvironment(
   let bakedSkyKey = '';
   const bakeSkyCube = (targetRenderer: THREE.WebGLRenderer): void => {
     if (!skyCube) return;
-    const { uTime: _time, uFrameSeed: _fs, uSunDiscScale: _disc, ...look } = skyUniforms;
+    const { uTime: _time, uFrameSeed: _fs, uSunDiscScale: _disc, uLightning: _lit, ...look } = skyUniforms;
     const key = JSON.stringify(Object.values(look).map((u) => u.value));
     if (key === bakedSkyKey) return;
     bakedSkyKey = key;
@@ -735,6 +745,11 @@ export function createSkyEnvironment(
   };
   updateLightBasis(sunDirection);
 
+  let hemiBase = hemiLight.intensity;
+  let flashStrength = 0;
+  let flashStart = 0;
+  const flashPulse = (x: number): number => (x < 0 || x > 0.3 ? 0 : Math.exp(-x * 14));
+
   const rig: SkyEnvironmentRig = {
     skyMesh,
     sunLight,
@@ -760,6 +775,9 @@ export function createSkyEnvironment(
       hemiLight.color.copy(theme.hemiSkyColor);
       hemiLight.groundColor.copy(theme.hemiGroundColor);
       hemiLight.intensity = theme.hemiIntensity;
+      hemiBase = theme.hemiIntensity;
+      flashStrength = 0;
+      skyUniforms.uLightning.value = 0;
 
       updateLightBasis(rig.sunDirection);
       bakeSkyCube(targetRenderer);
@@ -967,8 +985,20 @@ export function createSkyEnvironment(
         hiddenTopChildren[i].visible = true;
       }
     },
+    flash(strength: number, time: number) {
+      flashStrength = strength;
+      flashStart = time;
+    },
     update(playerPos: THREE.Vector3, forwardDir: THREE.Vector3, time: number) {
       skyUniforms.uTime.value = time;
+      // Stateless in `time`, so every split-screen viewport's update() lands on the same level.
+      if (flashStrength > 0) {
+        const dt = time - flashStart;
+        const lvl = dt > 0.6 ? 0 : flashStrength * (flashPulse(dt) + 0.65 * flashPulse(dt - 0.17));
+        if (dt > 0.6) flashStrength = 0;
+        skyUniforms.uLightning.value = lvl;
+        hemiLight.intensity = hemiBase * (1 + lvl * 3.2);
+      }
       skyUniforms.uFrameSeed.value = (skyUniforms.uFrameSeed.value + 1) % 1024;
       skyMesh.position.copy(playerPos);
 

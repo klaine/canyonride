@@ -22,6 +22,12 @@ export class AudioEngine {
   private gravelFilter: BiquadFilterNode | null = null;
   private gravelGain: GainNode | null = null;
   private rumbleGain: GainNode | null = null;
+  private rainGain: GainNode | null = null;
+  private rainFilter: BiquadFilterNode | null = null;
+  private weatherWindGain: GainNode | null = null;
+  private bedRain = -1;
+  private bedWind = -1;
+  private bedCover = -1;
   private gliderVarioOsc: OscillatorNode | null = null;
   private gliderVarioGain: GainNode | null = null;
 
@@ -207,6 +213,96 @@ export class AudioEngine {
       src.start();
     }
     this.rumbleGain.gain.setTargetAtTime(level * 0.55, this.ctx.currentTime, level > 0 ? 0.15 : 0.4);
+  }
+
+  /**
+   * Rain patter and a gusting wind bed from the theme (`rain` 0..1, `wind` ~0.75..2.4), muffled by `cover` (rock roof, 0..1).
+   * Called every frame while riding; (0, 0, 0) fades it out and is never gated so a menu stays quiet after unmuting.
+   */
+  setWeatherBed(rain: number, wind: number, cover: number): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const silent = rain <= 0 && wind <= 0;
+    if (silent) {
+      if (!this.rainGain || (this.bedRain === 0 && this.bedWind === 0)) return;
+    } else if (this.muted || this.ctx.state !== 'running') {
+      return;
+    }
+    if (Math.abs(rain - this.bedRain) < 0.01 && Math.abs(wind - this.bedWind) < 0.01 && Math.abs(cover - this.bedCover) < 0.03) return;
+    this.bedRain = rain;
+    this.bedWind = wind;
+    this.bedCover = cover;
+    const ctx = this.ctx;
+    if (!this.rainGain || !this.rainFilter || !this.weatherWindGain) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      src.loop = true;
+      src.playbackRate.value = 0.9;
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 1500;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 9000;
+      const rg = ctx.createGain();
+      rg.gain.value = 0;
+      src.connect(hp);
+      hp.connect(lp);
+      lp.connect(rg);
+      rg.connect(this.masterGain);
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 340;
+      bp.Q.value = 0.6;
+      const wg = ctx.createGain();
+      wg.gain.value = 0;
+      src.connect(bp);
+      bp.connect(wg);
+      wg.connect(this.masterGain);
+      // Slow gust swell added on top of the wind level
+      const lfo = ctx.createOscillator();
+      lfo.frequency.value = 0.17;
+      const lfoGain = ctx.createGain();
+      lfoGain.gain.value = 0.02;
+      lfo.connect(lfoGain);
+      lfoGain.connect(wg.gain);
+      src.start();
+      lfo.start();
+      this.rainGain = rg;
+      this.rainFilter = lp;
+      this.weatherWindGain = wg;
+    }
+    const now = ctx.currentTime;
+    const c = Math.max(0, Math.min(1, cover));
+    this.rainGain.gain.setTargetAtTime(rain * 0.1 * (1 - 0.85 * c), now, 0.4);
+    this.rainFilter.frequency.setTargetAtTime(9000 - 7800 * c, now, 0.3);
+    this.weatherWindGain.gain.setTargetAtTime(wind * 0.016 * (1 - 0.6 * c), now, 0.6);
+  }
+
+  /** Rolling thunder: low-passed noise sweeping from a crack down to a rumble, carried by the canyon echo bus. */
+  playThunder(strength: number): void {
+    if (!this.ctx || !this.sfxBus || !this.noiseBuffer) return;
+    if (this.muted || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const s = Math.max(0.1, Math.min(1, strength));
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.playbackRate.value = 0.5;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(900, now);
+    filter.frequency.exponentialRampToValueAtTime(70, now + 2.5);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.7 * s, now + 0.06);
+    g.gain.exponentialRampToValueAtTime(0.25 * s, now + 0.8);
+    g.gain.linearRampToValueAtTime(0.4 * s, now + 1.1);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 3.2);
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this.sfxBus);
+    src.start(now, Math.random() * 1.2);
+    src.stop(now + 3.3);
   }
 
   /** Fades every ride loop to 0. Not gated on mute or context state: a gain set on a suspended context lands on resume, so unmuting in a menu stays quiet. */
@@ -823,6 +919,10 @@ export class AudioEngine {
     this.gravelFilter = null;
     this.gravelGain = null;
     this.rumbleGain = null;
+    this.rainGain = null;
+    this.rainFilter = null;
+    this.weatherWindGain = null;
+    this.bedRain = this.bedWind = this.bedCover = -1;
     this.gliderVarioOsc = null;
     this.gliderVarioGain = null;
     this.noiseBuffer = null;
