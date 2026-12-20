@@ -3708,7 +3708,6 @@ body.mode-two-player .controls-grid:not(.two-player-only-controls) {
 
 body.mode-two-player .challenge-panel,
 body.mode-two-player #finish-overlay .stats-grid,
-body.mode-two-player #finish-overlay .goal-list-card,
 body.mode-two-player #finish-overlay #finish-medal,
 body.mode-two-player #finish-overlay .rank-badge {
   display: none !important;
