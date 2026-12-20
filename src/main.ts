@@ -5120,14 +5120,16 @@ class CanyonRideApp {
         ? Math.round((this.combat.shotsHit / this.combat.shotsFired) * 100)
         : 0;
 
-    this.tally.finishTime = won ? (infiniteLaps ? (this.physics.bestLapTime ?? this.runTime) : this.runTime) : null;
+    // An endless session has no finish line: laps already banked count even if the rider wipes out.
+    const banked = won || (infiniteLaps && this.physics.lapTimes.length > 0);
+    this.tally.finishTime = banked ? (infiniteLaps ? (this.physics.bestLapTime ?? this.runTime) : this.runTime) : null;
     this.tally.lapTimes = [...this.physics.lapTimes];
     this.tally.lapsCompleted = this.physics.lapTimes.length;
     this.tally.cleanLaps = this.physics.cleanLaps;
     this.tally.bestLap = this.physics.bestLapTime;
     this.showGoals();
     const goalsDone = this.goals.filter((g) => goalState(g, this.tally) === 'done').length;
-    const medal = medalFor(goalsDone, won);
+    const medal = medalFor(goalsDone, banked);
     const { newBestTime, newBestLap, newBestScore } = this.recordRun(won, finalScore, medal);
 
     const lengthScale = isCircuit
