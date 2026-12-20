@@ -3701,6 +3701,7 @@ class CanyonRideApp {
       this.audio.updateGliderContinuous(false, 0, 0, false, 0, 0);
       this.audio.setRumble(0);
       this.audio.setWeatherBed(0, 0, 0);
+      this.audio.cutThunder();
     }
   }
 
@@ -6363,7 +6364,9 @@ class CanyonRideApp {
       getFreeCamState: () => this.freeCam.getState(),
       profileGpu: (opts?: { frames?: number; splitScene?: boolean }) =>
         this.profileGpu(opts?.frames, opts?.splitScene),
-      ...(import.meta.env.DEV ? { fastForward: (seconds: number) => this.devFastForward(seconds) } : {}),
+      ...(import.meta.env.DEV
+        ? { fastForward: (seconds: number) => this.devFastForward(seconds), audioLevel: () => this.audio.outputLevel() }
+        : {}),
     };
   }
 

@@ -31,6 +31,9 @@ export class AudioEngine {
   private engineVoiceCount = 1;
   private engineVoiceScale = 1;
   private engineLayout: 'side' | 'stack' = 'side';
+  private thunderBus: GainNode | null = null;
+  private outputNode: AudioNode | null = null;
+  private analysers: AnalyserNode[] | null = null;
 
   private windFilter: BiquadFilterNode | null = null;
   private windGain: GainNode | null = null;
@@ -41,6 +44,7 @@ export class AudioEngine {
   private rainGain: GainNode | null = null;
   private rainFilter: BiquadFilterNode | null = null;
   private weatherWindGain: GainNode | null = null;
+  private gustDepth: GainNode | null = null;
   private bedRain = -1;
   private bedWind = -1;
   private bedCover = -1;
@@ -92,6 +96,7 @@ export class AudioEngine {
     compressor.attack.value = 0.003;
     compressor.release.value = 0.14;
     compressor.connect(ctx.destination);
+    this.outputNode = compressor;
 
     const master = ctx.createGain();
     master.gain.value = this.muted ? 0 : 0.72;
@@ -140,6 +145,11 @@ export class AudioEngine {
     this.echoFilter = echoFilter;
 
     this.engineVoices.push(this.createEngineVoice(ctx, master));
+
+    const thunderBus = ctx.createGain();
+    thunderBus.gain.value = 1;
+    thunderBus.connect(sfxBus);
+    this.thunderBus = thunderBus;
 
     // Rushing Canyon Wind loop
     const windSrc = ctx.createBufferSource();
@@ -262,6 +272,39 @@ export class AudioEngine {
     v.gain.gain.setTargetAtTime((0.065 + (throttle ? 0.045 : 0.01) + wheelSpin * 0.018) * this.engineVoiceScale, now, 0.06);
   }
 
+  /** Fades out any thunder still rolling (pause, title, a new world); the next strike opens the bus again. */
+  cutThunder(): void {
+    if (!this.ctx || !this.thunderBus) return;
+    const g = this.thunderBus.gain;
+    g.cancelScheduledValues(this.ctx.currentTime);
+    g.setTargetAtTime(0, this.ctx.currentTime, 0.05);
+  }
+
+  /** DEV harness: RMS of what reaches the speakers over the last ~43 ms, mixed and per stereo channel (analysers tapped after the compressor on first call). */
+  outputLevel(): { rms: number; left: number; right: number } {
+    if (!this.ctx || !this.outputNode) return { rms: 0, left: 0, right: 0 };
+    if (!this.analysers) {
+      const splitter = this.ctx.createChannelSplitter(2);
+      this.outputNode.connect(splitter);
+      this.analysers = [0, 1].map((ch) => {
+        const a = this.ctx!.createAnalyser();
+        a.fftSize = 2048;
+        splitter.connect(a, ch);
+        return a;
+      });
+    }
+    const buf = new Float32Array(2048);
+    const level = (a: AnalyserNode) => {
+      a.getFloatTimeDomainData(buf);
+      let sum = 0;
+      for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+      return Math.sqrt(sum / buf.length);
+    };
+    const left = level(this.analysers[0]);
+    const right = level(this.analysers[1]);
+    return { rms: Math.sqrt((left * left + right * right) / 2), left, right };
+  }
+
   /** Deep roll of falling rock, floodwater or storm wind, held at `level` (0..1) until changed. */
   setRumble(level: number): void {
     if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
@@ -331,7 +374,7 @@ export class AudioEngine {
       const lfo = ctx.createOscillator();
       lfo.frequency.value = 0.17;
       const lfoGain = ctx.createGain();
-      lfoGain.gain.value = 0.02;
+      lfoGain.gain.value = 0;
       lfo.connect(lfoGain);
       lfoGain.connect(wg.gain);
       src.start();
@@ -339,20 +382,25 @@ export class AudioEngine {
       this.rainGain = rg;
       this.rainFilter = lp;
       this.weatherWindGain = wg;
+      this.gustDepth = lfoGain;
     }
     const now = ctx.currentTime;
     const c = Math.max(0, Math.min(1, cover));
     this.rainGain.gain.setTargetAtTime(rain * 0.1 * (1 - 0.85 * c), now, 0.4);
     this.rainFilter.frequency.setTargetAtTime(9000 - 7800 * c, now, 0.3);
     this.weatherWindGain.gain.setTargetAtTime(wind * 0.016 * (1 - 0.6 * c), now, 0.6);
+    // The gust swell is added to the wind gain, so it must fade too or a paused game keeps breathing
+    this.gustDepth?.gain.setTargetAtTime(wind > 0 ? 0.02 : 0, now, 0.3);
   }
 
   /** Rolling thunder: low-passed noise sweeping from a crack down to a rumble, carried by the canyon echo bus. */
   playThunder(strength: number): void {
-    if (!this.ctx || !this.sfxBus || !this.noiseBuffer) return;
+    if (!this.ctx || !this.thunderBus || !this.noiseBuffer) return;
     if (this.muted || this.ctx.state !== 'running') return;
     const ctx = this.ctx;
     const now = ctx.currentTime;
+    this.thunderBus.gain.cancelScheduledValues(now);
+    this.thunderBus.gain.setValueAtTime(1, now);
     const s = Math.max(0.1, Math.min(1, strength));
     const src = ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
@@ -369,7 +417,7 @@ export class AudioEngine {
     g.gain.exponentialRampToValueAtTime(0.001, now + 3.2);
     src.connect(filter);
     filter.connect(g);
-    g.connect(this.sfxBus);
+    g.connect(this.thunderBus);
     src.start(now, Math.random() * 1.2);
     src.stop(now + 3.3);
   }
@@ -975,6 +1023,9 @@ export class AudioEngine {
     this.engineVoices = [];
     this.engineVoiceCount = 1;
     this.engineVoiceScale = 1;
+    this.thunderBus = null;
+    this.outputNode = null;
+    this.analysers = null;
     this.windFilter = null;
     this.windGain = null;
     this.gravelFilter = null;
@@ -983,6 +1034,7 @@ export class AudioEngine {
     this.rainGain = null;
     this.rainFilter = null;
     this.weatherWindGain = null;
+    this.gustDepth = null;
     this.bedRain = this.bedWind = this.bedCover = -1;
     this.gliderVarioOsc = null;
     this.gliderVarioGain = null;

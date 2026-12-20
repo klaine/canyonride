@@ -164,3 +164,29 @@ test('split-screen riders each get an engine voice panned to their pane', () => 
   assert.equal(engineGains.length, 2);
   assert.ok(engineGains.every((g) => g.gain.target === 0), 'pause silences every voice');
 });
+
+test('pausing cuts thunder that is still rolling', () => {
+  const { audio } = makeEngine();
+  audio.toggleMute();
+  const before = gains.length;
+  audio.playThunder(0.9);
+  const strike = gains[gains.length - 1] as unknown as { outs: { gain: MockParam }[] };
+  assert.ok(gains.length > before);
+  const bus = strike.outs[0];
+  assert.equal(bus.gain.target, 1);
+  audio.cutThunder();
+  assert.equal(bus.gain.target, 0);
+  audio.playThunder(0.9);
+  assert.equal(bus.gain.target, 1, 'the next strike opens the bus again');
+});
+
+test('the gust swell fades with the weather bed so a paused storm is silent', () => {
+  const { audio } = makeEngine();
+  audio.toggleMute();
+  audio.setWeatherBed(1, 2.1, 0);
+  const gust = gains.find((g) => (g as unknown as { outs: unknown[] }).outs.some((o) => typeof (o as MockParam).setTargetAtTime === 'function'));
+  assert.ok(gust);
+  assert.equal(gust.gain.target, 0.02);
+  audio.setWeatherBed(0, 0, 0);
+  assert.equal(gust.gain.target, 0);
+});

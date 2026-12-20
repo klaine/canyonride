@@ -182,6 +182,7 @@ Exposed in `src/main.ts` (`exposeTelemetry()`):
   await page.evaluate(() => window.__CANYON_RIDE__.startRun());
   const st = await page.evaluate(() => window.__CANYON_RIDE__.fastForward(120)); // st.phase === 'finished'
   ```
+- `audioLevel()` (dev server only) — `{ rms, left, right }` of the last ~43 ms reaching the speakers (`AudioEngine.outputLevel`, analysers tapped after the compressor on the first call, so that call reads 0). Launch Chromium with `--autoplay-policy=no-user-gesture-required` and click START (a key press also unlocks audio); with `?audio=on` a ride reads ~0.04-0.07 and a pause falls below 0.005 within ~1 s.
 - `await profileGpu({ frames?: 180, splitScene?: false })` — mean GPU milliseconds per frame by render pass, shadow map and (with `splitScene: true`) by what the scene pass draws (`src/debug/GpuProfiler.ts`, needs `EXT_disjoint_timer_query_webgl2`). Labels are exclusive and add up to the frame. Timing every draw call has overhead of its own, so use `splitScene` runs for proportions and plain runs for absolute pass costs. Keep the Browser pane visible while measuring, raise the viewport until the frame rate drops below the display's refresh rate, and use `?shot=ride&t=40&s=<start>` for a repeatable ride.
 
 ### Measured GPU Costs (Radeon RX 6800, 2560x1440, seed `KAIBAB-402`; re-measure with `profileGpu` before optimizing)
