@@ -2009,9 +2009,20 @@ function buildCircuitMonoliths(
         const ang = Math.atan2(vz, vx);
         const st = computeStrataCoord(m.pos.x + vx, m.baseY + vy + m.height * 0.5, m.pos.z + vz, path.strataMaxY);
         const retreat = strataCol.strataWallProfile(hNorm, path.noise.noise2D(Math.cos(ang) * 2 + i * 5, hNorm * 3), st);
-        const targetR = m.radius * (1.15 - retreat * 0.72) * (0.88 + path.noise.ridgeNoise2D(Math.cos(ang) * 2.8, Math.sin(ang) * 2.8 + i) * 0.30);
+        // A straight extrusion of one outline reads as a can: taper the spire, let its outline wander with height
+        // and drop the cap's rim a little below its centre, so the top is a worn crown rather than a flat disc
+        const taper = 1 - 0.36 * Math.pow(hNorm, 1.6);
+        const lobes = path.noise.ridgeNoise2D(Math.cos(ang) * 2.8 + hNorm * 1.9, Math.sin(ang) * 2.8 + i + hNorm * 2.6);
+        const chips = path.noise.noise2D(Math.cos(ang) * 6.5 + i * 3, Math.sin(ang) * 6.5 + hNorm * 5);
+        const targetR = m.radius * taper * (1.15 - retreat * 0.72) * (0.8 + lobes * 0.38 + chips * 0.08);
         pos.setX(v, (vx / r) * targetR);
         pos.setZ(v, (vz / r) * targetR);
+        if (hNorm > 0.999) {
+          const rimDrop = 0.065 + 0.045 * (0.5 + 0.5 * path.noise.noise2D(Math.cos(ang) * 3.1 + i, Math.sin(ang) * 3.1));
+          pos.setY(v, vy - m.height * rimDrop);
+        }
+      } else if (hNorm > 0.999) {
+        pos.setY(v, vy - m.height * 0.05);
       }
     }
     const cnt = pos.count;
