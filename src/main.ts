@@ -57,6 +57,7 @@ import { createCliffProbe } from './world/CliffProbe';
 import { buildCanyonAtmosphere, CanyonAtmosphereRig } from './world/CanyonAtmosphere';
 import { WorldObstacleIndex } from './world/WorldObstacles';
 import { createPostProcessing, detectSoftwareWebGL, PostPipeline } from './shaders/PostProcessing';
+import { ROCK_DEBUG_BITS, ROCK_DEBUG_UNIFORM, parseRockDebugMask, setRockDebugMask } from './shaders/RockDebug';
 import { SplitLayout, SplitPlayerCount, SplitScreenRenderer, type SplitViewportInput } from './shaders/SplitScreenRenderer';
 import { DirtBike, P1_BIKE_LIVERY, PLAYER_BIKE_LIVERIES, UNLOCKABLE_LIVERIES, type BikeLivery } from './entities/DirtBike';
 import { CLASSIC_LIVERY, LIVERY_UNLOCKS, activeLiveryId, addRun, loadCareer, saveCareer, unlockedLiveryIds, type Career } from './core/Career';
@@ -237,6 +238,9 @@ class CanyonRideApp {
   private readonly tmpFreeCamFwd = new THREE.Vector3();
 
   private readonly isSoftware: boolean;
+  /** DEV `?gpu=force`: a software-WebGL browser runs the real desktop path (for headless captures) */
+  private readonly devForceGpu =
+    import.meta.env.DEV && new URLSearchParams(window.location.search).get('gpu')?.toLowerCase() === 'force';
   private readonly isMobileLite = IS_MOBILE_LITE;
   private strataLUT!: THREE.DataTexture;
   private rockTextures!: ProceduralRockTextureSet;
@@ -463,6 +467,11 @@ class CanyonRideApp {
 
   constructor() {
     installDebugErrorRecorder();
+    if (import.meta.env.DEV) {
+      // Rock shader per-term ablation mask: must be on before the first rock material compiles
+      const rockDbg = new URLSearchParams(window.location.search).get('rockDbg');
+      if (rockDbg !== null) setRockDebugMask(parseRockDebugMask(rockDbg));
+    }
     this.debugModal = new DebugModal({
       onClose: (goToPauseMenu) => {
         if (goToPauseMenu) {
@@ -776,7 +785,7 @@ class CanyonRideApp {
       antialias: this.isMobileLite,
       powerPreference: 'high-performance',
     });
-    this.isSoftware = detectSoftwareWebGL(this.renderer);
+    this.isSoftware = detectSoftwareWebGL(this.renderer) && !this.devForceGpu;
     this.renderer.setPixelRatio(this.renderPixelRatio());
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
@@ -4118,7 +4127,7 @@ class CanyonRideApp {
       this.hud.setRenderScaleUI(this.dynamicResolution.scale, this.graphicsSettings.dynamicRes);
       this.fastModeFallback.settle(nowMs, 1500);
     }
-    if (!this.isSoftware && !this.adaptiveFastMode) {
+    if (!this.isSoftware && !this.adaptiveFastMode && !this.devForceGpu) {
       // Only fall back to the direct (no post-processing) path on SUSTAINED very low frame rates (see FastModeFallback)
       const eligible = this.worldReady && !this.isLoadingWorld && !document.hidden;
       const scalerHasRoom = !!this.dynamicResolution?.enabled && !this.dynamicResolution.atMinimum;
@@ -6384,9 +6393,29 @@ class CanyonRideApp {
       profileGpu: (opts?: { frames?: number; splitScene?: boolean }) =>
         this.profileGpu(opts?.frames, opts?.splitScene),
       ...(import.meta.env.DEV
-        ? { fastForward: (seconds: number) => this.devFastForward(seconds), audioLevel: () => this.audio.outputLevel() }
+        ? {
+            fastForward: (seconds: number) => this.devFastForward(seconds),
+            audioLevel: () => this.audio.outputLevel(),
+            setRockDebug: (bits: number | string) => this.devSetRockDebug(bits),
+            getRockDebug: () => ({ mask: ROCK_DEBUG_UNIFORM.value, bits: ROCK_DEBUG_BITS, softwareGl: this.isSoftware }),
+            /** Raw app for headless probe scripts (world path, chunks, camera); dev server only */
+            __app: this,
+          }
         : {}),
     };
+  }
+
+  /** DEV: set the rock shader ablation mask; the first call recompiles every material in the scene. */
+  private devSetRockDebug(bits: number | string): number {
+    if (!import.meta.env.DEV) return 0;
+    if (setRockDebugMask(parseRockDebugMask(bits))) {
+      this.scene.traverse((o) => {
+        const mat = (o as THREE.Mesh).material;
+        if (Array.isArray(mat)) mat.forEach((m) => (m.needsUpdate = true));
+        else if (mat) mat.needsUpdate = true;
+      });
+    }
+    return ROCK_DEBUG_UNIFORM.value;
   }
 
   /**

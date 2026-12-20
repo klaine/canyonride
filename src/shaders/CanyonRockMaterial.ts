@@ -5,6 +5,7 @@ import { PlankTextureSet, ProceduralRockTextureSet } from './ProceduralRockTextu
 import { CLOUD_SHADOW_GLSL } from '../world/CloudShadows';
 import { CANYON_STRATA_COORD_GLSL, STRATA_MAX_ELEVATION } from '../world/StrataProfile';
 import { IS_MOBILE_LITE } from '../core/DeviceProfile';
+import { ROCK_DEBUG_UNIFORM, rockDbg, rockDebugEnabled } from './RockDebug';
 
 export interface CanyonShaderUniforms {
   uStrataLUT: { value: THREE.DataTexture };
@@ -1028,7 +1029,7 @@ export function createCanyonRockMaterial(
   });
 
   mat.customProgramCacheKey = () =>
-    `canyon-geology-v13-${suffix}-${isFarHorizon ? 'far' : 'near'}-${mobileLite ? 'mob' : 'dsk'}`;
+    `canyon-geology-v13-${suffix}-${isFarHorizon ? 'far' : 'near'}-${mobileLite ? 'mob' : 'dsk'}${rockDbg('-dbg')}`;
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uStrataLUT = uniforms.uStrataLUT;
@@ -1066,6 +1067,7 @@ export function createCanyonRockMaterial(
     shader.uniforms.uBiomeBounceColor =
       uniforms.uBiomeBounceColor ?? { value: new THREE.Color(0.58, 0.34, 0.20) };
     shader.uniforms.uTexSharpness = uniforms.uTexSharpness;
+    if (rockDebugEnabled()) shader.uniforms.uRockDbg = ROCK_DEBUG_UNIFORM;
 
     const trailAttrVert = isPropRock
       ? `attribute float aVertexAO;
@@ -1155,7 +1157,10 @@ export function createCanyonRockMaterial(
         ${mobileLite ? '#define CANYON_MOBILE_LITE 1' : ''}
         ${isPropRock ? '#define CANYON_PROP_ROCK 1' : ''}
         ${hasTrailInfo && !isPropRock ? '#define CANYON_HAS_TRAIL 1' : ''}
-        ${isFarHorizon ? '#define CANYON_FAR_MESA 1' : ''}
+        ${isFarHorizon ? '#define CANYON_FAR_MESA 1' : ''}${rockDbg(`
+        #define CANYON_ROCK_DEBUG 1
+        uniform int uRockDbg;
+        #define RDBG(b) ((uRockDbg & (b)) != 0)`)}
         uniform sampler2D uStrataLUT;
         uniform float uStrataMaxY;
         uniform sampler2D uCliffDiff;
@@ -1234,7 +1239,16 @@ export function createCanyonRockMaterial(
         // Break concentric topographic contour rings on rounded/horizontal cliff crests (skip on sheer vertical walls)
         float crestWarp = triW.y > 0.02 ? triW.y * (canyonFbm2(wPos.xz * 0.032 + vec2(3.1, 7.4)) - 0.5) * 0.058 : 0.0;
         float strataCoord = clamp(canyonStrataCoord(wPos) + crestWarp, 0.0, 1.0);
-        vec4 strataSample = texture2D(uStrataLUT, vec2(strataCoord, 0.5));
+        vec4 strataSample = texture2D(uStrataLUT, vec2(strataCoord, 0.5));${rockDbg(`
+        #ifdef CANYON_ROCK_DEBUG
+          if (RDBG(1024)) {
+            float dbgStep = (13.0 / 3.0) / max(180.0, uStrataMaxY);
+            vec3 dbgSum = vec3(0.0);
+            for (int k = -3; k <= 3; k++) dbgSum += texture2D(uStrataLUT, vec2(clamp(strataCoord + float(k) * dbgStep, 0.0, 1.0), 0.5)).rgb;
+            strataSample.rgb = dbgSum / 7.0;
+          }
+          if (RDBG(1)) strataSample.rgb = vec3(0.36, 0.25, 0.17);
+        #endif`)}
         float isMountainBiome = uBiomeGeoStyle.y;
         float stLum = dot(strataSample.rgb, vec3(0.30, 0.59, 0.11));
         if (isMountainBiome > 0.5) {
@@ -1464,7 +1478,12 @@ export function createCanyonRockMaterial(
             }
           #endif
 
-          // --- APERIODIC COORDINATE-INVARIANT 3D CLIFF BEDDING & VERTICAL DIHEDRAL FRACTURES ---
+${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
+            if (RDBG(4)) rockArm = vec2(0.85, 0.84);
+            if (RDBG(8)) { macroOffW = vec3(0.0); microOffW = vec3(0.0); }
+            if (RDBG(16)) { biomeFeatureMask = 0.0; biomeDetailAO = 1.0; }
+          #endif
+`)}          // --- APERIODIC COORDINATE-INVARIANT 3D CLIFF BEDDING & VERTICAL DIHEDRAL FRACTURES ---
           // (Pure world-space coordinates: NEVER dot(wPos, wNorm-dependent vector), eliminating contour rings & brick grids!)
           float nearChiselW = 1.0 - smoothstep(48.0, 115.0, camDist);
           float farChiselW = smoothstep(32.0, 115.0, camDist);
@@ -1524,7 +1543,10 @@ export function createCanyonRockMaterial(
             ) * (cliffHardMask * 1.08 * biomeChiselScale);
 
             chiselJointAO = 1.0 - seamOcc * cliffHardMask * biomeChiselScale;
-          }
+          }${rockDbg(`
+          #ifdef CANYON_ROCK_DEBUG
+            if (RDBG(2)) { chiselFacetOffW = vec3(0.0); chiselJointAO = 1.0; }
+          #endif`)}
 
           // --- PER-BIOME GEOLOGICAL MICRO-DETAIL (PURE WORLD-LOCKED TOP-2 TRIPLANAR + SUN MICRO-SHADOWS) ---
           #ifndef CANYON_FAR_MESA
@@ -1543,7 +1565,10 @@ export function createCanyonRockMaterial(
             vec2 bDxY = dFdx(bUvY) * bioGradScale, bDyY = dFdy(bUvY) * bioGradScale;
             vec2 bDxZ = dFdx(bUvZ) * bioGradScale, bDyZ = dFdy(bUvZ) * bioGradScale;
 
-            float bioFade = 1.0 - smoothstep(95.0, 210.0, camDist);
+            float bioFade = 1.0 - smoothstep(95.0, 210.0, camDist);${rockDbg(`
+            #ifdef CANYON_ROCK_DEBUG
+              if (RDBG(16)) bioFade = 0.0;
+            #endif`)}
             if (bioFade > 0.01) {
               vec3 bActW = topTwoTriWeights(triW);
               float bHeight = 0.0;
@@ -1634,7 +1659,10 @@ export function createCanyonRockMaterial(
         }
 
         // Normalize photoscan diffuse around 1.0 using mostly luminance so red formations stay natural & crisp
-        vec3 meanCliff = mix(vec3(0.235, 0.148, 0.088), vec3(0.285, 0.258, 0.222), triW.y);
+        vec3 meanCliff = mix(vec3(0.235, 0.148, 0.088), vec3(0.285, 0.258, 0.222), triW.y);${rockDbg(`
+        #ifdef CANYON_ROCK_DEBUG
+          if (RDBG(4)) rockPhotoCol = meanCliff;
+        #endif`)}
         vec3 chromaDetail = clamp(rockPhotoCol / meanCliff, vec3(0.38), vec3(1.55));
         float lumDetail = clamp(dot(rockPhotoCol, vec3(0.299, 0.587, 0.114)) / dot(meanCliff, vec3(0.299, 0.587, 0.114)), 0.38, 1.55);
         vec3 rockDetailMult = mix(vec3(lumDetail), chromaDetail, 0.16);
@@ -1642,7 +1670,10 @@ export function createCanyonRockMaterial(
 
         // Broad 40..110m natural geological weathering patches (mineral iron-rich pockets vs sun-bleached dusty zones)
         float macroWeather = canyonFbm2(wPos.xz * 0.010 + vec2(wPos.y * 0.008, 3.4));
-        rockDetailMult *= mix(vec3(0.86, 0.82, 0.80), vec3(1.14, 1.06, 0.96), macroWeather);
+        rockDetailMult *= mix(vec3(0.86, 0.82, 0.80), vec3(1.14, 1.06, 0.96), macroWeather);${rockDbg(`
+        #ifdef CANYON_ROCK_DEBUG
+          if (RDBG(512)) rockDetailMult /= mix(vec3(0.86, 0.82, 0.80), vec3(1.14, 1.06, 0.96), macroWeather);
+        #endif`)}
 
         // Coconino Sandstone (~0.78..0.88) fossil sand-dune diagonal cross-bedding (disabled on non-canyon mountain rock!)
         float isVermilion = uBiomeParams.x > 0.5 && uBiomeParams.x < 1.5 ? 1.0 : 0.0;
@@ -1650,7 +1681,7 @@ export function createCanyonRockMaterial(
           smoothstep(0.775, 0.795, strataCoord) * (1.0 - smoothstep(0.865, 0.885, strataCoord)),
           isVermilion * smoothstep(0.24, 0.38, strataCoord) * 0.85
         ) * cliffVertical * (1.0 - uBiomeGeoStyle.y);
-        if (coconinoMask > 0.01) {
+        if (coconinoMask > 0.01${rockDbg(' && !RDBG(256)')}) {
           float xbedPhase = (wPos.x * 0.52 + wPos.z * 0.44) * 0.48 + wPos.y * 1.35 + macroNoise * 4.2;
           float xbed = sin(xbedPhase);
           rockDetailMult *= 1.0 + xbed * (0.09 + isVermilion * 0.05) * coconinoMask;
@@ -1758,7 +1789,7 @@ export function createCanyonRockMaterial(
         // --- BROAD VERTICAL DESERT VARNISH TAPESTRIES & FRESH ROCKFALL FRACTURE SCARS ---
         // Guarded to vertical non-mountain non-rubble rock faces on desktop so flat trail & far mesas skip ~40 hashes/px
         #ifndef CANYON_MOBILE_LITE
-        if (cliffVertical > 0.01 && uBiomeGeoStyle.y < 0.99 && rubbleMask < 0.98) {
+        if (cliffVertical > 0.01 && uBiomeGeoStyle.y < 0.99 && rubbleMask < 0.98${rockDbg(' && !RDBG(128)')}) {
           float warpV = canyonNoise2(wPos.xz * 0.022 + wPos.y * 0.009);
           float broadCurtain = canyonFbm2(vec2((wPos.x - wPos.z) * 0.028 + warpV * 2.6, wPos.y * 0.0042));
           float fineStreak = canyonFbm2(vec2((wPos.x + wPos.z) * 0.075 + warpV * 1.9, wPos.y * 0.0085));
@@ -2228,7 +2259,12 @@ export function createCanyonRockMaterial(
 
         finalAlbedo = mix(vec3(dot(finalAlbedo, vec3(0.2126, 0.7152, 0.0722))), finalAlbedo, 0.94);
         float finalAO = mix(sandCavityAO, rockCavityAO, rockMask);
-        microSunShadow = mix(trailMicroShadow, microSunShadow, rockMask);
+        microSunShadow = mix(trailMicroShadow, microSunShadow, rockMask);${rockDbg(`
+        #ifdef CANYON_ROCK_DEBUG
+          if (RDBG(64)) microSunShadow = 1.0;
+          if (RDBG(8192)) finalAlbedo = vec3(0.30);
+          if (RDBG(4096)) finalAlbedo = triW * 0.55;
+        #endif`)}
         diffuseColor.rgb *= finalAlbedo;
         `
       )
@@ -2299,7 +2335,10 @@ export function createCanyonRockMaterial(
 
           // Follows the corrected slope, or the trail's outer edge would catch light like the cliff below it
           vec3 sandPerturbedW = normalize(shapeNorm + sandWorldOff);
-          finalWorldNormal = normalize(mix(sandPerturbedW, rockPerturbedW, rockMask));
+          finalWorldNormal = normalize(mix(sandPerturbedW, rockPerturbedW, rockMask));${rockDbg(`
+          #ifdef CANYON_ROCK_DEBUG
+            if (RDBG(16384)) finalWorldNormal = wNorm;
+          #endif`)}
 
           normal = normalize((viewMatrix * vec4(finalWorldNormal, 0.0)).xyz);
         }
@@ -2322,7 +2361,10 @@ export function createCanyonRockMaterial(
             float demWeight = max(indoorCover, 0.30 + 0.70 * smoothstep(380.0, 515.0, camDist));
             float macroSunVis = min(mix(1.0, demSunVis, demWeight), farCascadeVis);
           #endif
-          float macroAlcoveAO = 1.0 - clamp(vGeoMeta.z, 0.0, 0.85);
+          float macroAlcoveAO = 1.0 - clamp(vGeoMeta.z, 0.0, 0.85);${rockDbg(`
+          #ifdef CANYON_ROCK_DEBUG
+            if (RDBG(32)) { macroSunVis = 1.0; macroAlcoveAO = 1.0; }
+          #endif`)}
           float cloudSun = canyonCloudSunFactor(vCanyonWorldPos);
 
           // Oren-Nayar rough diffuse retro-reflection so dusty sandstone & sand don't look like plastic Lambert
