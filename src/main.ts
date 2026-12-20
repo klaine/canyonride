@@ -5942,7 +5942,11 @@ class CanyonRideApp {
       tricksLanded: isGlider
         ? (this.gliderPhysics?.barrelRollsDone ?? 0) + (this.gliderPhysics?.skimsScored ?? 0) + (this.gliderPhysics?.bridgesUnder ?? 0)
         : this.tricks.tricksLanded,
-      eliminations: this.world.encounters.banditsEliminated + this.world.encounters.targetsHit,
+      // The glider card labels this box TARGETS & RINGS
+      eliminations:
+        this.world.encounters.banditsEliminated +
+        this.world.encounters.targetsHit +
+        (isGlider ? (this.gliderPhysics?.ringsPassed ?? 0) : 0),
       accuracyPct: acc,
       parTime,
       lengthScale,
