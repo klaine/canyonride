@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { generateRandomSeedString } from './core/SeededRandom';
 import { InputManager, type PlayerInputView } from './core/InputManager';
 import { installZoomGuard } from './core/ZoomGuard';
+import { compareSplitStanding, type SplitStanding } from './core/SplitStandings';
 import { AudioEngine } from './core/AudioEngine';
 import { createStrataColumn, createStrataLUTTexture } from './world/StrataProfile';
 import {
@@ -4708,6 +4709,8 @@ class CanyonRideApp {
     const bonusFor = (finishT: number | null) =>
       finishT !== null ? Math.max(0, Math.round((parTime * 1.4 - finishT) * 45)) : 0;
 
+    const circuit = this.world.path.isCircuit;
+    const hotLap = this.world.path.infiniteLaps;
     const entries = slots.map((sl) => {
       const ft = this.splitFinishTimes[sl.idx];
       const wiped = this.splitWipedOut[sl.idx];
@@ -4716,32 +4719,23 @@ class CanyonRideApp {
         sl.combat.shotsFired > 0
           ? Math.round((sl.combat.shotsHit / sl.combat.shotsFired) * 100)
           : 0;
-      return { sl, ft, wiped, finalScore, acc };
+      const standing: SplitStanding = {
+        finishTime: ft,
+        wiped,
+        lap: sl.physics.lap,
+        s: sl.physics.s,
+        bestLap: sl.physics.bestLapTime,
+        score: finalScore,
+      };
+      return { sl, ft, wiped, finalScore, acc, standing };
     });
 
-    const sorted = [...entries].sort((a, b) => {
-      if (a.ft !== null && b.ft !== null) {
-        if (Math.abs(a.ft - b.ft) > 0.05) return a.ft - b.ft;
-        return b.finalScore - a.finalScore;
-      }
-      if (a.ft !== null) return -1;
-      if (b.ft !== null) return 1;
-      if (a.wiped !== b.wiped) return a.wiped ? 1 : -1;
-      if (b.finalScore !== a.finalScore) return b.finalScore - a.finalScore;
-      return b.sl.physics.s - a.sl.physics.s;
-    });
+    const sorted = [...entries].sort((a, b) => compareSplitStanding(a.standing, b.standing, circuit, hotLap));
 
     const allWiped = entries.every((e) => e.wiped);
-    const top = sorted[0];
-    const runnerUp = sorted[1];
-    const isExactTie =
-      !allWiped &&
-      top.ft === runnerUp.ft &&
-      top.wiped === runnerUp.wiped &&
-      top.finalScore === runnerUp.finalScore &&
-      Math.abs(top.sl.physics.s - runnerUp.sl.physics.s) < 0.05;
+    const isExactTie = !allWiped && compareSplitStanding(sorted[0].standing, sorted[1].standing, circuit, hotLap) === 0;
 
-    const winnerIndex = allWiped || isExactTie ? -1 : top.sl.idx;
+    const winnerIndex = allWiped || isExactTie ? -1 : sorted[0].sl.idx;
     const ordinal = (p: number) => (p === 1 ? '1ST' : p === 2 ? '2ND' : p === 3 ? '3RD' : `${p}TH`);
     const placeByIdx = new Map<number, number>();
     sorted.forEach((e, rank) => placeByIdx.set(e.sl.idx, rank + 1));
@@ -4758,12 +4752,18 @@ class CanyonRideApp {
     this.hud.showSplitSummary({
       playerCount: this.playerCount as SplitPlayerCount,
       winnerIndex,
+      circuit,
+      hotLap,
       headline,
       eyebrow: `${this.seed} · ${this.currentTheme.displayName.toUpperCase()} · ${ruleSummary}`,
       players: entries.map((e) => {
         const place = placeByIdx.get(e.sl.idx) ?? 1;
         const statusLabel = e.wiped
           ? 'WIPED OUT'
+          : hotLap
+            ? winnerIndex === e.sl.idx
+              ? 'FASTEST LAP'
+              : ordinal(place)
           : e.ft !== null
             ? winnerIndex === e.sl.idx
               ? '1ST · WINNER'
@@ -4777,6 +4777,8 @@ class CanyonRideApp {
           statusLabel,
           score: e.finalScore,
           timeSeconds: e.ft,
+          bestLapSeconds: e.sl.physics.bestLapTime,
+          lapsCompleted: e.sl.physics.lapTimes.length,
           bestMultiplier: e.sl.tricks.bestMultiplier,
           tricksLanded: e.sl.tricks.tricksLanded,
           pvpSpinouts: this.pvpSpinoutsScored[e.sl.idx],

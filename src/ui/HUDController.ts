@@ -78,6 +78,8 @@ export interface SplitPlayerFinishStats {
   statusLabel: string;
   score: number;
   timeSeconds: number | null;
+  bestLapSeconds: number | null;
+  lapsCompleted: number;
   bestMultiplier: number;
   tricksLanded: number;
   pvpSpinouts: number;
@@ -87,6 +89,9 @@ export interface SplitPlayerFinishStats {
 export interface SplitFinishSummary {
   playerCount: 2 | 3 | 4;
   winnerIndex: number; // -1 = draw / all wiped out
+  circuit: boolean;
+  /** Hot Lap has no finish line: the card shows laps and best lap instead of a finish time. */
+  hotLap: boolean;
   headline: string;
   eyebrow: string;
   players: SplitPlayerFinishStats[];
@@ -1643,6 +1648,14 @@ export class HUDController {
           const meta = PLAYER_META[st.playerIndex];
           const isWin = summary.winnerIndex === st.playerIndex;
           const timeStr = st.timeSeconds !== null ? formatTime(st.timeSeconds) : 'DNF';
+          const bestLapStr = st.bestLapSeconds !== null ? formatTime(st.bestLapSeconds) : '--';
+          const timeCells = summary.hotLap
+            ? `<div><span>BEST LAP</span><strong>${bestLapStr}</strong></div>
+                <div><span>LAPS</span><strong>${st.lapsCompleted}</strong></div>`
+            : summary.circuit
+              ? `<div><span>TIME</span><strong>${timeStr}</strong></div>
+                <div><span>BEST LAP</span><strong>${bestLapStr}</strong></div>`
+              : `<div><span>TIME</span><strong>${timeStr}</strong></div>`;
           return `
             <div class="finish-pvp-card ${meta.tagClass}${isWin ? ' winner' : ''}">
               <div class="finish-pvp-card-head">
@@ -1651,7 +1664,7 @@ export class HUDController {
               </div>
               <div class="finish-pvp-stats">
                 <div><span>SCORE</span><strong>${Math.round(st.score).toLocaleString()}</strong></div>
-                <div><span>TIME</span><strong>${timeStr}</strong></div>
+                ${timeCells}
                 <div><span>PEAK COMBO</span><strong>x${st.bestMultiplier}</strong></div>
                 <div><span>TRICKS</span><strong>${st.tricksLanded}</strong></div>
                 <div><span>PVP SPINOUTS</span><strong>${st.pvpSpinouts}</strong></div>

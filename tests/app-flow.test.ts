@@ -8,6 +8,7 @@ import { TrickSystem } from '../src/entities/TrickSystem';
 import { CanyonPath } from '../src/world/CanyonPath';
 import { createCanyonTheme } from '../src/world/CanyonTheme';
 import type { PlayerInput } from '../src/core/InputManager';
+import { compareSplitStanding, type SplitStanding } from '../src/core/SplitStandings';
 
 test('BigMoments clears shove and flooded on a rider it stops following', () => {
   const noop = () => {};
@@ -84,4 +85,30 @@ test('A parked (finished) bike renders in the same place whatever the frame alph
   bike.step(1 / 120, input, false, 2.01);
   bike.updateRenderInterpolation(0.95);
   assert.ok(a.distanceTo(bike.renderPos) < 1e-6, `parked bike moved ${a.distanceTo(bike.renderPos)} m`);
+});
+
+test('Split-screen results follow the live standings and Hot Lap is decided by the best lap', () => {
+  const rider = (over: Partial<SplitStanding>): SplitStanding => ({
+    finishTime: null, wiped: false, lap: 1, s: 0, bestLap: null, score: 0, ...over,
+  });
+  const order = (list: SplitStanding[], circuit: boolean, hotLap: boolean) =>
+    list.map((r, i) => ({ r, i })).sort((a, b) => compareSplitStanding(a.r, b.r, circuit, hotLap)).map((e) => e.i);
+  // Finisher, then the rider nearest the line ahead of a high scorer half-way, then the wiped rider
+  const race = [
+    rider({ s: 900, score: 500 }),
+    rider({ finishTime: 80, s: 1000, score: 100 }),
+    rider({ s: 500, score: 3000 }),
+    rider({ wiped: true, s: 950, score: 9000 }),
+  ];
+  assert.deepEqual(order(race, false, false), [1, 0, 2, 3]);
+  // On a circuit a later lap beats more metres on an earlier one
+  assert.deepEqual(order([rider({ lap: 2, s: 1500 }), rider({ lap: 3, s: 100 })], true, false), [1, 0]);
+  // Hot Lap: fastest best lap wins, riders with no lap go last, score breaks ties
+  const hot = [
+    rider({ bestLap: 62, score: 100 }),
+    rider({ score: 9000 }),
+    rider({ bestLap: 58.5, score: 50 }),
+    rider({ score: 10 }),
+  ];
+  assert.deepEqual(order(hot, true, true), [2, 0, 1, 3]);
 });
