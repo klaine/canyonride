@@ -515,6 +515,11 @@ export class CanyonPath {
   readonly collapsedBridgeIds = new Set<number>();
   /** Linear-run bridges that are already broken when the run starts; `resetCollapsedBridges()` puts them back. */
   private readonly preCollapsedBridgeIds: number[] = [];
+  /**
+   * Linear-run bridges whose whole deck fell during this run (`BridgeCollapse`): open air from end to end, so riders
+   * further back and respawns no longer cross planks that are gone. `resetCollapsedBridges()` stands them up again.
+   */
+  readonly brokenDeckIds = new Set<number>();
   /** Destructible quarry barricades whose TNT barrels have been detonated during this run. */
   readonly breachedBarricades = new Set<number>();
   /** Macro up-and-down ridge/basin swells on linear runs so longer runs can climb back up and plunge again. */
@@ -3522,6 +3527,7 @@ export class CanyonPath {
   resetCollapsedBridges(): void {
     this.collapsedBridgeIds.clear();
     for (const id of this.preCollapsedBridgeIds) this.collapsedBridgeIds.add(id);
+    this.brokenDeckIds.clear();
   }
 
   /**
@@ -3661,7 +3667,8 @@ export class CanyonPath {
     const inCollapsedGap =
       collapsedGap !== null && ws >= collapsedGap.sGapStart && ws <= collapsedGap.sGapEnd;
     const collapsedBridgeOpenGap =
-      inCollapsedGap && (!this.forgivingGaps || Math.abs(d) > 1.35);
+      (inCollapsedGap && (!this.forgivingGaps || Math.abs(d) > 1.35)) ||
+      (ps.onBridge !== null && this.brokenDeckIds.size > 0 && this.brokenDeckIds.has(ps.onBridge.id));
     const collapsedEmergencyRamp =
       collapsedGap !== null && !this.forgivingGaps && ws >= collapsedGap.sRampStart && ws < collapsedGap.sGapStart;
 

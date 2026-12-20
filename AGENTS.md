@@ -135,7 +135,7 @@ Violating any of these causes subtle, hard-to-diagnose bugs:
 
 11. **Collision Is Not Render Visibility (`WorldObstacles.ts`):**
    - `WorldObstacleIndex.castRay` ignores `Object3D.visible`, because that flag is driven by distance culling, per-viewport culling in split-screen, and roof hiding for the side/top cameras. To remove a structure from bullet/LOS/glider collision, set `userData[COLLIDER_OFF] = true` on it or on a group inside its registered structure (see `QuarryProps.ts` barricades), alongside hiding it.
-   - Run-start state of collapsed bridges lives in `CanyonPath.resetCollapsedBridges()`; do not `clear()` `collapsedBridgeIds` directly, or the seed's pre-broken linear bridges become rideable air.
+   - Run-start state of collapsed bridges lives in `CanyonPath.resetCollapsedBridges()`; do not `clear()` `collapsedBridgeIds` directly, or the seed's pre-broken linear bridges become rideable air. A linear deck that falls during the run goes in `brokenDeckIds` (open air end to end, respawns move past it), which that reset also clears.
 
 12. **Run Mutators Are Runtime Rules Only (`Mutators.ts`):** they never feed the worker, `computeWorldKey`, path, theme or terrain. They add `mutatorSuffix` to `recordKey()` (empty when none, so old records survive) and are ignored in split-screen and the glider (`activeMutators()` in `src/main.ts`). On today's daily canyon (`isDailyCanyon`) the date-seeded `dailyMutator(seed)` replaces the player's picks. Low Gravity is `BikePhysics.gravityScale`; Pacifist goes through `enemiesOn()`, never `enemiesEnabled`.
 

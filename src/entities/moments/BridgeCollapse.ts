@@ -79,6 +79,7 @@ export class BridgeCollapse implements Moment {
     if (this.stage.path.isCircuit) {
       this.stage.path.collapsedBridgeIds.delete(this.bridge.id);
     }
+    this.stage.path.brokenDeckIds.delete(this.bridge.id);
     this.started = false;
     this.done = false;
     this.settled = false;
@@ -184,6 +185,8 @@ export class BridgeCollapse implements Moment {
       this.dropPlank(plank, attr);
     }
     if (changed) attr.needsUpdate = true;
+    // On linear runs the whole deck goes: once the break has passed its far end, riders further back fall too
+    if (!path.isCircuit && this.front >= sEnd + 2) path.brokenDeckIds.add(this.bridge.id);
     if (!busy) this.done = true;
   }
 
