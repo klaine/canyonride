@@ -69,7 +69,7 @@ import { AutoAim } from './entities/AutoAim';
 import { BigMoments } from './entities/BigMoments';
 import { GhostRecorder, GhostRider } from './entities/GhostRider';
 import { chooseGoals, createTally, Goal, goalState, Medal, medalFor, tallyCallout } from './core/Goals';
-import { dailySeed, finishDaily, getDaily, getRecord, loadGhost, saveGhost, saveRun } from './core/RunRecords';
+import { dailySeed, finishDaily, getDaily, getRecord, loadGhost, saveGhost, saveRun, type RunRecord } from './core/RunRecords';
 import { FORGIVING_LAYOUT_REVISION, LAYOUT_VERSION } from './world/RunLayout';
 import { GpuProfiler, type GpuProfileResult } from './debug/GpuProfiler';
 import type { MomentHooks } from './entities/moments/Moment';
@@ -299,6 +299,10 @@ class CanyonRideApp {
   private bestLapGhostSamples: Int16Array | null = null;
   private bestLapGhostEncoded: string | null = null;
   private lapBestTime = Infinity;
+  /** The canyon's stored record as it stood when this run was set up (per-lap saves change the live one). */
+  private recordAtStart: RunRecord | null = null;
+  /** Lap time of the ghost now playing; a session lap only replaces it by being faster. */
+  private ghostLapTime = Infinity;
   private lapMutationBadge: string | null = null;
   private goals: Goal[] = [];
   private tally = createTally();
@@ -2501,6 +2505,9 @@ class CanyonRideApp {
     this.showGoals(false);
 
     const record = getRecord(key);
+    this.recordAtStart = record;
+    this.ghostLapTime =
+      this.world.path.isCircuit && this.world.ghost.hasRecording ? (record?.bestLap ?? Infinity) : Infinity;
     const parts: string[] = [];
     if (record && record.medal !== 'none') parts.push(`${record.medal.toUpperCase()} MEDAL`);
     if (record?.bestTime != null) parts.push(`BEST ${formatTime(record.bestTime)}`);
@@ -3712,7 +3719,8 @@ class CanyonRideApp {
         }
 
         if (!pEvents.finished) {
-          if (this.bestLapGhostSamples && (ev.newBestLap || !this.world.ghost.hasRecording)) {
+          if (this.bestLapGhostSamples && this.lapBestTime < this.ghostLapTime) {
+            this.ghostLapTime = this.lapBestTime;
             this.world.ghost.loadSamples(this.bestLapGhostSamples);
           }
           this.world.encounters.resetForNextLap();
@@ -3740,10 +3748,11 @@ class CanyonRideApp {
             : ev.nextLap >= 3
               ? 'FINAL LAP!'
               : `LAP ${ev.nextLap} OF ${this.world.path.totalLaps}`;
+          const bestLapSoFar = Math.min(this.recordAtStart?.bestLap ?? Infinity, this.lapBestTime);
           const splitNote =
-            ev.newBestLap || this.physics.bestLapTime === null
+            ev.lapTime <= bestLapSoFar
               ? '★ NEW BEST LAP!'
-              : `+${(ev.lapTime - this.physics.bestLapTime).toFixed(1)}S VS BEST`;
+              : `+${(ev.lapTime - bestLapSoFar).toFixed(1)}S VS BEST`;
           const lapNote = `LAP ${ev.completedLap}: ${formatTime(ev.lapTime)} · ${splitNote}`;
           const mutNote =
             ev.nextLap === 3
@@ -5181,7 +5190,13 @@ class CanyonRideApp {
       now.getTime()
     );
     if (isCircuit) {
-      if ((result.newBestLap || result.newBestTime) && this.bestLapGhostEncoded) {
+      // Judge against the record from before this run: Hot Lap saves every lap as it goes, which
+      // would otherwise hide a record set this session.
+      const before = this.recordAtStart;
+      const lap = this.physics.bestLapTime;
+      result.newBestLap = lap !== null && (before?.bestLap == null || lap < before.bestLap);
+      result.newBestScore = score > (before?.bestScore ?? 0);
+      if (this.bestLapGhostEncoded && (result.newBestLap || loadGhost(key) === null)) {
         saveGhost(key, this.bestLapGhostEncoded);
       }
     } else if (result.newBestTime) {
