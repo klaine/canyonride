@@ -1,9 +1,9 @@
 import * as THREE from 'three';
-import { CanyonPath, createPathSample, createSurfaceQuery, BIKE_GRAVITY, evalInnerBerm, gapLaunchVy, JumpCrossingDef, PathBranch, StuntDef, SurfaceQuery } from '../world/CanyonPath';
+import { CanyonPath, createPathSample, createSurfaceQuery, BIKE_GRAVITY, evalInnerBerm, ForkZoneDef, gapLaunchVy, JumpCrossingDef, PathBranch, StuntDef, SurfaceQuery } from '../world/CanyonPath';
 import type { TerrainSurfaceSample } from '../world/CanyonGenerator';
 import { WALL_CLEARANCE, WALL_RIDE_LENGTH } from '../world/RunLayout';
 import type { HazardDef, SurfaceId, TrailSection } from '../world/RunLayout';
-import { evalStuntFrame, projectStuntEntry, stuntFrameToQuaternion } from '../world/StuntTrack';
+import { createStuntFrame, evalStuntFrame, projectStuntEntry, stuntFrameToQuaternion } from '../world/StuntTrack';
 import { evalVentState } from '../world/ThermalVents';
 import { TyreGrip } from './TyreGrip';
 import type { PlayerInput } from '../core/InputManager';
@@ -157,7 +157,9 @@ export class BikePhysics {
   /** Sections the rider has been hurt in this run. */
   private readonly spoiledSections = new Set<number>();
   private readonly seenSections = new Set<number>();
+  /** Vent and boost pad cooldowns hold the `cooldownClock` time they expire at, so no step rewrites them. */
   private readonly ventCooldowns = new Map<number, number>();
+  private cooldownClock = 0;
   /** Decaying speed cap boost awarded by stomped tricks, risk lines, wall rides & gap clears (s). */
   private overdriveTimer = 0;
   get isOverdrive(): boolean {
@@ -243,6 +245,15 @@ export class BikePhysics {
   private readonly landSurface = createSurfaceQuery();
   private readonly predictSurface = createSurfaceQuery();
   private readonly tumbleQuat = new THREE.Quaternion();
+  private readonly stuntFrame = createStuntFrame();
+  private readonly meshProbe: { hit: TerrainSurfaceSample; rightX: number; rightZ: number; tangX: number; tangZ: number } = {
+    hit: { y: 0, nx: 0, ny: 1, nz: 0 },
+    rightX: 0,
+    rightZ: 0,
+    tangX: 0,
+    tangZ: 0,
+  };
+  private readonly stuntNextFrame = createStuntFrame();
   private readonly path: CanyonPath;
   private readonly tricks: TrickSystem;
   private readonly sampleVisualTerrainSurface?: (
@@ -600,18 +611,7 @@ export class BikePhysics {
       return events;
     }
 
-    if (this.ventCooldowns.size > 0) {
-      for (const [id, cd] of this.ventCooldowns) {
-        if (cd <= dt) this.ventCooldowns.delete(id);
-        else this.ventCooldowns.set(id, cd - dt);
-      }
-    }
-    if (this.boostPadCooldowns.size > 0) {
-      for (const [id, cd] of this.boostPadCooldowns) {
-        if (cd <= dt) this.boostPadCooldowns.delete(id);
-        else this.boostPadCooldowns.set(id, cd - dt);
-      }
-    }
+    this.cooldownClock += dt;
 
     input.tickPhysicsBuffers(dt);
     this.capturePrevState();
@@ -801,8 +801,8 @@ export class BikePhysics {
           this.speed = Math.min(bp.targetSpeed, this.speed + 34.0 * dt);
         }
         this.grantOverdrive(1.85);
-        if ((this.boostPadCooldowns.get(bp.id) ?? 0) <= 0) {
-          this.boostPadCooldowns.set(bp.id, 3.5);
+        if ((this.boostPadCooldowns.get(bp.id) ?? 0) <= this.cooldownClock) {
+          this.boostPadCooldowns.set(bp.id, this.cooldownClock + 3.5);
           this.tricks.pushCallout(bp.style === 'steam_jet' ? 'STEAM LAUNCH!' : 'BOOST RAILS!', 120, 'bonus', true);
           events.thermalBoost = true;
         }
@@ -839,13 +839,16 @@ export class BikePhysics {
       if (sideScrollerMode) {
         // Side-Scroller Smart Lane Assist: keeps bike safely centered on narrow cliff shelves & bridges
         // while still letting A/D or touch joystick gently dodge barrels or steer onto an optional Y-fork!
-        const activeHeadlandFork =
-          this.branch === 'main'
-            ? this.path.forkZones.find((fz) => {
-                const forkStartS = fz.tunnelZone?.sStart ?? fz.forkBridge?.sStart ?? fz.sSplitDecision + 14;
-                return this.s >= fz.sWidenStart - 6 && this.s <= forkStartS + 2;
-              }) ?? null
-            : null;
+        let activeHeadlandFork: ForkZoneDef | null = null;
+        if (this.branch === 'main') {
+          for (const fz of this.path.forkZones) {
+            const forkStartS = fz.tunnelZone?.sStart ?? fz.forkBridge?.sStart ?? fz.sSplitDecision + 14;
+            if (this.s >= fz.sWidenStart - 6 && this.s <= forkStartS + 2) {
+              activeHeadlandFork = fz;
+              break;
+            }
+          }
+        }
         const inForkHeadland = activeHeadlandFork !== null;
         const fSide = activeHeadlandFork?.forkSide ?? 1;
         const forkReach = activeHeadlandFork?.kind === 'tunnel_shortcut' ? 13.8 : 5.8;
@@ -1751,8 +1754,8 @@ export class BikePhysics {
         if (st.erupt <= 0.32 || this.y > ps.ledgeY + 7.5) continue;
         const ddVent = this.d - vent.d;
         const dist = Math.hypot(dsVent, ddVent);
-        if (dist <= vent.radius * 0.88 && (this.ventCooldowns.get(vent.id) ?? 0) <= 0) {
-          this.ventCooldowns.set(vent.id, 1.3);
+        if (dist <= vent.radius * 0.88 && (this.ventCooldowns.get(vent.id) ?? 0) <= this.cooldownClock) {
+          this.ventCooldowns.set(vent.id, this.cooldownClock + 1.3);
           const launchedOffGround = this.grounded;
           this.grounded = false;
           this.offCliff = false;
@@ -1854,22 +1857,21 @@ export class BikePhysics {
    * - Gimbal-free orthonormal basis -> Quaternion orientation (zero Euler ±90deg flip snaps)
    */
   /** Probes the exact rendered terrain triangle (height + surface normal), only used when off the analytic ledge. */
-  private queryRealMeshSurface(
-    onBridgeStyle: SurfaceQuery['onBridgeStyle']
-  ): { hit: TerrainSurfaceSample; rightX: number; rightZ: number; tangX: number; tangZ: number } | null {
+  /** The result is shared between calls: read it at once. */
+  private queryRealMeshSurface(onBridgeStyle: SurfaceQuery['onBridgeStyle']): typeof this.meshProbe | null {
     if (!this.sampleVisualTerrainSurface || onBridgeStyle) return null;
     const curPs = this.path.samplePathInto(this.s, this.branch, this.probeSample);
     const wx = curPs.trailPos.x + curPs.right2D.x * this.d;
     const wz = curPs.trailPos.z + curPs.right2D.z * this.d;
     const hit = this.sampleVisualTerrainSurface(this.s, wx, Math.max(this.y, curPs.ledgeY), wz);
     if (!hit) return null;
-    return {
-      hit,
-      rightX: curPs.right2D.x,
-      rightZ: curPs.right2D.z,
-      tangX: curPs.tangent2D.x,
-      tangZ: curPs.tangent2D.z,
-    };
+    const out = this.meshProbe;
+    out.hit = hit;
+    out.rightX = curPs.right2D.x;
+    out.rightZ = curPs.right2D.z;
+    out.tangX = curPs.tangent2D.x;
+    out.tangZ = curPs.tangent2D.z;
+    return out;
   }
 
   private stepActiveStunt(dt: number, input: PlayerInput, events: PhysicsEvents): void {
@@ -1899,7 +1901,7 @@ export class BikePhysics {
       return;
     }
 
-    const frame = evalStuntFrame(st, this.stuntU, this.stuntD);
+    const frame = evalStuntFrame(st, this.stuntU, this.stuntD, this.stuntFrame);
     const minStuntAuto = this.autoThrottle || input.forceThrottle ? MIN_SPEED : 0;
 
     if (dt > 0) {
@@ -1939,7 +1941,7 @@ export class BikePhysics {
       entryW = 1 - THREE.MathUtils.smootherstep(p, 0, 1);
     }
 
-    const nextFrame = evalStuntFrame(st, Math.min(1, this.stuntU), this.stuntD);
+    const nextFrame = evalStuntFrame(st, Math.min(1, this.stuntU), this.stuntD, this.stuntNextFrame);
     this.activeStuntNormal.copy(nextFrame.normal);
 
     // Real centrifugal normal force per unit mass: N/m = v^2 * curvatureN + g * normal.y
@@ -2286,18 +2288,11 @@ export class BikePhysics {
       if (Math.abs(along) > h.length / 2 + 3) continue;
       const side = this.d - h.d;
       const overlap = h.halfSpan + BIKE_HALF_WIDTH - Math.abs(side);
-      const passed = (at: number) => this.path.wrapDelta(prevS, at) < 0 && this.path.wrapDelta(this.s, at) >= 0;
-      const clampGlanceD = () => {
-        const minD = surf.minLedgeD + (surf.leftBound === 'wall' ? WALL_CLEARANCE : 0.65);
-        const maxD = surf.maxLedgeD - (surf.rightBound === 'wall' ? WALL_CLEARANCE : 0.65);
-        if (minD < maxD) this.d = THREE.MathUtils.clamp(this.d, minD, maxD);
-      };
-
       if (h.kind === 'washout') {
-        if (passed(h.s + h.length / 2) && !this.grounded && overlap > 0.6) {
+        if (this.passedS(prevS, h.s + h.length / 2) && !this.grounded && overlap > 0.6) {
           this.tricks.pushCallout('GAP CLEARED', 250, 'bonus', true);
           this.grantOverdrive(2.5, 2.5);
-        } else if (passed(h.s + h.length / 2) && h.length > WALL_RIDE_LENGTH && this.grounded) {
+        } else if (this.passedS(prevS, h.s + h.length / 2) && h.length > WALL_RIDE_LENGTH && this.grounded) {
           this.tricks.pushCallout('WALL RIDE', 300, 'bonus', true);
           this.grantOverdrive(2.8, 3.0);
         }
@@ -2319,7 +2314,7 @@ export class BikePhysics {
           this.applyDamage(5);
           this.speed = Math.max(this.autoThrottle ? MIN_SPEED : 0, this.speed * 0.72);
           this.d += Math.sign(side || 1) * overlap;
-          clampGlanceD();
+          this.clampGlanceD(surf);
           this.headingOffset = Math.sign(side || 1) * 0.1;
           this.slideVel = 0;
           events.hitHazard = { kind: 'barricade', crashed: false };
@@ -2337,11 +2332,11 @@ export class BikePhysics {
           this.applyDamage(6);
           this.speed = Math.max(this.autoThrottle ? MIN_SPEED : 0, this.speed * 0.72);
           this.d += Math.sign(side || 1) * overlap;
-          clampGlanceD();
+          this.clampGlanceD(surf);
           this.headingOffset = Math.sign(side || 1) * 0.1;
           this.slideVel = 0;
           events.hitHazard = { kind: 'pillar', crashed: false };
-        } else if (passed(h.s) && overlap > -0.75 && this.speed > 18) {
+        } else if (this.passedS(prevS, h.s) && overlap > -0.75 && this.speed > 18) {
           this.tricks.pushCallout('CLOSE CALL', 75, 'bonus', true);
         }
         continue;
@@ -2349,7 +2344,7 @@ export class BikePhysics {
       if (this.hazardGrace > 0) continue;
 
       if (h.kind === 'log') {
-        if (!passed(h.s) || overlap <= 0) continue;
+        if (!this.passedS(prevS, h.s) || overlap <= 0) continue;
         if (height >= h.height) {
           if (!this.grounded) this.tricks.pushCallout('LOG HOP', 100, 'bonus', true);
           continue;
@@ -2377,15 +2372,27 @@ export class BikePhysics {
         this.applyDamage(5);
         this.speed = Math.max(this.autoThrottle ? MIN_SPEED : 0, this.speed * 0.74);
         this.d += Math.sign(side || 1) * overlap;
-        clampGlanceD();
+        this.clampGlanceD(surf);
         this.headingOffset = Math.sign(side || 1) * 0.1;
         this.slideVel = 0;
         events.hitHazard = { kind: 'boulder', crashed: false };
-      } else if (passed(h.s) && overlap > -0.7 && this.speed > 17) {
+      } else if (this.passedS(prevS, h.s) && overlap > -0.7 && this.speed > 17) {
         this.tricks.pushCallout('CLOSE CALL', 75, 'bonus', true);
       }
     }
     return false;
+  }
+
+  /** True when this step carried the bike across `at`. */
+  private passedS(prevS: number, at: number): boolean {
+    return this.path.wrapDelta(prevS, at) < 0 && this.path.wrapDelta(this.s, at) >= 0;
+  }
+
+  /** Keeps a bike glancing off a hazard on the rideable ledge. */
+  private clampGlanceD(surf: SurfaceQuery): void {
+    const minD = surf.minLedgeD + (surf.leftBound === 'wall' ? WALL_CLEARANCE : 0.65);
+    const maxD = surf.maxLedgeD - (surf.rightBound === 'wall' ? WALL_CLEARANCE : 0.65);
+    if (minD < maxD) this.d = THREE.MathUtils.clamp(this.d, minD, maxD);
   }
 
   /** The rock fin between the two lines of a split trail. Returns true when the bike went down. */

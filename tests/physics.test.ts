@@ -6,6 +6,7 @@ import { CanyonPath, createPathSample, createSurfaceQuery } from '../src/world/C
 import { BikePhysics } from '../src/entities/BikePhysics';
 import { TyreGrip } from '../src/entities/TyreGrip';
 import { TrickSystem } from '../src/entities/TrickSystem';
+import { createStuntFrame, evalStuntFrame } from '../src/world/StuntTrack';
 import type { PlayerInput } from '../src/core/InputManager';
 
 /** A hands-off rider with Auto Throttle and touch Line Hold. */
@@ -306,6 +307,23 @@ test('Reused path samples and surface queries match the allocating lookups field
       }
     }
   }
+});
+
+test('A reused stunt frame matches a freshly built one at every point of every loop and corkscrew', () => {
+  const frame = createStuntFrame();
+  let checked = 0;
+  {
+    // This seed's descent carries a death loop and three corkscrews
+    const path = new CanyonPath('BRYCE-7', createCanyonTheme('BRYCE-7'), 'descent', {});
+    for (const st of path.stunts) {
+      for (let i = 0; i <= 50; i++) {
+        const d = ((i % 5) - 2) * 0.8;
+        assert.deepEqual(evalStuntFrame(st, i / 50, d, frame), evalStuntFrame(st, i / 50, d), `${st.kind} u=${i / 50}`);
+        checked++;
+      }
+    }
+  }
+  assert.ok(checked >= 4 * 51, `only ${checked} frames checked`);
 });
 
 /**

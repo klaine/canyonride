@@ -424,129 +424,145 @@ function createCanyonWorldAssembler(
   };
 
   // Exact barycentric XZ triangle intersection over rendered terrain quads (0.000m vertical error + true slope normal!)
+  // The query and best hit so far live out here so the physics step's probes build no closures per call
+  let wx = 0;
+  let wz = 0;
+  let minY = 0;
+  let maxY = 0;
+  let found = false;
+  let bestY = 0;
+  let bestNx = 0;
+  let bestNy = 0;
+  let bestNz = 0;
+
+  const testTri = (
+    ax: number,
+    ay: number,
+    az: number,
+    bx: number,
+    by: number,
+    bz: number,
+    cx: number,
+    cy: number,
+    cz: number
+  ) => {
+    const v0x = cx - ax;
+    const v0z = cz - az;
+    const v1x = bx - ax;
+    const v1z = bz - az;
+    const denom = v0x * v1z - v0z * v1x;
+    if (Math.abs(denom) < 1e-7) return;
+    const v2x = wx - ax;
+    const v2z = wz - az;
+    const invDenom = 1 / denom;
+    const u = (v2x * v1z - v2z * v1x) * invDenom;
+    if (u < -1e-4) return;
+    const v = (v0x * v2z - v0z * v2x) * invDenom;
+    if (v < -1e-4 || u + v > 1 + 1e-4) return;
+    const uc = u < 0 ? 0 : u > 1 ? 1 : u;
+    const vc = v < 0 ? 0 : v > 1 - uc ? 1 - uc : v;
+    const wc = 1 - uc - vc;
+    const y = wc * ay + vc * by + uc * cy;
+    if (y > maxY || y < minY) return;
+    if (found && y <= bestY) return;
+
+    const e1y = by - ay;
+    const e2y = cy - ay;
+    let nx = e1y * v0z - v1z * e2y;
+    let ny = v1z * v0x - v1x * v0z;
+    let nz = v1x * e2y - e1y * v0x;
+    const len = Math.hypot(nx, ny, nz);
+    if (len < 1e-7) return;
+    const sign = ny < 0 ? -1 / len : 1 / len;
+    nx *= sign;
+    ny *= sign;
+    nz *= sign;
+    found = true;
+    bestY = y;
+    bestNx = nx;
+    bestNy = ny;
+    bestNz = nz;
+  };
+
+  const scanChunk = (chunkIdx: number) => {
+    const tc = terrainColliders[chunkIdx];
+    if (
+      tc.minX !== undefined &&
+      tc.maxX !== undefined &&
+      tc.minZ !== undefined &&
+      tc.maxZ !== undefined &&
+      (wx < tc.minX - 0.5 || wx > tc.maxX + 0.5 || wz < tc.minZ - 0.5 || wz > tc.maxZ + 0.5)
+    ) {
+      return;
+    }
+    const { positions, numRows, totalCols } = tc;
+    const stripBounds = colliderRowStripBounds[chunkIdx];
+    const stripCount = numRows - 1;
+    for (let r = 0; r < stripCount; r++) {
+      const bi = r * 4;
+      if (
+        wx < stripBounds[bi] - 0.05 ||
+        wx > stripBounds[bi + 1] + 0.05 ||
+        wz < stripBounds[bi + 2] - 0.05 ||
+        wz > stripBounds[bi + 3] + 0.05
+      ) {
+        continue;
+      }
+      const row0 = r * totalCols;
+      const row1 = (r + 1) * totalCols;
+      for (let c = 0; c < totalCols - 1; c++) {
+        const ia = (row0 + c) * 3;
+        const ib = (row0 + c + 1) * 3;
+        const id = (row1 + c) * 3;
+        const ie = (row1 + c + 1) * 3;
+        const ax = positions[ia];
+        const bx = positions[ib];
+        const dx = positions[id];
+        const ex = positions[ie];
+        const qMinX = Math.min(ax, bx, dx, ex);
+        if (wx < qMinX - 0.05) continue;
+        const qMaxX = Math.max(ax, bx, dx, ex);
+        if (wx > qMaxX + 0.05) continue;
+        const az = positions[ia + 2];
+        const bz = positions[ib + 2];
+        const dz = positions[id + 2];
+        const ez = positions[ie + 2];
+        const qMinZ = Math.min(az, bz, dz, ez);
+        if (wz < qMinZ - 0.05) continue;
+        const qMaxZ = Math.max(az, bz, dz, ez);
+        if (wz > qMaxZ + 0.05) continue;
+
+        const ay = positions[ia + 1];
+        const by = positions[ib + 1];
+        const dy = positions[id + 1];
+        const ey = positions[ie + 1];
+        if (Math.max(ay, by, dy, ey) < minY || Math.min(ay, by, dy, ey) > maxY) continue;
+
+        // Exact same triangulation as CanyonTerrainKernel: (a, b, d) and (b, e, d)
+        testTri(ax, ay, az, bx, by, bz, dx, dy, dz);
+        testTri(bx, by, bz, ex, ey, ez, dx, dy, dz);
+      }
+    }
+  };
+
   const sampleTerrainSurface = (
     s: number,
-    wx: number,
+    qx: number,
     wy: number,
-    wz: number,
+    qz: number,
     maxAbove = 3.5
   ): TerrainSurfaceSample | null => {
-    const minY = wy - 16.0;
-    const maxY = wy + maxAbove;
-    let best: TerrainSurfaceSample | null = null;
-
-    const testTri = (
-      ax: number,
-      ay: number,
-      az: number,
-      bx: number,
-      by: number,
-      bz: number,
-      cx: number,
-      cy: number,
-      cz: number
-    ) => {
-      const v0x = cx - ax;
-      const v0z = cz - az;
-      const v1x = bx - ax;
-      const v1z = bz - az;
-      const denom = v0x * v1z - v0z * v1x;
-      if (Math.abs(denom) < 1e-7) return;
-      const v2x = wx - ax;
-      const v2z = wz - az;
-      const invDenom = 1 / denom;
-      const u = (v2x * v1z - v2z * v1x) * invDenom;
-      if (u < -1e-4) return;
-      const v = (v0x * v2z - v0z * v2x) * invDenom;
-      if (v < -1e-4 || u + v > 1 + 1e-4) return;
-      const uc = u < 0 ? 0 : u > 1 ? 1 : u;
-      const vc = v < 0 ? 0 : v > 1 - uc ? 1 - uc : v;
-      const wc = 1 - uc - vc;
-      const y = wc * ay + vc * by + uc * cy;
-      if (y > maxY || y < minY) return;
-      if (best && y <= best.y) return;
-
-      const e1y = by - ay;
-      const e2y = cy - ay;
-      let nx = e1y * v0z - v1z * e2y;
-      let ny = v1z * v0x - v1x * v0z;
-      let nz = v1x * e2y - e1y * v0x;
-      const len = Math.hypot(nx, ny, nz);
-      if (len < 1e-7) return;
-      const sign = ny < 0 ? -1 / len : 1 / len;
-      nx *= sign;
-      ny *= sign;
-      nz *= sign;
-      best = { y, nx, ny, nz };
-    };
-
-    const scanChunk = (chunkIdx: number) => {
-      const tc = terrainColliders[chunkIdx];
-      if (
-        tc.minX !== undefined &&
-        tc.maxX !== undefined &&
-        tc.minZ !== undefined &&
-        tc.maxZ !== undefined &&
-        (wx < tc.minX - 0.5 || wx > tc.maxX + 0.5 || wz < tc.minZ - 0.5 || wz > tc.maxZ + 0.5)
-      ) {
-        return;
-      }
-      const { positions, numRows, totalCols } = tc;
-      const stripBounds = colliderRowStripBounds[chunkIdx];
-      const stripCount = numRows - 1;
-      for (let r = 0; r < stripCount; r++) {
-        const bi = r * 4;
-        if (
-          wx < stripBounds[bi] - 0.05 ||
-          wx > stripBounds[bi + 1] + 0.05 ||
-          wz < stripBounds[bi + 2] - 0.05 ||
-          wz > stripBounds[bi + 3] + 0.05
-        ) {
-          continue;
-        }
-        const row0 = r * totalCols;
-        const row1 = (r + 1) * totalCols;
-        for (let c = 0; c < totalCols - 1; c++) {
-          const ia = (row0 + c) * 3;
-          const ib = (row0 + c + 1) * 3;
-          const id = (row1 + c) * 3;
-          const ie = (row1 + c + 1) * 3;
-          const ax = positions[ia];
-          const bx = positions[ib];
-          const dx = positions[id];
-          const ex = positions[ie];
-          const qMinX = Math.min(ax, bx, dx, ex);
-          if (wx < qMinX - 0.05) continue;
-          const qMaxX = Math.max(ax, bx, dx, ex);
-          if (wx > qMaxX + 0.05) continue;
-          const az = positions[ia + 2];
-          const bz = positions[ib + 2];
-          const dz = positions[id + 2];
-          const ez = positions[ie + 2];
-          const qMinZ = Math.min(az, bz, dz, ez);
-          if (wz < qMinZ - 0.05) continue;
-          const qMaxZ = Math.max(az, bz, dz, ez);
-          if (wz > qMaxZ + 0.05) continue;
-
-          const ay = positions[ia + 1];
-          const by = positions[ib + 1];
-          const dy = positions[id + 1];
-          const ey = positions[ie + 1];
-          if (Math.max(ay, by, dy, ey) < minY || Math.min(ay, by, dy, ey) > maxY) continue;
-
-          // Exact same triangulation as CanyonTerrainKernel: (a, b, d) and (b, e, d)
-          testTri(ax, ay, az, bx, by, bz, dx, dy, dz);
-          testTri(bx, by, bz, ex, ey, ez, dx, dy, dz);
-        }
-      }
-    };
-
+    wx = qx;
+    wz = qz;
+    minY = wy - 16.0;
+    maxY = wy + maxAbove;
+    found = false;
     for (let i = 0; i < terrainColliders.length; i++) {
       const tc = terrainColliders[i];
       if (!path.isCircuit && (s < tc.sStart - 16 || s > tc.sEnd + 16)) continue;
       scanChunk(i);
     }
-    return best;
+    return found ? { y: bestY, nx: bestNx, ny: bestNy, nz: bestNz } : null;
   };
 
   return {

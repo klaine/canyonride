@@ -547,8 +547,10 @@ export class CanyonPath {
   readonly mesaCapY: number;
   readonly jumpCrossings: JumpCrossingDef[] = [];
   readonly stunts: StuntDef[] = [];
-  /** Scratch samples owned by `getSurfaceInfo` and `toWorld` (neither calls the other). */
+  /** Scratch samples owned by `getSurfaceInfo`, `toWorld` and `trailShape` (none of them calls another's while reading it). */
   private readonly surfaceSample = createPathSample();
+  private readonly shapeSample = createPathSample();
+  private readonly kickerProfile = { y: 0, slopeTan: 0 };
   private readonly collapsedGapCache = new Map<BridgeDef, { sRampStart: number; sGapStart: number; sGapEnd: number }>();
   private readonly toWorldSample = createPathSample();
   private readonly shelfFlare: ShelfFlare = {
@@ -1859,7 +1861,7 @@ export class CanyonPath {
     let shape = 0;
     for (const bank of this.layout.banks) {
       if (ws <= bank.sStart || ws >= bank.sEnd) continue;
-      const ps = this.samplePath(ws, 'main');
+      const ps = this.samplePathInto(ws, 'main', this.shapeSample);
       if (bank.side === 'both') {
         const tLeft = 1 - (ps.halfWidth + d) / bank.width;
         const tRight = 1 - (ps.halfWidth - d) / bank.width;
@@ -1874,13 +1876,13 @@ export class CanyonPath {
       const out = Math.abs(ws - ford.s) - ford.halfLength + 1.3 * this.noise.noise2D(d * 0.42, ws > ford.s ? 3.7 : 8.2);
       if (out >= FORD_RAMP) continue;
       const level = 1 - smoothstep(0, FORD_RAMP, out);
-      const midY = this.samplePath(ford.s, 'main').ledgeY;
-      shape += (midY - FORD_DEPTH - this.samplePath(ws, 'main').ledgeY) * level;
+      const midY = this.samplePathInto(ford.s, 'main', this.shapeSample).ledgeY;
+      shape += (midY - FORD_DEPTH - this.samplePathInto(ws, 'main', this.shapeSample).ledgeY) * level;
       const lower = this.climbs ? -1 : 1;
       if ((ws - ford.s) * lower > 0) {
         // The trail falls away on one side, so a bank of washed-up gravel holds the water in there
         const bankS = ford.s + lower * (ford.halfLength + FORD_BANK);
-        const height = 0.3 * (midY - this.samplePath(bankS, 'main').ledgeY) + 0.22;
+        const height = 0.3 * (midY - this.samplePathInto(bankS, 'main', this.shapeSample).ledgeY) + 0.22;
         shape += Math.max(0.25, height) * Math.exp(-(((out - FORD_BANK) / 1.8) ** 2));
       }
     }
@@ -1944,9 +1946,8 @@ export class CanyonPath {
       if (h.kind !== 'washout') continue;
       if (Math.abs(s - h.s) > h.length / 2 + 1) continue;
       // Crumbled, uneven rim. It only ever eats into the gap, never into the strip left to ride on.
-      const ragged = (x: number, seed: number) => 0.35 * (1 + this.noise.noise2D(x, h.id * 7.3 + seed));
-      const along = h.length / 2 - Math.abs(s - h.s) - ragged(d * 0.55, s > h.s ? 2.1 : 5.4);
-      const across = h.halfSpan - Math.abs(d - h.d) - ragged(s * 0.45, 9.2);
+      const along = h.length / 2 - Math.abs(s - h.s) - 0.35 * (1 + this.noise.noise2D(d * 0.55, h.id * 7.3 + (s > h.s ? 2.1 : 5.4)));
+      const across = h.halfSpan - Math.abs(d - h.d) - 0.35 * (1 + this.noise.noise2D(s * 0.45, h.id * 7.3 + 9.2));
       // The slump falls away more steeply toward the gorge
       const slump = 0.7 + 0.1 * Math.max(0, across);
       depth = Math.max(depth, h.height * slump * smoothstep(-PIT_RIM, PIT_WALL, along) * smoothstep(-0.25, 0.75, across));
@@ -3650,6 +3651,7 @@ export class CanyonPath {
    * - Past `sTakeoff` the surface carries straight on at the lip's gradient for the short solid lip before the open
    *   gap. A flat lip top would fall away under the bike, which would then already be airborne on reaching the gap and
    *   miss the launch `BikePhysics` gives a grounded bike there (the one `minClearSpeed` is sized for).
+   * The result is shared between calls: read it at once.
    */
   jumpKickerProfile(
     jc: JumpCrossingDef,
@@ -3661,16 +3663,20 @@ export class CanyonPath {
     const lipRampSlope = (jc.kickerHeight * 1.6) / kickLen;
     // y is shaped along s; `slopeTan` (like `trailSlopeTan`) is per world metre, so s gradients divide by arcScale
     const arc = this.arcScaleAt(ws, jc.branch);
+    const out = this.kickerProfile;
     if (ws > jc.sTakeoff) {
-      const trailSlopeS = this.isCircuit ? 0 : this.samplePath(jc.sTakeoff, jc.branch).slopeTan * this.arcScaleAt(jc.sTakeoff, jc.branch);
+      const trailSlopeS = this.isCircuit
+        ? 0
+        : this.samplePathInto(jc.sTakeoff, jc.branch, this.shapeSample).slopeTan * this.arcScaleAt(jc.sTakeoff, jc.branch);
       const lipSlope = lipRampSlope + trailSlopeS;
-      return { y: jc.yTakeoff + jc.kickerHeight + lipSlope * (ws - jc.sTakeoff), slopeTan: lipSlope / arc };
+      out.y = jc.yTakeoff + jc.kickerHeight + lipSlope * (ws - jc.sTakeoff);
+      out.slopeTan = lipSlope / arc;
+      return out;
     }
     const u = Math.max(0, (ws - (jc.sTakeoff - jc.kickerLength)) / kickLen);
-    return {
-      y: (this.isCircuit ? jc.yTakeoff : trailY) + jc.kickerHeight * Math.pow(u, 1.6),
-      slopeTan: (this.isCircuit ? 0 : trailSlopeTan) + (lipRampSlope * Math.pow(u, 0.6)) / arc,
-    };
+    out.y = (this.isCircuit ? jc.yTakeoff : trailY) + jc.kickerHeight * Math.pow(u, 1.6);
+    out.slopeTan = (this.isCircuit ? 0 : trailSlopeTan) + (lipRampSlope * Math.pow(u, 0.6)) / arc;
+    return out;
   }
 
   /** Computes the exact 20m blown-out center gap & emergency launch ramp on a Lap-3 collapsed bridge. */

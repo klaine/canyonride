@@ -106,7 +106,21 @@ function smootherstepDeriv(e0: number, e1: number, x: number): number {
  * - `right`   = horizontal unit right axis (`forward × worldUp`)
  * - `up`      = `(0, 1, 0)`
  */
-export function evalStuntFrame(stunt: StuntDef, uRaw: number, d = 0): StuntFrame {
+/** An empty frame for `evalStuntFrame` to fill. */
+export function createStuntFrame(): StuntFrame {
+  return {
+    pos: new THREE.Vector3(),
+    tangent: new THREE.Vector3(),
+    normal: new THREE.Vector3(),
+    binormal: new THREE.Vector3(),
+    curvatureN: 0,
+    isInverted: false,
+    phaseRad: 0,
+    dsDu: 0,
+  };
+}
+
+export function evalStuntFrame(stunt: StuntDef, uRaw: number, d = 0, out: StuntFrame = createStuntFrame()): StuntFrame {
   const u = Math.max(0, Math.min(1, uRaw));
   const { anchorPos, forward, right, deltaY, spanLength, radius, latShift } = stunt;
 
@@ -185,7 +199,7 @@ export function evalStuntFrame(stunt: StuntDef, uRaw: number, d = 0): StuntFrame
 
     const dsDu = totalL * Math.max(0.5, Math.hypot(dAlongDs, dLiftDs, dLatDs));
 
-    const tangent = new THREE.Vector3(
+    const tangent = out.tangent.set(
       t0x * dAlongDs + n0x * dLiftDs + right.x * dLatDs,
       t0y * dAlongDs + n0y * dLiftDs,
       t0z * dAlongDs + n0z * dLiftDs + right.z * dLatDs
@@ -194,31 +208,26 @@ export function evalStuntFrame(stunt: StuntDef, uRaw: number, d = 0): StuntFrame
     // Analytic loop deck normal: starts N0 at phi=0, rotates smoothly through -T0 -> -N0 (apex!) -> +T0 -> +N0
     const sinP = Math.sin(phaseRad);
     const cosP = Math.cos(phaseRad);
-    const rawNormal = new THREE.Vector3(
+    const rawNormal = out.normal.set(
       -t0x * sinP + n0x * cosP,
       -t0y * sinP + n0y * cosP,
       -t0z * sinP + n0z * cosP
     );
     // Gram-Schmidt orthogonalize normal against true tangent so (tangent, normal, binormal) is strictly orthonormal!
     rawNormal.addScaledVector(tangent, -rawNormal.dot(tangent)).normalize();
-    const binormal = new THREE.Vector3().crossVectors(tangent, rawNormal).normalize();
+    const binormal = out.binormal.crossVectors(tangent, rawNormal).normalize();
 
-    const pos = new THREE.Vector3(
+    out.pos.set(
       anchorPos.x + t0x * along + n0x * lift + right.x * lat + binormal.x * d,
       anchorPos.y + t0y * along + n0y * lift + binormal.y * d,
       anchorPos.z + t0z * along + n0z * lift + right.z * lat + binormal.z * d
     );
 
-    return {
-      pos,
-      tangent,
-      normal: rawNormal,
-      binormal,
-      curvatureN,
-      isInverted: rawNormal.y < -0.15,
-      phaseRad,
-      dsDu,
-    };
+    out.curvatureN = curvatureN;
+    out.isInverted = rawNormal.y < -0.15;
+    out.phaseRad = phaseRad;
+    out.dsDu = dsDu;
+    return out;
   }
 
   // --- CORKSCREW (360-deg axial barrel-roll helix ribbon) ---
@@ -247,7 +256,7 @@ export function evalStuntFrame(stunt: StuntDef, uRaw: number, d = 0): StuntFrame
   const dLatDu = gorgeBias * dGorgeEnvDu + radius * Math.cos(roll) * dRollDu;
   const dLiftDu = archLift * dArchEnvDu + radius * Math.sin(roll) * dRollDu;
 
-  const tangent = new THREE.Vector3(
+  const tangent = out.tangent.set(
     t0x * dAlongDu + n0x * dLiftDu + right.x * dLatDu,
     t0y * dAlongDu + n0y * dLiftDu,
     t0z * dAlongDu + n0z * dLiftDu + right.z * dLatDu
@@ -256,15 +265,15 @@ export function evalStuntFrame(stunt: StuntDef, uRaw: number, d = 0): StuntFrame
   // Normal points radially inward toward the corkscrew axis as roll spins 0 -> 2*PI!
   const sinR = Math.sin(roll);
   const cosR = Math.cos(roll);
-  const rawNormal = new THREE.Vector3(
+  const rawNormal = out.normal.set(
     -right.x * sinR + n0x * cosR,
     n0y * cosR,
     -right.z * sinR + n0z * cosR
   );
   rawNormal.addScaledVector(tangent, -rawNormal.dot(tangent)).normalize();
-  const binormal = new THREE.Vector3().crossVectors(tangent, rawNormal).normalize();
+  const binormal = out.binormal.crossVectors(tangent, rawNormal).normalize();
 
-  const pos = new THREE.Vector3(
+  out.pos.set(
     anchorPos.x + t0x * along + n0x * lift + right.x * lat + binormal.x * d,
     anchorPos.y + t0y * along + n0y * lift + binormal.y * d,
     anchorPos.z + t0z * along + n0z * lift + right.z * lat + binormal.z * d
@@ -275,16 +284,11 @@ export function evalStuntFrame(stunt: StuntDef, uRaw: number, d = 0): StuntFrame
   const omegaPerM = Math.abs(dRollDu) / speedScale;
   const curvatureN = omegaPerM * omegaPerM * radius;
 
-  return {
-    pos,
-    tangent,
-    normal: rawNormal,
-    binormal,
-    curvatureN,
-    isInverted: rawNormal.y < -0.15,
-    phaseRad: Math.abs(roll),
-    dsDu: speedScale,
-  };
+  out.curvatureN = curvatureN;
+  out.isInverted = rawNormal.y < -0.15;
+  out.phaseRad = Math.abs(roll);
+  out.dsDu = speedScale;
+  return out;
 }
 
 /** Projects a world-space bike entry position onto the stunt's initial parametric coordinates `(u, d)`. */
