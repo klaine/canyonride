@@ -1540,7 +1540,9 @@ function finalizeClosedLoop(
     rng,
     theme,
     forkZone,
-    hasFork
+    hasFork,
+    altSamples,
+    forgivingGaps
   );
 
   // Add jump-crossing launch kickers (every JumpCrossingDef gets a crisp takeoff ramp ending at sTakeoff!)
@@ -1668,6 +1670,207 @@ function finalizeClosedLoop(
   };
 }
 
+const CIRCUIT_STUNT_PAD = 26;
+const CIRCUIT_STUNT_RUN_IN = 30;
+const CIRCUIT_STUNT_EXIT = 16;
+
+/**
+ * Whether a Death Loop or Corkscrew spanning [s0, s1] (boost rails from s0 - CIRCUIT_STUNT_RUN_IN) fits the circuit:
+ * one wall, a straight and gentle shelf wide enough for the deck and its bypass, open air on the gorge side, and no
+ * other part of the circuit (another tier, a crossing, the alt line) inside the volume the structure sweeps.
+ */
+function circuitStuntFits(
+  samples: PathSample[],
+  altSamples: PathSample[] | null,
+  totalLength: number,
+  mergeS: number | null,
+  s0: number,
+  s1: number
+): boolean {
+  const from = s0 - CIRCUIT_STUNT_RUN_IN;
+  const to = s1 + CIRCUIT_STUNT_EXIT;
+  if (from < 30 || to > totalLength - 60) return false;
+  // Riders rejoining from the alt line must find open trail, not the stunt's run-in or exit
+  if (mergeS !== null && to > mergeS - 8 && from < mergeS + 10) return false;
+  const wall = samples[s0].wallSide;
+  if (wall === 0) return false;
+  for (let k = from; k <= to; k++) {
+    const ps = samples[k];
+    if (ps.wallSide !== wall || ps.onBridge || Math.abs(ps.slopeTan) > 0.3) return false;
+    if (k >= s0 - 4 && k <= s1 + 4 && ps.halfWidth < 4.4) return false;
+  }
+  const a = samples[s0].trailPos;
+  const b = samples[s1].trailPos;
+  const dx = b.x - a.x;
+  const dz = b.z - a.z;
+  const chord = Math.hypot(dx, dz);
+  if (chord < (s1 - s0) * 0.9) return false;
+  const t0 = samples[s0].tangent2D;
+  const t1 = samples[s1].tangent2D;
+  if (t0.x * t1.x + t0.z * t1.z < 0.85) return false;
+  if (Math.abs(samples[s1].ledgeY - samples[s0].ledgeY) / chord > 0.25) return false;
+  const fx = dx / chord;
+  const fz = dz / chord;
+  for (let k = s0; k <= s1; k += 2) {
+    const ps = samples[k];
+    const p = ps.trailPos;
+    if (Math.abs((p.x - a.x) * -fz + (p.z - a.z) * fx) > 3.0) return false;
+    // The loop swings up to ~10 m out over the gorge side of the shelf
+    const gx = -wall * ps.right2D.x;
+    const gz = -wall * ps.right2D.z;
+    const gorgeRoom = (ps.riverCenter.x - p.x) * gx + (ps.riverCenter.z - p.z) * gz + ps.riverHalfWidth;
+    if (gorgeRoom < 14) return false;
+  }
+  const y0 = Math.min(samples[s0].ledgeY, samples[s1].ledgeY);
+  const y1 = Math.max(samples[s0].ledgeY, samples[s1].ledgeY);
+  const intrudes = (q: PathSample): boolean => {
+    if (q.ledgeY < y0 - 12 || q.ledgeY > y1 + 36) return false;
+    const rx = q.trailPos.x - a.x;
+    const rz = q.trailPos.z - a.z;
+    const along = Math.max(0, Math.min(chord, rx * fx + rz * fz));
+    return Math.hypot(rx - fx * along, rz - fz * along) < 20;
+  };
+  const near = (k: number) => {
+    const mid = (s0 + s1) * 0.5;
+    let d = Math.abs(k - mid) % totalLength;
+    if (d > totalLength * 0.5) d = totalLength - d;
+    return d < (s1 - s0) * 0.5 + 50;
+  };
+  for (let k = 0; k < totalLength; k += 2) {
+    if (!near(k) && intrudes(samples[k])) return false;
+    if (!altSamples) continue;
+    const q = altSamples[k];
+    const offMain = Math.abs(q.trailPos.x - samples[k].trailPos.x) + Math.abs(q.trailPos.z - samples[k].trailPos.z) > 1;
+    if ((offMain || !near(k)) && intrudes(q)) return false;
+  }
+  return true;
+}
+
+/**
+ * Seeds Death Loops and Corkscrews (each fed by boost rails) onto straight open stretches of a circuit and takes
+ * their spans out of `freeSpans`, so no section, hazard or Lap 2 rockfall lands on them. A stretch that leaves
+ * room for both Lap 2 features is preferred; failing that one that costs the rockfall (the Lap 3 bridge collapse
+ * still mutates the lap); the Big Moment's room is given up only on the Stunt Bowl.
+ */
+function placeCircuitStunts(
+  archetype: CircuitArchetype,
+  samples: PathSample[],
+  altSamples: PathSample[] | null,
+  freeSpans: [number, number][],
+  layout: RunLayout,
+  totalLength: number,
+  rng: SeededRandom,
+  forgivingGaps: boolean,
+  mergeS: number | null
+): void {
+  // Mirrors how populateCircuitFeatures hands out the spans left: the Big Moment takes the longest, the rockfall the middle one
+  const lapTwoRoom = (spans: [number, number][]) => {
+    const rest = [...spans];
+    const big = [...rest].sort((x, y) => y[1] - y[0] - (x[1] - x[0]))[0];
+    const moment = big !== undefined && big[1] - big[0] >= 120;
+    if (moment) {
+      rest.splice(rest.indexOf(big), 1);
+      const len = Math.min(big[1] - big[0], 210);
+      const start = big[0] + (big[1] - big[0] - len) * 0.5;
+      if (start - big[0] > 75) rest.push([big[0], start - 10]);
+      if (big[1] - (start + len) > 75) rest.push([start + len + 10, big[1]]);
+    }
+    const mid = rest[Math.floor(rest.length / 2)];
+    return { moment, rockfall: mid !== undefined && mid[1] - mid[0] >= 85 };
+  };
+  const maxStunts = archetype === 'mesa_ring' ? 2 : 1;
+  let preferLoop = rng.chance(0.5);
+  for (let n = 0; n < maxStunts; n++) {
+    const pick = rng.next();
+    const loopRadius = rng.range(11.2, 13.0);
+    const corkRadius = rng.range(4.1, 4.9);
+    const room = lapTwoRoom(freeSpans);
+    let chosen: { kind: 'death_loop' | 'corkscrew'; spanIdx: number; s0: number } | null = null;
+    // The seed's favourite first, the other kind where that one does not fit
+    for (const kind of preferLoop ? (['death_loop', 'corkscrew'] as const) : (['corkscrew', 'death_loop'] as const)) {
+      const span = kind === 'death_loop' ? 52 : 68;
+      const keepsLapTwo: { spanIdx: number; s0: number }[] = [];
+      const costsRockfall: { spanIdx: number; s0: number }[] = [];
+      const lastResort: { spanIdx: number; s0: number }[] = [];
+      freeSpans.forEach(([a, b], spanIdx) => {
+        // The opening span starts at the start gantry's keep-out, so its run-in may use that stretch
+        const first = a <= 56 ? 64 : Math.ceil(a) + CIRCUIT_STUNT_RUN_IN + 6;
+        for (let s0 = first; s0 + span + CIRCUIT_STUNT_EXIT + 4 <= b; s0 += 4) {
+          if (!circuitStuntFits(samples, altSamples, totalLength, mergeS, s0, s0 + span)) continue;
+          const rest = freeSpans.filter((_, i) => i !== spanIdx);
+          rest.push([a, s0 - CIRCUIT_STUNT_RUN_IN - 6], [s0 + span + CIRCUIT_STUNT_EXIT + 4, b]);
+          rest.sort((x, y) => x[0] - y[0]);
+          const left = lapTwoRoom(rest.filter(([x, y]) => y - x > 75));
+          if (room.moment && !left.moment) {
+            if (archetype === 'stunt_bowl') lastResort.push({ spanIdx, s0 });
+          } else if (room.rockfall && !left.rockfall) {
+            costsRockfall.push({ spanIdx, s0 });
+          } else {
+            keepsLapTwo.push({ spanIdx, s0 });
+          }
+        }
+      });
+      const pool = [keepsLapTwo, costsRockfall, lastResort].find((p) => p.length > 0) ?? [];
+      if (pool.length === 0) continue;
+      chosen = { kind, ...pool[Math.min(pool.length - 1, Math.floor(pick * pool.length))] };
+      break;
+    }
+    if (!chosen) continue;
+    const { kind, spanIdx, s0 } = chosen;
+    const span = kind === 'death_loop' ? 52 : 68;
+    const radius = kind === 'death_loop' ? loopRadius : corkRadius;
+    preferLoop = kind !== 'death_loop';
+    const s1 = s0 + span;
+    const [a, b] = freeSpans[spanIdx];
+    freeSpans.splice(spanIdx, 1);
+    const before: [number, number] = [a, s0 - CIRCUIT_STUNT_RUN_IN - 6];
+    const after: [number, number] = [s1 + CIRCUIT_STUNT_EXIT + 4, b];
+    for (const part of [before, after]) if (part[1] - part[0] > 75) freeSpans.push(part);
+    freeSpans.sort((x, y) => x[0] - y[0]);
+
+    const padEnd = s0 - 4;
+    layout.boostPads.push({
+      id: layout.boostPads.length,
+      branch: 'main',
+      sStart: padEnd - CIRCUIT_STUNT_PAD,
+      sEnd: padEnd,
+      dCenter: 0,
+      halfWidth: Math.min(3.2, samples[padEnd].halfWidth - 0.6),
+      targetSpeed: kind === 'death_loop' ? 31.8 : 31.0,
+      style: archetype === 'corkscrew_mine' ? 'steam_jet' : 'rail_boost',
+    });
+    layout.stunts.push({
+      id: layout.stunts.length,
+      kind,
+      sStart: s0,
+      sEnd: s1,
+      radius,
+      halfWidth: kind === 'death_loop' ? 2.75 : 2.7,
+      minEntrySpeed: kind === 'death_loop' ? 23.5 : 21.0,
+      hasBypass: forgivingGaps,
+      label: kind === 'death_loop' ? 'DEATH LOOP' : 'CANYON CORKSCREW',
+    });
+    layout.sections.push({
+      id: layout.sections.length,
+      type: kind,
+      name: SECTION_NAMES[kind],
+      sStart: s0 - CIRCUIT_STUNT_RUN_IN - 6,
+      sEnd: s1 + CIRCUIT_STUNT_EXIT,
+      finale: false,
+    });
+    layout.encounters.push({
+      id: layout.encounters.length,
+      branch: 'main',
+      type: 'target_gallery',
+      sCenter: s1 + 14,
+      hasAerialTarget: true,
+      banditCount: 0,
+      barrelCount: 0,
+      targetCount: kind === 'death_loop' ? 1 : 2,
+    });
+  }
+}
+
 /**
  * Populates shelf stretches of a circuit with themed sections, kickers, boulders, targets, bandits,
  * a Lap 2 Big Moment + Rockfall mutation, and a Lap 3 Collapsing Bridge mutation.
@@ -1683,7 +1886,9 @@ function populateCircuitFeatures(
   rng: SeededRandom,
   theme: CanyonTheme,
   forkZone: ForkZoneDef,
-  hasFork: boolean
+  hasFork: boolean,
+  altSamples: PathSample[],
+  forgivingGaps: boolean
 ): { mutatingBridgeId: number | null; lap2RockfallS: number | null } {
   // Collect open shelf spans (clear of start/finish gantry, bridges, jumps, bore tunnels, and fork split)
   const blocked: [number, number][] = [
@@ -1711,6 +1916,18 @@ function populateCircuitFeatures(
     cursor = Math.max(cursor, b);
   }
   if (totalLength - cursor > 75) freeSpans.push([cursor, totalLength]);
+
+  placeCircuitStunts(
+    archetype,
+    samples,
+    hasFork ? altSamples : null,
+    freeSpans,
+    layout,
+    totalLength,
+    rng,
+    forgivingGaps,
+    hasFork ? forkZone.sMergeEnd : null
+  );
 
   // Pick a Rope Suspension Bridge on the main line for Lap 2->3 Collapse Mutation!
   const ropeCandidates = bridges.filter(

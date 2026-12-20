@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { CanyonPath, PathBranch } from './CanyonPath';
+import { createStuntFrame, evalStuntFrame } from './StuntTrack';
 
 interface TrackCorridorNode {
   branch: PathBranch;
@@ -63,6 +64,7 @@ export class TrackClearanceIndex {
 
   constructor(path: CanyonPath) {
     this.indexBranch(path, 'main', 0, path.totalLength);
+    this.indexStunts(path);
 
     if (path.forkZones.length > 0 && path.altSamples.length > 0) {
       const indexedSpans: Array<[number, number]> = [];
@@ -84,6 +86,30 @@ export class TrackClearanceIndex {
         if (dx * dx + dy * dy + dz * dz > 0.25) {
           this.addSample(path, 'alt', s);
         }
+      }
+    }
+  }
+
+  /** Loops and corkscrews leave the trail's corridor, so their decks (and the rider above or below them) go in too. */
+  private indexStunts(path: CanyonPath): void {
+    const fr = createStuntFrame();
+    for (const st of path.stunts) {
+      const steps = Math.ceil(st.arcLength / 1.5);
+      const reach = st.halfWidth + 1.5;
+      for (let i = 0; i <= steps; i++) {
+        evalStuntFrame(st, i / steps, 0, fr);
+        this.addNode({
+          branch: st.branch,
+          x: fr.pos.x,
+          y: fr.pos.y - 3,
+          z: fr.pos.z,
+          rx: st.right.x,
+          rz: st.right.z,
+          minD: -reach,
+          maxD: reach,
+          maxAbsD: reach,
+          headroom: 6.5,
+        });
       }
     }
   }
@@ -118,6 +144,10 @@ export class TrackClearanceIndex {
       // Give generous vertical clearance over gap jumps and bridge spans
       headroom: surf.isGapAir ? 18.0 : ps.onBridge ? 10.0 : 6.5,
     };
+    this.addNode(node);
+  }
+
+  private addNode(node: TrackCorridorNode): void {
 
     const cx = Math.floor(node.x / CELL_SIZE);
     const cz = Math.floor(node.z / CELL_SIZE);

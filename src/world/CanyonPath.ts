@@ -706,6 +706,11 @@ export class CanyonPath {
       this.drops.push(...built.drops);
       this.encounters.push(...built.encounters);
       this.boostPads.push(...built.layout.boostPads);
+      this.resolveStunts(
+        this.samples.map((ps) => new THREE.Vector3(ps.trailPos.x, ps.ledgeY, ps.trailPos.z)),
+        (at) => this.samples[Math.max(0, Math.min(this.samples.length - 1, Math.round(at)))].wallSide,
+        false
+      );
 
       if (!this.isRingCanyon) {
         this.bakeDownstreamContinuation();
@@ -2745,18 +2750,47 @@ export class CanyonPath {
     }
 
     // 5c. Resolve 3D gravity-defying stunt structures (Death Loops & Corkscrews) into world-space StuntDefs!
+    this.resolveStunts(mainPos, (at) => this.mainWallSide(at) || this.startSide, true);
+
+    // 5d. Resolve freestanding river-floor monolith spires for River Slalom sections
+    for (const rm of this.layout.riverMonoliths) {
+      const ps = this.samplePath(rm.s, 'main');
+      const pos = new THREE.Vector3(
+        ps.trailPos.x + ps.right2D.x * rm.d,
+        ps.ledgeY,
+        ps.trailPos.z + ps.right2D.z * rm.d
+      );
+      this.monoliths.push({
+        pos,
+        radius: rm.radius,
+        height: rm.height,
+        baseY: ps.ledgeY - 4.0,
+      });
+    }
+
+    this.bakeDownstreamContinuation();
+    this.relief = this.createTrailRelief();
+  }
+
+  /**
+   * Fits each layout stunt placement onto the trail as a world-space StuntDef. `mainPos` is the main trail's position
+   * per sample. Circuits place their stunts on spans they already checked, so they pass `searchShift` false: a span
+   * that does not fit is dropped rather than slid onto a stretch the circuit never checked.
+   */
+  private resolveStunts(mainPos: THREE.Vector3[], wallSideAt: (s: number) => -1 | 0 | 1, searchShift: boolean): void {
+    const count = mainPos.length;
     for (const sp of this.layout.stunts) {
       const targetSpan = Math.max(44, sp.sEnd - sp.sStart);
       const minSpan = sp.kind === 'death_loop' ? 38 : 48;
       let i0 = Math.max(0, Math.min(count - 2, Math.round(sp.sStart)));
       let i1 = Math.max(i0 + 1, Math.min(count - 1, Math.round(sp.sEnd)));
-      const wallAtStart = this.mainWallSide(i0 * this.sampleStep) || this.startSide;
+      const wallAtStart = wallSideAt(i0 * this.sampleStep);
 
       // Helper to check if index k stays cleanly on the same cliff wall and clear of bridges/drops
       const isClearMainIdx = (k: number): boolean => {
         if (k < 20 || k >= count - 25) return false;
         const sk = k * this.sampleStep;
-        if ((this.mainWallSide(sk) || this.startSide) !== wallAtStart) return false;
+        if (wallSideAt(sk) !== wallAtStart) return false;
         for (const br of this.bridges) {
           if (sk >= br.sStart - 10 && sk <= br.sEnd + 10) return false;
         }
@@ -2819,7 +2853,7 @@ export class CanyonPath {
       const isCleanSpan = (r: ReturnType<typeof evaluateSpan>) =>
         r.dist >= minSpan && r.dot >= 0.72 && r.grade <= 0.52 && r.maxAbsBow <= 4.5 && r.maxWallBow <= 3.0;
 
-      if (!isCleanSpan(resolved)) {
+      if (!isCleanSpan(resolved) && searchShift) {
         let bestScore = -Infinity;
         let bestI0 = i0;
         let bestRes = resolved;
@@ -2878,7 +2912,7 @@ export class CanyonPath {
       const right = new THREE.Vector3(-forward.z, 0, forward.x);
       const resolvedStart = i0 * this.sampleStep;
       const resolvedEnd = i1 * this.sampleStep;
-      const wallAtMid = this.mainWallSide((resolvedStart + resolvedEnd) * 0.5) || wallAtStart;
+      const wallAtMid = wallSideAt((resolvedStart + resolvedEnd) * 0.5) || wallAtStart;
       // Push loop exit helix & corkscrew axis outward over the open gorge side (-wallAtMid) so they NEVER clip the cliff wall!
       const gorgeSign: -1 | 1 = wallAtMid === 1 ? -1 : 1;
       const latShift = sp.kind === 'death_loop' ? gorgeSign * 6.2 : gorgeSign;
@@ -2980,25 +3014,6 @@ export class CanyonPath {
       stunt.arcLength = computeStuntArcLength(stunt);
       this.stunts.push(stunt);
     }
-
-    // 5d. Resolve freestanding river-floor monolith spires for River Slalom sections
-    for (const rm of this.layout.riverMonoliths) {
-      const ps = this.samplePath(rm.s, 'main');
-      const pos = new THREE.Vector3(
-        ps.trailPos.x + ps.right2D.x * rm.d,
-        ps.ledgeY,
-        ps.trailPos.z + ps.right2D.z * rm.d
-      );
-      this.monoliths.push({
-        pos,
-        radius: rm.radius,
-        height: rm.height,
-        baseY: ps.ledgeY - 4.0,
-      });
-    }
-
-    this.bakeDownstreamContinuation();
-    this.relief = this.createTrailRelief();
   }
 
   /** How sharply (1/m) the trail may bend at s: tight in switchback chutes, straight through 3D stunts & gaps. */

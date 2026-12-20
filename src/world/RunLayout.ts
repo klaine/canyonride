@@ -9,7 +9,7 @@ import type { BoostPadDef, StuntKind } from './StuntTrack';
  */
 
 /** Bump whenever the same seed would lay out a different run: old best times & ghosts no longer fit then. */
-export const LAYOUT_VERSION = 13;
+export const LAYOUT_VERSION = 14;
 /**
  * Bump when a change alters only Forgiving-gaps linear layouts. Their records & ghosts then move to a new key,
  * without orphaning every Strict record the way a LAYOUT_VERSION bump would.

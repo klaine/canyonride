@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { createCanyonTheme } from '../src/world/CanyonTheme';
 import { CanyonPath } from '../src/world/CanyonPath';
+import { TrackClearanceIndex } from '../src/world/TrackClearance';
+import { evalStuntFrame } from '../src/world/StuntTrack';
 import { BikePhysics } from '../src/entities/BikePhysics';
 import { TrickSystem } from '../src/entities/TrickSystem';
 import type { PlayerInput } from '../src/core/InputManager';
@@ -210,4 +212,80 @@ test('Circuit jumps change size from seed to seed, stay clearable at their state
     }
     assert.ok(gaps.size >= 3, `${archetype} big jumps are the same size on every seed: ${[...gaps].join(', ')}`);
   }
+});
+
+const STUNT_SEEDS = ['LOOP-3', 'ALPHA-1', 'RIM-77', 'ZION-9', 'OWL-8', 'DUST-12'];
+
+test('Circuits get seeded loops and corkscrews on open shelf, each fed boost rails, the same in Strict and Forgiving', () => {
+  const kinds = new Set<string>();
+  const withStunts = new Set<string>();
+  for (const archetype of CIRCUITS) {
+    for (const seed of STUNT_SEEDS) {
+      const strict = new CanyonPath(seed, createCanyonTheme(seed, { archetype }), 'circuit', { archetype, forgivingGaps: false });
+      const easy = new CanyonPath(seed, createCanyonTheme(seed, { archetype }), 'circuit', { archetype, forgivingGaps: true });
+      const shape = (p: CanyonPath) => p.stunts.map((st) => [st.kind, st.sStart, st.sEnd, st.radius]);
+      assert.deepEqual(shape(easy), shape(strict), `${seed} ${archetype}: Strict and Forgiving lay out different stunts`);
+      const path = strict;
+      const L = path.totalLength;
+      for (const st of path.stunts) {
+        const where = `${seed} ${archetype} ${st.kind} ${st.sStart}-${st.sEnd}`;
+        kinds.add(st.kind);
+        withStunts.add(archetype);
+        assert.ok(st.sStart - 44 > 16 && st.sEnd < L - 60, `${where} too close to the start line`);
+        const pad = path.boostPads.find((bp) => bp.sEnd <= st.sStart && bp.sEnd >= st.sStart - 10);
+        assert.ok(pad && pad.targetSpeed >= st.minEntrySpeed + 6, `${where} has no boost rails reaching its entry speed`);
+        const near = (a: number, b: number) => a < st.sEnd + 16 && b > st.sStart - 36;
+        assert.ok(!path.bridges.some((br) => (br.branch ?? 'main') === 'main' && near(br.sStart, br.sEnd)), `${where} on a bridge`);
+        assert.ok(!path.jumpCrossings.some((jc) => near(jc.sTakeoff - jc.kickerLength, jc.sLand)), `${where} on a gap jump`);
+        assert.ok(!path.layout.tunnels.some((t) => t.branch === 'main' && near(t.sStart, t.sEnd)), `${where} under a roof`);
+        assert.ok(!path.layout.hazards.some((h) => near(h.s - 2, h.s + 2)), `${where} runs into a hazard (Lap 2 rockfall included)`);
+        assert.ok(!path.layout.kickers.some((k) => k.branch === 'main' && near(k.sStart, k.sEnd)), `${where} on a kicker`);
+        const apex = evalStuntFrame(st, st.kind === 'death_loop' ? 0.5 : 0.45, 0).pos;
+        assert.ok(apex.y > st.anchorPos.y + 4, `${where} apex only ${(apex.y - st.anchorPos.y).toFixed(1)} m up`);
+      }
+    }
+  }
+  assert.deepEqual([...kinds].sort(), ['corkscrew', 'death_loop']);
+  assert.ok(withStunts.size === CIRCUITS.length, `only ${[...withStunts].join(', ')} get stunts`);
+});
+
+test('Props keep clear of circuit loops and corkscrews, not just of the trail under them', () => {
+  const opts = { archetype: 'stacked_gorge', forgivingGaps: false } as const;
+  const path = new CanyonPath('LOOP-3', createCanyonTheme('LOOP-3', opts), 'circuit', opts);
+  const st = path.stunts.find((x) => x.kind === 'death_loop');
+  assert.ok(st, 'LOOP-3 stacked_gorge has no loop');
+  const clearance = new TrackClearanceIndex(path);
+  const apex = evalStuntFrame(st, 0.5, 0).pos;
+  assert.ok(clearance.overlapsTrack(apex.x, apex.z, 0.5, apex.y - 1, apex.y + 1, 0.5), 'a prop could sit in the loop apex');
+  assert.ok(!clearance.overlapsTrack(apex.x, apex.z, 0.5, apex.y + 12, apex.y + 14, 0.5), 'the sky above the loop is blocked');
+});
+
+test('Assisted hands-off riders get through every circuit loop and corkscrew without a wipe-out', () => {
+  const input = { ...idleInput(), isTouchActive: true, throttle: true, throttleAxis: 1, steerHold: true };
+  let ridden = 0;
+  for (const archetype of CIRCUITS) {
+    for (const seed of STUNT_SEEDS) {
+      const opts = { archetype, forgivingGaps: false } as const;
+      const path = new CanyonPath(seed, createCanyonTheme(seed, opts), 'circuit', opts);
+      for (const st of path.stunts) {
+        const tricks = new TrickSystem();
+        const bike = new BikePhysics(path, tricks);
+        bike.assist = true;
+        bike.autoThrottle = true;
+        bike.resetToStart(0, st.sStart - 70);
+        let cleared = false;
+        let wipeOuts = 0;
+        let was = false;
+        for (let i = 0; i < 120 * 20 && !cleared; i++) {
+          const ev = bike.step(1 / 120, input, false, i / 120);
+          if (bike.isRespawning && !was) wipeOuts++;
+          was = bike.isRespawning;
+          if (ev.clearedStunt === st) cleared = true;
+        }
+        ridden++;
+        assert.ok(cleared && wipeOuts === 0, `${seed} ${archetype} ${st.kind} at ${st.sStart}: cleared ${cleared}, ${wipeOuts} wipe-outs`);
+      }
+    }
+  }
+  assert.ok(ridden >= 25, `only ${ridden} circuit stunts ridden`);
 });

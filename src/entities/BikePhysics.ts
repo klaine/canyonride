@@ -1121,6 +1121,7 @@ export class BikePhysics {
         this.sectorMask = 0;
         this.lapCrashes = 0;
         this.forkBonusAwarded.clear();
+        this.stuntCompletedIds.clear();
         this.seenSections.clear();
         this.spoiledSections.clear();
 
@@ -1891,7 +1892,7 @@ export class BikePhysics {
       this.airTime += dt;
       const stuntFloorY = Math.min(st.anchorPos.y, st.anchorPos.y + st.deltaY) - 2.0;
       if (!this.isRespawning && (this.stuntDetachTimer >= 0.62 || this.y <= stuntFloorY)) {
-        const runUpS = Math.max(24, st.sStart - 44);
+        const runUpS = this.path.isCircuit ? this.path.advanceS(st.sStart, -44) : Math.max(24, st.sStart - 44);
         this.pendingResumeSpeed = Math.max(25, st.minEntrySpeed + 2.5);
         this.activeStunt = null;
         this.stuntDetached = false;
@@ -2501,7 +2502,7 @@ export class BikePhysics {
     // Never respawn inside a multi-level gap crossing or 3D stunt: back up cleanly to the run-up!
     for (const st of this.path.stunts) {
       if (st.branch === this.branch && this.s >= st.sStart - 8 && this.s <= st.sEnd + 4) {
-        this.s = Math.max(16, st.sStart - 44);
+        this.s = this.path.isCircuit ? this.path.advanceS(st.sStart, -44) : Math.max(16, st.sStart - 44);
         this.stuntCompletedIds.delete(st.id);
       }
     }
