@@ -1667,7 +1667,9 @@ export class BikePhysics {
           }
 
           // Blend landing pitch/roll partially instead of hard-teleporting upright in one 8.3ms tick
-          this.pitch = THREE.MathUtils.lerp(this.pitch, landPitch, 0.72);
+          // Blend the wrapped error: after a flip this.pitch is landPitch + n*2PI.
+          const pitchErr = this.pitch - landPitch;
+          this.pitch = landPitch + Math.atan2(Math.sin(pitchErr), Math.cos(pitchErr)) * 0.28;
           this.roll *= 0.25;
           this.vy = slopeVy;
           this.frontComp = THREE.MathUtils.lerp(0.24, 0.85, impactIntensity);
