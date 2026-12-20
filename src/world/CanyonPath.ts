@@ -3502,7 +3502,18 @@ export class CanyonPath {
     // - Drop edges: 0.18m on canyon ledges, 0.42m on natural rock arches, 0.05m on rope bridge decks.
     // - Wall edges: match CanyonTerrainKernel cliff toe (+1.15m) on open cliffs and RockTunnel inner skins
     //   inside tunnels/caves/bores, with a smooth 6m portal funnel into bore apertures.
-    const effHW = inCollapsedGap && this.forgivingGaps ? Math.min(hw, 1.35) : hw;
+    let effHW = inCollapsedGap && this.forgivingGaps ? Math.min(hw, 1.35) : hw;
+    if (
+      collapsedGap !== null &&
+      this.forgivingGaps &&
+      ps.onBridge?.style === 'rope_suspension' &&
+      ws >= collapsedGap.sGapStart - 8 &&
+      ws < collapsedGap.sGapStart
+    ) {
+      // Rope railings funnel the rider onto the catwalk before the gap: off it is open air with no lip to clear
+      const u = smoothstep(collapsedGap.sGapStart - 8, collapsedGap.sGapStart - 1, ws);
+      effHW = hw + (Math.min(hw, 1.35) - hw) * u;
+    }
     const dropPad = ps.onBridge ? (ps.onBridge.style === 'rock_arch' ? 0.42 : 0.05) : 0.18;
     const roof = ps.onBridge ? null : this.roofAt(ws, branch);
     let boreBlend = 0;

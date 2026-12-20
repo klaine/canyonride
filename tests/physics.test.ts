@@ -67,3 +67,67 @@ test('A landed flip touches down in line with the slope, not a turn out of it', 
   }
   assert.ok(flips > 0, 'the hands-off ride should land at least one auto flip');
 });
+
+type GapOutcome = { landed: boolean; wipedOut: boolean; cleared: boolean; labels: string[] };
+
+/** Rides at a held speed from `sStart` until the bike lands past `sAfter` or wipes out. */
+function rideGap(path: CanyonPath, sStart: number, sAfter: number, branch: 'main' | 'alt', v0: number): GapOutcome {
+  const tricks = new TrickSystem();
+  const labels: string[] = [];
+  tricks.setCalloutListener((item) => labels.push(item.label));
+  const bike = new BikePhysics(path, tricks);
+  bike.assist = true;
+  bike.autoThrottle = false;
+  bike.resetToStart();
+  bike.teleportTo(sStart, branch, 0);
+  bike.speed = v0;
+  const input = handsOffInput() as { -readonly [K in keyof PlayerInput]: PlayerInput[K] };
+  input.steerHold = false;
+  input.isTouchActive = false;
+  const out: GapOutcome = { landed: false, wipedOut: false, cleared: false, labels };
+  for (let i = 0; i < 120 * 12; i++) {
+    input.throttle = bike.grounded && bike.speed < v0;
+    input.throttleAxis = input.throttle ? 1 : 0;
+    const ev = bike.step(1 / 120, input, false, i / 120);
+    if (ev.clearedMultiJump) out.cleared = true;
+    if (bike.isRespawning) {
+      out.wipedOut = true;
+      break;
+    }
+    if (ev.landed && path.wrapDelta(bike.s, sAfter) > 0) {
+      out.landed = true;
+      break;
+    }
+  }
+  return out;
+}
+
+test('Gorge gaps clear at their minimum speed and wipe out, unpaid, when taken 6 m/s too slow', () => {
+  let checked = 0;
+  for (const seed of ['ALPHA-5', 'ZION-9']) {
+    const path = new CanyonPath(seed, createCanyonTheme(seed), 'descent', { forgivingGaps: false });
+    for (const jc of path.jumpCrossings) {
+      if (jc.hasBailout || jc.kind !== 'gorge_gap') continue;
+      const sStart = path.advanceS(jc.sTakeoff, -(jc.kickerLength + 30));
+      const fast = rideGap(path, sStart, jc.sTakeoff, jc.branch, jc.minClearSpeed);
+      assert.ok(fast.landed && !fast.wipedOut, `${seed} ${jc.kind} at ${jc.minClearSpeed.toFixed(1)} m/s: ${fast.labels.join('|')}`);
+      const slow = rideGap(path, sStart, jc.sTakeoff, jc.branch, jc.minClearSpeed - 6);
+      assert.ok(slow.wipedOut && !slow.cleared, `${seed} ${jc.kind} 6 m/s short: ${slow.labels.join('|')}`);
+      checked++;
+    }
+  }
+  assert.ok(checked > 0, 'the seeds should have strict gap jumps');
+});
+
+test('Coming up short on a broken bridge wipes out instead of lifting the bike onto the deck', () => {
+  const path = new CanyonPath('DUST-12', createCanyonTheme('DUST-12'), 'climb', { forgivingGaps: false });
+  let checked = 0;
+  for (const br of path.bridges) {
+    if (!path.collapsedBridgeIds.has(br.id)) continue;
+    const gap = path.getCollapsedBridgeGap(br);
+    const slow = rideGap(path, gap.sRampStart - 30, gap.sGapStart, br.branch ?? 'main', 14);
+    assert.ok(slow.wipedOut, `broken bridge at 14 m/s: ${slow.labels.join('|')}`);
+    checked++;
+  }
+  assert.ok(checked > 0, 'DUST-12 climb should have a broken bridge');
+});

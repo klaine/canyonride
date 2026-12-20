@@ -173,6 +173,9 @@ export class BikePhysics {
   private sectorMask = 0;
   private lapCrashes = 0;
   private inMultiJump: JumpCrossingDef | null = null;
+  /** Set while airborne over gap air; the first sample past the gap judges whether the bike made the landing. */
+  private gapFlight = false;
+  private gapFlightJump: JumpCrossingDef | null = null;
 
   // Active 3D Stunt Track (Death Loop / Corkscrew) state — gimbal-free quaternion Frenet physics!
   activeStunt: StuntDef | null = null;
@@ -340,6 +343,8 @@ export class BikePhysics {
     this.sectorMask = 0;
     this.lapCrashes = 0;
     this.inMultiJump = null;
+    this.gapFlight = false;
+    this.gapFlightJump = null;
     this.activeStunt = null;
     this.stuntU = 0;
     this.stuntD = 0;
@@ -1547,14 +1552,19 @@ export class BikePhysics {
         return events;
       }
       // Strict multi-level jump / broken-bridge shortfall & solid-cliff impact detection!
+      let jc: JumpCrossingDef | null = null;
+      let casedStepUp = false;
+      let hitSolidCliff = false;
+      let cameUpShort = false;
       if (landSurf.isGapAir) {
-        const jc = landSurf.activeJump;
+        jc = landSurf.activeJump ?? null;
+        this.gapFlight = true;
+        this.gapFlightJump = jc;
         const floorFailY = jc
           ? Math.min(jc.yTakeoff, jc.yLand) - (jc.kind === 'step_up' ? 4.8 : 14.0)
           : landSurf.ledgeY - 12.5;
-        const casedStepUp =
-          jc && jc.kind === 'step_up' && this.s >= jc.sLand - 2.2 && this.y < jc.yLand - 1.5;
-        let hitSolidCliff = false;
+        casedStepUp =
+          jc !== null && jc.kind === 'step_up' && this.s >= jc.sLand - 2.2 && this.y < jc.yLand - 1.5;
         if (this.sampleVisualTerrainSurface && !roof && this.airTime > 0.12 && !this.isRespawning) {
           const curPs = this.path.samplePath(this.s, this.branch);
           const wx = curPs.trailPos.x + curPs.right2D.x * this.d;
@@ -1564,22 +1574,31 @@ export class BikePhysics {
             hitSolidCliff = true;
           }
         }
-        if ((this.y < floorFailY || casedStepUp || hitSolidCliff) && !this.isRespawning) {
-          const runUpS = jc
-            ? this.path.advanceS(jc.sTakeoff, -(jc.kickerLength + 38))
-            : this.path.advanceS(this.s, -44);
-          this.pendingResumeSpeed = jc ? Math.max(20, jc.minClearSpeed - 1) : 22;
-          this.inMultiJump = null;
-          const failLabel = casedStepUp
-            ? 'CASED THE STEP-UP!'
-            : hitSolidCliff
-              ? 'CLIFF IMPACT!'
-              : 'CAME UP SHORT!';
-          this.wipeOut(failLabel, hitSolidCliff ? 22 : 18, runUpS);
-          events.fellOffCliff = true;
-          this.syncWorldTransform();
-          return events;
-        }
+        cameUpShort = this.y < floorFailY || casedStepUp || hitSolidCliff;
+      } else if (this.gapFlight) {
+        // Past the gap: a bike well below the landing deck hit its face, it must not be lifted onto it.
+        // 2.5 m, as a gap taken at exactly its minClearSpeed can arrive up to ~1.7 m under the deck.
+        jc = this.gapFlightJump;
+        this.gapFlight = false;
+        this.gapFlightJump = null;
+        cameUpShort = this.y < landSurf.groundY - (jc !== null && jc.kind === 'step_up' ? 1.5 : 2.5);
+        casedStepUp = cameUpShort && jc !== null && jc.kind === 'step_up';
+      }
+      if (cameUpShort && !this.isRespawning) {
+        const runUpS = jc
+          ? this.path.advanceS(jc.sTakeoff, -(jc.kickerLength + 38))
+          : this.path.advanceS(this.s, -44);
+        this.pendingResumeSpeed = jc ? Math.max(20, jc.minClearSpeed - 1) : 22;
+        this.inMultiJump = null;
+        const failLabel = casedStepUp
+          ? 'CASED THE STEP-UP!'
+          : hitSolidCliff
+            ? 'CLIFF IMPACT!'
+            : 'CAME UP SHORT!';
+        this.wipeOut(failLabel, hitSolidCliff ? 22 : 18, runUpS);
+        events.fellOffCliff = true;
+        this.syncWorldTransform();
+        return events;
       }
       const fellLeft = !landSurf.isGapAir && landSurf.leftBound === 'drop' && this.d < landSurf.minLedgeD;
       const fellRight = !landSurf.isGapAir && landSurf.rightBound === 'drop' && this.d > landSurf.maxLedgeD;
@@ -2423,6 +2442,8 @@ export class BikePhysics {
     this.vy = 0;
     this.lapCrashes++;
     this.inMultiJump = null;
+    this.gapFlight = false;
+    this.gapFlightJump = null;
   }
 
   private respawnOnLedge(): void {
