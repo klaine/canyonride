@@ -39,6 +39,8 @@ const ROLL_MIN_POINTS = 50;
 const PROX_ROLL_POINTS = 550;
 /** Wall-hugging rolls fade like plain ones, but only a ring, bridge or thermal restores full pay (skims do not). */
 const PROX_ROLL_DECAY = 0.6;
+/** Cliff/river skims and proximity rolls raise the combo multiplier at most once per this many seconds between them. */
+const WALL_BUMP_INTERVAL = 3;
 /** A respawn spot needs this much open air ahead along the gorge and beside the wings (m). */
 const RESPAWN_CLEAR_AHEAD = 45;
 const RESPAWN_CLEAR_SIDE = 6;
@@ -92,6 +94,8 @@ export class GliderPhysics {
   /** Metres above the river at the glider's current position. */
   heightAboveRiver = 0;
   private proxRollChain = 0;
+  /** Counts down from WALL_BUMP_INTERVAL after a skim or proximity roll raised the multiplier. */
+  private wallBumpTimer = 0;
   private rollKeyWasHeld = false;
   private rollQueuedDir: -1 | 0 | 1 = 0;
   private rollQueueTimer = 0;
@@ -226,6 +230,7 @@ export class GliderPhysics {
     this.barrelRollCooldown = 0;
     this.rollChain = 0;
     this.proxRollChain = 0;
+    this.wallBumpTimer = 0;
     this.rollKeyWasHeld = false;
     this.rollQueuedDir = 0;
     this.rollQueueTimer = 0;
@@ -345,6 +350,7 @@ export class GliderPhysics {
     if (this.collisionGrace > 0) this.collisionGrace = Math.max(0, this.collisionGrace - dt);
     if (this.overdriveTimer > 0) this.overdriveTimer = Math.max(0, this.overdriveTimer - dt);
     if (this.barrelRollCooldown > 0) this.barrelRollCooldown = Math.max(0, this.barrelRollCooldown - dt);
+    if (this.wallBumpTimer > 0) this.wallBumpTimer = Math.max(0, this.wallBumpTimer - dt);
 
     if (this.isRespawning) {
       this.respawnTimer -= dt;
@@ -489,7 +495,7 @@ export class GliderPhysics {
         const pts = proximityRoll
           ? Math.max(ROLL_MIN_POINTS, Math.round(PROX_ROLL_POINTS * Math.pow(PROX_ROLL_DECAY, this.proxRollChain)))
           : Math.max(ROLL_MIN_POINTS, Math.round(ROLL_BASE_POINTS * Math.pow(ROLL_REPEAT_DECAY, this.rollChain)));
-        if (fresh) this.tricks.bumpMultiplier(1);
+        if (fresh) this.bumpMultiplierNearWall(proximityRoll);
         this.tricks.pushCallout(proximityRoll ? 'PROXIMITY BARREL ROLL!' : 'BARREL ROLL', pts, 'trick', true);
         if (fresh) this.grantOverdrive(1.4, 3.5);
         if (proximityRoll) this.proxRollChain++;
@@ -613,6 +619,8 @@ export class GliderPhysics {
           this.ringsPassed++;
           this.ringStreak++;
           this.ribbonsCleared++;
+          this.rollChain = 0;
+          this.proxRollChain = 0;
           this.hp = Math.min(this.maxHp, this.hp + 8);
           this.tricks.bumpMultiplier(1);
           this.tricks.pushCallout('RIBBON CLEARED', 800, 'bonus', true);
@@ -685,7 +693,7 @@ export class GliderPhysics {
           if (!alreadyFromRing) {
             this.bridgesUnder++;
             this.rollChain = 0;
-      this.proxRollChain = 0;
+            this.proxRollChain = 0;
             this.tricks.bumpMultiplier(2);
             this.tricks.pushCallout(
               br.style === 'rock_arch' ? 'THREADED ARCH!' : 'UNDER THE BRIDGE!',
@@ -721,7 +729,7 @@ export class GliderPhysics {
       if (this.skimAccum >= 1.35) {
         this.skimAccum = 0;
         this.skimsScored++;
-        this.tricks.bumpMultiplier(1);
+        this.bumpMultiplierNearWall(true);
         this.tricks.pushCallout(
           this.skimKind === 'river' ? 'RIVER SKIM' : 'CLIFF SKIM',
           this.skimKind === 'river' ? 320 : 300,
@@ -955,6 +963,17 @@ export class GliderPhysics {
     }
 
     return 'none';
+  }
+
+  /** Hugging a wall pays points on every skim and roll, but raises the multiplier at most once per WALL_BUMP_INTERVAL. */
+  private bumpMultiplierNearWall(nearWall: boolean): void {
+    if (!nearWall) {
+      this.tricks.bumpMultiplier(1);
+      return;
+    }
+    if (this.wallBumpTimer > 0) return;
+    this.wallBumpTimer = WALL_BUMP_INTERVAL;
+    this.tricks.bumpMultiplier(1);
   }
 
   private triggerCrash(label: string, damage: number): void {

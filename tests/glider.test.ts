@@ -7,6 +7,7 @@ import { GliderPhysics } from '../src/entities/GliderPhysics';
 import { TrickSystem } from '../src/entities/TrickSystem';
 import type { GliderCourseRig } from '../src/world/GliderCourse';
 import type { WorldObstacleIndex } from '../src/world/WorldObstacles';
+import type { InputManager } from '../src/core/InputManager';
 
 function makeGlider(seed: string): { glider: GliderPhysics; path: CanyonPath } {
   const path = new CanyonPath(seed, createCanyonTheme(seed), 'glider', {});
@@ -199,4 +200,42 @@ test('a glider course with slalom ribbons can set the ribbon goal, cleared by th
     assert.equal(goalState(goal, tally), 'done');
   }
   assert.ok(offered > 0, 'no seed offered the ribbon goal');
+});
+
+test('hugging a wall with barrel rolls fades their pay and raises the multiplier at most once per 3 s', () => {
+  const path = new CanyonPath('GL-1', createCanyonTheme('GL-1'), 'glider', {});
+  const dw = path.sampleDualWall(16);
+  const course = {
+    group: new THREE.Group(),
+    rings: [],
+    thermals: [],
+    launchOrigin: new THREE.Vector3(dw.leftPos.x * 0.5 + dw.rightPos.x * 0.5, Math.max(dw.leftY, dw.rightY) + 16, dw.leftPos.z * 0.5 + dw.rightPos.z * 0.5),
+    launchForward: new THREE.Vector3(0, 0, -1),
+    markRingPassed: () => {},
+    reset: () => {},
+    update: () => {},
+    dispose: () => {},
+  } as GliderCourseRig;
+  // A wall 4.5 m off every horizontal probe: close enough to skim, too far for the wingtip and nose collision rays
+  const wall = {
+    castRay: (_o: THREE.Vector3, d: THREE.Vector3, max: number) =>
+      Math.abs(d.y) < 0.5 && max >= 4.5 ? { distance: 4.5, point: new THREE.Vector3(), normal: new THREE.Vector3(0, 1, 0) } : null,
+  } as unknown as WorldObstacleIndex;
+  const tricks = new TrickSystem();
+  const glider = new GliderPhysics(path, course, tricks, wall);
+  const rollPays: number[] = [];
+  tricks.setCalloutListener((c) => {
+    if (c.label === 'PROXIMITY BARREL ROLL!') rollPays.push(c.points / tricks.multiplier);
+  });
+  const input = { airPitchAxis: 0, steerAxis: 0, jumpHeld: false, shift: false, nacHeld: false, supermanHeld: false, controlSensitivity: 1 };
+  const dt = 1 / 120;
+  for (let i = 0; i < 120 * 12; i++) {
+    input.nacHeld = i % 12 < 6; // mash roll
+    glider.step(dt, input as unknown as InputManager);
+  }
+  assert.ok(glider.skimsScored >= 6, `only ${glider.skimsScored} skims`);
+  assert.ok(rollPays.length >= 6, `only ${rollPays.length} proximity rolls`);
+  // 12 s of wall-hugging: one bump at the start and one per 3 s after it
+  assert.ok(tricks.multiplier <= 5, `multiplier x${tricks.multiplier}`);
+  assert.ok(rollPays[rollPays.length - 1] < rollPays[0] * 0.2, `roll pay ${rollPays.join(',')}`);
 });
