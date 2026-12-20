@@ -19,6 +19,7 @@ import {
 } from './EntityMaterials';
 import { ShootableTarget, ShotHitResult } from './PistolCombat';
 import { TrickSystem } from './TrickSystem';
+import { BANDIT_VARIANTS, pickBanditVariant, type BanditVariant, type BanditVariantConfig } from './BanditVariants';
 import { BarrelExplosionFX } from './BarrelExplosionFX';
 
 interface BullseyeEntity {
@@ -62,6 +63,7 @@ interface BanditEntity {
   muzzleFlash: THREE.Mesh;
   headTarget: ShootableTarget;
   bodyTarget: ShootableTarget;
+  variant: BanditVariant;
   hp: number;
   alive: boolean;
   dying: boolean;
@@ -87,6 +89,7 @@ interface EnemyBullet {
   life: number;
   s: number;
   whizzed: boolean;
+  damage: number;
 }
 
 interface ParticleBurst {
@@ -1404,7 +1407,14 @@ export class EncounterManager {
     const wx = ps.trailPos.x + ps.right2D.x * d;
     const wz = ps.trailPos.z + ps.right2D.z * d;
 
-    const coatMat = palette.coatMats[variantIndex % palette.coatMats.length];
+    const variant = pickBanditVariant(
+      this.path.seed,
+      variantIndex,
+      this.path.theme.biomeId,
+      this.path.theme.weatherId
+    );
+    const vc = BANDIT_VARIANTS[variant];
+    const coatMat = palette.coatMats[(vc.coat >= 0 ? vc.coat : variantIndex) % palette.coatMats.length];
     const scarfMat = palette.scarfMats[variantIndex % palette.scarfMats.length];
 
     const g = new THREE.Group();
@@ -1509,6 +1519,7 @@ export class EncounterManager {
       muzzleFlash,
       headTarget,
       bodyTarget,
+      variant,
       hp: 1,
       alive: true,
       dying: false,
@@ -1589,36 +1600,44 @@ export class EncounterManager {
     riderChest: THREE.Vector3,
     riderVel: THREE.Vector3,
     originS = 0,
-    assisted = false
+    assisted = false,
+    cfg: BanditVariantConfig = BANDIT_VARIANTS.rifle
   ): void {
-    const projSpeed = 54;
+    const projSpeed = cfg.projSpeed;
     const travelT = Math.min(0.65, muzzle.distanceTo(riderChest) / projSpeed) * 0.55;
     const aimSpot = this.tmpAimSpot.copy(riderChest).addScaledVector(riderVel, travelT);
-    aimSpot.x += (Math.random() - 0.5) * 1.4;
-    aimSpot.y += (Math.random() - 0.5) * 0.6;
-    if (assisted) {
-      // An Auto Steering rider cannot dodge, so the round passes 2-3.5 m to one side of the line
-      const dx = aimSpot.x - muzzle.x;
-      const dz = aimSpot.z - muzzle.z;
-      const k = (this.shotRng.chance(0.5) ? 1 : -1) * this.shotRng.range(2, 3.5) / (Math.hypot(dx, dz) || 1);
-      aimSpot.x += -dz * k;
-      aimSpot.z += dx * k;
-    }
-    const dir = aimSpot.sub(muzzle).normalize();
+    const baseX = aimSpot.x;
+    const baseY = aimSpot.y;
+    const baseZ = aimSpot.z;
+    for (let p = 0; p < cfg.pellets; p++) {
+      aimSpot.set(baseX, baseY, baseZ);
+      aimSpot.x += (Math.random() - 0.5) * cfg.jitterX;
+      aimSpot.y += (Math.random() - 0.5) * cfg.jitterY;
+      if (assisted) {
+        // An Auto Steering rider cannot dodge, so the round passes 2-3.5 m to one side of the line
+        const dx = aimSpot.x - muzzle.x;
+        const dz = aimSpot.z - muzzle.z;
+        const k = (this.shotRng.chance(0.5) ? 1 : -1) * this.shotRng.range(2, 3.5) / (Math.hypot(dx, dz) || 1);
+        aimSpot.x += -dz * k;
+        aimSpot.z += dx * k;
+      }
+      const dir = aimSpot.sub(muzzle).normalize();
 
-    const bMesh = new THREE.Mesh(this.bulletGeo, this.bulletMat);
-    bMesh.position.copy(muzzle);
-    this.tmpBulletLook.copy(muzzle).add(dir);
-    bMesh.lookAt(this.tmpBulletLook);
-    this.group.add(bMesh);
-    this.enemyBullets.push({
-      pos: muzzle.clone(),
-      vel: dir.clone().multiplyScalar(projSpeed),
-      mesh: bMesh,
-      life: 2.2,
-      s: originS,
-      whizzed: false,
-    });
+      const bMesh = new THREE.Mesh(this.bulletGeo, this.bulletMat);
+      bMesh.position.copy(muzzle);
+      this.tmpBulletLook.copy(muzzle).add(dir);
+      bMesh.lookAt(this.tmpBulletLook);
+      this.group.add(bMesh);
+      this.enemyBullets.push({
+        pos: muzzle.clone(),
+        vel: dir.clone().multiplyScalar(projSpeed),
+        mesh: bMesh,
+        life: 2.2,
+        s: originS,
+        whizzed: false,
+        damage: cfg.damage,
+      });
+    }
   }
 
   handlePlayerShotHit(
@@ -2175,7 +2194,8 @@ export class EncounterManager {
       bandit.muzzleAnchor.updateWorldMatrix(true, false);
       bandit.muzzleAnchor.getWorldPosition(bandit.gunMuzzle);
 
-      if (dist < 78 && ds > 4) {
+      const vc = BANDIT_VARIANTS[bandit.variant];
+      if (dist < vc.range && ds > 4) {
         // Bandits must have genuine unobstructed line-of-sight (no aiming or firing through cliffs, boulders, or bridges!)
         const hasLOS =
           !obstacles || obstacles.hasLineOfSight(bandit.gunMuzzle, targetChest, bandit.s, 0.25, 0.45);
@@ -2195,18 +2215,18 @@ export class EncounterManager {
           posAttr.setXYZ(1, targetChest.x, targetChest.y, targetChest.z);
           posAttr.needsUpdate = true;
           bandit.aimLine.material =
-            bandit.aimTimer > 0.72 ? this.aimLineRedMat : this.aimLineAmberMat;
+            bandit.aimTimer > vc.redAfter ? this.aimLineRedMat : this.aimLineAmberMat;
 
           // Fire dodgeable tracer round after 0.92s telegraph
-          if (bandit.aimTimer >= 0.92) {
+          if (bandit.aimTimer >= vc.telegraph) {
             bandit.aimTimer = 0;
-            bandit.cooldown = 1.65;
+            bandit.cooldown = vc.cooldown;
             bandit.aimLine.visible = false;
             bandit.recoil = 1.0;
             bandit.muzzleFlashTimer = 0.075;
             bandit.muzzleFlash.visible = true;
 
-            this.fireAtRider(bandit.gunMuzzle, targetChest, targetVel, bandit.s, targetAssist);
+            this.fireAtRider(bandit.gunMuzzle, targetChest, targetVel, bandit.s, targetAssist, vc);
             res.enemyFired = true;
           }
         }
@@ -2292,13 +2312,13 @@ export class EncounterManager {
       }
 
       if (hitRiderIdx === 0) {
-        res.playerHitDamage += 14;
+        res.playerHitDamage += eb.damage;
         this.group.remove(eb.mesh);
         this.enemyBullets.splice(i, 1);
         continue;
       }
       if (hitRiderIdx > 0 && extraHitDamages) {
-        extraHitDamages[hitRiderIdx - 1] += 14;
+        extraHitDamages[hitRiderIdx - 1] += eb.damage;
         this.group.remove(eb.mesh);
         this.enemyBullets.splice(i, 1);
         continue;
