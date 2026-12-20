@@ -107,6 +107,9 @@ const ASSIST_KEY = 'canyonride_assist_v1';
 const AUTO_AIM_KEY = 'canyonride_autoaim_v1';
 const AUTO_GAS_KEY = 'canyonride_autothrottle_v2';
 const AUTO_TRICKS_KEY = 'canyonride_autotricks_v1';
+const AUDIO_KEY = 'canyonride_audio_v1';
+const CAMERA_KEY = 'canyonride_camera_v1';
+const ENEMIES_KEY = 'canyonride_enemies_v1';
 /** With auto-aim on, the sight only shows while the rider aims by hand, and for this long after (s). */
 const SIGHT_LINGER = 0.9;
 const TOUCH_STEER_KEY = 'canyonride_touch_steer_v1';
@@ -497,9 +500,9 @@ class CanyonRideApp {
     }
     this.controlSensitivityPct = THREE.MathUtils.clamp(Math.round(initSens / 5) * 5, 25, 200);
     this.input.controlSensitivity = this.controlSensitivityPct / 100;
-    if (urlEnemies === 'off' || urlEnemies === 'false' || urlEnemies === '0') {
-      this.enemiesEnabled = false;
-    }
+    this.enemiesEnabled = this.loadSwitch(ENEMIES_KEY, urlEnemies ?? null, true);
+    // Sound stays off until a player has switched it on once; after that the choice is remembered.
+    this.audio.setMuted(!this.loadSwitch(AUDIO_KEY, params.get('audio'), false));
 
     document.body.classList.toggle('mobile-lite', this.isMobileLite);
     if (this.isMobileLite) {
@@ -695,7 +698,7 @@ class CanyonRideApp {
     this.renderer.toneMappingExposure = 0.92;
 
     this.cameraRig = new CameraRig(window.innerWidth / Math.max(1, window.innerHeight));
-    const parsedCam = this.parseCameraModeParam(urlCam);
+    const parsedCam = this.parseCameraModeParam(urlCam) ?? this.loadSavedCameraMode();
     if (parsedCam) {
       this.cameraRig.setMode(parsedCam);
     }
@@ -2117,6 +2120,7 @@ class CanyonRideApp {
         const nextEnabled = pill.dataset.enemies !== 'off';
         if (nextEnabled !== this.enemiesEnabled) {
           this.enemiesEnabled = nextEnabled;
+          this.saveSwitch(ENEMIES_KEY, nextEnabled);
           this.hud.setEnemiesUI(this.enemiesEnabled);
           if (this.worldReady) {
             this.reloadEncounters();
@@ -2250,8 +2254,7 @@ class CanyonRideApp {
     this.hud.pauseMuteBtn?.addEventListener('click', () => {
       this.audio.unlock();
       this.hud.pauseMuteBtn?.blur();
-      const muted = this.audio.toggleMute();
-      this.hud.setMutedUI(muted);
+      this.toggleMuteSaved();
     });
 
     this.hud.pauseFreeCamBtn?.addEventListener('click', () => {
@@ -2342,8 +2345,7 @@ class CanyonRideApp {
     this.hud.muteBtn.addEventListener('click', () => {
       this.audio.unlock();
       this.hud.muteBtn.blur();
-      const muted = this.audio.toggleMute();
-      this.hud.setMutedUI(muted);
+      this.toggleMuteSaved();
     });
 
     this.hud.pauseBtn.addEventListener('click', () => {
@@ -2435,8 +2437,7 @@ class CanyonRideApp {
     this.hud.splitMuteBtn?.addEventListener('click', () => {
       this.audio.unlock();
       this.hud.splitMuteBtn?.blur();
-      const muted = this.audio.toggleMute();
-      this.hud.setMutedUI(muted);
+      this.toggleMuteSaved();
     });
     this.hud.splitPauseBtn?.addEventListener('click', () => {
       this.audio.unlock();
@@ -3304,8 +3305,33 @@ class CanyonRideApp {
     return null;
   }
 
+  private toggleMuteSaved(): void {
+    const muted = this.audio.toggleMute();
+    this.saveSwitch(AUDIO_KEY, !muted);
+    this.hud.setMutedUI(muted);
+  }
+
+  private loadSavedCameraMode(): CameraMode | null {
+    try {
+      return this.parseCameraModeParam(window.localStorage.getItem(CAMERA_KEY));
+    } catch {
+      return null;
+    }
+  }
+
+  /** Remembers player 1's view for the next visit; the `?shot=` capture hooks must not overwrite it. */
+  private saveCameraMode(mode: CameraMode): void {
+    if (this.devShotFreezeAt >= 0) return;
+    try {
+      window.localStorage.setItem(CAMERA_KEY, mode);
+    } catch {
+      // ignore storage errors
+    }
+  }
+
   private setCameraMode(mode: CameraMode): void {
     const next = this.cameraRig.setMode(mode);
+    this.saveCameraMode(next);
     if (this.isSplitScreen) {
       for (const ep of this.extraPlayers) ep.cameraRig.setMode(next);
     }
@@ -3327,6 +3353,7 @@ class CanyonRideApp {
 
   private toggleCameraMode(): void {
     const mode = this.cameraRig.toggleMode();
+    this.saveCameraMode(mode);
     this.bike?.setFirstPersonView(mode === 'first');
     this.glider?.setFirstPersonView(mode === 'first');
     this.hud.setCameraModeUI(mode);
@@ -3427,8 +3454,7 @@ class CanyonRideApp {
       }
       if (this.input.wasPressed('KeyM')) {
         this.audio.unlock();
-        const muted = this.audio.toggleMute();
-        this.hud.setMutedUI(muted);
+        this.toggleMuteSaved();
       }
       if (this.isSplitScreen && this.phase === 'playing') {
         for (let pi = 0; pi < this.playerCount; pi++) {

@@ -43,7 +43,11 @@ export class AudioEngine {
   }
 
   toggleMute(): boolean {
-    this.muted = !this.muted;
+    return this.setMuted(!this.muted);
+  }
+
+  setMuted(muted: boolean): boolean {
+    this.muted = muted;
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 0.72, this.ctx.currentTime, 0.04);
     }
