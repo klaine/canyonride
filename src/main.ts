@@ -5496,6 +5496,23 @@ class CanyonRideApp {
       .slice(0, this.playerCount)
       .join('-')}`;
     const ruleSummary = `COLLIDE ${this.pvpCollide ? 'ON' : 'OFF'} · PVP SHOT ${this.pvpShoot ? 'ON' : 'OFF'}`;
+    // The HUD stays frozen behind the results card: drop the finish countdown and show the final places
+    this.pvpFinishCountdown = null;
+    const hudPlayers = this.splitHudPlayers;
+    for (let i = 0; i < hudPlayers.length && i < slots.length; i++) {
+      const idx = slots[i].idx;
+      hudPlayers[i].place = placeByIdx.get(idx) ?? hudPlayers[i].place;
+      hudPlayers[i].finished = this.splitFinishTimes[idx] !== null;
+      hudPlayers[i].wipedOut = this.splitWipedOut[idx];
+    }
+    this.hud.updateSplitHud({
+      runTime: this.runTime,
+      muted: this.audio.isMuted,
+      collideOn: this.pvpCollide,
+      shootOn: this.pvpShoot,
+      finishCountdown: null,
+      players: hudPlayers,
+    });
     this.setPhase('finished');
     this.audio.playRunResult(!allWiped, 'none', false);
     this.hud.showSplitSummary({
