@@ -2842,7 +2842,10 @@ class CanyonRideApp {
       this.enemiesOn(),
       this.gliderPhysics?.totalRings ?? 0
     );
-    const bonus = this.nuggets ? nuggetGoal(this.world.path, this.nuggets.collector.spots.length) : null;
+    // Sized from the main trail: a rider can't take a high line and the stretch of main trail it bypasses
+    const bonus = this.nuggets
+      ? nuggetGoal(this.world.path, this.nuggets.collector.spots.filter((n) => n.branch === 'main').length)
+      : null;
     if (bonus) this.goals.push(bonus);
     this.nuggets?.collector.reset();
     this.tally = createTally();
