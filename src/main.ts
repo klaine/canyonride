@@ -4853,6 +4853,7 @@ class CanyonRideApp {
     this.world.gliderCourse?.update(this.elapsed, gp.s);
     this.recorder.update(this.runTime, gp);
     this.tally.bestMultiplier = this.tricks.bestMultiplier;
+    this.tally.ringsPassed = gp.ringsPassed;
     this.goalsDueIn -= dt;
     if (this.goalsDueIn <= 0) {
       this.goalsDueIn = 0.2;

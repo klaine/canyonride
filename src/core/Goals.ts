@@ -123,11 +123,8 @@ export function tallyCallout(tally: RunTally, { label, kind }: CalloutItem): voi
   else if (label === 'RISK LINE') tally.riskLines++;
   else if (label === 'BARREL BLAST' || label === 'CHAIN BLAST') tally.barrels++;
   else if (label === 'BULLSEYE' || label === 'AIRBORNE DEADEYE' || label === 'BLAST TARGET') tally.targets++;
-  else if (label === 'SKY RING' || label === 'RIVER GATE') tally.ringsPassed++;
-  else if (label === 'UNDER THE BRIDGE!' || label === 'THREADED ARCH!') {
-    tally.bridgesUnder++;
-    tally.ringsPassed++;
-  } else if (label === 'THERMAL SOAR') tally.thermalsCaught++;
+  else if (label === 'UNDER THE BRIDGE!' || label === 'THREADED ARCH!') tally.bridgesUnder++;
+  else if (label === 'THERMAL SOAR') tally.thermalsCaught++;
   else if (label === 'BARRICADE BREACHED') tally.barricadesBreached++;
   else if (label === 'THERMAL BOOST') tally.thermalBoosts++;
   else if (label === 'DEATH LOOP!' || label === 'CORKSCREW!' || label === 'LOOP CLEARED!' || label === 'CORKSCREW CLEARED!') {
