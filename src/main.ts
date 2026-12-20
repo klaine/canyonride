@@ -1498,6 +1498,7 @@ class CanyonRideApp {
     next.root.quaternion.copy(old.root.quaternion);
     next.root.visible = old.root.visible;
     this.scene.remove(old.root);
+    old.removeSmoke();
     this.scene.add(next.root);
     this.retiredBikes.push(old);
     this.bike = next;

@@ -2077,6 +2077,12 @@ export class DirtBike {
     }
   }
 
+  /** Takes the smoke out of the scene once this bike stops being updated; it would otherwise hang frozen in the air. */
+  removeSmoke(): void {
+    this.smoke?.dispose();
+    this.smoke = null;
+  }
+
   dispose(): void {
     this.smoke?.dispose();
     for (const g of this.geometries) g.dispose();
