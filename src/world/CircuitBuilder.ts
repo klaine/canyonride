@@ -2742,14 +2742,29 @@ function buildMesaRing(
 
     // Control handle pulls chord cleanly inward through the solid central mesa core!
     const chordDist = Math.hypot(pExit.x - pEntry.x, pExit.z - pEntry.z);
-    const mainSpan = sTunnelEnd - sTunnelStart;
-    const realArcScale = clamp(chordDist / Math.max(1, mainSpan), 0.52, 0.92);
     const handle = chordDist * 0.36;
     // Slight inward bend toward (0,0) so it stays strictly inside the central sandstone massif
     const inDir0 = new THREE.Vector3(-pEntry.x, 0, -pEntry.z).normalize();
     const inDir1 = new THREE.Vector3(-pExit.x, 0, -pExit.z).normalize();
     const m0 = tEntry.clone().multiplyScalar(0.55).addScaledVector(inDir0, 0.45).normalize().multiplyScalar(handle);
     const m1 = tExit.clone().multiplyScalar(0.55).addScaledVector(inDir1, -0.45).normalize().multiplyScalar(handle);
+
+    // The Hermite's pace varies 0.3-1.5 m per unit of u: walk it by arc length so the bore is ridden at an even pace
+    const HERMITE_STEPS = 256;
+    const hermiteArc = new Float64Array(HERMITE_STEPS + 1);
+    let hPrev = evalHermite(pEntry, m0, pExit, m1, 0);
+    for (let k = 1; k <= HERMITE_STEPS; k++) {
+      const hp = evalHermite(pEntry, m0, pExit, m1, k / HERMITE_STEPS);
+      hermiteArc[k] = hermiteArc[k - 1] + Math.hypot(hp.x - hPrev.x, hp.z - hPrev.z);
+      hPrev = hp;
+    }
+    const hermiteUAt = (frac: number): number => {
+      const target = frac * hermiteArc[HERMITE_STEPS];
+      let k = 1;
+      while (k < HERMITE_STEPS && hermiteArc[k] < target) k++;
+      const seg = hermiteArc[k] - hermiteArc[k - 1] || 1;
+      return (k - 1 + Math.max(0, Math.min(1, (target - hermiteArc[k - 1]) / seg))) / HERMITE_STEPS;
+    };
 
     const altSamples: PathSample[] = mainSamples.map((ps) => ({ ...ps, trailPos: ps.trailPos.clone() }));
 
@@ -2766,11 +2781,10 @@ function buildMesaRing(
           leftBound: 'wall',
           rightBound: 'wall',
           wallSide: -1,
-          arcScale: 1.0,
         };
       } else if (s <= sTunnelEnd) {
         const u = (s - sTunnelStart) / Math.max(1, sTunnelEnd - sTunnelStart);
-        const pos = evalHermite(pEntry, m0, pExit, m1, u);
+        const pos = evalHermite(pEntry, m0, pExit, m1, hermiteUAt(u));
         pos.y = lerp(pEntry.y, pExit.y, u);
         altSamples[s] = {
           ...mainSamples[s],
@@ -2782,7 +2796,6 @@ function buildMesaRing(
           rightBound: 'wall',
           onBridge: null,
           bridgeU: 0,
-          arcScale: realArcScale,
         };
       } else {
         // Rejoin smoothly from the mesa cliff exit back onto the main lake-rim shelf
@@ -2796,7 +2809,6 @@ function buildMesaRing(
           leftBound: 'wall',
           rightBound: 'wall',
           wallSide: -1,
-          arcScale: 1.0,
         };
       }
     }
@@ -2811,9 +2823,15 @@ function buildMesaRing(
       const right = new THREE.Vector3(-tang.z, 0, tang.x);
       const yA = altSamples[Math.max(0, s - 1)].ledgeY;
       const yB = altSamples[Math.min(totalLength, s + 1)].ledgeY;
+      // World metres per unit s, measured: the bore's chord runs shorter than main's s span and the Hermite's pace
+      // along it is uneven, and the peels either side run a little longer (see PathSample.arcScale)
+      const pA = altSamples[Math.max(0, s - 1)].trailPos;
+      const pB = altSamples[Math.min(totalLength, s + 1)].trailPos;
+      const arcScale = Math.max(0.45, Math.hypot(pB.x - pA.x, pB.z - pA.z) / (Math.min(totalLength, s + 1) - Math.max(0, s - 1)));
       altSamples[s].tangent2D = tang;
       altSamples[s].right2D = right;
-      altSamples[s].slopeTan = (yB - yA) / (2 * (altSamples[s].arcScale ?? 1));
+      altSamples[s].arcScale = arcScale;
+      altSamples[s].slopeTan = (yB - yA) / (2 * arcScale);
     }
 
     const sMidAlt = Math.round((sTunnelStart + sTunnelEnd) * 0.5);

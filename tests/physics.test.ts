@@ -390,6 +390,17 @@ test('Bikes cross bridges at their speedometer speed: s is not metres there, the
       if (br.branch === 'alt') check(`${seed} stunt bowl alt ${br.style} at ${br.sStart}`, worstWorldSpeedError(path, br.sStart, br.sEnd, 'alt'));
     }
   }
+  // The mesa ring's bore cuts a chord through the mesa: shorter than main's s span, at the Hermite's uneven pace
+  for (const seed of ['ALPHA-5', 'LOOP-41']) {
+    const opts = { archetype: 'mesa_ring' } as const;
+    const path = new CanyonPath(seed, createCanyonTheme(seed, opts), 'circuit', opts);
+    for (const fz of path.forkZones) {
+      // The whole alt line; the portals change pace within a metre or two, hence the wider margin
+      const err = worstWorldSpeedError(path, fz.sSplitDecision + 4, fz.sMergeEnd - 4, 'alt', false);
+      check(`${seed} mesa ring alt line ${fz.sSplitDecision}-${fz.sMergeEnd}`, err, 0.08);
+    }
+    assert.ok(path.forkZones.length > 0, `${seed} mesa ring should have its tunnel alt`);
+  }
 });
 
 test('Broken bridge gaps are about 20 m of real deck, clear at normal speed and wipe out when taken too slow', () => {
