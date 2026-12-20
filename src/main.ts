@@ -590,6 +590,8 @@ class CanyonRideApp {
     if (urlHotLap && ['on', 'true', '1'].includes(urlHotLap) && !urlRoute) {
       this.route = 'circuit';
     }
+    // setSeed ran before these options were parsed, so write the address again with them
+    this.syncSeedUrl(this.seed);
     const urlPlayers = params.get('players')?.toLowerCase();
     const urlSplit = params.get('split')?.toLowerCase();
     const parsePlayerCount = (raw: string | null | undefined): PlayerCount | null => {
@@ -1244,6 +1246,21 @@ class CanyonRideApp {
         params.delete('daily');
         params.set('seed', seedStr);
       }
+      // Everything that shapes the canyon travels with the seed, so a copied address opens the same run
+      const setOrDelete = (key: string, value: string | null): void => {
+        if (value) params.set(key, value);
+        else params.delete(key);
+      };
+      const isCircuit = this.route === 'circuit';
+      setOrDelete('route', this.route === 'descent' ? null : this.route);
+      setOrDelete('style', !isCircuit && this.route !== 'glider' && this.linearArchetype !== 'auto' ? this.linearArchetype : null);
+      setOrDelete('circuit', isCircuit && this.circuitArchetype !== 'auto' ? this.circuitArchetype : null);
+      setOrDelete('circuitMode', isCircuit ? this.circuitMode : null);
+      setOrDelete('biome', this.customOptions.biome && this.customOptions.biome !== 'auto' ? this.customOptions.biome : null);
+      setOrDelete('time', this.customOptions.timeOfDay && this.customOptions.timeOfDay !== 'auto' ? this.customOptions.timeOfDay : null);
+      setOrDelete('weather', this.customOptions.weather && this.customOptions.weather !== 'auto' ? this.customOptions.weather : null);
+      params.delete('linearArchetype');
+      params.delete('hotlap');
       const nextUrl = `${url.pathname}${url.search}${url.hash}`;
       const prior = window.history.state as Record<string, unknown> | null;
       const state = { ...(prior && typeof prior === 'object' ? prior : {}), [OWN_SEED_STATE]: seedStr };
