@@ -207,6 +207,11 @@ export interface FinishSummary {
   totalRings?: number;
   /** Labels of bike liveries this run unlocked. */
   liveriesUnlocked?: string[];
+  /** The score this run was up against, before it was saved. */
+  prevBestScore?: number | null;
+  /** Non-zero per-run counts for the stat grid. */
+  stats?: { label: string; value: string }[];
+  goals?: { text: string; state: GoalState }[];
 }
 
 export interface LiveryChoice {
@@ -2366,6 +2371,40 @@ export class HUDController {
       }
     } else {
       lines.push(line(`PAR ${formatTime(summary.parTime)}`));
+    }
+    if (summary.prevBestScore) {
+      const diff = Math.round(summary.score) - summary.prevBestScore;
+      lines.push(
+        line(
+          `BEST SCORE ${summary.prevBestScore.toLocaleString()} · ${diff >= 0 ? '+' : '-'}${Math.abs(diff).toLocaleString()}`,
+          diff > 0 ? 'faster' : 'slower'
+        )
+      );
+    }
+    if (summary.stats?.length) {
+      const grid = document.createElement('div');
+      grid.className = 'finish-stat-grid';
+      for (const st of summary.stats) {
+        const cell = document.createElement('div');
+        const label = document.createElement('span');
+        label.textContent = st.label;
+        const value = document.createElement('strong');
+        value.textContent = st.value;
+        cell.append(label, value);
+        grid.appendChild(cell);
+      }
+      lines.push(grid);
+    }
+    if (summary.goals?.length) {
+      const list = document.createElement('ul');
+      list.className = 'finish-goal-recap';
+      for (const g of summary.goals) {
+        const li = document.createElement('li');
+        li.className = g.state;
+        li.textContent = `${g.state === 'done' ? '✓' : '✗'} ${g.text}`;
+        list.appendChild(li);
+      }
+      lines.push(list);
     }
     if (summary.liveriesUnlocked?.length) {
       lines.push(line(`LIVERY UNLOCKED · ${summary.liveriesUnlocked.join(', ').toUpperCase()}`, 'faster'));

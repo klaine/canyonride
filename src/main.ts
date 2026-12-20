@@ -5554,7 +5554,37 @@ class CanyonRideApp {
       ringsPassed: this.gliderPhysics?.ringsPassed,
       totalRings: this.gliderPhysics?.totalRings,
       liveriesUnlocked: unlocked,
+      prevBestScore: prevRecord?.bestScore ?? null,
+      stats: this.runStatRows(isGlider),
+      goals: this.goals.map((g) => ({ text: g.text, state: goalState(g, this.tally) })),
     });
+  }
+
+  /** Per-run counts for the results card; rows that stayed at zero are left out. */
+  private runStatRows(glider: boolean): { label: string; value: string }[] {
+    const t = this.tally;
+    const rows: [string, number, string?][] = glider
+      ? [
+          ['RINGS', t.ringsPassed],
+          ['THERMALS', t.thermalsCaught],
+          ['BARREL ROLLS', t.barrelRolls],
+          ['SKIMS', t.skims],
+          ['BRIDGES UNDER', t.bridgesUnder],
+        ]
+      : [
+          ['FLIPS', t.flips],
+          ['SPINS', t.spins],
+          ['GAPS JUMPED', t.gapsJumped],
+          ['CLOSE CALLS', t.closeCalls],
+          ['WALL RIDES', t.wallRides],
+          ['LONGEST AIR', Math.round(t.longestAir * 10) / 10, ' S'],
+          ['BEST JUMP TRICKS', t.bestJump],
+          ['HEADSHOTS', t.headshots],
+          ['BARRELS', t.barrels],
+          ['STUNTS CLEARED', t.stuntsCleared],
+          ['BIG MOMENTS', t.bigMomentsSurvived],
+        ];
+    return rows.filter(([, n]) => n > 0).map(([label, n, unit]) => ({ label, value: `${n}${unit ?? ''}` }));
   }
 
   /** Folds the run into the lifetime career; returns the labels of any liveries it just unlocked. */

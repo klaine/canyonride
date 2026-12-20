@@ -1102,6 +1102,44 @@ body.mode-glider.touch-active .glider-only-controls.controls-grid-touch {
   color: #ff9b7a;
 }
 
+.finish-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 2px 18px;
+  margin: 8px auto 4px;
+  max-inline-size: 360px;
+  text-align: start;
+  line-height: 1.5;
+}
+
+.finish-stat-grid > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.finish-stat-grid strong {
+  color: #fff;
+  font-weight: 600;
+}
+
+.finish-goal-recap {
+  list-style: none;
+  margin: 6px auto 0;
+  padding: 0;
+  max-inline-size: 360px;
+  text-align: start;
+}
+
+.finish-goal-recap .done {
+  color: #8fe388;
+}
+
+.finish-goal-recap .failed,
+.finish-goal-recap .open {
+  color: #ff9b7a;
+}
+
 .finish-hint {
   margin: 10px 0 0;
   text-align: center;
