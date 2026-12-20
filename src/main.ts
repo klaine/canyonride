@@ -3727,6 +3727,7 @@ class CanyonRideApp {
           speedNorm: sn,
           damageFlash: slot.getDamageFlash(),
           spinoutFlash: slot.getSpinoutFlash(),
+          shadowFocus: slot.physics.renderPos,
           beforeRender: () => {
             for (let j = 0; j < activeSplitSlots.length; j++) {
               const other = activeSplitSlots[j];
@@ -4546,6 +4547,17 @@ class CanyonRideApp {
     const leadRider = leadSlot.physics;
     this.world.worldGeo.updateLandmarks(this.elapsed);
     this.world.moments.update(dt, this.elapsed, leadRider);
+    // The mid/far cascades are shared uniforms, so they get one centre per frame: the leading rider
+    this.skyRig.renderFarCascade(
+      this.renderer,
+      this.scene,
+      this.world.worldGeo.group,
+      leadRider.worldPos,
+      leadRider.forwardDir,
+      this.shaderUniforms,
+      false,
+      this.world.props.group
+    );
 
     // Interpolate & update all bikes' visuals
     const alpha = this.physicsAccum / fixedStep;

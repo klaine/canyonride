@@ -12,7 +12,12 @@ export interface SplitViewportInput {
   spinoutFlash: number;
   /** Called immediately before rendering this viewport (sets per-player LOD visibility, roofs, Helmet Cam, sky). */
   beforeRender: () => void;
+  /** World position the sun shadow map is centred on for this pane (the pane's rider). */
+  shadowFocus: THREE.Vector3;
 }
+
+/** A pane re-renders the sun shadow map when its rider is this far from the map's centre (frustum is about +/-44 m). */
+const SHADOW_REFOCUS_DIST = 20;
 
 /**
  * Lightweight 4x MSAA HDR Split-Screen Renderer for 2-to-4 player local split-screen.
@@ -31,6 +36,7 @@ export class SplitScreenRenderer {
   private readonly prevClearColor = new THREE.Color();
   private readonly tmpPrevViewport = new THREE.Vector4();
   private readonly tmpPrevScissor = new THREE.Vector4();
+  private readonly shadowCentre = new THREE.Vector3();
   private curW = 1;
   private curH = 1;
   private curPr = 1;
@@ -257,8 +263,10 @@ export class SplitScreenRenderer {
         const glW = css.width;
         const glH = css.height;
 
-        // Render shadow maps once per frame (viewport 0) instead of 2-4x per frame across split-screen panes
-        this.renderer.shadowMap.autoUpdate = i === 0 ? oldShadowAuto : false;
+        // Riders bunched together share one shadow map; a pane whose rider is away from it renders its own
+        const refocus = i === 0 || item.shadowFocus.distanceToSquared(this.shadowCentre) > SHADOW_REFOCUS_DIST * SHADOW_REFOCUS_DIST;
+        this.renderer.shadowMap.autoUpdate = oldShadowAuto && refocus;
+        if (oldShadowAuto && refocus) this.shadowCentre.copy(item.shadowFocus);
         if (this.useMsaaBlit && this.target) {
           // 1. Render 3D scene into shared half/quarter-screen 4x MSAA HDR target
           this.renderer.setScissorTest(false);
