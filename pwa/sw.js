@@ -47,7 +47,7 @@ self.addEventListener('activate', (event) => {
 
 /** The page itself: the network's copy when it answers in time (so a new deploy shows at once), else the cached one. */
 async function page(request) {
-  const cached = await caches.match(PAGE, { cacheName: BUILD_CACHE });
+  const cached = await caches.match(PAGE, { cacheName: BUILD_CACHE, ignoreVary: true });
   try {
     const fresh = await new Promise((resolve, reject) => {
       const timer = cached ? setTimeout(() => reject(new Error('timeout')), PAGE_TIMEOUT) : 0;
@@ -70,9 +70,9 @@ async function page(request) {
   }
 }
 
-/** Files of this build: straight from the cache. Query strings are ignored; no shipped file varies by one. */
+/** Files of this build: straight from the cache. Query strings and Vary headers (a host may send Vary: Origin) are ignored; no shipped file varies by either. */
 async function buildFile(request) {
-  const cached = await caches.match(request, { cacheName: BUILD_CACHE, ignoreSearch: true });
+  const cached = await caches.match(request, { cacheName: BUILD_CACHE, ignoreSearch: true, ignoreVary: true });
   if (cached) return cached;
   const res = await fetch(request);
   if (res.ok && res.status === 200) {
