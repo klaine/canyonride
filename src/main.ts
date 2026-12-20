@@ -1998,6 +1998,9 @@ class CanyonRideApp {
       this.hud.setCustomOptions(this.customOptions);
       this.route = 'descent';
       this.hud.setRouteUI(this.route);
+      this.touchControls.setGliderMode(false);
+      this.linearArchetype = 'auto';
+      this.hud.setLinearArchetypeUI('auto');
       this.requestSeedWorldAsync(dailySeed(new Date()));
     });
 
@@ -5249,7 +5252,14 @@ class CanyonRideApp {
       (!this.customOptions.biome || this.customOptions.biome === 'auto') &&
       (!this.customOptions.timeOfDay || this.customOptions.timeOfDay === 'auto') &&
       (!this.customOptions.weather || this.customOptions.weather === 'auto');
-    if (won && this.route === 'descent' && this.seed === dailySeed(now) && this.enemiesEnabled && defaultDailyEnv) {
+    if (
+      won &&
+      this.route === 'descent' &&
+      this.linearArchetype === 'auto' &&
+      this.seed === dailySeed(now) &&
+      this.enemiesEnabled &&
+      defaultDailyEnv
+    ) {
       const { streak } = finishDaily(now);
       this.hud.setDailyButton(streak, true);
     }
