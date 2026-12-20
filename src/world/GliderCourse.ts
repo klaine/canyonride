@@ -392,6 +392,18 @@ export function buildGliderCourse(
     r.position.y = Math.min(r.position.y, prev.y + (sameRibbon ? 0 : Math.min(MAX_RING_CLIMB, run * 0.2)));
   }
 
+  // The finish gate is probed too (it hung its 20 m hoop in rock on some seeds); it is moved but never dropped
+  const gFin = gorgeAt(finishS);
+  rings.push({
+    id: nextRingId++,
+    s: finishS,
+    position: new THREE.Vector3(gFin.dw.riverCenter.x, gFin.dw.riverY + 26, gFin.dw.riverCenter.z),
+    forward: gFin.fwd.clone(),
+    radius: 20,
+    kind: 'finish',
+    passed: false,
+  });
+
   // The plan above only knows the gorge's outline. Moria halls, chasm and bowl structures and big props stand in it too,
   // and a ring could hang inside one. Probe each hoop and its approach against the glider's colliders: slide a blocked
   // ring across the gorge or a little higher, and drop it (a whole ribbon for one of its gates) if nothing is clear.
@@ -427,7 +439,7 @@ export function buildGliderCourse(
           break;
         }
       }
-      if (moved) continue;
+      if (moved || r.kind === 'finish') continue;
       if (r.kind === 'slalom' && r.ribbonId !== undefined) dropRibbons.add(r.ribbonId);
       else dropRings.add(r);
     }
@@ -436,16 +448,6 @@ export function buildGliderCourse(
       if (dropRings.has(r) || (r.ribbonId !== undefined && dropRibbons.has(r.ribbonId))) rings.splice(i, 1);
     }
   }
-  const gFin = gorgeAt(finishS);
-  rings.push({
-    id: nextRingId++,
-    s: finishS,
-    position: new THREE.Vector3(gFin.dw.riverCenter.x, gFin.dw.riverY + 26, gFin.dw.riverCenter.z),
-    forward: gFin.fwd.clone(),
-    radius: 20,
-    kind: 'finish',
-    passed: false,
-  });
 
   // 3. Plan Rising Canyon Thermal Updraft Columns
   let nextThermalId = 1;

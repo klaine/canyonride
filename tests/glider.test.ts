@@ -160,6 +160,30 @@ test('glider rings blocked by a structure slide clear or drop out, a ribbon as a
   course.dispose();
 });
 
+test('a finish gate with rock in its hoop is moved clear, never dropped', async () => {
+  const { buildGliderCourse } = await import('../src/world/GliderCourse');
+  const seed = 'GL-10';
+  const path = new CanyonPath(seed, createCanyonTheme(seed, { route: 'glider' }), 'glider', {});
+  const plain = buildGliderCourse(path, {} as never);
+  const fin = plain.rings[plain.rings.length - 1];
+  assert.equal(fin.kind, 'finish');
+  // A pillar 4 m wide standing 17 m to one side of the gate's centre, inside its 20 m hoop
+  const side = new THREE.Vector3(-fin.forward.z, 0, fin.forward.x).normalize();
+  const pillar = fin.position.clone().addScaledVector(side, 17);
+  const blocked = (o: THREE.Vector3, d: THREE.Vector3, max: number) => {
+    for (let t = 0; t <= max; t += 0.5) {
+      if (Math.hypot(o.x + d.x * t - pillar.x, o.z + d.z * t - pillar.z) < 2) return true;
+    }
+    return false;
+  };
+  const course = buildGliderCourse(path, {} as never, blocked);
+  const moved = course.rings[course.rings.length - 1];
+  assert.equal(moved.kind, 'finish');
+  assert.ok(Math.hypot(moved.position.x - pillar.x, moved.position.z - pillar.z) >= fin.radius + 2, 'finish hoop still around the pillar');
+  plain.dispose();
+  course.dispose();
+});
+
 test('a crashed glider respawns in open air, not facing rock', () => {
   const { glider, path } = makeGlider('GL-2');
   const g = glider as unknown as {
