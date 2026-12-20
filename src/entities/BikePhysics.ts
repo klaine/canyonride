@@ -646,7 +646,8 @@ export class BikePhysics {
     }
     const rut = this.path.relief.rutAmount(this.s, this.d, ps.halfWidth, this.branch);
     const localWet = this.localWetness;
-    const longTraction = this.grip.traction(this.surface, rut, localWet);
+    const cover = this.path.tunnelCover(this.s, this.branch);
+    const longTraction = this.grip.traction(this.surface, rut, localWet, cover);
     const steerAxis = input.steerAxis;
     // Touch line hold turns the thumb's "where to point along the trail" into the same handlebar command a
     // key or stick gives, so tyres, slides and wall hits behave identically underneath it.
@@ -753,7 +754,7 @@ export class BikePhysics {
 
       // Geometric inertial rotation already supplies natural cornering drag; add only mild tyre scrub
       const driftDrag = Math.min(1.8, Math.abs(this.slideVel) * 0.14);
-      const scrub = this.speed > 0.05 ? this.grip.drag(this.surface, this.speed, rut) + driftDrag : 0;
+      const scrub = this.speed > 0.05 ? this.grip.drag(this.surface, this.speed, rut, cover) + driftDrag : 0;
       // When holding brake at rest, or sitting still on flat/mild terrain without gas, hold cleanly at 0 km/h
       if (input.brake && this.speed <= 0.15) {
         this.speed = 0;
@@ -920,7 +921,7 @@ export class BikePhysics {
 
         // Natural fork caster alignment: releasing steering lets the bike smoothly straighten into its travel vector
         if (Math.abs(steerCmd) < 0.12 && Math.abs(curSlip) > 0.02 && this.speed > 3) {
-          const alignRate = (2.6 + 1.6 * this.grip.on(this.surface, localWet)) * (1 - Math.abs(steerCmd) / 0.12);
+          const alignRate = (2.6 + 1.6 * this.grip.on(this.surface, localWet, cover)) * (1 - Math.abs(steerCmd) / 0.12);
           targetTurnRate -= curSlip * alignRate;
         }
 
@@ -2123,10 +2124,11 @@ export class BikePhysics {
     // Banked ground pulls the bike back down toward the trail
     this.leanSlope = this.branch === 'main' ? this.path.crossSlope(this.s, this.d) : 0;
     const localWet = this.localWetness;
+    const cover = this.path.tunnelCover(this.s, this.branch);
 
     if (guided) {
       // Guided / Auto Steering: hooks up cleanly while keeping a touch of expressive rear brake-slide feel
-      const hookUp = (3.4 + Math.abs(this.slideVel) * 2.8) * this.grip.on(this.surface, localWet) * dt;
+      const hookUp = (3.4 + Math.abs(this.slideVel) * 2.8) * this.grip.on(this.surface, localWet, cover) * dt;
       this.slideVel -= Math.sign(this.slideVel) * Math.min(Math.abs(this.slideVel), hookUp);
       const brakeSlide = braking && this.speed > 10 ? steerCmd * 0.24 : 0;
       const targetYaw = THREE.MathUtils.clamp(brakeSlide - this.slideVel * 0.055, -0.38, 0.38);
@@ -2143,7 +2145,7 @@ export class BikePhysics {
     // Traction circle: lateral cornering grip depends on surface, rut berm, AND whether you lifted off throttle!
     const curSlip = this.speed > 2.5 ? Math.abs(Math.atan2(this.slideVel, this.speed)) : 0;
     const steerIn = Math.min(1, Math.max(Math.abs(steerCmd), curSlip * 1.8));
-    let availLatGrip = this.grip.cornering(this.surface, steerIn, braking, rut, localWet);
+    let availLatGrip = this.grip.cornering(this.surface, steerIn, braking, rut, localWet, cover);
     if (throttling && !braking) {
       // Staying pinned on gas shares the tyre's friction circle with drive & wheelspin -> drifts wider!
       availLatGrip *= Math.max(0.76, 0.90 - this.wheelSpin * 0.14);

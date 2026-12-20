@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { createCanyonTheme } from '../src/world/CanyonTheme';
 import { CanyonPath } from '../src/world/CanyonPath';
 import { BikePhysics } from '../src/entities/BikePhysics';
+import { TyreGrip } from '../src/entities/TyreGrip';
 import { TrickSystem } from '../src/entities/TrickSystem';
 import type { PlayerInput } from '../src/core/InputManager';
 
@@ -265,4 +266,15 @@ test('A wipe-out just past a broken bridge never respawns the bike in the open g
     }
   }
   assert.ok(checked > 0, 'the seeds should have broken bridges');
+});
+
+test('TyreGrip: snow costs grip (slickrock worst) and a roof shuts it out', () => {
+  const dry = new TyreGrip({ rainIntensity: 0, dustIntensity: 0 });
+  const snow = new TyreGrip({ rainIntensity: 0, dustIntensity: 0, snowIntensity: 1 });
+  assert.ok(snow.on('dirt') < dry.on('dirt'));
+  assert.ok(snow.on('slickrock') / dry.on('slickrock') < snow.on('dirt') / dry.on('dirt'));
+  assert.ok(snow.drag('dirt', 20, 0) > dry.drag('dirt', 20, 0));
+  assert.equal(snow.on('dirt', 0, 1), dry.on('dirt'));
+  const rain = new TyreGrip({ rainIntensity: 1, dustIntensity: 0 });
+  assert.equal(rain.on('slickrock', 0, 1), dry.on('slickrock'));
 });
