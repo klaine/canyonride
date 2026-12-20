@@ -90,6 +90,7 @@ import {
 import { IS_MOBILE_LITE } from './core/DeviceProfile';
 import { bindInstallButton, registerServiceWorker } from './core/Pwa';
 import { DynamicResolution } from './core/DynamicResolution';
+import { worldKey } from './core/WorldKey';
 import {
   DEFAULT_GRAPHICS_SETTINGS,
   GRAPHICS_PRESETS,
@@ -1124,16 +1125,14 @@ class CanyonRideApp {
   }
 
   private computeWorldKey(cleanSeed: string): string {
-    const linearTag = `|${this.linearArchetype}|${this.forgivingGaps ? 'forgiving' : 'strict'}`;
-    const way =
-      this.route === 'climb'
-        ? `|climb${linearTag}`
-        : this.route === 'glider'
-          ? '|glider'
-          : this.route === 'circuit'
-            ? `|circuit${this.circuitMode === 'hotlap' ? '|hotlap' : ''}|${this.circuitArchetype}|${this.forgivingGaps ? 'forgiving' : 'strict'}`
-            : linearTag;
-    return `${cleanSeed}${way}|${this.customOptions.biome ?? 'auto'}|${this.customOptions.timeOfDay ?? 'auto'}|${this.customOptions.weather ?? 'auto'}`;
+    return worldKey(cleanSeed, {
+      route: this.route,
+      linearArchetype: this.linearArchetype,
+      circuitArchetype: this.circuitArchetype,
+      circuitMode: this.circuitMode,
+      forgivingGaps: this.forgivingGaps,
+      customOptions: this.customOptions,
+    });
   }
 
   private initTerrainWorker(): void {

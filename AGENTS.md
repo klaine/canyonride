@@ -79,7 +79,7 @@ Violating any of these causes subtle, hard-to-diagnose bugs:
 
 1. **Worker ↔ Main-Thread Determinism (`CanyonTerrainWorker.ts` ↔ `main.ts`):**
    - `CanyonPath` is **not** serialized across `postMessage`. Both the worker (`computeCanyonTerrainPayload`) and the main thread construct `CanyonTheme`, `StrataColumn`, and `CanyonPath` independently from `(seed, customOptions)`.
-   - Any new option that affects theme, path, layout, or terrain **must** be included in `TerrainWorkerRequest`, `CanyonCustomOptions`, and `computeWorldKey()` in `src/main.ts` — otherwise rendered terrain will silently desync from physics, bridges, and props.
+   - Any new option that affects theme, path, layout, or terrain **must** be included in `TerrainWorkerRequest`, `CanyonCustomOptions`, and `worldKey()` (`src/core/WorldKey.ts`, used by `computeWorldKey()` in `src/main.ts`) — otherwise rendered terrain will silently desync from physics, bridges, and props. `tests/world-key.test.ts` flips each option and fails if the path changes but the key does not: add new options to its flips.
    - `CanyonTerrainKernel.ts` and everything it imports must stay strictly **DOM/WebGL-free**.
 
 2. **Visual ↔ Physics Parity:**
