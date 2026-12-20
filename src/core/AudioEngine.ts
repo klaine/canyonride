@@ -567,6 +567,49 @@ export class AudioEngine {
     });
   }
 
+  /** End-of-run sting: rising arpeggio for a finish (more notes for gold, a second phrase for a record), falling minor pair for a wipe-out. */
+  playRunResult(won: boolean, medal: 'none' | 'bronze' | 'silver' | 'gold', isRecord: boolean): void {
+    if (!this.ctx || !this.masterGain) return;
+    if (this.muted || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
+    const master = this.masterGain;
+    const now = ctx.currentTime + 0.05;
+    const tone = (freq: number, t: number, dur: number, vol: number, type: OscillatorType): void => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(vol, t + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      osc.connect(g);
+      g.connect(master);
+      osc.start(t);
+      osc.stop(t + dur + 0.02);
+    };
+    if (!won) {
+      tone(329.63, now, 0.5, 0.15, 'triangle');
+      tone(246.94, now + 0.22, 0.9, 0.15, 'triangle');
+      tone(123.47, now + 0.22, 0.9, 0.1, 'sine');
+      return;
+    }
+    const rank = medal === 'gold' ? 3 : medal === 'silver' ? 2 : medal === 'bronze' ? 1 : 0;
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    const count = 3 + (rank >= 2 ? 1 : 0);
+    for (let i = 0; i < count; i++) tone(notes[i], now + i * 0.11, 0.5, 0.14, 'triangle');
+    const tail = now + count * 0.11;
+    if (rank === 3) {
+      tone(1568, tail, 0.9, 0.07, 'sine');
+      tone(2093, tail + 0.08, 0.8, 0.05, 'sine');
+    }
+    if (isRecord) {
+      const t2 = tail + 0.35;
+      tone(783.99, t2, 0.22, 0.12, 'triangle');
+      tone(1046.5, t2 + 0.12, 0.22, 0.12, 'triangle');
+      tone(1318.5, t2 + 0.24, 0.8, 0.14, 'triangle');
+    }
+  }
+
   /** Crisp subtle iron-sight tick when Auto-Aim locks onto a new target. */
   playLockOnTick(): void {
     if (!this.ctx || !this.masterGain) return;

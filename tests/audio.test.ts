@@ -90,3 +90,21 @@ test('one-shot sounds build no nodes while muted or suspended', () => {
   play();
   assert.ok(created > 0);
 });
+
+test('run result sting plays only when audible and differs for win and wipe-out', () => {
+  const { audio, ctx } = makeEngine();
+  created = 0;
+  audio.playRunResult(true, 'gold', true);
+  assert.equal(created, 0, 'muted');
+  audio.toggleMute();
+  audio.playRunResult(false, 'none', false);
+  const lose = created;
+  created = 0;
+  audio.playRunResult(true, 'gold', true);
+  const win = created;
+  assert.ok(lose > 0 && win > lose);
+  created = 0;
+  ctx.state = 'suspended';
+  audio.playRunResult(true, 'gold', true);
+  assert.equal(created, 0);
+});

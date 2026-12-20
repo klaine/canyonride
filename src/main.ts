@@ -5318,6 +5318,7 @@ class CanyonRideApp {
       .join('-')}`;
     const ruleSummary = `COLLIDE ${this.pvpCollide ? 'ON' : 'OFF'} · PVP SHOT ${this.pvpShoot ? 'ON' : 'OFF'}`;
     this.setPhase('finished');
+    this.audio.playRunResult(!allWiped, 'none', false);
     this.hud.showSplitSummary({
       playerCount: this.playerCount as SplitPlayerCount,
       winnerIndex,
@@ -5706,6 +5707,7 @@ class CanyonRideApp {
 
     const isGlider = this.isGliderMode && this.gliderPhysics !== null;
     this.setPhase(won ? 'finished' : 'gameover');
+    this.audio.playRunResult(won, medal, newBestTime || newBestLap || newBestScore);
     this.hud.showSummary({
       won,
       score: finalScore,
