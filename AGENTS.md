@@ -85,7 +85,7 @@ Violating any of these causes subtle, hard-to-diagnose bugs:
    - `CanyonTerrainKernel.ts` and everything it imports must stay strictly **DOM/WebGL-free**.
 
 2. **Visual ↔ Physics Parity:**
-   - Terrain, stunts, and vents share exact math between rendering and physics: `evalInnerBerm`, `TrailRelief.height`, `CanyonPath.trailShape`, `CanyonPath.pitDepth`, `evalVentState`, `evalStuntFrame`, `CanyonPath.jumpKickerProfile` (gap-jump takeoff ramp). Change both sides together or keep them reading the same helper.
+   - Terrain, stunts, and vents share exact math between rendering and physics: `evalInnerBerm`, `TrailRelief.height`, `CanyonPath.trailShape`, `CanyonPath.pitDepth`, `evalVentState`, `evalStuntFrame`, `CanyonPath.jumpKickerProfile` (gap-jump takeoff ramp), `gapLaunchVy` (gap launch, which `jumpClearSpeed` uses to set linear jumps' `minClearSpeed` from the baked trail). Change both sides together or keep them reading the same helper.
    - `SurfaceQuery.slopeTan` must be the true gradient of `groundY` along `s`. Grounded bikes get `vy = speed * slopeTan`, and ballistic separation in `BikePhysics` launches them the moment that outruns the surface, so a minimum or rounded-up slope on a ramp makes the bike take off at the ramp's start instead of its lip.
    - `CanyonGenerator.sampleTerrainSurface` uses the exact quad triangulation `(a, b, d)` / `(b, e, d)` from `CanyonTerrainKernel.ts`.
    - `WALL_CLEARANCE = 1.05` (`RunLayout.ts`) must stay aligned with bike wall-clamp clearance in `BikePhysics.ts` and `SafeLine.ts`.

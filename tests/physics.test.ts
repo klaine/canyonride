@@ -109,7 +109,8 @@ test('Gorge gaps clear at their minimum speed and wipe out, unpaid, when taken 6
     const path = new CanyonPath(seed, createCanyonTheme(seed), 'descent', { forgivingGaps: false });
     for (const jc of path.jumpCrossings) {
       if (jc.hasBailout || jc.kind !== 'gorge_gap') continue;
-      const sStart = path.advanceS(jc.sTakeoff, -(jc.kickerLength + 30));
+      // Start past the run-up's boost pad, which would otherwise lift the slow ride to the pad's speed
+      const sStart = path.advanceS(jc.sTakeoff, -(jc.kickerLength + 1));
       const fast = rideGap(path, sStart, jc.sTakeoff, jc.branch, jc.minClearSpeed);
       assert.ok(fast.landed && !fast.wipedOut, `${seed} ${jc.kind} at ${jc.minClearSpeed.toFixed(1)} m/s: ${fast.labels.join('|')}`);
       const slow = rideGap(path, sStart, jc.sTakeoff, jc.branch, jc.minClearSpeed - 6);

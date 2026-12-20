@@ -9,7 +9,7 @@ import type { BoostPadDef, StuntKind } from './StuntTrack';
  */
 
 /** Bump whenever the same seed would lay out a different run: old best times & ghosts no longer fit then. */
-export const LAYOUT_VERSION = 12;
+export const LAYOUT_VERSION = 13;
 /**
  * Bump when a change alters only Forgiving-gaps linear layouts. Their records & ghosts then move to a new key,
  * without orphaning every Strict record the way a LAYOUT_VERSION bump would.
@@ -197,6 +197,7 @@ export interface LinearJumpPlan {
   stepRise: number;
   kickerHeight: number;
   kickerLength: number;
+  /** Nominal speed to clear the gap; `CanyonPath` replaces it with the real figure once the trail is baked. */
   minClearSpeed: number;
   landingHalfWidth: number;
   label: string;
@@ -1194,14 +1195,13 @@ const SECTION_SPECS: Record<Exclude<SectionType, MomentSection>, SectionSpec> = 
       b.out.widths.push({ sStart: s0 + 4, sEnd: sTakeoff + 2, halfWidth: 5.4 });
       b.out.widths.push({ sStart: sLand - 2, sEnd: s1 - 4, halfWidth: 7.4 });
       b.surface(s0 + 6, sTakeoff, 'slickrock');
-      if (b.climbs) {
-        b.boostPad(sTakeoff - kickerLength - 26, sTakeoff - kickerLength - 2, {
-          dCenter: 0,
-          halfWidth: 3.2,
-          targetSpeed: 31.5,
-          style: 'steam_jet',
-        });
-      }
+      // Undulation can leave the far shelf level with the lip over a 30 m gap (~28 m/s): feed every gap a boost
+      b.boostPad(sTakeoff - kickerLength - 26, sTakeoff - kickerLength - 2, {
+        dCenter: 0,
+        halfWidth: 3.2,
+        targetSpeed: 31.5,
+        style: b.climbs ? 'steam_jet' : 'rail_boost',
+      });
       b.out.linearJumps.push({
         id: b.out.linearJumps.length,
         kind: 'gorge_gap',

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CanyonPath, createPathSample, createSurfaceQuery, evalInnerBerm, JumpCrossingDef, PathBranch, StuntDef, SurfaceQuery } from '../world/CanyonPath';
+import { CanyonPath, createPathSample, createSurfaceQuery, BIKE_GRAVITY, evalInnerBerm, gapLaunchVy, JumpCrossingDef, PathBranch, StuntDef, SurfaceQuery } from '../world/CanyonPath';
 import type { TerrainSurfaceSample } from '../world/CanyonGenerator';
 import { WALL_CLEARANCE, WALL_RIDE_LENGTH } from '../world/RunLayout';
 import type { HazardDef, SurfaceId, TrailSection } from '../world/RunLayout';
@@ -1335,7 +1335,7 @@ export class BikePhysics {
     }
 
     // 6. Vertical Motion, Launch Detection, Real-Mesh Shoulder Grounding & Gorge Plunge
-    const GRAVITY = 23.5 * this.gravityScale;
+    const GRAVITY = BIKE_GRAVITY * this.gravityScale;
 
     if (this.grounded && !poppedNow) {
       if (surf.isGapAir) {
@@ -1347,17 +1347,7 @@ export class BikePhysics {
         if (surf.activeJump) this.inMultiJump = surf.activeJump;
         const popBoost = this.preload > 0.05 ? 2.8 + this.preload * 3.8 : 0;
         if (popBoost > 0) input.consumeJumpRelease();
-        const jc = surf.activeJump;
-        const launchTan =
-          jc?.kind === 'step_up'
-            ? 0.56
-            : jc?.kind === 'gorge_gap'
-              ? 0.36
-              : jc?.kind === 'tier_drop'
-                ? 0.25
-                : 0.42;
-        const lipBoost = jc?.kind === 'step_up' ? 2.4 : !jc ? 2.6 : 0.8;
-        this.vy = Math.max(this.vy, this.speed * launchTan + lipBoost) + popBoost;
+        this.vy = Math.max(this.vy, gapLaunchVy(surf.activeJump?.kind ?? null, this.speed)) + popBoost;
         this.preload = 0;
       } else {
         const steppedOffLeftDrop = surf.leftBound === 'drop' && this.d < surf.minLedgeD;

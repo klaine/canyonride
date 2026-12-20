@@ -19,6 +19,7 @@ import {
   buildCircuitPath,
   CircuitMonolithDef,
   JumpCrossingDef,
+  JumpCrossingKind,
   PortalCutoutDef,
 } from './CircuitBuilder';
 import { BoostPadDef, computeStuntArcLength, evalStuntArchWeight, evalStuntFrame, StuntDef } from './StuntTrack';
@@ -27,6 +28,41 @@ export type { CircuitMonolithDef, JumpCrossingDef, PortalCutoutDef } from './Cir
 export type { BoostPadDef, StuntDef, StuntKind } from './StuntTrack';
 
 /** Shared cliff-toe dirt berm height (m) so terrain mesh, physics, and loose stones agree 1:1. */
+/**
+ * Vertical speed `BikePhysics` gives a grounded bike leaving a gap lip at `speed` (before any pre-load pop and before
+ * taking the larger of this and its speed up the lip). `kind` null is a broken bridge's emergency ramp.
+ */
+export function gapLaunchVy(kind: JumpCrossingKind | null, speed: number): number {
+  const launchTan = kind === 'step_up' ? 0.56 : kind === 'gorge_gap' ? 0.36 : kind === 'tier_drop' ? 0.25 : 0.42;
+  const lipBoost = kind === 'step_up' ? 2.4 : kind === null ? 2.6 : 0.8;
+  return speed * launchTan + lipBoost;
+}
+
+/** Gravity of the bike's ballistic flight in `BikePhysics`. */
+export const BIKE_GRAVITY = 23.5;
+
+/**
+ * Slowest grounded speed that carries a bike from a jump's lip (at `lipSlope`, the lip's true gradient) to the
+ * landing deck's height at `sLand`, with no pre-load pop. Infinity when even `maxSpeed` falls short.
+ */
+export function jumpClearSpeed(jc: JumpCrossingDef, lipSlope: number, maxSpeed = 40): number {
+  const gap = Math.max(0.5, jc.sLand - jc.sTakeoff);
+  const clears = (v: number): boolean => {
+    const vy = Math.max(v * lipSlope, gapLaunchVy(jc.kind, v));
+    const t = gap / v;
+    return jc.yTakeoff + jc.kickerHeight + vy * t - 0.5 * BIKE_GRAVITY * t * t >= jc.yLand;
+  };
+  if (!clears(maxSpeed)) return Infinity;
+  let lo = 4;
+  let hi = maxSpeed;
+  for (let i = 0; i < 24; i++) {
+    const mid = (lo + hi) * 0.5;
+    if (clears(mid)) hi = mid;
+    else lo = mid;
+  }
+  return hi;
+}
+
 export function evalInnerBerm(lat: number, hw: number, wallSide: -1 | 1): number {
   const toWall = (lat * wallSide) / Math.max(1, hw);
   if (toWall <= 0.72) return 0;
@@ -2651,7 +2687,7 @@ export class CanyonPath {
     for (const lj of this.layout.linearJumps) {
       const iTake = Math.max(0, Math.min(count - 1, Math.round(lj.sTakeoff)));
       const iLand = Math.max(0, Math.min(count - 1, Math.round(lj.sLand)));
-      this.jumpCrossings.push({
+      const jc: JumpCrossingDef = {
         id: this.jumpCrossings.length,
         branch: 'main',
         kind: lj.kind,
@@ -2665,7 +2701,14 @@ export class CanyonPath {
         landingHalfWidth: lj.landingHalfWidth,
         hasBailout: this.forgivingGaps,
         label: lj.label,
-      });
+      };
+      // The landing's height comes from the baked trail (elevation waves and undulation on top of the step), so the
+      // layout's nominal speed can be well short of what the gap really takes. Store the real figure plus a margin:
+      // respawns resume at it.
+      const lipSlope = (jc.kickerHeight * 1.6) / Math.max(1, jc.kickerLength) + this.samplePath(jc.sTakeoff, 'main').slopeTan;
+      const need = jumpClearSpeed(jc, lipSlope);
+      if (Number.isFinite(need)) jc.minClearSpeed = Math.round((need + 1.5) * 10) / 10;
+      this.jumpCrossings.push(jc);
     }
 
     // 5c. Resolve 3D gravity-defying stunt structures (Death Loops & Corkscrews) into world-space StuntDefs!

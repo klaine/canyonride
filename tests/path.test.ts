@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { createCanyonTheme } from '../src/world/CanyonTheme';
-import { CanyonPath } from '../src/world/CanyonPath';
+import { CanyonPath, jumpClearSpeed } from '../src/world/CanyonPath';
 import { BikePhysics } from '../src/entities/BikePhysics';
 import { TrickSystem } from '../src/entities/TrickSystem';
 import type { PlayerInput } from '../src/core/InputManager';
@@ -78,4 +78,29 @@ test('A rider who crashes just past a fallen deck respawns beyond it, not back o
   for (let i = 0; i < 120 * 6 && bike.isRespawning; i++) bike.step(1 / 120, input, false, i / 120);
   assert.equal(bike.isRespawning, false);
   assert.ok(bike.s > br.sEnd, `respawned at s=${bike.s.toFixed(1)}, deck ends at ${br.sEnd.toFixed(1)}`);
+});
+
+const JUMP_SEEDS = Array.from({ length: 16 }, (_, i) => `JUMP-${i * 7 + 3}`);
+
+test('Linear gap jumps state the speed they really take and are fed a boost pad that reaches it', () => {
+  let jumps = 0;
+  for (const seed of JUMP_SEEDS) {
+    for (const route of ['descent', 'climb'] as const) {
+      const path = new CanyonPath(seed, createCanyonTheme(seed), route, {});
+      for (const jc of path.jumpCrossings) {
+        jumps++;
+        const lipSlope = (jc.kickerHeight * 1.6) / Math.max(1, jc.kickerLength) + path.samplePath(jc.sTakeoff, jc.branch).slopeTan;
+        const need = jumpClearSpeed(jc, lipSlope);
+        const where = `${seed} ${route} ${jc.kind} at s=${jc.sTakeoff}`;
+        assert.ok(need <= 36.15, `${where} needs ${need.toFixed(1)} m/s, beyond top speed`);
+        assert.ok(jc.minClearSpeed >= need, `${where} states ${jc.minClearSpeed} but needs ${need.toFixed(1)}`);
+        const pad = path.boostPads.find(
+          (bp) => bp.branch === jc.branch && bp.sEnd <= jc.sTakeoff && bp.sEnd >= jc.sTakeoff - jc.kickerLength - 10
+        );
+        assert.ok(pad, `${where} has no boost pad in its run-up`);
+        assert.ok(pad.targetSpeed >= jc.minClearSpeed, `${where} pad ${pad.targetSpeed} < ${jc.minClearSpeed}`);
+      }
+    }
+  }
+  assert.ok(jumps > 10, `only ${jumps} jumps sampled`);
 });
