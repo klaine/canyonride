@@ -779,10 +779,10 @@ class CanyonRideApp {
       if (this.backGuardArmed) {
         // The spare history entry took the hit: a back swipe from the screen edge pauses instead of leaving
         this.backGuardArmed = false;
-        if (this.phase === 'playing') {
-          this.setPhase('paused');
-          return;
-        }
+        if (this.phase === 'playing') this.setPhase('paused');
+        // The entry underneath still names the previous canyon: write the one on screen into it
+        this.syncSeedUrl(this.seed);
+        return;
       }
       const urlSeed = new URLSearchParams(window.location.search).get('seed');
       if (urlSeed && urlSeed.trim().length > 0) {
