@@ -42,6 +42,7 @@ export class SplitScreenRenderer {
   private curPr = 1;
   private curPlayerCount: SplitPlayerCount = 2;
   private curLayout: SplitLayout = 'side';
+  private cssVps: ViewportRect[] = [];
 
   constructor(
     renderer: THREE.WebGLRenderer,
@@ -197,6 +198,7 @@ export class SplitScreenRenderer {
     this.curPr = Math.max(0.5, pixelRatio);
     this.curPlayerCount = playerCount;
     this.curLayout = layout;
+    this.cssVps = SplitScreenRenderer.getCssViewports(this.curW, this.curH, playerCount, layout);
     if (!this.useMsaaBlit) return;
 
     const splitW = playerCount >= 3 || layout === 'side';
@@ -225,8 +227,9 @@ export class SplitScreenRenderer {
     const h = Math.max(1, window.innerHeight);
     const pr = this.renderer.getPixelRatio();
     if (
-      w !== this.curW ||
-      h !== this.curH ||
+      this.cssVps.length === 0 ||
+      Math.max(2, w) !== this.curW ||
+      Math.max(2, h) !== this.curH ||
       Math.abs(pr - this.curPr) > 0.01 ||
       playerCount !== this.curPlayerCount ||
       layout !== this.curLayout
@@ -234,7 +237,7 @@ export class SplitScreenRenderer {
       this.resize(w, h, pr, playerCount, layout);
     }
 
-    const cssVps = SplitScreenRenderer.getCssViewports(w, h, playerCount, layout);
+    const cssVps = this.cssVps;
     const count = Math.min(viewports.length, cssVps.length);
 
     const oldAutoClear = this.renderer.autoClear;

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { generateRandomSeedString } from './core/SeededRandom';
-import { InputManager, type PlayerInputView } from './core/InputManager';
+import { InputManager, type PlayerInputView, type ViewportRect } from './core/InputManager';
 import { installZoomGuard } from './core/ZoomGuard';
 import { compareSplitStanding, type SplitStanding } from './core/SplitStandings';
 import { AudioEngine } from './core/AudioEngine';
@@ -24,7 +24,7 @@ import {
   resolveCircuitArchetype,
   resolveLinearArchetype,
 } from './world/CanyonTheme';
-import { CanyonPath } from './world/CanyonPath';
+import { CanyonPath, createPathSample, type PathSample } from './world/CanyonPath';
 import { buildAltPaceNotes, buildPaceNotes, currentPaceNote, PaceNote } from './world/PaceNotes';
 import {
   createProceduralRockTextures,
@@ -63,7 +63,7 @@ import { CLASSIC_LIVERY, LIVERY_UNLOCKS, activeLiveryId, addRun, loadCareer, sav
 import { MAX_PLAYERS, type PlayerCount, type PlayerIndex } from './core/ControlBindings';
 import { HangGlider } from './entities/HangGlider';
 import { TrickSystem } from './entities/TrickSystem';
-import { BikeCollisionReport, BikePhysics } from './entities/BikePhysics';
+import { BikeCollisionReport, BikePhysics, type PhysicsEvents } from './entities/BikePhysics';
 import { GliderPhysics } from './entities/GliderPhysics';
 import { buildGliderCourse, GliderCourseRig } from './world/GliderCourse';
 import { AutoAim } from './entities/AutoAim';
@@ -80,10 +80,10 @@ import { FORGIVING_LAYOUT_REVISION, LAYOUT_VERSION } from './world/RunLayout';
 import { GpuProfiler, type GpuProfileResult } from './debug/GpuProfiler';
 import type { MomentHooks } from './entities/moments/Moment';
 import { PistolCombat, type ShootableTarget } from './entities/PistolCombat';
-import { EncounterManager, type ExtraRiderInfo } from './entities/EncounterManager';
+import { EncounterManager, type ExtraRiderInfo, type RidingState } from './entities/EncounterManager';
 import { CameraMode, CameraRig } from './camera/CameraRig';
 import { FreeFlyCamera } from './camera/FreeFlyCamera';
-import { formatTime, HUDController, GamePhase } from './ui/HUDController';
+import { formatTime, HUDController, GamePhase, type SplitPlayerHudSnap } from './ui/HUDController';
 import { TOUCH_STEER_STYLES, TouchControls, type TouchSteerStyle } from './ui/TouchControls';
 import { DebugModal } from './ui/DebugModal';
 import { ControlsModal } from './ui/ControlsModal';
@@ -417,6 +417,22 @@ class CanyonRideApp {
   }));
   private splitRenderer: SplitScreenRenderer | null = null;
   private splitSlotCache: ActiveSplitSlot[] = [];
+  // Per-frame split-screen scratch, refilled in place (rebuilt with the slot cache where it holds per-slot objects)
+  private splitViewportInputs: SplitViewportInput[] = [];
+  private splitExtraRiders: ExtraRiderInfo[] = [];
+  private readonly splitP1Riding: RidingState = { braking: false, throttle: false, sliding: 0, surface: 'dirt' };
+  private splitHudPlayers: SplitPlayerHudSnap[] = [];
+  private readonly splitStepEvents: PhysicsEvents[] = [];
+  private readonly splitRankOrder: number[] = [];
+  private readonly splitPlaces: number[] = [];
+  private readonly splitSamples: PathSample[] = [0, 1, 2, 3].map(() => createPathSample());
+  private readonly splitOnWood: boolean[] = [false, false, false, false];
+  private readonly splitTargets: ShootableTarget[] = [];
+  private splitCssVps: ViewportRect[] = [];
+  private splitVpW = 0;
+  private splitVpH = 0;
+  private splitVpCount = 0;
+  private splitVpLayout: SplitLayout = 'side';
   private splitPhysicsPath: CanyonPath | null = null;
   private p1Input: PlayerInputView | null = null;
   private spinoutFlash1 = 0;
@@ -3011,8 +3027,10 @@ class CanyonRideApp {
   private ensureSplitPlayerResources(): void {
     if (!this.engineReady) return;
     const neededExtras = Math.max(0, this.playerCount - 1);
+    let created = false;
     for (let i = 0; i < neededExtras; i++) {
       const ep = this.extraPlayers[i];
+      if (!ep.bike || !ep.combat || !ep.input) created = true;
       if (!ep.bike) {
         ep.bike = new DirtBike(PLAYER_BIKE_LIVERIES[ep.playerIndex]);
         ep.bike.bindMacroLighting(this.shaderUniforms);
@@ -3026,8 +3044,12 @@ class CanyonRideApp {
         ep.input = this.input.getPlayerView(ep.playerIndex);
       }
     }
-    if (!this.p1Input) this.p1Input = this.input.getPlayerView(0);
+    if (!this.p1Input) {
+      this.p1Input = this.input.getPlayerView(0);
+      created = true;
+    }
     if (this.isSplitScreen && !this.splitRenderer) {
+      created = true;
       this.splitRenderer = new SplitScreenRenderer(
         this.renderer,
         this.scene,
@@ -3042,7 +3064,16 @@ class CanyonRideApp {
         this.splitLayout
       );
     }
-    this.syncSplitViewports();
+    // Runs every frame in split-screen: only re-lay the panes when something changed
+    if (
+      created ||
+      this.splitVpW !== window.innerWidth ||
+      this.splitVpH !== Math.max(1, window.innerHeight) ||
+      this.splitVpCount !== this.playerCount ||
+      this.splitVpLayout !== this.splitLayout
+    ) {
+      this.syncSplitViewports();
+    }
   }
 
   private initSplitPlayersOnCurrentWorld(): void {
@@ -3160,6 +3191,27 @@ class CanyonRideApp {
     return slots;
   }
 
+  /** Per-pane state set just before split-screen pane `slotIdx` renders. */
+  private beforeSplitPane(slotIdx: number): void {
+    const slots = this.splitSlotCache;
+    const slot = slots[slotIdx];
+    if (!slot || !this.world) return;
+    for (let j = 0; j < slots.length; j++) {
+      slots[j].bike.setFirstPersonView(j === slotIdx && slot.cameraRig.mode === 'first');
+    }
+    this.world.worldGeo.updateVisibility(slot.physics.s, slot.physics.renderPos);
+    this.world.worldGeo.setRoofsVisible(slot.cameraRig.mode === 'third' || slot.cameraRig.mode === 'first');
+    this.world.props.updateVisibility(slot.physics.s, slot.physics.renderPos);
+    this.skyRig.update(slot.physics.renderPos, slot.physics.renderForwardDir, this.elapsed);
+    // Each pane sits under its own rider's cloud; the sun light is shared, so set it per pane.
+    this.updateCloudLighting(slot.physics.renderPos);
+    // Rain, snow and dust boxes wrap around a camera, so each pane needs its own.
+    this.world.atmosphere.follow(
+      slot.cameraRig.camera.position,
+      this.world.path.tunnelCover(slot.physics.s, slot.physics.branch)
+    );
+  }
+
   private releaseSplitRenderer(): void {
     this.splitRenderer?.dispose();
     this.splitRenderer = null;
@@ -3168,12 +3220,12 @@ class CanyonRideApp {
   private syncSplitViewports(): void {
     if (!this.isSplitScreen) return;
     const count = this.playerCount as SplitPlayerCount;
-    const vps = SplitScreenRenderer.getCssViewports(
-      window.innerWidth,
-      Math.max(1, window.innerHeight),
-      count,
-      this.splitLayout
-    );
+    this.splitVpW = window.innerWidth;
+    this.splitVpH = Math.max(1, window.innerHeight);
+    this.splitVpCount = count;
+    this.splitVpLayout = this.splitLayout;
+    const vps = SplitScreenRenderer.getCssViewports(this.splitVpW, this.splitVpH, count, this.splitLayout);
+    this.splitCssVps = vps;
     if (vps[0]) this.p1Input?.setViewport(vps[0]);
     for (let i = 0; i < this.extraPlayers.length; i++) {
       const vp = vps[i + 1];
@@ -4011,35 +4063,26 @@ class CanyonRideApp {
       this.world.atmosphere.update(p0Slot.cameraRig.camera.position, this.elapsed, p0Sn, p0Tc);
       this.updateCloudLighting();
 
-      const viewports: SplitViewportInput[] = activeSplitSlots.map((slot, slotIdx) => {
-        const sn = Math.min(1, slot.physics.speed / 35);
-        return {
-          camera: slot.cameraRig.camera,
-          speedNorm: sn,
-          damageFlash: slot.getDamageFlash(),
-          spinoutFlash: slot.getSpinoutFlash(),
-          shadowFocus: slot.physics.renderPos,
-          beforeRender: () => {
-            for (let j = 0; j < activeSplitSlots.length; j++) {
-              const other = activeSplitSlots[j];
-              other.bike.setFirstPersonView(j === slotIdx && slot.cameraRig.mode === 'first');
-            }
-            this.world.worldGeo.updateVisibility(slot.physics.s, slot.physics.renderPos);
-            this.world.worldGeo.setRoofsVisible(
-              slot.cameraRig.mode === 'third' || slot.cameraRig.mode === 'first'
-            );
-            this.world.props.updateVisibility(slot.physics.s, slot.physics.renderPos);
-            this.skyRig.update(slot.physics.renderPos, slot.physics.renderForwardDir, this.elapsed);
-            // Each pane sits under its own rider's cloud; the sun light is shared, so set it per pane.
-            this.updateCloudLighting(slot.physics.renderPos);
-            // Rain, snow and dust boxes wrap around a camera, so each pane needs its own.
-            this.world.atmosphere.follow(
-              slot.cameraRig.camera.position,
-              this.world.path.tunnelCover(slot.physics.s, slot.physics.branch)
-            );
-          },
-        };
-      });
+      const viewports = this.splitViewportInputs;
+      viewports.length = Math.min(viewports.length, activeSplitSlots.length);
+      for (let k = 0; k < activeSplitSlots.length; k++) {
+        const slot = activeSplitSlots[k];
+        const vp =
+          viewports[k] ??
+          (viewports[k] = {
+            camera: slot.cameraRig.camera,
+            speedNorm: 0,
+            damageFlash: 0,
+            spinoutFlash: 0,
+            shadowFocus: slot.physics.renderPos,
+            beforeRender: () => this.beforeSplitPane(k),
+          });
+        vp.camera = slot.cameraRig.camera;
+        vp.shadowFocus = slot.physics.renderPos;
+        vp.speedNorm = Math.min(1, slot.physics.speed / 35);
+        vp.damageFlash = slot.getDamageFlash();
+        vp.spinoutFlash = slot.getSpinoutFlash();
+      }
       this.splitRenderer.render(this.playerCount as SplitPlayerCount, this.splitLayout, viewports);
     } else {
       this.cameraRig.portraitFov = true;
@@ -4781,9 +4824,12 @@ class CanyonRideApp {
     const fixedStep = 1 / 120;
     this.physicsAccum += dt;
     while (this.physicsAccum >= fixedStep) {
-      const stepEvents = slots.map((s) =>
-        s.physics.step(fixedStep, s.input, s.cameraRig.mode === 'side', this.elapsed)
-      );
+      const stepEvents = this.splitStepEvents;
+      stepEvents.length = count;
+      for (let i = 0; i < count; i++) {
+        const sl = slots[i];
+        stepEvents[i] = sl.physics.step(fixedStep, sl.input, sl.cameraRig.mode === 'side', this.elapsed);
+      }
       this.physicsAccum -= fixedStep;
 
       if (this.pvpCollide) {
@@ -4841,20 +4887,27 @@ class CanyonRideApp {
         }
       }
 
-      const allDone = slots.every(
-        (s) => this.splitFinishTimes[s.idx] !== null || this.splitWipedOut[s.idx]
-      );
-      if (allDone) {
+      if (this.allSplitRidersDone(slots)) {
         this.finishMultiPlayerRun();
         return;
       }
     }
 
     // Compute live standings & drive world landmarks / Big Moments off the leading active rider
-    const rankedOrder = slots
-      .map((_, i) => i)
-      .sort((a, b) => this.compareSplitRank(slots[a], slots[b]));
-    const places = new Array<number>(count);
+    const rankedOrder = this.splitRankOrder;
+    rankedOrder.length = count;
+    for (let i = 0; i < count; i++) {
+      // Insertion sort: at most four riders, and Array.sort would need a fresh comparator closure
+      const v = i;
+      let k = i - 1;
+      while (k >= 0 && this.compareSplitRank(slots[rankedOrder[k]], slots[v]) > 0) {
+        rankedOrder[k + 1] = rankedOrder[k];
+        k--;
+      }
+      rankedOrder[k + 1] = v;
+    }
+    const places = this.splitPlaces;
+    places.length = count;
     for (let r = 0; r < count; r++) {
       places[rankedOrder[r]] = r + 1;
     }
@@ -4884,19 +4937,18 @@ class CanyonRideApp {
 
     // Interpolate & update all bikes' visuals
     const alpha = this.physicsAccum / fixedStep;
-    const samples: Array<ReturnType<CanyonPath['samplePath']>> = [];
-    const onWoodBridges: boolean[] = [];
+    const samples = this.splitSamples;
+    const onWoodBridges = this.splitOnWood;
 
     for (let i = 0; i < count; i++) {
       const sl = slots[i];
       if (!this.splitWipedOut[sl.idx]) this.collectNuggets(sl.idx, sl.physics, sl.tricks);
       sl.physics.updateRenderInterpolation(alpha);
-      const samp = this.world.path.samplePath(sl.physics.renderS, sl.physics.branch);
-      samples.push(samp);
+      const samp = this.world.path.samplePathInto(sl.physics.renderS, sl.physics.branch, samples[i]);
       const onWood =
         samp.onBridge?.style === 'rope_suspension' ||
         (sl.physics.branch === 'main' && this.world.path.trestleAt(sl.physics.renderS) !== null);
-      onWoodBridges.push(onWood);
+      onWoodBridges[i] = onWood;
 
       sl.bike.root.position.copy(sl.physics.renderPos);
       sl.bike.root.quaternion.copy(sl.physics.renderQuat);
@@ -4920,12 +4972,7 @@ class CanyonRideApp {
     }
 
     // Sync split viewport aspect ratios & update all cameras before aiming/shooting
-    const cssVps = SplitScreenRenderer.getCssViewports(
-      window.innerWidth,
-      Math.max(1, window.innerHeight),
-      this.playerCount as SplitPlayerCount,
-      this.splitLayout
-    );
+    const cssVps = this.splitCssVps;
     for (let i = 0; i < count; i++) {
       const sl = slots[i];
       const vp = cssVps[i];
@@ -5055,7 +5102,10 @@ class CanyonRideApp {
     // Auto-Aim & Combat for every active player
     for (let i = 0; i < count; i++) {
       const sl = slots[i];
-      const targets: ShootableTarget[] = [...this.world.encounters.activeTargets];
+      const targets = this.splitTargets;
+      targets.length = 0;
+      const shared = this.world.encounters.activeTargets;
+      for (let j = 0; j < shared.length; j++) targets.push(shared[j]);
       for (let j = 0; j < count; j++) {
         if (j !== i && slots[j].shootTarget.active) {
           targets.push(slots[j].shootTarget);
@@ -5145,25 +5195,20 @@ class CanyonRideApp {
     for (let i = 0; i < count; i++) {
       slots[i].vel.copy(slots[i].physics.renderForwardDir).multiplyScalar(slots[i].physics.speed);
     }
-    const extraRiders: ExtraRiderInfo[] = [];
+    const extraRiders = this.splitExtraRiders;
+    extraRiders.length = Math.min(extraRiders.length, count - 1);
     for (let i = 1; i < count; i++) {
       const sl = slots[i];
-      extraRiders.push({
-        s: sl.physics.renderS,
-        pos: sl.physics.renderPos,
-        vel: sl.vel,
-        grounded: sl.physics.grounded,
-        onWoodBridge: onWoodBridges[i],
-        assist: sl.physics.assist,
-        active: !sl.physics.finished && !this.splitWipedOut[sl.idx] && !sl.physics.isRespawning,
-        riding: {
-          braking: sl.input.brake,
-          throttle: sl.input.throttle,
-          sliding: sl.physics.sliding,
-          wheelSpin: sl.physics.wheelSpin,
-          surface: sl.physics.surface,
-        },
-      });
+      const er = extraRiders[i - 1] ?? (extraRiders[i - 1] = { riding: {} } as ExtraRiderInfo);
+      er.s = sl.physics.renderS;
+      er.pos = sl.physics.renderPos;
+      er.vel = sl.vel;
+      er.grounded = sl.physics.grounded;
+      er.onWoodBridge = onWoodBridges[i];
+      er.assist = sl.physics.assist;
+      er.active = !sl.physics.finished && !this.splitWipedOut[sl.idx] && !sl.physics.isRespawning;
+      this.fillRidingState(er.riding, sl);
+      er.riding.assist = undefined;
     }
     const p1 = slots[0];
     const encRes = this.world.encounters.update(
@@ -5175,14 +5220,7 @@ class CanyonRideApp {
       p1.physics.grounded,
       onWoodBridges[0],
       this.world.obstacles,
-      {
-        braking: p1.input.brake,
-        throttle: p1.input.throttle,
-        sliding: p1.physics.sliding,
-        wheelSpin: p1.physics.wheelSpin,
-        surface: p1.physics.surface,
-        assist: p1.physics.assist,
-      },
+      this.fillRidingState(this.splitP1Riding, p1),
       extraRiders
     );
     if (encRes.enemyFired) this.audio.playEnemyShot();
@@ -5220,10 +5258,7 @@ class CanyonRideApp {
       }
     }
 
-    const allDoneAfterEnc = slots.every(
-      (s) => this.splitFinishTimes[s.idx] !== null || this.splitWipedOut[s.idx]
-    );
-    if (allDoneAfterEnc) {
+    if (this.allSplitRidersDone(slots)) {
       this.finishMultiPlayerRun();
       return;
     }
@@ -5272,42 +5307,75 @@ class CanyonRideApp {
       collideOn: this.pvpCollide,
       shootOn: this.pvpShoot,
       finishCountdown: this.pvpFinishCountdown,
-      players: slots.map((sl, i) => ({
-        place: places[i],
-        progress: calcProg(sl.physics),
-        elevation: sl.physics.y,
-        score: sl.tricks.score,
-        multiplier: sl.tricks.multiplier,
-        comboRatio: sl.tricks.comboTimer / sl.tricks.comboMaxDuration,
-        hp: sl.physics.hp,
-        speedKmh: sl.physics.speed * 3.6,
-        overdrive: sl.physics.isOverdrive,
-        grounded: sl.physics.grounded,
-        airTime: sl.physics.airTime,
-        preload: sl.physics.preload,
-        ammo: sl.combat.ammo,
-        maxAmmo: sl.combat.maxAmmo,
-        isReloading: sl.combat.isReloading,
-        reloadProgress: sl.combat.reloadProgress,
-        hitMarkerActive: sl.combat.hitMarkerTimer > 0,
-        hitMarkerCritical: sl.combat.hitMarkerCritical,
-        cameraMode: sl.cameraRig.mode,
-        aimLocked: sl.autoAim.locked,
-        sightHidden: sl.autoAim.enabled && sl.input.sinceManualAim > SIGHT_LINGER,
-        reticleX: sl.input.mouseScreen.x,
-        reticleY: sl.input.mouseScreen.y,
-        isRespawning: sl.physics.isRespawning,
-        isSpunOut: sl.physics.isSpunOut,
-        spinoutReason: sl.physics.spinoutReason,
-        finished: this.splitFinishTimes[sl.idx] !== null,
-        wipedOut: this.splitWipedOut[sl.idx],
-        damageFlash: sl.getDamageFlash(),
-        isCircuit,
-        infiniteLaps: this.world.path.infiniteLaps,
-        lap: sl.physics.lap,
-        totalLaps: this.world.path.totalLaps,
-      })),
+      players: this.fillSplitHudPlayers(slots, places, calcProg, isCircuit),
     });
+  }
+
+  private fillRidingState(out: RidingState, sl: ActiveSplitSlot): RidingState {
+    out.braking = sl.input.brake;
+    out.throttle = sl.input.throttle;
+    out.sliding = sl.physics.sliding;
+    out.wheelSpin = sl.physics.wheelSpin;
+    out.surface = sl.physics.surface;
+    out.assist = sl.physics.assist;
+    return out;
+  }
+
+  /** Refills one reused HUD snapshot per rider (this runs every split-screen frame). */
+  private fillSplitHudPlayers(
+    slots: readonly ActiveSplitSlot[],
+    places: readonly number[],
+    calcProg: (phys: BikePhysics) => number,
+    isCircuit: boolean
+  ): SplitPlayerHudSnap[] {
+    const out = this.splitHudPlayers;
+    out.length = Math.min(out.length, slots.length);
+    for (let i = 0; i < slots.length; i++) {
+      const sl = slots[i];
+      const o = out[i] ?? (out[i] = {} as SplitPlayerHudSnap);
+      o.place = places[i];
+      o.progress = calcProg(sl.physics);
+      o.elevation = sl.physics.y;
+      o.score = sl.tricks.score;
+      o.multiplier = sl.tricks.multiplier;
+      o.comboRatio = sl.tricks.comboTimer / sl.tricks.comboMaxDuration;
+      o.hp = sl.physics.hp;
+      o.speedKmh = sl.physics.speed * 3.6;
+      o.overdrive = sl.physics.isOverdrive;
+      o.grounded = sl.physics.grounded;
+      o.airTime = sl.physics.airTime;
+      o.preload = sl.physics.preload;
+      o.ammo = sl.combat.ammo;
+      o.maxAmmo = sl.combat.maxAmmo;
+      o.isReloading = sl.combat.isReloading;
+      o.reloadProgress = sl.combat.reloadProgress;
+      o.hitMarkerActive = sl.combat.hitMarkerTimer > 0;
+      o.hitMarkerCritical = sl.combat.hitMarkerCritical;
+      o.cameraMode = sl.cameraRig.mode;
+      o.aimLocked = sl.autoAim.locked;
+      o.sightHidden = sl.autoAim.enabled && sl.input.sinceManualAim > SIGHT_LINGER;
+      o.reticleX = sl.input.mouseScreen.x;
+      o.reticleY = sl.input.mouseScreen.y;
+      o.isRespawning = sl.physics.isRespawning;
+      o.isSpunOut = sl.physics.isSpunOut;
+      o.spinoutReason = sl.physics.spinoutReason;
+      o.finished = this.splitFinishTimes[sl.idx] !== null;
+      o.wipedOut = this.splitWipedOut[sl.idx];
+      o.damageFlash = sl.getDamageFlash();
+      o.isCircuit = isCircuit;
+      o.infiniteLaps = this.world.path.infiniteLaps;
+      o.lap = sl.physics.lap;
+      o.totalLaps = this.world.path.totalLaps;
+    }
+    return out;
+  }
+
+  private allSplitRidersDone(slots: readonly ActiveSplitSlot[]): boolean {
+    for (let i = 0; i < slots.length; i++) {
+      const idx = slots[i].idx;
+      if (this.splitFinishTimes[idx] === null && !this.splitWipedOut[idx]) return false;
+    }
+    return true;
   }
 
   /** Sort comparator returning < 0 when slot `a` ranks ahead of slot `b`. */
