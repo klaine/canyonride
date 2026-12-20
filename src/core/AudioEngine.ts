@@ -2,6 +2,21 @@ import type { SurfaceId } from '../world/RunLayout';
 
 // Procedural Web Audio Synthesizer: dirt bike engine, wind rush, surface traction, gunfire + canyon/cave echo
 
+/** One thumper engine: two oscillators through a shaper, low-pass and gain, panned to its rider's pane. */
+interface EngineVoice {
+  oscA: OscillatorNode;
+  oscB: OscillatorNode;
+  filter: BiquadFilterNode;
+  gain: GainNode;
+  panner: StereoPannerNode | null;
+}
+
+/** Stereo position of split-screen rider `index`'s engine: by screen column (side-by-side or 2x2), centred when stacked or solo. */
+export function engineVoicePan(index: number, count: number, layout: 'side' | 'stack'): number {
+  if (count <= 1 || (count === 2 && layout === 'stack')) return 0;
+  return index % 2 === 0 ? -0.6 : 0.6;
+}
+
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -11,10 +26,11 @@ export class AudioEngine {
   private echoWet: GainNode | null = null;
   private echoFilter: BiquadFilterNode | null = null;
 
-  private engineOscA: OscillatorNode | null = null;
-  private engineOscB: OscillatorNode | null = null;
-  private engineFilter: BiquadFilterNode | null = null;
-  private engineGain: GainNode | null = null;
+  private engineVoices: EngineVoice[] = [];
+  /** Riders with their own engine voice (1 solo, 2-4 split-screen); each is scaled by 1/sqrt(count) so the compressor is not driven harder */
+  private engineVoiceCount = 1;
+  private engineVoiceScale = 1;
+  private engineLayout: 'side' | 'stack' = 'side';
 
   private windFilter: BiquadFilterNode | null = null;
   private windGain: GainNode | null = null;
@@ -123,41 +139,7 @@ export class AudioEngine {
     this.echoWet = echoWet;
     this.echoFilter = echoFilter;
 
-    // Dirt Bike 250cc 4-stroke thumper engine loop
-    const engineGain = ctx.createGain();
-    engineGain.gain.value = 0.0;
-    const engineFilter = ctx.createBiquadFilter();
-    engineFilter.type = 'lowpass';
-    engineFilter.frequency.value = 340;
-    engineFilter.Q.value = 2.6;
-
-    const shaper = ctx.createWaveShaper();
-    const curve = new Float32Array(256);
-    for (let i = 0; i < 256; i++) {
-      const x = (i * 2) / 256 - 1;
-      curve[i] = Math.tanh(x * 2.8);
-    }
-    shaper.curve = curve;
-
-    const oscA = ctx.createOscillator();
-    oscA.type = 'sawtooth';
-    oscA.frequency.value = 52;
-    const oscB = ctx.createOscillator();
-    oscB.type = 'triangle';
-    oscB.frequency.value = 104;
-
-    oscA.connect(shaper);
-    oscB.connect(shaper);
-    shaper.connect(engineFilter);
-    engineFilter.connect(engineGain);
-    engineGain.connect(master);
-
-    oscA.start();
-    oscB.start();
-    this.engineOscA = oscA;
-    this.engineOscB = oscB;
-    this.engineFilter = engineFilter;
-    this.engineGain = engineGain;
+    this.engineVoices.push(this.createEngineVoice(ctx, master));
 
     // Rushing Canyon Wind loop
     const windSrc = ctx.createBufferSource();
@@ -191,6 +173,93 @@ export class AudioEngine {
     gravSrc.start();
     this.gravelFilter = gravFilter;
     this.gravelGain = gravGain;
+  }
+
+  // Dirt Bike 250cc 4-stroke thumper engine loop
+  private createEngineVoice(ctx: AudioContext, out: AudioNode): EngineVoice {
+    const gain = ctx.createGain();
+    gain.gain.value = 0.0;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 340;
+    filter.Q.value = 2.6;
+
+    const shaper = ctx.createWaveShaper();
+    const curve = new Float32Array(256);
+    for (let i = 0; i < 256; i++) {
+      const x = (i * 2) / 256 - 1;
+      curve[i] = Math.tanh(x * 2.8);
+    }
+    shaper.curve = curve;
+
+    const oscA = ctx.createOscillator();
+    oscA.type = 'sawtooth';
+    oscA.frequency.value = 52;
+    const oscB = ctx.createOscillator();
+    oscB.type = 'triangle';
+    oscB.frequency.value = 104;
+
+    oscA.connect(shaper);
+    oscB.connect(shaper);
+    shaper.connect(filter);
+    filter.connect(gain);
+    const panner = typeof ctx.createStereoPanner === 'function' ? ctx.createStereoPanner() : null;
+    if (panner) {
+      gain.connect(panner);
+      panner.connect(out);
+    } else {
+      gain.connect(out);
+    }
+    oscA.start();
+    oscB.start();
+    return { oscA, oscB, filter, gain, panner };
+  }
+
+  /**
+   * Split-screen: one engine voice per rider, panned to their pane (see `engineVoicePan`). Solo passes 1.
+   * Cheap to call every frame; voices are built the first time a count needs them and spare ones are faded out.
+   */
+  setEngineVoices(count: number, layout: 'side' | 'stack' = 'side'): void {
+    const n = Math.max(1, Math.min(4, Math.floor(count)));
+    if (!this.ctx || !this.masterGain) return;
+    if (n === this.engineVoiceCount && layout === this.engineLayout && this.engineVoices.length >= n) return;
+    while (this.engineVoices.length < n) this.engineVoices.push(this.createEngineVoice(this.ctx, this.masterGain));
+    this.engineVoiceCount = n;
+    this.engineLayout = layout;
+    this.engineVoiceScale = 1 / Math.sqrt(n);
+    const now = this.ctx.currentTime;
+    for (let i = 0; i < this.engineVoices.length; i++) {
+      const v = this.engineVoices[i];
+      v.panner?.pan.setValueAtTime(engineVoicePan(i, n, layout), now);
+      if (i >= n) v.gain.gain.setTargetAtTime(0, now, 0.08);
+    }
+  }
+
+  /** Drives split-screen rider `index`'s engine voice; `active` false (respawning) idles it to silence. */
+  updateEngineVoice(index: number, active: boolean, speed: number, throttle: boolean, grounded: boolean, wheelSpin = 0): void {
+    if (!this.ctx || index >= this.engineVoiceCount) return;
+    const v = this.engineVoices[index];
+    if (!v || this.loopsSilent) return;
+    if (!active) {
+      v.gain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.08);
+      return;
+    }
+    this.driveEngine(v, speed, throttle, grounded, wheelSpin);
+  }
+
+  private driveEngine(v: EngineVoice, speed: number, throttle: boolean, grounded: boolean, wheelSpin: number): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const speedNorm = Math.min(1, speed / 34);
+    // Simulate shifting gears smoothly across speed range + crisp RPM rev-flare when rear tyre spins loose
+    const gearMod = ((speedNorm * 3.2) % 1.0) * 0.35 + speedNorm * 0.65;
+    const spinRev = grounded ? wheelSpin * 34 : 0;
+    const baseFreq = 46 + gearMod * 88 + (throttle ? 18 : 0) + (!grounded && throttle ? 26 : 0) + spinRev;
+
+    v.oscA.frequency.setTargetAtTime(baseFreq, now, 0.045);
+    v.oscB.frequency.setTargetAtTime(baseFreq * 1.98, now, 0.045);
+    v.filter.frequency.setTargetAtTime(240 + speedNorm * 580 + (throttle ? 240 : 0) + wheelSpin * 260, now, 0.05);
+    v.gain.gain.setTargetAtTime((0.065 + (throttle ? 0.045 : 0.01) + wheelSpin * 0.018) * this.engineVoiceScale, now, 0.06);
   }
 
   /** Deep roll of falling rock, floodwater or storm wind, held at `level` (0..1) until changed. */
@@ -310,7 +379,7 @@ export class AudioEngine {
     if (this.loopsSilent || !this.ctx) return;
     this.loopsSilent = true;
     const now = this.ctx.currentTime;
-    this.engineGain?.gain.setTargetAtTime(0, now, 0.08);
+    for (const v of this.engineVoices) v.gain.gain.setTargetAtTime(0, now, 0.08);
     this.windGain?.gain.setTargetAtTime(0, now, 0.08);
     this.gravelGain?.gain.setTargetAtTime(0, now, 0.08);
     this.gliderVarioGain?.gain.setTargetAtTime(0, now, 0.08);
@@ -327,7 +396,7 @@ export class AudioEngine {
     tunnelCover = 0,
     wheelSpin = 0
   ): void {
-    if (!this.ctx || !this.engineOscA || !this.engineOscB || !this.engineFilter || !this.engineGain) {
+    if (!this.ctx || this.engineVoices.length === 0) {
       return;
     }
     if (!active) {
@@ -340,15 +409,8 @@ export class AudioEngine {
     this.gliderVarioGain?.gain.setTargetAtTime(0, now, 0.08);
 
     const speedNorm = Math.min(1, speed / 34);
-    // Simulate shifting gears smoothly across speed range + crisp RPM rev-flare when rear tyre spins loose
-    const gearMod = ((speedNorm * 3.2) % 1.0) * 0.35 + speedNorm * 0.65;
-    const spinRev = grounded ? wheelSpin * 34 : 0;
-    const baseFreq = 46 + gearMod * 88 + (throttle ? 18 : 0) + (!grounded && throttle ? 26 : 0) + spinRev;
-
-    this.engineOscA.frequency.setTargetAtTime(baseFreq, now, 0.045);
-    this.engineOscB.frequency.setTargetAtTime(baseFreq * 1.98, now, 0.045);
-    this.engineFilter.frequency.setTargetAtTime(240 + speedNorm * 580 + (throttle ? 240 : 0) + wheelSpin * 260, now, 0.05);
-    this.engineGain.gain.setTargetAtTime(0.065 + (throttle ? 0.045 : 0.01) + wheelSpin * 0.018, now, 0.06);
+    // Split-screen drives each rider's voice through updateEngineVoice; this rider only sets the shared wind and tyres
+    if (this.engineVoiceCount === 1) this.driveEngine(this.engineVoices[0], speed, throttle, grounded, wheelSpin);
 
     if (this.windFilter && this.windGain) {
       const airBoost = grounded ? 1.0 : 1.45;
@@ -742,7 +804,7 @@ export class AudioEngine {
     this.loopsSilent = false;
     const now = this.ctx.currentTime;
     // Keep dirt-bike engine & gravel completely silent in glider flight
-    this.engineGain?.gain.setTargetAtTime(0, now, 0.06);
+    for (const v of this.engineVoices) v.gain.gain.setTargetAtTime(0, now, 0.06);
     this.gravelGain?.gain.setTargetAtTime(0, now, 0.06);
 
     const speedNorm = Math.max(0, Math.min(1, (speed - 12) / 46));
@@ -910,10 +972,9 @@ export class AudioEngine {
     this.echoFeedback = null;
     this.echoWet = null;
     this.echoFilter = null;
-    this.engineOscA = null;
-    this.engineOscB = null;
-    this.engineFilter = null;
-    this.engineGain = null;
+    this.engineVoices = [];
+    this.engineVoiceCount = 1;
+    this.engineVoiceScale = 1;
     this.windFilter = null;
     this.windGain = null;
     this.gravelFilter = null;

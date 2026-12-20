@@ -4617,6 +4617,7 @@ class CanyonRideApp {
     const slip =
       Math.abs(this.physics.driftAngle) * 1.85 +
       Math.max(this.input.brakeAxis * 0.8, this.physics.sliding * 1.35, this.physics.wheelSpin * 0.85);
+    this.audio.setEngineVoices(1);
     this.audio.updateContinuous(
       !this.physics.isRespawning,
       this.physics.speed,
@@ -5275,14 +5276,16 @@ class CanyonRideApp {
       return;
     }
 
-    // Continuous engine audio driven by the fastest active rider
+    // Wind and tyre noise follow the fastest active rider; every rider has their own engine, panned to their pane
     let audioSlotIdx = 0;
     for (let i = 1; i < count; i++) {
       const p = slots[i].physics;
-      if (!p.isRespawning && !p.finished && p.speed > slots[audioSlotIdx].physics.speed) {
+      const best = slots[audioSlotIdx].physics;
+      if (!p.isRespawning && !p.finished && (best.isRespawning || p.speed > best.speed)) {
         audioSlotIdx = i;
       }
     }
+    this.audio.setEngineVoices(count, this.splitVpLayout);
     const audioSlot = slots[audioSlotIdx];
     const audioCover = this.world.path.tunnelCover(audioSlot.physics.s, audioSlot.physics.branch);
     const slip =
@@ -5303,6 +5306,10 @@ class CanyonRideApp {
       audioCover,
       audioSlot.physics.wheelSpin
     );
+    for (let i = 0; i < count; i++) {
+      const p = slots[i].physics;
+      this.audio.updateEngineVoice(i, !p.isRespawning, p.speed, slots[i].input.throttle, p.grounded, p.wheelSpin);
+    }
 
     // Update Split-Screen HUD for all active viewports
     const isCircuit = this.world.path.isCircuit;

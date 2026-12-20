@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { AudioEngine } from '../src/core/AudioEngine';
+import { AudioEngine, engineVoicePan } from '../src/core/AudioEngine';
 
 // Minimal recording AudioContext: counts created nodes and remembers the last target of every gain.
 interface MockParam {
@@ -10,6 +10,7 @@ interface MockParam {
   setTargetAtTime(v: number): void;
   linearRampToValueAtTime(v: number): void;
   exponentialRampToValueAtTime(v: number): void;
+  cancelScheduledValues(): void;
 }
 function param(): MockParam {
   const p: MockParam = {
@@ -19,19 +20,24 @@ function param(): MockParam {
     setTargetAtTime(v) { p.target = v; },
     linearRampToValueAtTime(v) { p.target = v; },
     exponentialRampToValueAtTime(v) { p.target = v; },
+    cancelScheduledValues() {},
   };
   return p;
 }
 let created = 0;
 let gains: { gain: MockParam }[] = [];
+let oscs: { type: string; frequency: MockParam }[] = [];
+let panners: { pan: MockParam }[] = [];
 function node(extra: Record<string, unknown> = {}): Record<string, unknown> {
   created++;
-  return {
-    connect() {}, disconnect() {}, start() {}, stop() {},
+  const n: Record<string, unknown> = {
+    outs: [] as unknown[],
+    connect(dest: unknown) { (n.outs as unknown[]).push(dest); }, disconnect() {}, start() {}, stop() {},
     frequency: param(), Q: param(), gain: param(), delayTime: param(), playbackRate: param(), detune: param(),
     threshold: param(), knee: param(), ratio: param(), attack: param(), release: param(),
     ...extra,
   };
+  return n;
 }
 class MockCtx {
   state = 'running';
@@ -45,7 +51,8 @@ class MockCtx {
   createDelay() { return node(); }
   createBiquadFilter() { return node({ type: '' }); }
   createWaveShaper() { return node({ curve: null }); }
-  createOscillator() { return node({ type: '' }); }
+  createOscillator() { const n = node({ type: '' }) as unknown as { type: string; frequency: MockParam }; oscs.push(n); return n; }
+  createStereoPanner() { const n = node({ pan: param() }) as unknown as { pan: MockParam }; panners.push(n); return n; }
   createBufferSource() { return node({ buffer: null, loop: false }); }
 }
 
@@ -55,6 +62,8 @@ function makeEngine(): { audio: AudioEngine; ctx: MockCtx } {
     AudioContext: class { constructor() { ctx = new MockCtx(); return ctx as unknown as object; } },
   };
   gains = [];
+  oscs = [];
+  panners = [];
   const audio = new AudioEngine();
   audio.unlock();
   return { audio, ctx };
@@ -129,4 +138,29 @@ test('weather bed and thunder are gated by mute, and the bed fades out ungated',
   audio.setWeatherBed(0, 0, 0);
   const after = gains.filter((g) => g.gain.target > 0 && g.gain.target < 0.2).length;
   assert.ok(after < before, 'bed gains fade to zero even while muted');
+});
+
+test('split-screen riders each get an engine voice panned to their pane', () => {
+  assert.equal(engineVoicePan(0, 1, 'side'), 0);
+  assert.equal(engineVoicePan(1, 2, 'stack'), 0);
+  assert.ok(engineVoicePan(0, 2, 'side') < 0 && engineVoicePan(1, 2, 'side') > 0);
+  assert.ok(engineVoicePan(2, 3, 'side') < 0 && engineVoicePan(3, 4, 'stack') > 0, 'quad panes pan by column');
+
+  const { audio } = makeEngine();
+  audio.toggleMute();
+  audio.setEngineVoices(2, 'side');
+  const saws = oscs.filter((o) => o.type === 'sawtooth');
+  assert.equal(saws.length, 2);
+  assert.deepEqual(panners.map((p) => p.pan.target), [-0.6, 0.6]);
+  audio.updateContinuous(true, 30, true, true, 0);
+  audio.updateEngineVoice(0, true, 30, true, true, 0.5);
+  audio.updateEngineVoice(1, true, 4, false, true, 0);
+  assert.ok(saws[0].frequency.target > saws[1].frequency.target + 40, 'each voice follows its own rider');
+  audio.setEngineVoices(1);
+  audio.updateContinuous(true, 10, false, true, 0);
+  assert.equal(panners[0].pan.target, 0, 'solo is centred');
+  audio.updateContinuous(false, 0, false, true, 0);
+  const engineGains = gains.filter((g) => (g as unknown as { outs: unknown[] }).outs.some((o) => panners.includes(o as { pan: MockParam })));
+  assert.equal(engineGains.length, 2);
+  assert.ok(engineGains.every((g) => g.gain.target === 0), 'pause silences every voice');
 });
