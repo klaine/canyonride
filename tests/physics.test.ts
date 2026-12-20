@@ -152,3 +152,26 @@ test('Landing impact grows with closing speed instead of saturating on ordinary 
   assert.ok(saturated / impacts.length < 0.4, `${saturated} of ${impacts.length} landings hit full impact`);
   assert.ok(new Set(impacts.map((x) => x.toFixed(1))).size >= 4, 'impacts should spread across the range');
 });
+
+test('Assisted riders steer round the Lap 2 rockfall instead of crashing into it', () => {
+  const opts = { archetype: 'figure_eight', forgivingGaps: true } as const;
+  const path = new CanyonPath('RIM-77', createCanyonTheme('RIM-77', opts), 'circuit', opts);
+  const rocks = path.layout.hazards.filter((h) => (h.minLap ?? 1) >= 2);
+  assert.ok(rocks.length > 0, 'RIM-77 figure_eight should have Lap 2 rockfall');
+  const bike = new BikePhysics(path, new TrickSystem());
+  bike.assist = true;
+  bike.autoThrottle = true;
+  bike.resetToStart();
+  bike.teleportTo(rocks[0].s - 60, 'main', 0);
+  bike.lap = 2;
+  const input = handsOffInput() as { -readonly [K in keyof PlayerInput]: PlayerInput[K] };
+  input.steerHold = false;
+  input.isTouchActive = false;
+  let crashes = 0;
+  for (let i = 0; i < 120 * 30; i++) {
+    const ev = bike.step(1 / 120, input, false, i / 120);
+    if (ev.hitHazard?.crashed) crashes++;
+    if (bike.hp <= 0 || path.wrapDelta(bike.s, rocks[rocks.length - 1].s) > 30) break;
+  }
+  assert.equal(crashes, 0, `crashed ${crashes} times at the rockfall`);
+});

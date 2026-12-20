@@ -401,7 +401,9 @@ export class CanyonPath {
   readonly encounters: EncounterDef[] = [];
   readonly layout!: RunLayout;
   readonly turns: TurnDef[] = [];
-  private safeLineTable: Float32Array | null = null;
+  /** Safe lines by lap (index lap - 1, capped at the last lap that adds hazards, e.g. the Lap 2 rockfall). */
+  private readonly safeLineTables: (Float32Array | undefined)[] = [];
+  private safeLineLastLap = 0;
 
   private readonly riverCache: { x: number; z: number; y: number; hw: number }[] = [];
   private readonly isCanonicalSeed: boolean;
@@ -1691,15 +1693,19 @@ export class CanyonPath {
   }
 
   /** Where to ride (m from centre) to miss every hazard on the main line. */
-  safeLine(s: number): number {
-    this.safeLineTable ??= bakeSafeLine(
+  safeLine(s: number, lap = 1): number {
+    if (this.safeLineLastLap === 0) {
+      this.safeLineLastLap = this.layout.hazards.reduce((m, hz) => Math.max(m, hz.minLap ?? 1), 1);
+    }
+    const tier = Math.max(1, Math.min(this.safeLineLastLap, Math.floor(lap)));
+    const table = (this.safeLineTables[tier - 1] ??= bakeSafeLine(
       this.totalLength,
       (at) => this.samplePath(at, 'main'),
       this.layout.hazards,
       this.isCircuit,
-      this.breachedBarricades
-    );
-    const table = this.safeLineTable;
+      this.breachedBarricades,
+      tier
+    ));
     const at = Math.max(0, Math.min(table.length - 1.001, s));
     const i = Math.floor(at);
     return table[i] + (table[i + 1] - table[i]) * (at - i);

@@ -2255,8 +2255,8 @@ export class BikePhysics {
   private headingToSafeLine(): number {
     if (this.branch !== 'main') return THREE.MathUtils.clamp(-this.d * 0.24, -0.34, 0.34);
     const ahead = this.s + this.speed * 0.12;
-    const slope = (this.path.safeLine(ahead + 3) - this.path.safeLine(ahead - 3)) / 6;
-    const error = this.path.safeLine(this.s) - this.d;
+    const slope = (this.path.safeLine(ahead + 3, this.lap) - this.path.safeLine(ahead - 3, this.lap)) / 6;
+    const error = this.path.safeLine(this.s, this.lap) - this.d;
     return THREE.MathUtils.clamp(Math.atan(slope) + error * 0.22, -0.4, 0.4);
   }
 
@@ -2504,7 +2504,7 @@ export class BikePhysics {
       }
     }
     const ps = this.path.samplePath(this.s, this.branch);
-    this.d = this.branch === 'main' ? this.path.safeLine(this.s) : 0;
+    this.d = this.branch === 'main' ? this.path.safeLine(this.s, this.lap) : 0;
     this.slideVel = 0;
     this.slideYaw = 0;
     this.wheelSpin = 0;

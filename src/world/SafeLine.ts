@@ -25,11 +25,12 @@ export function bakeSafeLine(
   ledgeAt: (s: number) => LedgeSlice,
   hazards: readonly HazardDef[],
   isCircuit = false,
-  breachedBarricades?: ReadonlySet<number>
+  breachedBarricades?: ReadonlySet<number>,
+  lap = 1
 ): Float32Array {
   const rows = Math.ceil(length) + 1;
   const activeHazards = hazards.filter(
-    (hz) => (hz.minLap ?? 1) <= 1 && (hz.breachId === undefined || !breachedBarricades?.has(hz.breachId))
+    (hz) => (hz.minLap ?? 1) <= lap && (hz.breachId === undefined || !breachedBarricades?.has(hz.breachId))
   );
   const lateral = (c: number) => c * STEP - REACH;
   const cost = new Float32Array(COLS).fill(0);

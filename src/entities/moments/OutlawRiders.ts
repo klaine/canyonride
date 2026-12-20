@@ -158,7 +158,7 @@ export class OutlawRiders implements Moment {
     o.state = 'riding';
     o.hp = 2;
     o.s = path.isCircuit ? path.wrapS(rider.s - behind) : Math.max(4, rider.s - behind);
-    o.d = path.safeLine(o.s);
+    o.d = path.safeLine(o.s, rider.lap);
     o.y = path.getSurfaceInfo(o.s, o.d, undefined, 'main').groundY;
     o.vy = 0;
     o.speed = Math.min(MAX_SPEED, rider.speed + 9);
@@ -224,7 +224,7 @@ export class OutlawRiders implements Moment {
 
     const ps = path.samplePath(o.s, 'main');
     const hazardNear = path.layout.hazards.some((h) => Math.abs(path.wrapDelta(h.s, o.s)) < h.length / 2 + 16);
-    let lane = path.safeLine(path.advanceS(o.s, o.speed * 0.25)) + o.side * (hazardNear ? 0 : 1.6);
+    let lane = path.safeLine(path.advanceS(o.s, o.speed * 0.25), rider.lap) + o.side * (hazardNear ? 0 : 1.6);
     if (passing && gap > -9) {
       // Alongside: hold a bike's width away, then swing in for a shove
       o.ramIn -= dt;
@@ -316,7 +316,7 @@ export class OutlawRiders implements Moment {
     if (ps.onBridge || (!path.isCircuit && s > path.totalLength - 60)) return;
     const reach = ps.halfWidth - 0.8;
     // Assist holds its own line, so never aim at it
-    const line = path.safeLine(s);
+    const line = path.safeLine(s, rider.lap);
     const aim = rider.assist ? line + (line > 0 ? -5 : 5) : rider.d + this.rng.range(-1.2, 1.2);
     const d = THREE.MathUtils.clamp(aim, -reach, reach);
     const to = path.toWorld(s, d, path.getSurfaceInfo(s, d, undefined, 'main').groundY + 0.12);
