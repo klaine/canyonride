@@ -1037,6 +1037,33 @@ body.mode-glider.touch-active .glider-only-controls.controls-grid-touch {
   background: rgba(56, 134, 178, 0.28);
 }
 
+.finish-breakdown {
+  margin: -6px 0 14px;
+  text-align: center;
+  font-family: var(--font-hud);
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
+  line-height: 1.7;
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.finish-breakdown .faster {
+  color: #8fe388;
+}
+
+.finish-breakdown .slower {
+  color: #ff9b7a;
+}
+
+.finish-hint {
+  margin: 10px 0 0;
+  text-align: center;
+  font-family: var(--font-hud);
+  font-size: 0.62rem;
+  letter-spacing: 0.08em;
+  color: rgba(255, 255, 255, 0.45);
+}
+
 .finish-laps-row {
   display: flex;
   flex-wrap: wrap;

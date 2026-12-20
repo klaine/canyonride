@@ -184,6 +184,11 @@ export interface FinishSummary {
   medal: Medal;
   newBestTime: boolean;
   newBestScore: boolean;
+  /** Score from tricks and the time bonus on top of it (score = trickScore + timeBonus). */
+  trickScore?: number;
+  timeBonus?: number;
+  /** The record this run was up against (the time that counts: Hot Lap compares best laps), before it was saved. */
+  prevBestTime?: number | null;
   isCircuit?: boolean;
   infiniteLaps?: boolean;
   archetypeLabel?: string;
@@ -326,6 +331,7 @@ export class HUDController {
   private readonly minimapLapLabel = document.getElementById('minimap-lap-label');
   private readonly minimapBestLap = document.getElementById('minimap-best-lap');
   private readonly finishLapsRow = document.getElementById('finish-laps-row');
+  private readonly finishBreakdown = document.getElementById('finish-breakdown');
   private route: Route = 'descent';
   private circuitMode: CircuitMode = 'race';
   private climbing = false;
@@ -1628,6 +1634,7 @@ export class HUDController {
     this.finishTitle.textContent = `${summary.playerCount}P SPLIT-SCREEN RESULTS`;
     this.otherWayBtn.classList.add('hidden');
     this.finishLapsRow?.classList.add('hidden');
+    this.finishBreakdown?.classList.add('hidden');
 
     if (this.finishPvpSection) {
       this.finishPvpSection.classList.remove('hidden');
@@ -2229,6 +2236,7 @@ export class HUDController {
     );
     this.statScore.textContent = Math.round(summary.score).toLocaleString();
     this.statTime.textContent = formatTime(effectiveTime);
+    this.renderBreakdown(summary, effectiveTime);
     this.statCombo.textContent = `x${summary.bestMultiplier}`;
     const tricksLbl = this.statTricks.previousElementSibling;
     if (tricksLbl) tricksLbl.textContent = summary.isGlider ? 'ROLLS / SKIMS / BRIDGES' : 'TRICKS LANDED';
@@ -2237,6 +2245,45 @@ export class HUDController {
     this.statTricks.textContent = `${summary.tricksLanded}`;
     this.statKills.textContent = `${summary.eliminations}`;
     this.statAcc.textContent = `${summary.accuracyPct}%`;
+  }
+
+  /** Par / best / time-bonus lines under the stats; built once per summary. */
+  private renderBreakdown(summary: FinishSummary, effectiveTime: number): void {
+    const el = this.finishBreakdown;
+    if (!el) return;
+    const lines: HTMLElement[] = [];
+    const line = (text: string, cls?: string): HTMLElement => {
+      const d = document.createElement('div');
+      d.textContent = text;
+      if (cls) d.className = cls;
+      return d;
+    };
+    if (summary.won) {
+      const parts = [`PAR ${formatTime(summary.parTime)}`];
+      const prev = summary.prevBestTime;
+      if (prev != null) {
+        const delta = effectiveTime - prev;
+        parts.push(`BEST ${formatTime(prev)}`);
+        parts.push(
+          summary.newBestTime || summary.newBestLap
+            ? `NEW BEST ${delta.toFixed(1)} S`
+            : `${delta >= 0 ? '+' : '-'}${Math.abs(delta).toFixed(1)} S`
+        );
+      }
+      const faster = prev != null && effectiveTime < prev;
+      lines.push(line(parts.join(' · '), prev == null ? undefined : faster ? 'faster' : 'slower'));
+      if (summary.timeBonus != null && summary.trickScore != null) {
+        lines.push(
+          line(
+            `TRICKS ${Math.round(summary.trickScore).toLocaleString()} + TIME BONUS ${Math.round(summary.timeBonus).toLocaleString()}`
+          )
+        );
+      }
+    } else {
+      lines.push(line(`PAR ${formatTime(summary.parTime)}`));
+    }
+    el.replaceChildren(...lines);
+    el.classList.remove('hidden');
   }
 }
 

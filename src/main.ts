@@ -313,6 +313,8 @@ class CanyonRideApp {
   private readonly recorder = new GhostRecorder();
   private readonly autoAim = new AutoAim();
   private damageFlash = 0;
+  /** `elapsed` when the results card appeared, so a jump mashed across the line cannot skip it. */
+  private resultsSince = 0;
   private elapsed = 0;
   private lastFrameMs = performance.now();
   private physicsAccum = 0;
@@ -3300,6 +3302,7 @@ class CanyonRideApp {
     this.input.isPlaying = phase === 'playing';
     this.input.isFreeCam = phase === 'freecam';
     this.hud.setPhase(phase);
+    if (phase === 'finished' || phase === 'gameover') this.resultsSince = this.elapsed;
     if (phase === 'playing') {
       this.dynamicResolution?.pause(performance.now(), 2000);
     } else if (phase === 'paused' || phase === 'title') {
@@ -3506,6 +3509,17 @@ class CanyonRideApp {
         this.audio.unlock();
         this.restartCurrentSeed();
         this.startPlaying();
+      }
+      if (
+        (this.phase === 'finished' || this.phase === 'gameover') &&
+        this.worldReady &&
+        !this.isLoadingWorld &&
+        this.elapsed - this.resultsSince > 0.6 &&
+        (this.input.padJumpJustPressed ||
+          (document.activeElement === document.body &&
+            (this.input.wasPressed('Enter') || this.input.jumpJustPressed)))
+      ) {
+        this.hud.retrySeedBtn.click();
       }
       if (
         this.phase === 'title' &&
@@ -5295,6 +5309,7 @@ class CanyonRideApp {
     this.showGoals();
     const goalsDone = this.goals.filter((g) => goalState(g, this.tally) === 'done').length;
     const medal = medalFor(goalsDone, banked);
+    const prevRecord = this.recordAtStart;
     const { newBestTime, newBestLap, newBestScore } = this.recordRun(won, finalScore, medal);
 
     const lengthScale = isCircuit
@@ -5320,6 +5335,9 @@ class CanyonRideApp {
       medal,
       newBestTime,
       newBestScore,
+      trickScore: this.tricks.score,
+      timeBonus,
+      prevBestTime: infiniteLaps ? (prevRecord?.bestLap ?? null) : (prevRecord?.bestTime ?? null),
       isCircuit,
       infiniteLaps,
       archetypeLabel:

@@ -1437,6 +1437,14 @@ export class InputManager implements PlayerInput {
     return this.touchPauseJustPressed || anyPlayerPause || this.wasPressed('Escape');
   }
 
+  /** Any active pad's jump edge this frame (results screen: replay). */
+  get padJumpJustPressed(): boolean {
+    for (let i = 0; i < this.activePlayerCount; i++) {
+      if (this.gamepads[i].jumpJustPressed) return true;
+    }
+    return false;
+  }
+
   get padTitleStartJustPressed(): boolean {
     for (let i = 0; i < this.activePlayerCount; i++) {
       if (this.gamepads[i].pauseJustPressed) return true;
