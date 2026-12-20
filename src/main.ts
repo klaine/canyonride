@@ -284,6 +284,11 @@ class CanyonRideApp {
   private mutators: MutatorId[] = [];
   /** What this run was set up with (see syncMutators); the per-frame code reads this, not activeMutators. */
   private runMutators: MutatorId[] = [];
+  /**
+   * Pacifist is in force for this world / run. Cached (see refreshPacifist) because enemiesOn() runs every
+   * frame and the daily check reads the wall clock, which must not flip a run at UTC midnight.
+   */
+  private pacifistRun = false;
   private mutGlass = false;
   private mutTimeAttack = false;
   private timeAttackLeft = 0;
@@ -1767,6 +1772,7 @@ class CanyonRideApp {
     }
     const atmosphere = buildCanyonAtmosphere(path, this.shaderUniforms, theme);
     partials.push(() => atmosphere.dispose());
+    this.refreshPacifist();
     const encounters = new EncounterManager(path, this.shaderUniforms, this.tricks, this.enemiesOn());
     partials.push(() => encounters.dispose());
     encounters.onBarricadeBreach = (id, breachTricks, ownerPlayerIdx) => {
@@ -2050,6 +2056,7 @@ class CanyonRideApp {
       this.isMobileLite
     );
     const atmosphere = buildCanyonAtmosphere(path, this.shaderUniforms, theme);
+    this.refreshPacifist();
     const encounters = new EncounterManager(path, this.shaderUniforms, this.tricks, this.enemiesOn());
     encounters.onBarricadeBreach = (id, breachTricks, ownerPlayerIdx) => {
       this.world?.worldGeo.setBarricadeBreached(id, true);
@@ -2793,12 +2800,18 @@ class CanyonRideApp {
 
   /** Pacifist counts as enemies off, without touching the player's own enemies switch. */
   private enemiesOn(): boolean {
-    return this.enemiesEnabled && !this.activeMutators().includes('pacifist');
+    return this.enemiesEnabled && !this.pacifistRun;
+  }
+
+  /** Re-reads whether Pacifist applies; call wherever the seed, mode or mutator picks change before enemies are built. */
+  private refreshPacifist(): void {
+    this.pacifistRun = this.activeMutators().includes('pacifist');
   }
 
   /** Re-reads the mutators at the start of a run: clock, gravity and the title card's chips. */
   private syncMutators(): void {
     const active = this.activeMutators();
+    this.pacifistRun = active.includes('pacifist');
     this.runMutators = active;
     this.mutGlass = active.includes('glass');
     this.mutTimeAttack = active.includes('timeattack');
@@ -2821,7 +2834,10 @@ class CanyonRideApp {
       this.hud.setMutatorUI(this.mutators);
       return;
     }
-    if (id === 'pacifist') this.reloadEncounters();
+    if (id === 'pacifist') {
+      this.refreshPacifist();
+      this.reloadEncounters();
+    }
     this.refreshChallenge();
   }
 
@@ -6155,6 +6171,7 @@ class CanyonRideApp {
         weather: this.currentTheme.weatherId,
         weatherLabel: this.currentTheme.weatherLabel,
         enemiesEnabled: this.enemiesEnabled,
+        enemiesOn: this.enemiesOn(),
         mutators: this.runMutators,
         timeAttackLeft: this.mutTimeAttack ? Math.round(this.timeAttackLeft * 10) / 10 : null,
         playerCount: this.playerCount,
