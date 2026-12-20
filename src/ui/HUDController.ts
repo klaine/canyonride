@@ -838,7 +838,7 @@ export class HUDController {
     for (const btn of this.camPills) {
       btn.classList.toggle('active', btn.dataset.cam === mode);
     }
-    this.hudCamLabel.textContent = this.formatCameraModeLabel(mode);
+    this.hudCamLabel.textContent = `VIEW: ${this.formatCameraModeLabel(mode)}`;
   }
 
   setEnemiesUI(enabled: boolean): void {
@@ -1176,13 +1176,18 @@ export class HUDController {
 
   setMutedUI(muted: boolean): void {
     const label = muted ? 'MUTED' : 'AUDIO ON';
+    // The button is a toggle, so the label names the setting and aria-pressed carries the state.
+    const text = muted ? '🔇 SOUND OFF' : '🔊 SOUND ON';
     this.prevMuteLabel = label;
-    this.hudMuteLabel.textContent = label;
+    this.hudMuteLabel.textContent = text;
+    this.muteBtn.setAttribute('aria-pressed', String(!muted));
     if (this.splitMuteLabel) {
-      this.splitMuteLabel.textContent = label;
+      this.splitMuteLabel.textContent = text;
     }
+    this.splitMuteBtn?.setAttribute('aria-pressed', String(!muted));
     if (this.pauseMuteBtn) {
-      this.pauseMuteBtn.textContent = label;
+      this.pauseMuteBtn.textContent = text;
+      this.pauseMuteBtn.setAttribute('aria-pressed', String(!muted));
       this.pauseMuteBtn.classList.toggle('active', !muted);
     }
   }
@@ -2044,7 +2049,7 @@ export class HUDController {
     const camLabel = this.formatCameraModeLabel(snap.cameraMode);
     if (camLabel !== this.prevCamLabel) {
       this.prevCamLabel = camLabel;
-      this.hudCamLabel.textContent = camLabel;
+      this.hudCamLabel.textContent = `VIEW: ${camLabel}`;
     }
 
     const muteLabel = snap.muted ? 'MUTED' : 'AUDIO ON';

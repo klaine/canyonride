@@ -179,11 +179,11 @@
         </div>
         <div id="ammo-pips" class="ammo-pips" title="Tap to reload"></div>
         <div class="hud-actions">
-          <button type="button" id="camera-toggle-btn" class="hud-action-btn">
-            <span class="kbd-hint">[V] </span><span id="hud-cam-label">3RD PERSON</span>
+          <button type="button" id="camera-toggle-btn" class="hud-action-btn" aria-label="Camera view">
+            <span class="kbd-hint">[V] </span><span id="hud-cam-label">VIEW: 3RD PERSON</span>
           </button>
-          <button type="button" id="mute-btn" class="hud-action-btn">
-            <span class="kbd-hint">[M] </span><span id="hud-mute-label">MUTED</span>
+          <button type="button" id="mute-btn" class="hud-action-btn" aria-label="Sound" aria-pressed="false">
+            <span class="kbd-hint">[M] </span><span id="hud-mute-label">🔇 SOUND OFF</span>
           </button>
           <button type="button" id="pause-btn" class="hud-action-btn" aria-label="Pause game">
             <span class="kbd-hint">[P] </span>PAUSE
@@ -295,8 +295,8 @@
           <span id="split-rule-shoot" class="split-rule-pill active">PVP SHOT ON</span>
         </div>
         <div class="split-top-actions">
-          <button type="button" id="split-mute-btn" class="hud-action-btn" title="Toggle Audio [M]">
-            <span id="split-mute-label">MUTED</span>
+          <button type="button" id="split-mute-btn" class="hud-action-btn" aria-label="Sound" aria-pressed="false" title="Toggle Audio [M]">
+            <span id="split-mute-label">🔇 SOUND OFF</span>
           </button>
           <button type="button" id="split-pause-btn" class="hud-action-btn" title="Pause [P]">PAUSE</button>
         </div>
@@ -1087,7 +1087,7 @@
         </div>
         <div class="assist-inline">
           <span class="param-label">AUDIO</span>
-          <button type="button" id="pause-mute-btn" class="enemy-pill">MUTED</button>
+          <button type="button" id="pause-mute-btn" class="enemy-pill" aria-label="Sound" aria-pressed="false">🔇 SOUND OFF</button>
         </div>
         <details class="pause-controls-details">
           <summary>CONTROLS REFERENCE</summary>

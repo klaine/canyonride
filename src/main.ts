@@ -320,6 +320,7 @@ class CanyonRideApp {
   /** `elapsed` when the results card appeared, so a jump mashed across the line cannot skip it. */
   private resultsSince = 0;
   /** Seconds of start-line countdown left (physics and the run clock wait), and how long GO stays up after. */
+  private soundHintShown = false;
   private startHold = 0;
   private startGoTimer = 0;
   private lastCountLabel = '';
@@ -3298,6 +3299,10 @@ class CanyonRideApp {
         : 0;
     this.startGoTimer = 0;
     this.lastCountLabel = '';
+    if (countdown && this.audio.isMuted && !this.soundHintShown) {
+      this.soundHintShown = true;
+      this.hud.showToast('SOUND IS OFF · PRESS M FOR SOUND');
+    }
     this.resumeLoopIfHalted();
     if (this.worldReady) {
       this.physics.snapInterpolationToCurrent();
