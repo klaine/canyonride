@@ -2009,6 +2009,10 @@ export function createCanyonRockMaterial(
 
           vec3 localGeologyDirt = clamp(strataSample.rgb * 0.98 + vec3(0.03, 0.02, 0.012), vec3(0.06), vec3(0.62));
           float coldTrail = uBiomeGeoStyle.z;
+          // Pale grey limestone strata (cold-looking under blue sky light) become windblown packed dust, not slate, on desert trails
+          float geoLum = dot(localGeologyDirt, vec3(0.30, 0.59, 0.11));
+          float geoGrey = 1.0 - smoothstep(0.06, 0.26, localGeologyDirt.r - localGeologyDirt.b);
+          localGeologyDirt = mix(localGeologyDirt, geoLum * vec3(1.34, 0.98, 0.66), geoGrey * 0.85 * (1.0 - coldTrail));
           vec3 warmDirtRef = vec3(0.41, 0.23, 0.112);
           // Alpine Gorge: damp dark grey-slate gravel & forest earth; Himalaya: frost-rimmed charcoal shale & snow shoulders
           vec3 coldDirtRef = uBiomeParams.x > 6.5 ? vec3(0.24, 0.27, 0.31) : vec3(0.22, 0.23, 0.21);
