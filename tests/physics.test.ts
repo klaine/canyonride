@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { createCanyonTheme } from '../src/world/CanyonTheme';
-import { CanyonPath } from '../src/world/CanyonPath';
+import { CanyonPath, createPathSample, createSurfaceQuery } from '../src/world/CanyonPath';
 import { BikePhysics } from '../src/entities/BikePhysics';
 import { TyreGrip } from '../src/entities/TyreGrip';
 import { TrickSystem } from '../src/entities/TrickSystem';
@@ -277,4 +277,31 @@ test('TyreGrip: snow costs grip (slickrock worst) and a roof shuts it out', () =
   assert.equal(snow.on('dirt', 0, 1), dry.on('dirt'));
   const rain = new TyreGrip({ rainIntensity: 1, dustIntensity: 0 });
   assert.equal(rain.on('slickrock', 0, 1), dry.on('slickrock'));
+});
+
+test('Reused path samples and surface queries match the allocating lookups field for field', () => {
+  const sample = createPathSample();
+  const query = createSurfaceQuery();
+  // Stored samples leave unused circuit fields out, a reused one holds them as undefined: the same to readers.
+  const defined = (o: object) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
+  for (const [route, opts] of [['descent', {}], ['circuit', { archetype: 'stunt_bowl' }]] as const) {
+    const path = new CanyonPath('KAIBAB-402', createCanyonTheme('KAIBAB-402'), route, opts);
+    for (let i = 0; i < 400; i++) {
+      // Whole metres hit stored samples, the rest interpolate: alternate so the reused object sees both.
+      const s = i % 2 === 0 ? i * 3 : i * 3.37 + 0.41;
+      const d = ((i % 9) - 4) * 1.3;
+      for (const branch of ['main', 'alt'] as const) {
+        assert.deepEqual(
+          defined(path.samplePathInto(s, branch, sample)),
+          defined(path.samplePath(s, branch)),
+          `sample s=${s} ${branch}`
+        );
+        assert.deepEqual(
+          defined(path.getSurfaceInfoInto(s, d, undefined, branch, query)),
+          defined(path.getSurfaceInfo(s, d, undefined, branch)),
+          `surface s=${s} d=${d} ${branch}`
+        );
+      }
+    }
+  }
 });

@@ -109,6 +109,7 @@ Violating any of these causes subtle, hard-to-diagnose bugs:
 6. **Mobile Lite (`IS_MOBILE_LITE`) & Zero-Allocation Hot Paths:**
    - On `IS_MOBILE_LITE` (`DeviceProfile.ts`): keep `NUM_POINT_LIGHTS === 0` (no `PointLight`s in `PistolCombat`, `BarrelExplosionFX`, etc.), use `createEntitySurfaceMaterial` (`MeshStandardMaterial` vs desktop `MeshPhysicalMaterial`), respect `#define CANYON_MOBILE_LITE 1` in `CanyonRockMaterial.ts`, and keep textures `<= 512px`.
    - Never allocate `THREE.Vector3` / `Matrix4` / `Quaternion` or geometries inside per-frame or 120 Hz physics loops; use pre-allocated scratch objects and pooled FX (`BarrelExplosionFX`, `PistolCombat`, `RoostFX`).
+   - In the physics step use `CanyonPath.samplePathInto` / `getSurfaceInfoInto` with a scratch made by `createPathSample` / `createSurfaceQuery`, one per call site: the next call overwrites it, so never store it. `samplePath` / `getSurfaceInfo` still allocate, for build-time callers that keep results.
    - Any new world geometry, materials, or textures created per-seed **must** be disposed in `disposeCurrentWorld()` (`src/main.ts`) / the owning rig's `dispose()`.
 
 7. **Touch Line Hold Is a Heading, Not a Turn Rate (`PlayerInput.steerHold`, a touch option that is OFF by default):**

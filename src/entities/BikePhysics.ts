@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CanyonPath, evalInnerBerm, JumpCrossingDef, PathBranch, StuntDef, SurfaceQuery } from '../world/CanyonPath';
+import { CanyonPath, createPathSample, createSurfaceQuery, evalInnerBerm, JumpCrossingDef, PathBranch, StuntDef, SurfaceQuery } from '../world/CanyonPath';
 import type { TerrainSurfaceSample } from '../world/CanyonGenerator';
 import { WALL_CLEARANCE, WALL_RIDE_LENGTH } from '../world/RunLayout';
 import type { HazardDef, SurfaceId, TrailSection } from '../world/RunLayout';
@@ -73,6 +73,11 @@ const SHOULDER_MIN_NORMAL_Y = 0.86;
 const SHOULDER_MAX_OVER_EDGE = 1.6;
 /** Maximum vertical drop (m) below ledgeY where an off-edge shoulder still counts as rideable. */
 const SHOULDER_MAX_DROP = 1.35;
+const TUMBLE_AXIS = new THREE.Vector3(1, 0.3, 0.2).normalize();
+
+function isRideableShoulder(hit: TerrainSurfaceSample, ledgeY: number, overEdge: number): boolean {
+  return overEdge <= SHOULDER_MAX_OVER_EDGE && hit.ny >= SHOULDER_MIN_NORMAL_Y && hit.y >= ledgeY - SHOULDER_MAX_DROP;
+}
 /** Touch line hold: full thumb deflection holds this heading to the trail (rad) at walking pace... */
 const LINE_HOLD_MAX_SLOW = 0.52;
 /** ...easing down to this at top speed, so a full push always crosses the trail at a similar pace. */
@@ -226,6 +231,18 @@ export class BikePhysics {
   private prevDriftAngle = 0;
 
   private readonly euler = new THREE.Euler(0, 0, 0, 'YXZ');
+  /** Path samples reused by the 120 Hz step, one per call site so none is overwritten while still being read. */
+  private readonly stepSample = createPathSample();
+  private readonly yawSample = createPathSample();
+  private readonly forkMainSample = createPathSample();
+  private readonly forkAltSample = createPathSample();
+  private readonly probeSample = createPathSample();
+  private readonly syncSample = createPathSample();
+  private readonly stepSurface = createSurfaceQuery();
+  private readonly aheadSurface = createSurfaceQuery();
+  private readonly landSurface = createSurfaceQuery();
+  private readonly predictSurface = createSurfaceQuery();
+  private readonly tumbleQuat = new THREE.Quaternion();
   private readonly path: CanyonPath;
   private readonly tricks: TrickSystem;
   private readonly sampleVisualTerrainSurface?: (
@@ -456,7 +473,7 @@ export class BikePhysics {
       vy -= gravity * stepDt;
       y += vy * stepDt;
       s = this.path.advanceS(s, fwdSpeed * stepDt);
-      const nextSurf = this.path.getSurfaceInfo(s, this.d, y, this.branch);
+      const nextSurf = this.path.getSurfaceInfoInto(s, this.d, y, this.branch, this.predictSurface);
       if (nextSurf.isGapAir) continue;
       const groundVy = fwdSpeed * nextSurf.slopeTan;
       if (vy < groundVy && y <= nextSurf.groundY) break;
@@ -636,7 +653,7 @@ export class BikePhysics {
       return events;
     }
 
-    const ps = this.path.samplePath(this.s, this.branch);
+    const ps = this.path.samplePathInto(this.s, this.branch, this.stepSample);
     const guided = this.assist || sideScrollerMode;
     this.surface = this.flooded ? 'water' : ps.onBridge ? 'dirt' : this.path.surfaceAt(this.s, this.branch);
     if (this.grounded && this.surface === 'water') {
@@ -1050,7 +1067,7 @@ export class BikePhysics {
     // travelling straight ahead into a bend naturally lets the curve pull away from you until YOU steer into it!
     if (!guided && Math.abs(ds) > 1e-5) {
       const sYawSample = this.path.isCircuit ? this.path.wrapS(this.s) : THREE.MathUtils.clamp(this.s, 0, this.path.totalLength);
-      const nextPs = this.path.samplePath(sYawSample, this.branch);
+      const nextPs = this.path.samplePathInto(sYawSample, this.branch, this.yawSample);
       const nextBaseYaw = Math.atan2(-nextPs.tangent2D.x, -nextPs.tangent2D.z);
       let dRoadYaw = nextBaseYaw - prevBaseYaw;
       if (dRoadYaw > Math.PI) dRoadYaw -= Math.PI * 2;
@@ -1133,8 +1150,8 @@ export class BikePhysics {
         const fz = this.path.forkZones[forkIdx];
         const forkStartS = fz.tunnelZone?.sStart ?? fz.forkBridge?.sStart ?? fz.sSplitDecision + 12;
         if (this.branch === 'main' && this.s >= fz.sSplitDecision - 14 && this.s <= forkStartS + 5) {
-          const psM = this.path.samplePath(this.s, 'main');
-          const psA = this.path.samplePath(this.s, 'alt');
+          const psM = this.path.samplePathInto(this.s, 'main', this.forkMainSample);
+          const psA = this.path.samplePathInto(this.s, 'alt', this.forkAltSample);
           const wx = psM.trailPos.x + psM.right2D.x * this.d;
           const wz = psM.trailPos.z + psM.right2D.z * this.d;
           const distMainSq = (wx - psM.trailPos.x) ** 2 + (wz - psM.trailPos.z) ** 2;
@@ -1162,8 +1179,8 @@ export class BikePhysics {
             break;
           }
         } else if (this.branch === 'alt' && this.s < forkStartS - 0.5 && this.s >= fz.sSplitDecision - 14) {
-          const psM = this.path.samplePath(this.s, 'main');
-          const psA = this.path.samplePath(this.s, 'alt');
+          const psM = this.path.samplePathInto(this.s, 'main', this.forkMainSample);
+          const psA = this.path.samplePathInto(this.s, 'alt', this.forkAltSample);
           const wx = psA.trailPos.x + psA.right2D.x * this.d;
           const wz = psA.trailPos.z + psA.right2D.z * this.d;
           const distMainSq = (wx - psM.trailPos.x) ** 2 + (wz - psM.trailPos.z) ** 2;
@@ -1210,7 +1227,7 @@ export class BikePhysics {
       this.preload = Math.min(1, this.preload + dt / 0.42);
     }
 
-    let surf = this.path.getSurfaceInfo(this.s, this.d, this.y, this.branch);
+    let surf = this.path.getSurfaceInfoInto(this.s, this.d, this.y, this.branch, this.stepSurface);
 
     let poppedNow = false;
     if (canPop && this.preload > 0.05 && input.consumeJumpRelease()) {
@@ -1309,7 +1326,7 @@ export class BikePhysics {
 
     // CRITICAL: Re-query surface after wall/railing clamping so groundY & isOnLedge never use stale unclamped `d`!
     if (dClamped) {
-      surf = this.path.getSurfaceInfo(this.s, this.d, this.y, this.branch);
+      surf = this.path.getSurfaceInfoInto(this.s, this.d, this.y, this.branch, this.stepSurface);
     }
 
     if (this.branch === 'main' && this.meetHazards(prevS, surf, events)) {
@@ -1319,28 +1336,6 @@ export class BikePhysics {
 
     // 6. Vertical Motion, Launch Detection, Real-Mesh Shoulder Grounding & Gorge Plunge
     const GRAVITY = 23.5 * this.gravityScale;
-
-    // Helper: probe exact 3D rendered terrain triangle (height + surface normal) ONLY when off the analytic ledge
-    const queryRealMeshSurface = (): { hit: TerrainSurfaceSample; rightX: number; rightZ: number; tangX: number; tangZ: number } | null => {
-      if (!this.sampleVisualTerrainSurface || surf.onBridgeStyle) return null;
-      const curPs = this.path.samplePath(this.s, this.branch);
-      const wx = curPs.trailPos.x + curPs.right2D.x * this.d;
-      const wz = curPs.trailPos.z + curPs.right2D.z * this.d;
-      const hit = this.sampleVisualTerrainSurface(this.s, wx, Math.max(this.y, curPs.ledgeY), wz);
-      if (!hit) return null;
-      return {
-        hit,
-        rightX: curPs.right2D.x,
-        rightZ: curPs.right2D.z,
-        tangX: curPs.tangent2D.x,
-        tangZ: curPs.tangent2D.z,
-      };
-    };
-
-    const isRideableShoulder = (hit: TerrainSurfaceSample, ledgeY: number, overEdge: number): boolean =>
-      overEdge <= SHOULDER_MAX_OVER_EDGE &&
-      hit.ny >= SHOULDER_MIN_NORMAL_Y &&
-      hit.y >= ledgeY - SHOULDER_MAX_DROP;
 
     if (this.grounded && !poppedNow) {
       if (surf.isGapAir) {
@@ -1369,7 +1364,7 @@ export class BikePhysics {
         const steppedOffRightDrop = surf.rightBound === 'drop' && this.d > surf.maxLedgeD;
         if (steppedOffLeftDrop || steppedOffRightDrop) {
           const overEdge = steppedOffRightDrop ? this.d - surf.maxLedgeD : surf.minLedgeD - this.d;
-          const sampled = queryRealMeshSurface();
+          const sampled = this.queryRealMeshSurface(surf.onBridgeStyle);
           if (
             sampled !== null &&
             isRideableShoulder(sampled.hit, surf.ledgeY, overEdge) &&
@@ -1513,11 +1508,12 @@ export class BikePhysics {
       this.roughness *= Math.exp(-8 * dt);
 
       const lookAheadDist = Math.max(3, Math.min(10, this.speed * 0.14));
-      const aheadSurf = this.path.getSurfaceInfo(
+      const aheadSurf = this.path.getSurfaceInfoInto(
         this.path.advanceS(this.s, lookAheadDist),
         this.d,
         undefined,
-        this.branch
+        this.branch,
+        this.aheadSurface
       );
       // Tunnel/cave/gallery/hall/bore ceiling clearance so huge pops never clip straight through solid rock roofs
       // (Serpent Slot has an open sky slit down the center, so no ceiling clamp is applied there)
@@ -1549,7 +1545,7 @@ export class BikePhysics {
       );
       this.pitch += dPitch;
 
-      const landSurf = this.path.getSurfaceInfo(this.s, this.d, this.y, this.branch);
+      const landSurf = this.path.getSurfaceInfoInto(this.s, this.d, this.y, this.branch, this.landSurface);
       if (landSurf.activeJump) this.inMultiJump = landSurf.activeJump;
       if (landSurf.isPit && this.y < landSurf.ledgeY - 0.9) {
         this.crashInto('washout', 'CAME UP SHORT!', 20, events);
@@ -1571,7 +1567,7 @@ export class BikePhysics {
         casedStepUp =
           jc !== null && jc.kind === 'step_up' && this.s >= jc.sLand - 2.2 && this.y < jc.yLand - 1.5;
         if (this.sampleVisualTerrainSurface && !roof && this.airTime > 0.12 && !this.isRespawning) {
-          const curPs = this.path.samplePath(this.s, this.branch);
+          const curPs = this.path.samplePathInto(this.s, this.branch, this.probeSample);
           const wx = curPs.trailPos.x + curPs.right2D.x * this.d;
           const wz = curPs.trailPos.z + curPs.right2D.z * this.d;
           const cliffHit = this.sampleVisualTerrainSurface(this.s, wx, this.y, wz, 80);
@@ -1615,7 +1611,7 @@ export class BikePhysics {
       // - On steeper cliff slopes or further out: keep tires flush on the rock (zero float!), tumble/slide downslope, and wipe out!
       if (!canLandHere && !landSurf.isGapAir) {
         const overEdge = fellRight ? this.d - landSurf.maxLedgeD : fellLeft ? landSurf.minLedgeD - this.d : 0;
-        const sampled = queryRealMeshSurface();
+        const sampled = this.queryRealMeshSurface(surf.onBridgeStyle);
         if (sampled !== null) {
           const { hit, rightX, rightZ } = sampled;
           effectiveGroundY = hit.y;
@@ -1861,6 +1857,25 @@ export class BikePhysics {
    * - Real centrifugal normal-force check: stalling or braking inverted detaches tires into 3D freefall!
    * - Gimbal-free orthonormal basis -> Quaternion orientation (zero Euler ±90deg flip snaps)
    */
+  /** Probes the exact rendered terrain triangle (height + surface normal), only used when off the analytic ledge. */
+  private queryRealMeshSurface(
+    onBridgeStyle: SurfaceQuery['onBridgeStyle']
+  ): { hit: TerrainSurfaceSample; rightX: number; rightZ: number; tangX: number; tangZ: number } | null {
+    if (!this.sampleVisualTerrainSurface || onBridgeStyle) return null;
+    const curPs = this.path.samplePathInto(this.s, this.branch, this.probeSample);
+    const wx = curPs.trailPos.x + curPs.right2D.x * this.d;
+    const wz = curPs.trailPos.z + curPs.right2D.z * this.d;
+    const hit = this.sampleVisualTerrainSurface(this.s, wx, Math.max(this.y, curPs.ledgeY), wz);
+    if (!hit) return null;
+    return {
+      hit,
+      rightX: curPs.right2D.x,
+      rightZ: curPs.right2D.z,
+      tangX: curPs.tangent2D.x,
+      tangZ: curPs.tangent2D.z,
+    };
+  }
+
   private stepActiveStunt(dt: number, input: PlayerInput, events: PhysicsEvents): void {
     const st = this.activeStunt!;
     const GRAVITY = 23.5 * this.gravityScale;
@@ -1872,8 +1887,7 @@ export class BikePhysics {
       this.worldPos.copy(this.stuntDetachPos);
       this.y = this.stuntDetachPos.y;
       // Tumble cleanly in freefall
-      const tumbleQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0.3, 0.2).normalize(), dt * 4.2);
-      this.worldQuat.multiply(tumbleQ).normalize();
+      this.worldQuat.multiply(this.tumbleQuat.setFromAxisAngle(TUMBLE_AXIS, dt * 4.2)).normalize();
       this.forwardDir.set(0, 0, -1).applyQuaternion(this.worldQuat).normalize();
       this.grounded = false;
       this.airTime += dt;
@@ -2576,7 +2590,7 @@ export class BikePhysics {
 
   syncWorldTransform(): void {
     if (this.activeStunt) return;
-    const ps = this.path.samplePath(this.s, this.branch);
+    const ps = this.path.samplePathInto(this.s, this.branch, this.syncSample);
     this.worldPos.set(
       ps.trailPos.x + ps.right2D.x * this.d,
       this.y,

@@ -320,6 +320,141 @@ function relaxTightBends(
 
 export type ElevationTierId = 'shallow_gorge' | 'classic_canyon' | 'high_skyway' | 'mega_gorge';
 
+interface ShelfFlare {
+  leftPosX: number;
+  leftPosZ: number;
+  leftExtraOuterWidth: number;
+  leftExtraCliffWidth: number;
+  rightPosX: number;
+  rightPosZ: number;
+  rightExtraInnerWidth: number;
+  rightExtraCliffWidth: number;
+}
+
+/** An empty query for `CanyonPath.getSurfaceInfoInto` to fill. */
+export function createSurfaceQuery(): SurfaceQuery {
+  return {
+    groundY: 0,
+    ledgeY: 0,
+    slopeTan: 0,
+    isOnLedge: false,
+    isKicker: false,
+    isDropLip: false,
+    halfWidth: 0,
+    minLedgeD: 0,
+    maxLedgeD: 0,
+    leftWallMargin: 0,
+    rightWallMargin: 0,
+    wallSide: 0,
+    leftBound: 'drop',
+    rightBound: 'drop',
+    onBridgeStyle: null,
+    isPit: false,
+    isGapAir: false,
+    activeJump: null,
+  };
+}
+
+const wallExtent = { pad: 0, margin: 0 };
+
+function setWallExtent(pad: number, margin: number): typeof wallExtent {
+  wallExtent.pad = pad;
+  wallExtent.margin = margin;
+  return wallExtent;
+}
+
+/** Wall padding past the trail half-width and bike-centre margin for one side; the result is shared, read it at once. */
+function wallExtentForSide(
+  side: -1 | 1,
+  wallSide: -1 | 0 | 1,
+  roofStyle: RoofZone['style'] | null,
+  boreBlend: number
+): typeof wallExtent {
+  // Open canyon cliff toe sits at effHW + 1.15m and slopes outward (~68 deg) to ~effHW + 1.56m at bar height;
+  // 0.30m bike-center margin from the cliff toe puts tires on the berm and bars right against the rock face.
+  const openPad = 1.15;
+  const openMargin = 0.30;
+  if (boreBlend > 0.001) {
+    // Bore / bore_gallery inner rock walls sit at effHW + 0.12m (vertical), so bike half-width margin is 0.42m.
+    const pad = openPad + (0.12 - openPad) * boreBlend;
+    const margin = openMargin + (0.42 - openMargin) * boreBlend;
+    return setWallExtent(pad, margin);
+  }
+  if (roofStyle === 'hall') {
+    // Dressed stone side-aisle balustrades bound Chambers I & III cleanly on BOTH sides
+    return setWallExtent(0.25, 0.42);
+  }
+  if (roofStyle !== null && wallSide !== side) {
+    // Gorge-side rock wall of a closed tunnel, cave, or Serpent Slot canyon
+    if (roofStyle === 'tunnel') return setWallExtent(-0.05, 0.42);
+    if (roofStyle === 'cave') return setWallExtent(0.45, 0.42);
+    if (roofStyle === 'slot') return setWallExtent(0.18, 0.42);
+  }
+  return setWallExtent(openPad, openMargin);
+}
+
+/** An empty sample for `CanyonPath.samplePathInto` to fill. */
+export function createPathSample(): PathSample {
+  return {
+    s: 0,
+    trailPos: new THREE.Vector3(),
+    tangent2D: new THREE.Vector3(),
+    right2D: new THREE.Vector3(),
+    riverCenter: new THREE.Vector3(),
+    riverRight2D: new THREE.Vector3(),
+    riverY: 0,
+    riverHalfWidth: 0,
+    ledgeY: 0,
+    halfWidth: 0,
+    slopeTan: 0,
+    curvature: 0,
+    wallSide: 0,
+    leftBound: 'drop',
+    rightBound: 'drop',
+    onBridge: null,
+    bridgeU: 0,
+    canyonU: undefined,
+    canyonSide: undefined,
+    tier: undefined,
+    travelDir: undefined,
+    arcScale: undefined,
+  };
+}
+
+function copyPathSample(src: PathSample, out: PathSample): PathSample {
+  out.s = src.s;
+  out.trailPos.copy(src.trailPos);
+  out.tangent2D.copy(src.tangent2D);
+  out.right2D.copy(src.right2D);
+  out.riverCenter.copy(src.riverCenter);
+  out.riverRight2D.copy(src.riverRight2D);
+  out.riverY = src.riverY;
+  out.riverHalfWidth = src.riverHalfWidth;
+  out.ledgeY = src.ledgeY;
+  out.halfWidth = src.halfWidth;
+  out.slopeTan = src.slopeTan;
+  out.curvature = src.curvature;
+  out.wallSide = src.wallSide;
+  out.leftBound = src.leftBound;
+  out.rightBound = src.rightBound;
+  out.onBridge = src.onBridge;
+  out.bridgeU = src.bridgeU;
+  out.canyonU = src.canyonU;
+  out.canyonSide = src.canyonSide;
+  out.tier = src.tier;
+  out.travelDir = src.travelDir;
+  out.arcScale = src.arcScale;
+  return out;
+}
+
+function catmullRom(v0: number, v1: number, v2: number, v3: number, t: number, t2: number, t3: number): number {
+  return 0.5 * (2 * v1 + (-v0 + v2) * t + (2 * v0 - 5 * v1 + 4 * v2 - v3) * t2 + (-v0 + 3 * v1 - 3 * v2 + v3) * t3);
+}
+
+function catmullRomDeriv(v0: number, v1: number, v2: number, v3: number, t: number, t2: number): number {
+  return 0.5 * (-v0 + v2 + 2 * (2 * v0 - 5 * v1 + 4 * v2 - v3) * t + 3 * (-v0 + 3 * v1 - 3 * v2 + v3) * t2);
+}
+
 export class CanyonPath {
   readonly seed: string;
   readonly theme: CanyonTheme;
@@ -358,6 +493,19 @@ export class CanyonPath {
   readonly mesaCapY: number;
   readonly jumpCrossings: JumpCrossingDef[] = [];
   readonly stunts: StuntDef[] = [];
+  /** Scratch samples owned by `getSurfaceInfo` and `toWorld` (neither calls the other). */
+  private readonly surfaceSample = createPathSample();
+  private readonly toWorldSample = createPathSample();
+  private readonly shelfFlare: ShelfFlare = {
+    leftPosX: 0,
+    leftPosZ: 0,
+    leftExtraOuterWidth: 0,
+    leftExtraCliffWidth: 0,
+    rightPosX: 0,
+    rightPosZ: 0,
+    rightExtraInnerWidth: 0,
+    rightExtraCliffWidth: 0,
+  };
   readonly boostPads: BoostPadDef[] = [];
   readonly portals: PortalCutoutDef[] = [];
   readonly monoliths: CircuitMonolithDef[] = [];
@@ -3198,6 +3346,46 @@ export class CanyonPath {
     return res;
   }
 
+  /**
+   * The few `sampleDualWall` fields `getSurfaceInfo` reads, interpolated the same way, written into a reused
+   * object instead of a new row sample.
+   */
+  private sampleShelfFlare(s: number): ShelfFlare {
+    const clamped = this.isRingCanyon
+      ? ((s % this.canyonLength) + this.canyonLength) % this.canyonLength
+      : Math.max(0, Math.min(this.canyonLength, s));
+    const idx0 = Math.min(this.dualWallRows.length - 1, Math.floor(clamped / this.sampleStep));
+    const idx1 = this.isRingCanyon
+      ? (idx0 + 1) % this.dualWallRows.length
+      : Math.min(this.dualWallRows.length - 1, idx0 + 1);
+    const t = clamped / this.sampleStep - idx0;
+    const out = this.shelfFlare;
+    const a = this.dualWallRows[idx0];
+    if (idx0 === idx1 || t <= 0.0001) {
+      out.leftPosX = a.leftPos.x;
+      out.leftPosZ = a.leftPos.z;
+      out.leftExtraOuterWidth = a.leftExtraOuterWidth;
+      out.leftExtraCliffWidth = a.leftExtraCliffWidth ?? 0;
+      out.rightPosX = a.rightPos.x;
+      out.rightPosZ = a.rightPos.z;
+      out.rightExtraInnerWidth = a.rightExtraInnerWidth;
+      out.rightExtraCliffWidth = a.rightExtraCliffWidth ?? 0;
+      return out;
+    }
+    const b = this.dualWallRows[idx1];
+    out.leftPosX = a.leftPos.x + (b.leftPos.x - a.leftPos.x) * t;
+    out.leftPosZ = a.leftPos.z + (b.leftPos.z - a.leftPos.z) * t;
+    out.leftExtraOuterWidth = a.leftExtraOuterWidth + (b.leftExtraOuterWidth - a.leftExtraOuterWidth) * t;
+    out.leftExtraCliffWidth =
+      (a.leftExtraCliffWidth ?? 0) + ((b.leftExtraCliffWidth ?? 0) - (a.leftExtraCliffWidth ?? 0)) * t;
+    out.rightPosX = a.rightPos.x + (b.rightPos.x - a.rightPos.x) * t;
+    out.rightPosZ = a.rightPos.z + (b.rightPos.z - a.rightPos.z) * t;
+    out.rightExtraInnerWidth = a.rightExtraInnerWidth + (b.rightExtraInnerWidth - a.rightExtraInnerWidth) * t;
+    out.rightExtraCliffWidth =
+      (a.rightExtraCliffWidth ?? 0) + ((b.rightExtraCliffWidth ?? 0) - (a.rightExtraCliffWidth ?? 0)) * t;
+    return out;
+  }
+
   sampleDualWall(s: number): DualWallRowSample {
     const clamped = this.isRingCanyon
       ? ((s % this.canyonLength) + this.canyonLength) % this.canyonLength
@@ -3258,6 +3446,18 @@ export class CanyonPath {
   }
 
   samplePath(s: number, branch: PathBranch = 'main'): PathSample {
+    return this.pathSampleAt(s, branch, null);
+  }
+
+  /**
+   * `samplePath` without allocating: fills and returns `out`, a sample the caller owns (see `createPathSample`).
+   * For the physics hot path; `out` is overwritten on the next call, so never store it.
+   */
+  samplePathInto(s: number, branch: PathBranch, out: PathSample): PathSample {
+    return this.pathSampleAt(s, branch, out);
+  }
+
+  private pathSampleAt(s: number, branch: PathBranch, into: PathSample | null): PathSample {
     const arr = branch === 'alt' ? this.altSamples : this.samples;
     const lastIdx = arr.length - 1;
     const clamped = this.isCircuit ? this.wrapS(s) : Math.max(0, Math.min(this.totalLength, s));
@@ -3266,7 +3466,7 @@ export class CanyonPath {
     const idx2 = this.isCircuit ? (idx1 + 1) % loopN : Math.min(lastIdx, idx1 + 1);
     const t = clamped / this.sampleStep - idx1;
 
-    if (idx1 === idx2 || t <= 0.00001) return arr[idx1];
+    if (idx1 === idx2 || t <= 0.00001) return into ? copyPathSample(arr[idx1], into) : arr[idx1];
     const idx0 = this.isCircuit ? (idx1 - 1 + loopN) % loopN : Math.max(0, idx1 - 1);
     const idx3 = this.isCircuit ? (idx2 + 1) % loopN : Math.min(lastIdx, idx2 + 1);
 
@@ -3274,62 +3474,45 @@ export class CanyonPath {
     const a = arr[idx1];
     const b = arr[idx2];
     const p3 = arr[idx3];
+    const out = into ?? createPathSample();
 
     // C1-continuous Catmull-Rom cubic evaluation eliminates 1.0m polyline facet/slope kinks at high speed
     const t2 = t * t;
     const t3 = t2 * t;
-    const catmull = (v0: number, v1: number, v2: number, v3: number): number =>
-      0.5 *
-      (2 * v1 +
-        (-v0 + v2) * t +
-        (2 * v0 - 5 * v1 + 4 * v2 - v3) * t2 +
-        (-v0 + 3 * v1 - 3 * v2 + v3) * t3);
-    const catmullDeriv = (v0: number, v1: number, v2: number, v3: number): number =>
-      0.5 *
-      (-v0 +
-        v2 +
-        2 * (2 * v0 - 5 * v1 + 4 * v2 - v3) * t +
-        3 * (-v0 + 3 * v1 - 3 * v2 + v3) * t2);
+    const tx = catmullRom(p0.trailPos.x, a.trailPos.x, b.trailPos.x, p3.trailPos.x, t, t2, t3);
+    const tz = catmullRom(p0.trailPos.z, a.trailPos.z, b.trailPos.z, p3.trailPos.z, t, t2, t3);
+    const ledgeY = catmullRom(p0.ledgeY, a.ledgeY, b.ledgeY, p3.ledgeY, t, t2, t3);
 
-    const tx = catmull(p0.trailPos.x, a.trailPos.x, b.trailPos.x, p3.trailPos.x);
-    const tz = catmull(p0.trailPos.z, a.trailPos.z, b.trailPos.z, p3.trailPos.z);
-    const ledgeY = catmull(p0.ledgeY, a.ledgeY, b.ledgeY, p3.ledgeY);
-
-    const dx = catmullDeriv(p0.trailPos.x, a.trailPos.x, b.trailPos.x, p3.trailPos.x);
-    const dz = catmullDeriv(p0.trailPos.z, a.trailPos.z, b.trailPos.z, p3.trailPos.z);
+    const dx = catmullRomDeriv(p0.trailPos.x, a.trailPos.x, b.trailPos.x, p3.trailPos.x, t, t2);
+    const dz = catmullRomDeriv(p0.trailPos.z, a.trailPos.z, b.trailPos.z, p3.trailPos.z, t, t2);
     const dLen = Math.hypot(dx, dz);
-    const tangent2D =
-      dLen > 1e-5
-        ? new THREE.Vector3(dx / dLen, 0, dz / dLen)
-        : new THREE.Vector3().lerpVectors(a.tangent2D, b.tangent2D, t).normalize();
-    const right2D = new THREE.Vector3(-tangent2D.z, 0, tangent2D.x);
-    const riverRight2D = new THREE.Vector3().lerpVectors(a.riverRight2D, b.riverRight2D, t).normalize();
+    const tangent2D = out.tangent2D;
+    if (dLen > 1e-5) tangent2D.set(dx / dLen, 0, dz / dLen);
+    else tangent2D.lerpVectors(a.tangent2D, b.tangent2D, t).normalize();
+    out.right2D.set(-tangent2D.z, 0, tangent2D.x);
+    out.riverRight2D.lerpVectors(a.riverRight2D, b.riverRight2D, t).normalize();
     const pick = t < 0.5 ? a : b;
 
-    return {
-      s: clamped,
-      trailPos: new THREE.Vector3(tx, ledgeY, tz),
-      tangent2D,
-      right2D,
-      riverCenter: new THREE.Vector3().lerpVectors(a.riverCenter, b.riverCenter, t),
-      riverRight2D,
-      riverY: a.riverY + (b.riverY - a.riverY) * t,
-      riverHalfWidth: a.riverHalfWidth + (b.riverHalfWidth - a.riverHalfWidth) * t,
-      ledgeY,
-      halfWidth: a.halfWidth + (b.halfWidth - a.halfWidth) * t,
-      slopeTan: a.slopeTan + (b.slopeTan - a.slopeTan) * t,
-      curvature: a.curvature + (b.curvature - a.curvature) * t,
-      wallSide: pick.wallSide,
-      leftBound: pick.leftBound,
-      rightBound: pick.rightBound,
-      onBridge: pick.onBridge,
-      bridgeU: a.bridgeU + (b.bridgeU - a.bridgeU) * t,
-      canyonU: pick.canyonU,
-      canyonSide: pick.canyonSide,
-      tier: pick.tier,
-      travelDir: pick.travelDir,
-      arcScale: pick.arcScale,
-    };
+    out.s = clamped;
+    out.trailPos.set(tx, ledgeY, tz);
+    out.riverCenter.lerpVectors(a.riverCenter, b.riverCenter, t);
+    out.riverY = a.riverY + (b.riverY - a.riverY) * t;
+    out.riverHalfWidth = a.riverHalfWidth + (b.riverHalfWidth - a.riverHalfWidth) * t;
+    out.ledgeY = ledgeY;
+    out.halfWidth = a.halfWidth + (b.halfWidth - a.halfWidth) * t;
+    out.slopeTan = a.slopeTan + (b.slopeTan - a.slopeTan) * t;
+    out.curvature = a.curvature + (b.curvature - a.curvature) * t;
+    out.wallSide = pick.wallSide;
+    out.leftBound = pick.leftBound;
+    out.rightBound = pick.rightBound;
+    out.onBridge = pick.onBridge;
+    out.bridgeU = a.bridgeU + (b.bridgeU - a.bridgeU) * t;
+    out.canyonU = pick.canyonU;
+    out.canyonSide = pick.canyonSide;
+    out.tier = pick.tier;
+    out.travelDir = pick.travelDir;
+    out.arcScale = pick.arcScale;
+    return out;
   }
 
   /**
@@ -3391,21 +3574,26 @@ export class CanyonPath {
    * strata drop lips, multi-level gap jumps (strict vs forgiving), and collapsed Lap-3 bridges.
    */
   getSurfaceInfo(s: number, d: number, riderY?: number, branch: PathBranch = 'main'): SurfaceQuery {
+    return this.getSurfaceInfoInto(s, d, riderY, branch, createSurfaceQuery());
+  }
+
+  /** `getSurfaceInfo` without allocating: fills and returns `out`, which the next call with it overwrites. */
+  getSurfaceInfoInto(s: number, d: number, riderY: number | undefined, branch: PathBranch, out: SurfaceQuery): SurfaceQuery {
     const ws = this.wrapS(s);
-    const ps = this.samplePath(ws, branch);
+    const ps = this.samplePathInto(ws, branch, this.surfaceSample);
     const hw = ps.halfWidth;
-    const dw = this.sampleDualWall(this.isCircuit ? (ps.canyonU ?? 0) : ws);
     // Match the exact visual shelf width on BOTH main & alt branches (including Y-fork spur and merge terrace!)
     let extraLeft = 0;
     let extraRight = 0;
     if (!this.isCircuit) {
+      const dw = this.sampleShelfFlare(ws);
       if (ps.wallSide === -1) {
-        const cliffFlare = dw.leftExtraCliffWidth ?? 0;
+        const cliffFlare = dw.leftExtraCliffWidth;
         if (branch === 'main') {
           extraRight = dw.leftExtraOuterWidth;
           extraLeft = cliffFlare;
         } else {
-          const peelDot = (ps.trailPos.x - dw.leftPos.x) * ps.right2D.x + (ps.trailPos.z - dw.leftPos.z) * ps.right2D.z;
+          const peelDot = (ps.trailPos.x - dw.leftPosX) * ps.right2D.x + (ps.trailPos.z - dw.leftPosZ) * ps.right2D.z;
           if (peelDot >= 0) {
             extraLeft = peelDot;
             extraRight = Math.max(0, dw.leftExtraOuterWidth - peelDot);
@@ -3415,12 +3603,12 @@ export class CanyonPath {
           }
         }
       } else if (ps.wallSide === 1) {
-        const cliffFlare = dw.rightExtraCliffWidth ?? 0;
+        const cliffFlare = dw.rightExtraCliffWidth;
         if (branch === 'main') {
           extraLeft = dw.rightExtraInnerWidth;
           extraRight = cliffFlare;
         } else {
-          const peelDot = (ps.trailPos.x - dw.rightPos.x) * ps.right2D.x + (ps.trailPos.z - dw.rightPos.z) * ps.right2D.z;
+          const peelDot = (ps.trailPos.x - dw.rightPosX) * ps.right2D.x + (ps.trailPos.z - dw.rightPosZ) * ps.right2D.z;
           if (peelDot <= 0) {
             extraRight = -peelDot;
             extraLeft = Math.max(0, dw.rightExtraInnerWidth + peelDot);
@@ -3431,9 +3619,13 @@ export class CanyonPath {
         }
       }
     } else if (this.forkZones.length > 0) {
-      const activeCircuitFork = this.forkZones.find(
-        (fz) => ws >= fz.sWidenStart - 6 && ws <= fz.sSplitDecision + 14
-      );
+      let activeCircuitFork: ForkZoneDef | undefined;
+      for (const fz of this.forkZones) {
+        if (ws >= fz.sWidenStart - 6 && ws <= fz.sSplitDecision + 14) {
+          activeCircuitFork = fz;
+          break;
+        }
+      }
       if (activeCircuitFork) {
         const fSide = activeCircuitFork.forkSide ?? 1;
         const flare = smoothstep(activeCircuitFork.sWidenStart - 4, activeCircuitFork.sSplitDecision + 4, ws) * 5.8;
@@ -3482,26 +3674,25 @@ export class CanyonPath {
       const keepWall = !collapsedBridgeOpenGap && ps.wallSide !== 0;
       const gapLeftBound: BoundaryType = keepWall && ps.leftBound === 'wall' ? 'wall' : 'drop';
       const gapRightBound: BoundaryType = keepWall && ps.rightBound === 'wall' ? 'wall' : 'drop';
-      return {
-        groundY: chasmFloor,
-        ledgeY: ps.ledgeY,
-        slopeTan: ps.slopeTan,
-        isOnLedge: false,
-        isKicker: false,
-        isDropLip: false,
-        halfWidth: hw,
-        minLedgeD: -(hw + (gapLeftBound === 'wall' ? 1.15 : 0.2)),
-        maxLedgeD: hw + (gapRightBound === 'wall' ? 1.15 : 0.2),
-        leftWallMargin: gapLeftBound === 'wall' ? 0.30 : 0.42,
-        rightWallMargin: gapRightBound === 'wall' ? 0.30 : 0.42,
-        wallSide: keepWall ? ps.wallSide : 0,
-        leftBound: gapLeftBound,
-        rightBound: gapRightBound,
-        onBridgeStyle: null,
-        isPit: false,
-        isGapAir: true,
-        activeJump,
-      };
+      out.groundY = chasmFloor;
+      out.ledgeY = ps.ledgeY;
+      out.slopeTan = ps.slopeTan;
+      out.isOnLedge = false;
+      out.isKicker = false;
+      out.isDropLip = false;
+      out.halfWidth = hw;
+      out.minLedgeD = -(hw + (gapLeftBound === 'wall' ? 1.15 : 0.2));
+      out.maxLedgeD = hw + (gapRightBound === 'wall' ? 1.15 : 0.2);
+      out.leftWallMargin = gapLeftBound === 'wall' ? 0.30 : 0.42;
+      out.rightWallMargin = gapRightBound === 'wall' ? 0.30 : 0.42;
+      out.wallSide = keepWall ? ps.wallSide : 0;
+      out.leftBound = gapLeftBound;
+      out.rightBound = gapRightBound;
+      out.onBridgeStyle = null;
+      out.isPit = false;
+      out.isGapAir = true;
+      out.activeJump = activeJump;
+      return out;
     }
 
     // Exact 1:1 visual boundary padding:
@@ -3532,33 +3723,23 @@ export class CanyonPath {
         boreBlend = Math.max(boreBlend, enter * exit);
       }
     }
-    const wallExtentForSide = (side: -1 | 1): { pad: number; margin: number } => {
-      // Open canyon cliff toe sits at effHW + 1.15m and slopes outward (~68 deg) to ~effHW + 1.56m at bar height;
-      // 0.30m bike-center margin from the cliff toe puts tires on the berm and bars right against the rock face.
-      const openPad = 1.15;
-      const openMargin = 0.30;
-      if (boreBlend > 0.001) {
-        // Bore / bore_gallery inner rock walls sit at effHW + 0.12m (vertical), so bike half-width margin is 0.42m.
-        const pad = openPad + (0.12 - openPad) * boreBlend;
-        const margin = openMargin + (0.42 - openMargin) * boreBlend;
-        return { pad, margin };
-      }
-      if (roof && roof.style === 'hall') {
-        // Dressed stone side-aisle balustrades bound Chambers I & III cleanly on BOTH sides
-        return { pad: 0.25, margin: 0.42 };
-      }
-      if (roof && ps.wallSide !== side) {
-        // Gorge-side rock wall of a closed tunnel, cave, or Serpent Slot canyon
-        if (roof.style === 'tunnel') return { pad: -0.05, margin: 0.42 };
-        if (roof.style === 'cave') return { pad: 0.45, margin: 0.42 };
-        if (roof.style === 'slot') return { pad: 0.18, margin: 0.42 };
-      }
-      return { pad: openPad, margin: openMargin };
-    };
-    const leftWallExt = ps.leftBound === 'wall' ? wallExtentForSide(-1) : { pad: dropPad, margin: 0.42 };
-    const rightWallExt = ps.rightBound === 'wall' ? wallExtentForSide(1) : { pad: dropPad, margin: 0.42 };
-    const minLedgeD = -(effHW + leftWallExt.pad) - extraLeft;
-    const maxLedgeD = effHW + rightWallExt.pad + extraRight;
+    const roofStyle = roof ? roof.style : null;
+    let leftPad = dropPad;
+    let leftMargin = 0.42;
+    if (ps.leftBound === 'wall') {
+      const ext = wallExtentForSide(-1, ps.wallSide, roofStyle, boreBlend);
+      leftPad = ext.pad;
+      leftMargin = ext.margin;
+    }
+    let rightPad = dropPad;
+    let rightMargin = 0.42;
+    if (ps.rightBound === 'wall') {
+      const ext = wallExtentForSide(1, ps.wallSide, roofStyle, boreBlend);
+      rightPad = ext.pad;
+      rightMargin = ext.margin;
+    }
+    const minLedgeD = -(effHW + leftPad) - extraLeft;
+    const maxLedgeD = effHW + rightPad + extraRight;
 
     let groundY = ps.ledgeY;
     let slopeTan = ps.slopeTan;
@@ -3680,31 +3861,30 @@ export class CanyonPath {
       }
     }
 
-    return {
-      groundY,
-      ledgeY: ps.ledgeY,
-      slopeTan,
-      isOnLedge,
-      isKicker,
-      isDropLip,
-      halfWidth: effHW,
-      minLedgeD,
-      maxLedgeD,
-      leftWallMargin: leftWallExt.margin,
-      rightWallMargin: rightWallExt.margin,
-      wallSide: ps.wallSide,
-      leftBound: ps.leftBound,
-      rightBound: ps.rightBound,
-      onBridgeStyle: ps.onBridge ? ps.onBridge.style : null,
-      isPit: pit > 1,
-      isGapAir: false,
-      activeJump: null,
-    };
+    out.groundY = groundY;
+    out.ledgeY = ps.ledgeY;
+    out.slopeTan = slopeTan;
+    out.isOnLedge = isOnLedge;
+    out.isKicker = isKicker;
+    out.isDropLip = isDropLip;
+    out.halfWidth = effHW;
+    out.minLedgeD = minLedgeD;
+    out.maxLedgeD = maxLedgeD;
+    out.leftWallMargin = leftMargin;
+    out.rightWallMargin = rightMargin;
+    out.wallSide = ps.wallSide;
+    out.leftBound = ps.leftBound;
+    out.rightBound = ps.rightBound;
+    out.onBridgeStyle = ps.onBridge ? ps.onBridge.style : null;
+    out.isPit = pit > 1;
+    out.isGapAir = false;
+    out.activeJump = null;
+    return out;
   }
 
   /** Converts (s, d, y) into 3D world coordinates on the given branch */
   toWorld(s: number, d: number, y: number, branch: PathBranch = 'main'): THREE.Vector3 {
-    const ps = this.samplePath(s, branch);
+    const ps = this.samplePathInto(s, branch, this.toWorldSample);
     return new THREE.Vector3(
       ps.trailPos.x + ps.right2D.x * d,
       y,

@@ -347,6 +347,10 @@ export function computeStuntArcLength(stunt: StuntDef): number {
   return total;
 }
 
+const quatBack = new THREE.Vector3();
+const quatBasis = new THREE.Matrix4();
+const quatRoll = new THREE.Quaternion();
+
 /** Builds a gimbal-free world quaternion from a StuntFrame + optional steering roll angle around tangent. */
 export function stuntFrameToQuaternion(
   frame: StuntFrame,
@@ -354,12 +358,12 @@ export function stuntFrameToQuaternion(
   targetQuat = new THREE.Quaternion()
 ): THREE.Quaternion {
   // DirtBike local axes: +X = right (binormal), +Y = up (normal), -Z = forward (tangent)
-  const back = frame.tangent.clone().negate();
-  const mat = new THREE.Matrix4().makeBasis(frame.binormal, frame.normal, back);
+  const back = quatBack.copy(frame.tangent).negate();
+  const mat = quatBasis.makeBasis(frame.binormal, frame.normal, back);
   targetQuat.setFromRotationMatrix(mat);
   if (Math.abs(steerRoll) > 1e-4) {
     // DirtBike forward is -Z while frame.tangent is +forward; negate angle so right steer leans right into the turn
-    const rollQ = new THREE.Quaternion().setFromAxisAngle(frame.tangent, -steerRoll);
+    const rollQ = quatRoll.setFromAxisAngle(frame.tangent, -steerRoll);
     targetQuat.premultiply(rollQ);
   }
   return targetQuat;
