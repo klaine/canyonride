@@ -10,6 +10,9 @@ const MARGIN = 0.75;
 /** Be in the clear this long (m) before a hazard, and stay there as long after. */
 const SETTLE = 5.5;
 const BLOCKED = 1e6;
+/** Preferred distance (m) from a washout's pit edge, and the cost per metre short of it. */
+const WASHOUT_COMFORT = 1.0;
+const WASHOUT_LEAN = 3;
 
 export interface LedgeSlice {
   halfWidth: number;
@@ -62,6 +65,8 @@ export function bakeSafeLine(
               : MARGIN;
         const across = Math.abs(d - hz.d) - hz.halfSpan - pad;
         if (across < 0) here += BLOCKED * -across;
+        // Past the hard edge, still lean away from a pit where the lane allows: a nudge must not drop a rider in
+        else if (hz.kind === 'washout' && across < WASHOUT_COMFORT - pad) here += WASHOUT_LEAN * (WASHOUT_COMFORT - pad - across);
       }
       let best = Infinity;
       let bestMove = 0;

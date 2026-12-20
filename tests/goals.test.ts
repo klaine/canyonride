@@ -134,3 +134,23 @@ test('holding NAC and SUPER together in the air clicks heels once, manual only',
   assert.equal(priv.jumpRawPoints, 260);
   assert.equal((run(true) as unknown as { jumpLabels: string[] }).jumpLabels.includes('HEEL CLICKER'), false);
 });
+
+test('the safe line keeps off washout pit edges wherever the lane has room', () => {
+  let total = 0;
+  let tight = 0;
+  for (const seed of ['SEED-3', 'SEED-10', 'SEED-17', 'SEED-24', 'SEED-31', 'SEED-38']) {
+    const path = new CanyonPath(seed, createCanyonTheme(seed), 'descent', {});
+    for (const h of path.layout.hazards) {
+      if (h.kind !== 'washout') continue;
+      let clear = Infinity;
+      for (let s = Math.ceil(h.s - h.length / 2); s <= h.s + h.length / 2; s++) {
+        clear = Math.min(clear, Math.abs(path.safeLine(s) - h.d) - h.halfSpan);
+      }
+      assert.ok(clear >= 0.3 - 1e-3, `${seed} washout at ${h.s}: ${clear.toFixed(2)} m from the pit`);
+      total++;
+      if (clear < 0.8) tight++;
+    }
+  }
+  assert.ok(total >= 5, `only ${total} washouts checked`);
+  assert.ok(tight / total < 0.3, `${tight} of ${total} washouts still pass within 0.8 m`);
+});
