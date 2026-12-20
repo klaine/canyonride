@@ -2265,7 +2265,8 @@ body.touch-active .mobile-hud-bar {
   touch-action: none;
 }
 
-.touch-controls.steer-tilt:not(.is-glider) .touch-steer-zone {
+/* Tilt has no pad to draw, but the zone stays live so a tap on the steering side can re-level the phone */
+.touch-controls.steer-tilt:not(.is-glider) .touch-steer-zone > * {
   display: none;
 }
 
