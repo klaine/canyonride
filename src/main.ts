@@ -1307,7 +1307,9 @@ class CanyonRideApp {
     try {
       const url = new URL(window.location.href);
       const params = url.searchParams;
-      if (params.has('daily') && seedStr === dailySeed(new Date())) {
+      const now = new Date();
+      const keepDaily = params.has('daily') && seedStr === dailySeed(now);
+      if (keepDaily) {
         params.delete('seed');
       } else {
         params.delete('daily');
@@ -1319,10 +1321,12 @@ class CanyonRideApp {
         else params.delete(key);
       };
       const isCircuit = this.route === 'circuit';
-      setOrDelete('route', this.route === 'descent' ? null : this.route);
+      // ?daily brings the weekday's route by itself: naming today's would pin a refreshed or shared link to it
+      const dailyOwnRoute = keepDaily && this.route === dailyRoute(now);
+      setOrDelete('route', dailyOwnRoute || (!keepDaily && this.route === 'descent') ? null : this.route);
       setOrDelete('style', !isCircuit && this.route !== 'glider' && this.linearArchetype !== 'auto' ? this.linearArchetype : null);
       setOrDelete('circuit', isCircuit && this.circuitArchetype !== 'auto' ? this.circuitArchetype : null);
-      setOrDelete('circuitMode', isCircuit ? this.circuitMode : null);
+      setOrDelete('circuitMode', isCircuit && !(dailyOwnRoute && this.circuitMode === 'race') ? this.circuitMode : null);
       setOrDelete('biome', this.customOptions.biome && this.customOptions.biome !== 'auto' ? this.customOptions.biome : null);
       setOrDelete('time', this.customOptions.timeOfDay && this.customOptions.timeOfDay !== 'auto' ? this.customOptions.timeOfDay : null);
       setOrDelete('weather', this.customOptions.weather && this.customOptions.weather !== 'auto' ? this.customOptions.weather : null);
