@@ -81,6 +81,7 @@ import { formatTime, HUDController, GamePhase } from './ui/HUDController';
 import { TOUCH_STEER_STYLES, TouchControls, type TouchSteerStyle } from './ui/TouchControls';
 import { DebugModal } from './ui/DebugModal';
 import { ControlsModal } from './ui/ControlsModal';
+import { bindModalFocus } from './ui/ModalFocus';
 import {
   buildDebugSnapshot,
   captureCanvasPng,
@@ -425,6 +426,7 @@ class CanyonRideApp {
         this.enterFreeCam(this.phaseBeforeDebug === 'playing' ? 'playing' : 'paused');
       },
     });
+    bindModalFocus();
     this.controlsModal = new ControlsModal(this.input, () => {
       this.hud.updateControlsSummary(
         this.input.getControlProfile(),
