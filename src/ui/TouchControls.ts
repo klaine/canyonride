@@ -760,8 +760,10 @@ export class TouchControls {
     if (this.coachSteerUsed > 0.6) this.coachSteerDone = true;
     // Nobody reads a tip for longer than this; it goes even if the thumb never did the thing
     const timedOut = this.coachTime > 14;
-    this.coachSteer.classList.toggle('done', this.coachSteerDone || timedOut);
-    this.coachAct.classList.toggle('done', this.coachActDone || timedOut);
+    // Never cover the view while the bike is in the air
+    const hold = this.airborne;
+    this.coachSteer.classList.toggle('done', this.coachSteerDone || timedOut || hold);
+    this.coachAct.classList.toggle('done', this.coachActDone || timedOut || hold);
     if ((this.coachSteerDone && this.coachActDone && this.coachTime > 2) || this.coachTime > 15) {
       this.coachActive = false;
       this.coach.classList.add('hidden');

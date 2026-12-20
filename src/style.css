@@ -2562,10 +2562,17 @@ body.touch-active .mobile-hud-bar {
   gap: 2px;
   padding: 7px 11px;
   border-radius: 10px;
-  border-inline-start: 3px solid var(--sun-gold);
+  /* Physical edge and ltr text: lefty mode mirrors the box's position, not how it reads */
+  border-left: 3px solid var(--sun-gold);
   background: rgba(14, 9, 7, 0.78);
   pointer-events: none;
   transition: opacity 0.4s ease, transform 0.4s ease;
+}
+
+.touch-coach-tip strong,
+.touch-coach-tip span {
+  direction: ltr;
+  text-align: left;
 }
 
 .touch-coach-tip strong {
@@ -2593,8 +2600,15 @@ body.touch-active .mobile-hud-bar {
 }
 
 .touch-controls.manual-gas .touch-coach-act {
-  inset-inline-end: calc(var(--edge-end) + var(--jump) + 26 * var(--u));
-  bottom: calc(var(--edge-b) + var(--jump) + 44 * var(--u));
+  /* Above the JUMP column, off the road */
+  inset-inline-end: var(--edge-end);
+  bottom: calc(var(--edge-b) + 2 * var(--jump) + 36 * var(--u));
+}
+
+@media (orientation: landscape) {
+  .touch-controls.manual-gas .touch-coach-act {
+    max-width: min(36vw, 250px);
+  }
 }
 
 .touch-coach-steer {
