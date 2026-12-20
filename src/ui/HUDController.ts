@@ -27,6 +27,9 @@ import type {
   WeatherId,
 } from '../world/CanyonTheme';
 
+/** Seconds of a run the seed / biome line stays on the top-left panel. */
+const SEED_BADGE_SECONDS = 8;
+
 export interface SplitPlayerHudSnap {
   place: number;
   progress: number;
@@ -509,6 +512,7 @@ export class HUDController {
   private prevAmmoText = '';
   private prevAmmoCount = -1;
   private prevCamLabel = '';
+  private prevShowSeed = true;
   private prevMuteLabel = '';
   private prevTrailNote: string | null = null;
   private prevGoals = '';
@@ -1871,6 +1875,12 @@ export class HUDController {
     if (seedBadge !== this.prevSeedBadge) {
       this.prevSeedBadge = seedBadge;
       this.hudSeedBadge.textContent = seedBadge;
+    }
+    // The seed line is orientation for the first moments; the pause menu and title keep it.
+    const showSeed = snap.runTime < SEED_BADGE_SECONDS;
+    if (showSeed !== this.prevShowSeed) {
+      this.prevShowSeed = showSeed;
+      this.hudSeedBadge.classList.toggle('hidden', !showSeed);
     }
 
     const progressPct = snap.isGlider

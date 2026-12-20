@@ -364,9 +364,16 @@ body.touch-active.playing-cursor {
   justify-content: space-between;
   margin-top: 6px;
   font-family: var(--font-hud);
-  font-size: 0.68rem;
-  letter-spacing: 0.09em;
+  font-size: 0.7rem;
+  letter-spacing: 0.06em;
   color: var(--muted-stone);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+}
+
+.descent-sub #hud-progress-pct {
+  margin-inline-start: auto;
+  padding-inline-start: 8px;
+  white-space: nowrap;
 }
 
 .hud-mode-badges {
@@ -1639,7 +1646,8 @@ body.mode-glider.touch-active .glider-only-controls.controls-grid-touch {
 .goal-list-hud {
   margin-top: 8px;
   gap: 2px;
-  font-size: 0.66rem;
+  font-size: 0.74rem;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
 }
 
 .goal-list-hud li.just-done {
