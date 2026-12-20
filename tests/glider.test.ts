@@ -79,3 +79,23 @@ test('ring pass needs a downstream crossing of the hoop disc, not a fly-by', () 
   assert.equal(g.checkRings(new THREE.Vector3(0, 100, 2), new THREE.Vector3(0, 100, -2)), ring);
   assert.ok(g.lastRingMiss < 0.01);
 });
+
+test('glider course mixes in boost rings and slalom ribbons that count once', async () => {
+  const { buildGliderCourse } = await import('../src/world/GliderCourse');
+  const kinds = new Set<string>();
+  for (const seed of ['GL-0', 'GL-1', 'GL-2', 'GL-3', 'GL-4', 'GL-5', 'GL-6', 'GL-7']) {
+    const path = new CanyonPath(seed, createCanyonTheme(seed), 'glider', {});
+    const course = buildGliderCourse(path, {} as never);
+    for (const r of course.rings) kinds.add(r.kind);
+    const ribbons = new Map<number, number>();
+    for (const r of course.rings) if (r.kind === 'slalom') ribbons.set(r.ribbonId!, (ribbons.get(r.ribbonId!) ?? 0) + 1);
+    for (const n of ribbons.values()) assert.equal(n, 5);
+    for (let i = 1; i < course.rings.length; i++) assert.ok(course.rings[i].s >= course.rings[i - 1].s);
+    assert.equal(course.rings[course.rings.length - 1].kind, 'finish');
+    const glider = new GliderPhysics(path, course, new TrickSystem(), { castRay: () => null } as unknown as WorldObstacleIndex);
+    const singles = course.rings.filter((r) => r.kind !== 'finish' && r.kind !== 'slalom').length;
+    assert.equal(glider.totalRings, singles + ribbons.size);
+    course.dispose();
+  }
+  assert.ok(kinds.has('boost') && kinds.has('slalom'), [...kinds].join());
+});

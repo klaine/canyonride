@@ -179,7 +179,15 @@ export class GliderPhysics {
     this.tricks = tricks;
     this.obstacles = obstacles;
     this.sampleVisualTerrainSurface = sampleVisualTerrainSurface;
-    this.totalRings = course.rings.filter((r) => r.kind !== 'finish').length;
+    // A slalom ribbon of gates is one ring for the HUD total and the ring goal; the finish gate is not counted.
+    const ribbons = new Set<number>();
+    let singles = 0;
+    for (const r of course.rings) {
+      if (r.kind === 'finish') continue;
+      if (r.kind === 'slalom' && r.ribbonId !== undefined) ribbons.add(r.ribbonId);
+      else singles++;
+    }
+    this.totalRings = singles + ribbons.size;
     this.resetToStart();
   }
 
@@ -226,6 +234,7 @@ export class GliderPhysics {
     this.lastCliffClearance = 40;
     this.ringsPassed = 0;
     this.ringStreak = 0;
+    this.ribbonsCleared = 0;
     this.lastRingMiss = 0;
     this.thermalsCaught = 0;
     this.bridgesUnder = 0;
@@ -587,32 +596,53 @@ export class GliderPhysics {
         events.finished = true;
         return events;
       }
-      this.ringsPassed++;
-      this.ringStreak++;
-      this.rollChain = 0;
-      this.proxRollChain = 0;
-      this.hp = Math.min(this.maxHp, this.hp + 8);
-      this.tricks.bumpMultiplier(ringHit.kind === 'under_bridge' ? 2 : 1);
-      if (ringHit.kind === 'under_bridge') {
-        this.bridgesUnder++;
-        const lbl = ringHit.bridgeStyle === 'rock_arch' ? 'THREADED ARCH!' : 'UNDER THE BRIDGE!';
-        this.tricks.pushCallout(lbl, 850, 'bonus', true);
-        this.grantOverdrive(3.0, 7.5);
-        events.underBridge = true;
-      } else if (ringHit.kind === 'river') {
-        this.tricks.pushCallout('RIVER GATE', 500, 'bonus', true);
-        this.grantOverdrive(2.4, 6.5);
+      if (ringHit.kind === 'slalom') {
+        this.tricks.pushCallout('GATE', 120, 'bonus', true);
+        let cleared = true;
+        for (let i = 0; i < this.course.rings.length; i++) {
+          const r = this.course.rings[i];
+          if (r.ribbonId === ringHit.ribbonId && !r.passed) cleared = false;
+        }
+        if (cleared) {
+          this.ringsPassed++;
+          this.ringStreak++;
+          this.ribbonsCleared++;
+          this.hp = Math.min(this.maxHp, this.hp + 8);
+          this.tricks.bumpMultiplier(1);
+          this.tricks.pushCallout('RIBBON CLEARED', 800, 'bonus', true);
+          this.grantOverdrive(3.0, 8.0);
+        }
       } else {
-        this.tricks.pushCallout('SKY RING', 400, 'bonus', true);
-        this.grantOverdrive(2.2, 6.0);
-      }
-      if (this.lastRingMiss < 0.35) {
-        this.tricks.pushCallout('PERFECT', 150, 'bonus', true);
-        this.hp = Math.min(this.maxHp, this.hp + 4);
-      }
-      if (this.ringStreak === 3 || (this.ringStreak > 3 && this.ringStreak % 5 === 0)) {
-        this.tricks.bumpMultiplier(1);
-        this.tricks.pushCallout(`RING STREAK x${this.ringStreak}`, 0, 'bonus', false);
+        this.ringsPassed++;
+        this.ringStreak++;
+        this.rollChain = 0;
+        this.proxRollChain = 0;
+        if (ringHit.kind !== 'boost') this.hp = Math.min(this.maxHp, this.hp + 8);
+        this.tricks.bumpMultiplier(ringHit.kind === 'under_bridge' ? 2 : 1);
+        if (ringHit.kind === 'under_bridge') {
+          this.bridgesUnder++;
+          const lbl = ringHit.bridgeStyle === 'rock_arch' ? 'THREADED ARCH!' : 'UNDER THE BRIDGE!';
+          this.tricks.pushCallout(lbl, 850, 'bonus', true);
+          this.grantOverdrive(3.0, 7.5);
+          events.underBridge = true;
+        } else if (ringHit.kind === 'boost') {
+          this.tricks.pushCallout('JET STREAM', 600, 'bonus', true);
+          this.grantOverdrive(2.5, 9.0);
+        } else if (ringHit.kind === 'river') {
+          this.tricks.pushCallout('RIVER GATE', 500, 'bonus', true);
+          this.grantOverdrive(2.4, 6.5);
+        } else {
+          this.tricks.pushCallout('SKY RING', 400, 'bonus', true);
+          this.grantOverdrive(2.2, 6.0);
+        }
+        if (this.lastRingMiss < 0.35) {
+          this.tricks.pushCallout('PERFECT', 150, 'bonus', true);
+          this.hp = Math.min(this.maxHp, this.hp + 4);
+        }
+        if (this.ringStreak === 3 || (this.ringStreak > 3 && this.ringStreak % 5 === 0)) {
+          this.tricks.bumpMultiplier(1);
+          this.tricks.pushCallout(`RING STREAK x${this.ringStreak}`, 0, 'bonus', false);
+        }
       }
     }
 
@@ -759,6 +789,7 @@ export class GliderPhysics {
   lastRingMiss = 0;
   /** Rings threaded in a row without letting one slip behind. */
   ringStreak = 0;
+  ribbonsCleared = 0;
 
   private checkRings(prevPos: THREE.Vector3, curPos: THREE.Vector3): GliderRingDef | null {
     this.tmpSeg.subVectors(curPos, prevPos);
@@ -998,6 +1029,12 @@ export class GliderPhysics {
         }
         if (r.kind === 'under_bridge') {
           return { text: `DIVE UNDER BRIDGE · ${Math.round(ds)}M`, warning: false };
+        }
+        if (r.kind === 'slalom') {
+          return { text: `SLALOM RIBBON · ${Math.round(ds)}M${altHint}`, warning: false };
+        }
+        if (r.kind === 'boost') {
+          return { text: `JET STREAM RING · ${Math.round(ds)}M${altHint}`, warning: false };
         }
         return {
           text: `${r.kind === 'river' ? 'RIVER GATE' : 'SKY RING'} · ${Math.round(ds)}M${altHint}`,

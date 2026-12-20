@@ -9,7 +9,9 @@ export interface GliderRingDef {
   position: THREE.Vector3;
   forward: THREE.Vector3;
   radius: number;
-  kind: 'sky' | 'river' | 'under_bridge' | 'finish';
+  kind: 'sky' | 'river' | 'under_bridge' | 'finish' | 'boost' | 'slalom';
+  /** Gates of one slalom ribbon share an id; the ribbon pays out when all are threaded. */
+  ribbonId?: number;
   passed: boolean;
   /** Set by the flight model once the glider has flown past without threading it. */
   missed?: boolean;
@@ -274,6 +276,9 @@ export function buildGliderCourse(
 
   const finishS = path.totalLength - 42;
   const ringSpacing = 175;
+  type Gorge = ReturnType<typeof gorgeAt>;
+  const glideGuideAt = (g: Gorge, at: number) =>
+    THREE.MathUtils.lerp(launchOrigin.y - 24, g.dw.riverY + 42, Math.pow(at / Math.max(1, finishS), 0.92));
   for (let s = 140; s < finishS - 110; s += ringSpacing) {
     const jitterS = s + rng.range(-26, 26);
     if (usedRingS.some((us) => Math.abs(us - jitterS) < 88)) continue;
@@ -281,7 +286,7 @@ export function buildGliderCourse(
     const g = gorgeAt(jitterS);
     const frac = jitterS / Math.max(1, finishS);
     // Natural glide envelope dropping gradually from upper rim down toward canyon mouth
-    const glideGuideY = THREE.MathUtils.lerp(launchOrigin.y - 24, g.dw.riverY + 42, Math.pow(frac, 0.92));
+    const glideGuideY = glideGuideAt(g, jitterS);
     const maxLat = Math.max(4, Math.min(22, g.wallSpan * 0.22));
     // Keep the opening ring cleanly centered in the gorge as an inviting first gate
     const lat = s === 140 ? 0 : rng.range(-maxLat, maxLat);
@@ -307,6 +312,52 @@ export function buildGliderCourse(
       passed: false,
     });
     usedRingS.push(jitterS);
+  }
+
+  // Variety pass on its own stream so the base course above keeps its layout. One draw per ring, whatever happens.
+  const rng2 = new SeededRandom(`${path.seed}-glider-course-v2`);
+  const baseRings = rings.slice().sort((a, b) => a.s - b.s);
+  let nextRibbonId = 1;
+  for (const r of baseRings) {
+    const u = rng2.next();
+    const swing = rng2.next() < 0.5 ? -1 : 1;
+    if (r.kind !== 'sky' || r.s < 250 || r.s > finishS - 260) continue;
+    const g = gorgeAt(r.s);
+    if (u < 0.14) {
+      // Slalom ribbon: five tight gates 40 m apart, alternating sides, in place of this ring
+      const clear = rings.every((o) => o === r || o.kind === 'slalom' || Math.abs(o.s - r.s) >= 120);
+      if (!clear) continue;
+      const lat = Math.max(4, Math.min(13, g.wallSpan * 0.2));
+      const guide0 = glideGuideAt(g, r.s);
+      const ribbonId = nextRibbonId++;
+      rings.splice(rings.indexOf(r), 1);
+      for (let k = 0; k < 5; k++) {
+        const gs = r.s + (k - 2) * 40;
+        const gk = gorgeAt(gs);
+        const pos = gk.mid.clone().addScaledVector(gk.right, (k % 2 === 0 ? swing : -swing) * lat);
+        pos.y = THREE.MathUtils.clamp(
+          r.position.y + glideGuideAt(gk, gs) - guide0,
+          gk.dw.riverY + 20,
+          Math.max(gk.dw.leftY, gk.dw.rightY) + 38
+        );
+        rings.push({
+          id: nextRingId++,
+          s: gs,
+          position: pos,
+          forward: gk.fwd.clone(),
+          radius: 6,
+          kind: 'slalom',
+          ribbonId,
+          passed: false,
+        });
+      }
+    } else if (u < 0.28) {
+      // Jet-stream boost ring, only where the gorge runs straight so the speed is not wasted on a bend
+      if (g.fwd.dot(gorgeAt(r.s + 120).fwd) > 0.985) {
+        r.kind = 'boost';
+        r.radius = 13;
+      }
+    }
   }
 
   // Sort rings along canyon progression and append monumental Finish Gate
@@ -384,7 +435,11 @@ export function buildGliderCourse(
           ? new THREE.Color(0xff7733)
           : r.kind === 'river'
             ? new THREE.Color(0x5ae6ff)
-            : new THREE.Color(0xffca4a);
+            : r.kind === 'boost'
+              ? new THREE.Color(0xff5cf0)
+              : r.kind === 'slalom'
+                ? new THREE.Color(0xb6ff4a)
+                : new THREE.Color(0xffca4a);
 
     const haloMat = track(
       new THREE.MeshBasicMaterial({
