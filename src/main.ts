@@ -4032,6 +4032,11 @@ class CanyonRideApp {
             this.skyRig.update(slot.physics.renderPos, slot.physics.renderForwardDir, this.elapsed);
             // Each pane sits under its own rider's cloud; the sun light is shared, so set it per pane.
             this.updateCloudLighting(slot.physics.renderPos);
+            // Rain, snow and dust boxes wrap around a camera, so each pane needs its own.
+            this.world.atmosphere.follow(
+              slot.cameraRig.camera.position,
+              this.world.path.tunnelCover(slot.physics.s, slot.physics.branch)
+            );
           },
         };
       });

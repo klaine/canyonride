@@ -13,6 +13,8 @@ import { IS_MOBILE_LITE } from '../core/DeviceProfile';
 export interface CanyonAtmosphereRig {
   group: THREE.Group;
   update: (cameraPos: THREE.Vector3, time: number, speedNorm: number, tunnelCover?: number) => void;
+  /** Re-centres the dust, rain and snow boxes on a camera (split-screen calls it before each pane renders). */
+  follow: (cameraPos: THREE.Vector3, tunnelCover?: number) => void;
   dispose: () => void;
 }
 
@@ -779,21 +781,26 @@ export function buildCanyonAtmosphere(
 
   const dummy = new THREE.Object3D();
 
+  const follow = (cameraPos: THREE.Vector3, tunnelCover = 0) => {
+    moteMat.uniforms.uCamPos.value.copy(cameraPos);
+    // Attenuate outdoor rain & blowing desert dust inside covered caves & rock tunnels!
+    const outdoor = Math.max(0, 1 - tunnelCover * 1.35);
+    moteMat.uniforms.uDustOpacity.value = baseDustOpacity * (0.25 + 0.75 * outdoor);
+    if (rainMat) {
+      rainMat.uniforms.uCamPos.value.copy(cameraPos);
+      rainMat.uniforms.uRainIntensity.value = rainIntensity * outdoor;
+    }
+    if (snowMat) {
+      snowMat.uniforms.uCamPos.value.copy(cameraPos);
+      snowMat.uniforms.uSnowIntensity.value = snowIntensity * outdoor;
+    }
+  };
+
   return {
     group,
+    follow,
     update(cameraPos: THREE.Vector3, time: number, _speedNorm: number, tunnelCover = 0) {
-      moteMat.uniforms.uCamPos.value.copy(cameraPos);
-      // Attenuate outdoor rain & blowing desert dust inside covered caves & rock tunnels!
-      const outdoor = Math.max(0, 1 - tunnelCover * 1.35);
-      moteMat.uniforms.uDustOpacity.value = baseDustOpacity * (0.25 + 0.75 * outdoor);
-      if (rainMat) {
-        rainMat.uniforms.uCamPos.value.copy(cameraPos);
-        rainMat.uniforms.uRainIntensity.value = rainIntensity * outdoor;
-      }
-      if (snowMat) {
-        snowMat.uniforms.uCamPos.value.copy(cameraPos);
-        snowMat.uniforms.uSnowIntensity.value = snowIntensity * outdoor;
-      }
+      follow(cameraPos, tunnelCover);
 
       let activeCount = 0;
       const maxDistSq = 920 * 920;
