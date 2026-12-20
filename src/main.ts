@@ -3405,6 +3405,11 @@ class CanyonRideApp {
     this.syncSplitViewports();
   }
 
+  /** Solo finish / game-over: the title orbit keeps the scene alive behind the card, minus the last frame's effects. */
+  private isSoloResults(): boolean {
+    return (this.phase === 'finished' || this.phase === 'gameover') && !this.isSplitScreen;
+  }
+
   private loop(nowMs: number): void {
     try {
       const frameWallMs = nowMs - this.lastFrameMs;
@@ -3538,7 +3543,7 @@ class CanyonRideApp {
       }
     } else if (this.phase === 'freecam' && this.worldReady) {
       this.stepFreeCam(rawDt, zoomSteps);
-    } else if (this.phase === 'title') {
+    } else if (this.phase === 'title' || this.isSoloResults()) {
       this.bike.setFirstPersonView(false);
       this.glider.setFirstPersonView(false);
       if (this.worldReady) {
@@ -3671,7 +3676,7 @@ class CanyonRideApp {
       });
       this.splitRenderer.render(this.playerCount as SplitPlayerCount, this.splitLayout, viewports);
     } else {
-      if (this.phase === 'title') {
+      if (this.phase === 'title' || this.isSoloResults()) {
         const aspect = window.innerWidth / Math.max(1, window.innerHeight);
         if (Math.abs(this.cameraRig.camera.aspect - aspect) > 1e-4) {
           this.cameraRig.camera.aspect = aspect;
