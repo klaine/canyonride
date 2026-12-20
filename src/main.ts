@@ -366,7 +366,11 @@ class CanyonRideApp {
     bike: null,
     tricks: new TrickSystem(),
     combat: null,
-    cameraRig: new CameraRig(1),
+    cameraRig: (() => {
+      const rig = new CameraRig(1);
+      rig.portraitFov = false;
+      return rig;
+    })(),
     autoAim: new AutoAim(),
     physics: null,
     input: null,

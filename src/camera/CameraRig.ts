@@ -69,6 +69,16 @@ export class CameraRig {
     this.camera = new THREE.PerspectiveCamera(64, aspect, 0.25, 11000);
   }
 
+  /** Solo views only: split-screen panes keep their authored framing. */
+  portraitFov = true;
+
+  /** Chase FOVs are vertical, so a portrait phone would see ~30 deg across. Widen until the horizontal view is about 52 deg. */
+  private portraitFloor(): number {
+    const aspect = this.camera.aspect;
+    if (!this.portraitFov || aspect >= 1) return 0;
+    return Math.min(92, (2 * Math.atan(Math.tan((52 * Math.PI) / 360) / aspect) * 180) / Math.PI);
+  }
+
   private setCameraLens(near: number, fov: number): void {
     if (this.camera.near !== near || Math.abs(this.camera.fov - fov) > 1e-4) {
       this.camera.near = near;
@@ -649,7 +659,8 @@ export class CameraRig {
       (physics.airTime > 0.25 ? 3 : 0) +
       (physics.isOverdrive ? 4.5 : 0) +
       stuntFovBoost;
-    const nextFov = this.camera.fov + (targetFov - this.camera.fov) * (1 - Math.exp(-5.5 * dt));
+    const wideFov = Math.max(targetFov, this.portraitFloor() + speedNorm * 4);
+    const nextFov = this.camera.fov + (wideFov - this.camera.fov) * (1 - Math.exp(-5.5 * dt));
     this.setCameraLens(0.25, nextFov);
   }
 
@@ -801,7 +812,8 @@ export class CameraRig {
     this.camera.lookAt(this.smoothLook);
 
     const targetFov = 50 + speedNorm * 4.5 + airBoost * 2.8 + Math.max(rearSweepW * 8.5, bb * 14.0);
-    const nextFov = this.camera.fov + (targetFov - this.camera.fov) * Math.min(1, dt * 5.5);
+    const nextFov =
+      this.camera.fov + (Math.max(targetFov, this.portraitFloor()) - this.camera.fov) * Math.min(1, dt * 5.5);
     this.setCameraLens(0.25, nextFov);
   }
 
