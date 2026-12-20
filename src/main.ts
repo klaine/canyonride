@@ -3725,7 +3725,7 @@ class CanyonRideApp {
             this.world.moments.resetNonBridgeMoments();
           }
           if (this.tricks.multiplier > 1) {
-            this.tricks.pushCallout('LAP CHAIN BONUS', 250 * this.tricks.multiplier, 'bonus', false);
+            this.tricks.pushCallout('LAP CHAIN BONUS', 250, 'bonus', true);
           }
           this.lapMutationBadge = isInfinite
             ? ev.nextLap >= 3
@@ -4168,7 +4168,7 @@ class CanyonRideApp {
           this.world.encounters.resetForNextLap();
         }
         if (tricks.multiplier > 1) {
-          tricks.pushCallout('LAP CHAIN BONUS', 250 * tricks.multiplier, 'bonus', false);
+          tricks.pushCallout('LAP CHAIN BONUS', 250, 'bonus', true);
         }
         this.audio.playGoalDone();
       }

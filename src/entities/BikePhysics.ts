@@ -770,7 +770,7 @@ export class BikePhysics {
         this.grantOverdrive(1.85);
         if ((this.boostPadCooldowns.get(bp.id) ?? 0) <= 0) {
           this.boostPadCooldowns.set(bp.id, 3.5);
-          this.tricks.pushCallout(bp.style === 'steam_jet' ? 'STEAM LAUNCH!' : 'BOOST RAILS!', 120, 'bonus', false);
+          this.tricks.pushCallout(bp.style === 'steam_jet' ? 'STEAM LAUNCH!' : 'BOOST RAILS!', 120, 'bonus', true);
           events.thermalBoost = true;
         }
       }
