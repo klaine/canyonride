@@ -315,6 +315,7 @@ const SKY_LIVE_VOLUMETRIC_FRAG = /* glsl */ `
 uniform vec3 uSunDir;
 uniform float uTime;
 uniform float uFrameSeed;
+uniform vec3 uViewOrigin;
 uniform vec3 uSkyZenith;
 uniform vec3 uSkyMid;
 uniform vec3 uSkyHorizCool;
@@ -346,7 +347,7 @@ float noise3(vec3 x) {
   );
 }
 
-float liveCloudDensity(vec3 p, bool fine) {
+float liveCloudDensity(vec3 p, vec3 ro, bool fine) {
   float h = (p.y - CLOUD_BASE) / (CLOUD_TOP - CLOUD_BASE);
   if (h <= 0.0 || h >= 1.0) return 0.0;
   // Sync drift with CloudShadows.ts CLOUD_WIND (7.0, 3.2 m/s) + gentle upward convective evolution
@@ -355,7 +356,7 @@ float liveCloudDensity(vec3 p, bool fine) {
   float shape = noise3(q) * 0.56 + noise3(q * 2.3 + 4.1) * 0.29 + noise3(q * 5.1 + 9.2) * 0.15;
   float profile = smoothstep(0.0, 0.08, h) * (1.0 - smoothstep(0.26, 1.0, h) * 0.85);
   float threshold = mix(0.70, 0.33, clamp(uCloudCoverage, 0.0, 1.0));
-  float nearSun = smoothstep(0.93, 0.995, dot(normalize(p), normalize(uSunDir)));
+  float nearSun = smoothstep(0.93, 0.995, dot(normalize(p - ro), normalize(uSunDir)));
   threshold += nearSun * 0.14 * (1.0 - smoothstep(0.7, 0.95, uCloudCoverage));
   float d = smoothstep(threshold, threshold + 0.16, shape * mix(0.72, 1.08, profile));
   d *= smoothstep(0.0, 0.07, h);
@@ -392,8 +393,10 @@ void main() {
     sunThrough *= 1.0 - cirrus * 0.5;
 
     if (uCloudCoverage > 0.03) {
-      float tNear = CLOUD_BASE / dir.y;
-      float tFar = min(CLOUD_TOP / dir.y, tNear + 8600.0);
+      // World-anchored clouds: march from the real view position (capped so a high glider still has sky above it).
+      vec3 ro = vec3(uViewOrigin.x, min(uViewOrigin.y, CLOUD_BASE - 250.0), uViewOrigin.z);
+      float tNear = (CLOUD_BASE - ro.y) / dir.y;
+      float tFar = min((CLOUD_TOP - ro.y) / dir.y, tNear + 8600.0);
       const int STEPS = 28;
       float stepLen = (tFar - tNear) / float(STEPS);
       // Spatio-temporal golden-ratio blue-noise jitter resolved cleanly by TAA!
@@ -407,15 +410,15 @@ void main() {
       float trans = 1.0;
 
       for (int i = 0; i < STEPS; i++) {
-        vec3 p = dir * t;
-        float d = liveCloudDensity(p, true);
+        vec3 p = ro + dir * t;
+        float d = liveCloudDensity(p, ro, true);
         if (d > 0.01) {
           float toSun = 0.0;
           float ls = 85.0;
           vec3 lp = p;
           for (int j = 0; j < 4; j++) {
             lp += sunDir * ls;
-            toSun += liveCloudDensity(lp, false) * ls;
+            toSun += liveCloudDensity(lp, ro, false) * ls;
             ls *= 1.85;
           }
           // Beer-Powder self-shadowing + luminous silver lining around cloud edges
@@ -487,6 +490,7 @@ export function createSkyEnvironment(
     uSunDir: { value: sunDirection.clone().normalize() },
     uTime: { value: 0 },
     uFrameSeed: { value: 0 },
+    uViewOrigin: { value: new THREE.Vector3() },
     uSkyZenith: { value: new THREE.Color(0.14, 0.32, 0.58) },
     uSkyMid: { value: new THREE.Color(0.39, 0.59, 0.80) },
     uSkyHorizCool: { value: new THREE.Color(0.76, 0.82, 0.88) },
@@ -544,7 +548,7 @@ export function createSkyEnvironment(
   let bakedSkyKey = '';
   const bakeSkyCube = (targetRenderer: THREE.WebGLRenderer): void => {
     if (!skyCube) return;
-    const { uTime: _time, uFrameSeed: _fs, uSunDiscScale: _disc, uLightning: _lit, ...look } = skyUniforms;
+    const { uTime: _time, uFrameSeed: _fs, uViewOrigin: _vo, uSunDiscScale: _disc, uLightning: _lit, ...look } = skyUniforms;
     const key = JSON.stringify(Object.values(look).map((u) => u.value));
     if (key === bakedSkyKey) return;
     bakedSkyKey = key;
@@ -1000,6 +1004,7 @@ export function createSkyEnvironment(
         hemiLight.intensity = hemiBase * (1 + lvl * 3.2);
       }
       skyUniforms.uFrameSeed.value = (skyUniforms.uFrameSeed.value + 1) % 1024;
+      skyUniforms.uViewOrigin.value.copy(playerPos);
       skyMesh.position.copy(playerPos);
 
       // Focus shadow map 14m ahead of rider so cliff overhangs, outcrops & grass cast crisp trail shadows
