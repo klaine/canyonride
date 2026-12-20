@@ -671,8 +671,6 @@ class CanyonRideApp {
       this.route = dailyRoute(new Date());
       if (this.route === 'circuit') this.circuitMode = 'race';
     }
-    // setSeed ran before these options were parsed, so write the address again with them
-    this.syncSeedUrl(this.seed);
     const urlPlayers = params.get('players')?.toLowerCase();
     const urlSplit = params.get('split')?.toLowerCase();
     const parsePlayerCount = (raw: string | null | undefined): PlayerCount | null => {
@@ -713,6 +711,9 @@ class CanyonRideApp {
     if (this.isSplitScreen && this.route === 'glider') {
       this.route = 'descent';
     }
+    // setSeed ran before these options were parsed, so write the address again with them
+    // (after split-screen has pushed a glider link back to descent)
+    this.syncSeedUrl(this.seed);
     this.input.activePlayerCount = this.playerCount;
     for (const ep of this.extraPlayers) ep.tricks.autoTricks = this.autoTricks;
     if (this.isSplitScreen && !urlAutoAim) {
