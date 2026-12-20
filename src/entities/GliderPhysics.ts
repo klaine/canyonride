@@ -36,6 +36,9 @@ const STALL_SINK = 3.5;
 const ROLL_REPEAT_DECAY = 0.5;
 const ROLL_BASE_POINTS = 350;
 const ROLL_MIN_POINTS = 50;
+const PROX_ROLL_POINTS = 550;
+/** Wall-hugging rolls fade like plain ones, but only a ring, bridge or thermal restores full pay (skims do not). */
+const PROX_ROLL_DECAY = 0.6;
 /** A roll press made while a roll or its cooldown is still running is remembered this long (s). */
 const ROLL_PRESS_BUFFER = 0.4;
 
@@ -81,6 +84,7 @@ export class GliderPhysics {
   /** Plain barrel rolls done since the last other scoring move (ring, thermal, skim, bridge). */
   private rollChain = 0;
   private crashY = 0;
+  private proxRollChain = 0;
   private rollKeyWasHeld = false;
   private rollQueuedDir: -1 | 0 | 1 = 0;
   private rollQueueTimer = 0;
@@ -205,6 +209,7 @@ export class GliderPhysics {
     this.barrelRollProgress = 0;
     this.barrelRollCooldown = 0;
     this.rollChain = 0;
+    this.proxRollChain = 0;
     this.rollKeyWasHeld = false;
     this.rollQueuedDir = 0;
     this.rollQueueTimer = 0;
@@ -457,17 +462,18 @@ export class GliderPhysics {
         this.visualRollOffset = 0;
         this.barrelRollCooldown = 0.55;
         this.barrelRollsDone++;
-        // A roll beside a wall carries its own risk and always pays in full. A plain roll in open air pays in full
+        // A roll beside a wall carries its own risk and pays more, fading on its own chain. A plain roll in open air pays in full
         // (points, multiplier, boost) only as the first one after some other scoring move; repeats fade out.
         const proximityRoll = this.proximity > 0.35;
-        const fresh = proximityRoll || this.rollChain === 0;
+        const fresh = proximityRoll ? this.proxRollChain === 0 : this.rollChain === 0;
         const pts = proximityRoll
-          ? 550
+          ? Math.max(ROLL_MIN_POINTS, Math.round(PROX_ROLL_POINTS * Math.pow(PROX_ROLL_DECAY, this.proxRollChain)))
           : Math.max(ROLL_MIN_POINTS, Math.round(ROLL_BASE_POINTS * Math.pow(ROLL_REPEAT_DECAY, this.rollChain)));
         if (fresh) this.tricks.bumpMultiplier(1);
         this.tricks.pushCallout(proximityRoll ? 'PROXIMITY BARREL ROLL!' : 'BARREL ROLL', pts, 'trick', true);
         if (fresh) this.grantOverdrive(1.4, 3.5);
-        if (!proximityRoll) this.rollChain++;
+        if (proximityRoll) this.proxRollChain++;
+        else this.rollChain++;
         events.barrelRollComplete = true;
       } else {
         // Smooth eased 360 deg roll
@@ -515,6 +521,7 @@ export class GliderPhysics {
       this.tricks.bumpMultiplier(1);
       this.tricks.pushCallout('THERMAL SOAR', 300, 'bonus', true);
       this.rollChain = 0;
+      this.proxRollChain = 0;
       this.grantOverdrive(2.0, 4.0);
       events.thermalEntered = true;
     }
@@ -576,6 +583,7 @@ export class GliderPhysics {
       }
       this.ringsPassed++;
       this.rollChain = 0;
+      this.proxRollChain = 0;
       this.hp = Math.min(this.maxHp, this.hp + 8);
       this.tricks.bumpMultiplier(ringHit.kind === 'under_bridge' ? 2 : 1);
       if (ringHit.kind === 'under_bridge') {
@@ -626,6 +634,7 @@ export class GliderPhysics {
           if (!alreadyFromRing) {
             this.bridgesUnder++;
             this.rollChain = 0;
+      this.proxRollChain = 0;
             this.tricks.bumpMultiplier(2);
             this.tricks.pushCallout(
               br.style === 'rock_arch' ? 'THREADED ARCH!' : 'UNDER THE BRIDGE!',
@@ -661,7 +670,6 @@ export class GliderPhysics {
       if (this.skimAccum >= 1.35) {
         this.skimAccum = 0;
         this.skimsScored++;
-        this.rollChain = 0;
         this.tricks.bumpMultiplier(1);
         this.tricks.pushCallout(
           this.skimKind === 'river' ? 'RIVER SKIM' : 'CLIFF SKIM',
