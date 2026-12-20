@@ -80,6 +80,7 @@ export class GliderPhysics {
   private barrelRollCooldown = 0;
   /** Plain barrel rolls done since the last other scoring move (ring, thermal, skim, bridge). */
   private rollChain = 0;
+  private crashY = 0;
   private rollKeyWasHeld = false;
   private rollQueuedDir: -1 | 0 | 1 = 0;
   private rollQueueTimer = 0;
@@ -879,6 +880,7 @@ export class GliderPhysics {
   }
 
   private triggerCrash(label: string, damage: number): void {
+    this.crashY = this.worldPos.y;
     this.applyDamage(damage);
     this.tricks.breakCombo();
     this.tricks.pushCallout(label, 0, 'crash', false);
@@ -901,7 +903,8 @@ export class GliderPhysics {
     if (fwd.lengthSq() < 1e-4) fwd.set(0, 0, -1);
     else fwd.normalize();
 
-    const safeY = Math.max(dw.riverY + 38, (dw.leftY + dw.rightY) * 0.5 + 16);
+    // Restart near the height that was lost, never above the old bench cap: a crash must not refill the glide budget.
+    const safeY = Math.min((dw.leftY + dw.rightY) * 0.5 + 16, Math.max(dw.riverY + 38, this.crashY + 10));
     this.s = resumeS;
     this.worldPos.set(mid.x, safeY, mid.z);
     this.y = safeY;
