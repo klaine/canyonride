@@ -6205,6 +6205,7 @@ class CanyonRideApp {
               inThermal: this.gliderPhysics.inThermal,
               proximity: Math.round(this.gliderPhysics.proximity * 100) / 100,
               boostCharge: Math.round(this.gliderPhysics.boostCharge * 100) / 100,
+              ...(import.meta.env.DEV ? this.devGliderPose(this.gliderPhysics) : {}),
             }
           : null,
         drops: this.worldReady
@@ -6397,7 +6398,11 @@ class CanyonRideApp {
       profileGpu: (opts?: { frames?: number; splitScene?: boolean }) =>
         this.profileGpu(opts?.frames, opts?.splitScene),
       ...(import.meta.env.DEV
-        ? { fastForward: (seconds: number) => this.devFastForward(seconds), audioLevel: () => this.audio.outputLevel() }
+        ? {
+            fastForward: (seconds: number) => this.devFastForward(seconds),
+            audioLevel: () => this.audio.outputLevel(),
+            gliderRingClearance: () => this.devGliderRingClearance(),
+          }
         : {}),
     };
   }
@@ -6425,7 +6430,7 @@ class CanyonRideApp {
         this.input.endFrame();
         left -= dt;
         sinceYield += dt;
-        if (sinceYield >= 0.25) {
+        if (sinceYield >= 0.1) {
           sinceYield = 0;
           // Lets held keys and page.evaluate through
           await new Promise((r) => setTimeout(r, 0));
@@ -6438,6 +6443,52 @@ class CanyonRideApp {
     // Two frames, so the loop has rendered the final pose whichever callback runs first
     for (let i = 0; i < 2; i++) await new Promise((r) => requestAnimationFrame(() => r(null)));
     return (window as unknown as { __CANYON_RIDE__: { getState: () => unknown } }).__CANYON_RIDE__.getState();
+  }
+
+  /**
+   * DEV: for each glider ring, the nearest collider (terrain, structures, props) found by rays from the hoop's centre
+   * across its disc and 25 m along its axis each way, so a course can be checked against everything the glider hits.
+   */
+  private devGliderRingClearance(): Array<{ id: number; kind: string; s: number; radius: number; hoop: number | null; axis: number | null }> {
+    const gp = this.gliderPhysics;
+    if (!gp || !this.worldReady) return [];
+    const side = new THREE.Vector3();
+    const up = new THREE.Vector3();
+    const dir = new THREE.Vector3();
+    return gp.course.rings.map((r) => {
+      side.set(-r.forward.z, 0, r.forward.x).normalize();
+      up.crossVectors(side, r.forward).normalize();
+      let hoop: number | null = null;
+      for (let k = 0; k < 24; k++) {
+        const a = (k / 24) * Math.PI * 2;
+        dir.copy(side).multiplyScalar(Math.cos(a)).addScaledVector(up, Math.sin(a));
+        const hit = this.world.obstacles.castRay(r.position, dir, r.radius + 1.5, r.s);
+        if (hit && (hoop === null || hit.distance < hoop)) hoop = hit.distance;
+      }
+      let axis: number | null = null;
+      for (const sgn of [-1, 1]) {
+        const hit = this.world.obstacles.castRay(r.position, dir.copy(r.forward).multiplyScalar(sgn), 25, r.s);
+        if (hit && (axis === null || hit.distance < axis)) axis = hit.distance;
+      }
+      return { id: r.id, kind: r.kind, s: Math.round(r.s), radius: r.radius, hoop, axis };
+    });
+  }
+
+  /** DEV: where the glider is and the next hoop it has not threaded, so a headless autopilot can fly the course. */
+  private devGliderPose(gp: GliderPhysics): Record<string, unknown> {
+    const next = gp.course.rings.find((r) => !r.passed && !r.missed);
+    return {
+      hp: gp.hp,
+      ribbonsCleared: gp.ribbonsCleared,
+      pos: { x: gp.worldPos.x, y: gp.worldPos.y, z: gp.worldPos.z },
+      yaw: gp.yaw,
+      speed: gp.speed,
+      finished: gp.finished,
+      missedRings: gp.course.rings.filter((r) => r.missed && !r.passed).map((r) => r.id),
+      nextRing: next
+        ? { id: next.id, kind: next.kind, s: next.s, radius: next.radius, x: next.position.x, y: next.position.y, z: next.position.z, fx: next.forward.x, fz: next.forward.z }
+        : null,
+    };
   }
 
   private applyFreeCamHash(): void {

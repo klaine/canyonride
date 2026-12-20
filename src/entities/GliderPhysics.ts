@@ -155,7 +155,7 @@ export class GliderPhysics {
   private readonly tmpGorgeMidLook = new THREE.Vector3();
 
   private readonly path: CanyonPath;
-  private readonly course: GliderCourseRig;
+  readonly course: GliderCourseRig;
   private readonly tricks: TrickSystem;
   private readonly obstacles: WorldObstacleIndex;
   private readonly sampleVisualTerrainSurface?: (
