@@ -316,6 +316,9 @@ class CanyonRideApp {
   private slowFrameStreak = 0;
   private frameErrorStreak = 0;
   private frameErrorHalted = false;
+  /** Retries made since the error breaker tripped; each waits twice as long (1 s, 2 s, 4 s, then 5 s) */
+  private frameErrorRetries = 0;
+  private frameRetryTimer = 0;
   private adaptiveFastMode = false;
   /** Desktop only, and off for deterministic ?shot= captures. */
   private dynamicResolution: DynamicResolution | null = null;
@@ -808,6 +811,17 @@ class CanyonRideApp {
         void this.bootEngineAsync();
       });
     }
+  }
+
+  /** A new run or canyon retries a loop the error breaker is backing off at once instead of after the timer */
+  private resumeLoopIfHalted(): void {
+    if (!this.frameErrorHalted || this.frameRetryTimer === 0) return;
+    window.clearTimeout(this.frameRetryTimer);
+    this.frameRetryTimer = 0;
+    this.frameErrorStreak = 0;
+    this.frameErrorRetries = 0;
+    this.lastFrameMs = performance.now();
+    requestAnimationFrame((t) => this.loop(t));
   }
 
   private startLoop(): void {
@@ -1691,6 +1705,7 @@ class CanyonRideApp {
 
     this.syncSceneTextureAnisotropy();
     this.worldReady = true;
+    this.resumeLoopIfHalted();
     this.dynamicResolution?.pause(performance.now(), 2500);
     // Pre-compile explosion shaders asynchronously on desktop
     encounters.prewarm(this.renderer, this.cameraRig.camera, this.scene);
@@ -1926,6 +1941,7 @@ class CanyonRideApp {
     }
     this.syncSceneTextureAnisotropy();
     this.worldReady = true;
+    this.resumeLoopIfHalted();
     this.dynamicResolution?.pause(performance.now(), 2500);
     this.finishLoadingSession();
     // Pre-compile explosion shaders asynchronously on desktop (skipped on mobile where NUM_POINT_LIGHTS is 0!)
@@ -3007,6 +3023,7 @@ class CanyonRideApp {
   }
 
   private restartCurrentSeed(): void {
+    this.resumeLoopIfHalted();
     const expectedKey = this.computeWorldKey(this.seed);
     if (!this.world || this.loadedWorldKey !== expectedKey) {
       // A synchronous rebuild replaces any world load still in flight, so that load must not land on top of it
@@ -3126,6 +3143,7 @@ class CanyonRideApp {
 
   private startPlaying(): void {
     this.physicsAccum = 0;
+    this.resumeLoopIfHalted();
     if (this.worldReady) {
       this.physics.snapInterpolationToCurrent();
       for (const ep of this.extraPlayers) ep.physics?.snapInterpolationToCurrent();
@@ -3264,7 +3282,8 @@ class CanyonRideApp {
     const rawDt = Math.min(0.05, Math.max(0.001, frameWallMs / 1000));
     this.lastFrameMs = nowMs;
     this.elapsed += rawDt;
-    const instFps = 1 / rawDt;
+    // From the unclamped wall time, so the telemetry can report a frame rate below the 20 fps step clamp
+    const instFps = 1000 / Math.max(1, frameWallMs);
     this.fpsAvg = this.fpsAvg * 0.94 + instFps * 0.06;
 
     // Poll standard HTML5 Gamepad API (if connected) & keep auto-throttle synced across desktop & touch
@@ -3574,6 +3593,8 @@ class CanyonRideApp {
     }
       this.input.endFrame();
       this.frameErrorStreak = 0;
+      this.frameErrorHalted = false;
+      this.frameErrorRetries = 0;
     } catch (err) {
       this.input.endFrame();
       this.frameErrorStreak++;
@@ -3584,11 +3605,20 @@ class CanyonRideApp {
         this.frameErrorHalted = true;
         console.error('[CanyonRide] Halting repeated frame errors; pausing run.');
         if (this.phase === 'playing') this.setPhase('paused');
-        this.hud.showToast('Render error encountered — check console / F9', 'info');
+        this.hud.showToast('Render error encountered — open DEBUG in the pause menu', 'info');
       }
     } finally {
       // Always reschedule next frame in finally so an unexpected error can never hard-freeze the render loop!
-      if (!this.frameErrorHalted) {
+      if (this.frameErrorHalted) {
+        // Back off rather than stop for good: a fault that clears lets the next retry bring the game back
+        const delayMs = Math.min(5000, 1000 * 2 ** this.frameErrorRetries);
+        this.frameErrorRetries++;
+        this.frameRetryTimer = window.setTimeout(() => {
+          this.frameRetryTimer = 0;
+          this.lastFrameMs = performance.now();
+          requestAnimationFrame((t) => this.loop(t));
+        }, delayMs);
+      } else {
         if (this.isSoftware || this.adaptiveFastMode) {
           window.setTimeout(() => requestAnimationFrame((t) => this.loop(t)), 30);
         } else {
