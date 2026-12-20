@@ -69,7 +69,8 @@ import { buildGliderCourse, GliderCourseRig } from './world/GliderCourse';
 import { AutoAim } from './entities/AutoAim';
 import { BigMoments } from './entities/BigMoments';
 import { GhostRecorder, GhostRider } from './entities/GhostRider';
-import { chooseGoals, createTally, Goal, goalState, Medal, medalFor, tallyCallout } from './core/Goals';
+import { chooseGoals, createTally, Goal, goalState, Medal, medalFor, nuggetGoal, tallyCallout } from './core/Goals';
+import { GoldNuggetRig } from './world/GoldNuggets';
 import { dailySeed, finishDaily, getDaily, getRecord, loadGhost, saveGhost, saveRun, type RunRecord } from './core/RunRecords';
 import { FORGIVING_LAYOUT_REVISION, LAYOUT_VERSION } from './world/RunLayout';
 import { GpuProfiler, type GpuProfileResult } from './debug/GpuProfiler';
@@ -255,6 +256,8 @@ class CanyonRideApp {
   private launchQueued = false;
 
   private world!: WorldBundle;
+  /** Gold nuggets for the loaded bike canyon (null on glider runs); built from the finished path, never part of its layout. */
+  private nuggets: GoldNuggetRig | null = null;
   private physics!: BikePhysics;
   private gliderPhysics: GliderPhysics | null = null;
   private currentTheme!: CanyonTheme;
@@ -1480,6 +1483,8 @@ class CanyonRideApp {
     this.world.props.dispose();
     this.world.atmosphere.dispose();
     this.world.encounters.dispose();
+    this.nuggets?.dispose();
+    this.nuggets = null;
     this.world = undefined as unknown as WorldBundle;
     this.disposeRetiredBikes();
   }
@@ -1830,6 +1835,7 @@ class CanyonRideApp {
 
     this.loadedWorldKey = this.computeWorldKey(cleanSeed);
     this.world = { path, worldGeo, riverMesh, props, atmosphere, encounters, moments, ghost, obstacles, gliderCourse };
+    this.attachNuggets(path);
     // From here `this.world` owns every piece, so `disposeCurrentWorld()` is the only teardown
     partials.length = 0;
     this.physics = nextPhysics;
@@ -2018,6 +2024,7 @@ class CanyonRideApp {
       path.isCircuit
     );
     this.world = { path, worldGeo, riverMesh, props, atmosphere, encounters, moments, ghost, obstacles, gliderCourse };
+    this.attachNuggets(path);
     this.hud.setCircuitMap(path);
     worldGeo.setLapMutationState(1);
     this.lapMutationBadge = null;
@@ -2707,6 +2714,9 @@ class CanyonRideApp {
       this.enemiesEnabled,
       this.gliderPhysics?.totalRings ?? 0
     );
+    const bonus = this.nuggets ? nuggetGoal(this.world.path, this.nuggets.collector.spots.length) : null;
+    if (bonus) this.goals.push(bonus);
+    this.nuggets?.collector.reset();
     this.tally = createTally();
     this.prevGoalDone = this.goals.map(() => false);
     this.recorder.reset();
@@ -2728,6 +2738,22 @@ class CanyonRideApp {
     const { streak, doneToday } = getDaily(new Date());
     this.hud.setDailyButton(streak, doneToday);
     this.refreshLiveryPicker();
+  }
+
+  private attachNuggets(path: CanyonPath): void {
+    if (this.isGliderMode || path.isGlider) return;
+    this.nuggets = new GoldNuggetRig(path);
+    this.scene.add(this.nuggets.mesh);
+  }
+
+  /** Picks up the nuggets this rider has just passed through and pays them out as callouts. */
+  private collectNuggets(player: number, physics: BikePhysics, tricks: TrickSystem): void {
+    const nuggets = this.nuggets;
+    if (!nuggets) return;
+    const points = nuggets.collector.collect(player, physics);
+    if (points <= 0) return;
+    tricks.pushCallout('GOLD NUGGET', points, 'bonus', true);
+    if (player === 0 || !this.isSplitScreen) this.audio.playTargetPing(1 + (nuggets.collector.collected[player] % 5));
   }
 
   private showGoals(celebrate = true): void {
@@ -3678,6 +3704,7 @@ class CanyonRideApp {
     }
 
     this.shaderUniforms.uTime.value = this.elapsed;
+    this.nuggets?.update(this.elapsed, this.isSplitScreen ? this.playerCount : 1);
     const dynActive = this.phase === 'playing' && this.worldReady;
     this.dynamicResolution?.beginFrame(dynActive);
 
@@ -4126,6 +4153,8 @@ class CanyonRideApp {
     this.world.worldGeo.updateLandmarks(this.elapsed);
     this.world.moments.update(dt, this.elapsed, this.physics);
     this.recorder.update(ghostClock, this.physics);
+    this.collectNuggets(0, this.physics, this.tricks);
+    this.tally.nuggets = this.nuggets?.collector.collected[0] ?? 0;
     this.tally.bestMultiplier = this.tricks.bestMultiplier;
     if (!this.physics.offCliff) this.tally.longestAir = Math.max(this.tally.longestAir, this.physics.airTime);
     this.goalsDueIn -= dt;
@@ -4650,6 +4679,7 @@ class CanyonRideApp {
 
     for (let i = 0; i < count; i++) {
       const sl = slots[i];
+      if (!this.splitWipedOut[sl.idx]) this.collectNuggets(sl.idx, sl.physics, sl.tricks);
       sl.physics.updateRenderInterpolation(alpha);
       const samp = this.world.path.samplePath(sl.physics.renderS, sl.physics.branch);
       samples.push(samp);
@@ -5511,7 +5541,7 @@ class CanyonRideApp {
     this.tally.cleanLaps = this.physics.cleanLaps;
     this.tally.bestLap = this.physics.bestLapTime;
     this.showGoals();
-    const goalsDone = this.goals.filter((g) => goalState(g, this.tally) === 'done').length;
+    const goalsDone = this.goals.filter((g) => !g.bonus && goalState(g, this.tally) === 'done').length;
     const medal = medalFor(goalsDone, banked);
     const prevRecord = this.recordAtStart;
     const { newBestTime, newBestLap, newBestScore } = this.recordRun(won, finalScore, medal);
@@ -5583,6 +5613,7 @@ class CanyonRideApp {
           ['BARRELS', t.barrels],
           ['STUNTS CLEARED', t.stuntsCleared],
           ['BIG MOMENTS', t.bigMomentsSurvived],
+          ['GOLD NUGGETS', t.nuggets],
         ];
     return rows.filter(([, n]) => n > 0).map(([label, n, unit]) => ({ label, value: `${n}${unit ?? ''}` }));
   }
@@ -5767,8 +5798,16 @@ class CanyonRideApp {
                 isSpunOut: sl.physics.isSpunOut,
                 pvpSpinoutsScored: this.pvpSpinoutsScored[sl.idx],
                 cameraMode: sl.cameraRig.mode,
+                nuggets: this.nuggets?.collector.collected[sl.idx] ?? 0,
               }))
             : null,
+        nuggets: this.nuggets
+          ? {
+              collected: this.nuggets.collector.collected[0],
+              total: this.nuggets.collector.spots.length,
+              spots: this.nuggets.collector.spots.map((n) => ({ s: Math.round(n.s), d: Math.round(n.d * 100) / 100, branch: n.branch, kind: n.kind })),
+            }
+          : null,
         p1SpunOut: this.worldReady ? this.physics.isSpunOut : false,
         p1PvpSpinoutsScored: this.pvpSpinoutsScored[0],
         autoThrottle: this.autoThrottlePref,

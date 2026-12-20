@@ -51,6 +51,7 @@ npm test             # Headless invariant tests (tests/*.test.ts via esbuild + n
 | :--- | :--- | :--- |
 | **App wiring, URL params, modes, loop** | `src/main.ts`, `index.html`, `src/style.css` | `CanyonRideApp`, `loadSeedWorld`, `stepPlaying`, `exposeTelemetry` |
 | **Bike speed, drift, grip, suspension, collisions** | `src/entities/BikePhysics.ts`, `src/entities/TyreGrip.ts` | Top tuning constants at lines 50–73 of `BikePhysics.ts` (`MAX_SPEED`, `MAX_OVERDRIVE_SPEED`, `SHOULDER_*`, `COYOTE_TIME`) & `SURFACES` / `HANDS_OFF` / `STEERING_IN` / `BRAKE_SLIDE` in `TyreGrip.ts` |
+| **Gold nugget pickups** | `src/world/Pickups.ts` (three.js-free placement + per-player `NuggetCollector`), `src/world/GoldNuggets.ts` (one `InstancedMesh`) | Own salted `SeededRandom`, never `path.rng`: no worker, world-key or `LAYOUT_VERSION` change; `nuggetGoal` is a bonus goal outside the medal count; `tests/pickups.test.ts` |
 | **Tricks, auto-tricks, scoring, combos** | `src/entities/TrickSystem.ts`, `src/core/Goals.ts` | `planAutoTrick`, `evaluateLanding`, `FLIP_SPEED`, `SPIN_SPEED`, `tallyCallout` |
 | **Bike & rider 3D model, liveries, roost FX** | `src/entities/DirtBike.ts`, `src/entities/RoostFX.ts`, `src/entities/ModelGeometry.ts`, `src/entities/EntityMaterials.ts` | `PLAYER_BIKE_LIVERIES`, `createOutlaw`, `bakeJoint`, `createEntitySurfaceMaterial` |
 | **Glider flight physics, wing model, rings/thermals** | `src/entities/GliderPhysics.ts`, `src/entities/HangGlider.ts`, `src/world/GliderCourse.ts` | Aerodynamics constants at top of `GliderPhysics.ts`; rings & thermal columns in `GliderCourse.ts` |
@@ -166,7 +167,7 @@ Use these when reproducing bugs or verifying visual/physics changes in a browser
 
 ### Runtime Console API (`window.__CANYON_RIDE__`)
 Exposed in `src/main.ts` (`exposeTelemetry()`):
-- `getState()` — full snapshot of phase, `worldReady`, seed/route/biome/weather, rider `(s, d, y, branch, speedKmh, grounded, hp)`, score, `drops`, `bridges`, `jumpCrossings`, split-screen `players[]`, `glider` stats, `touch` (options plus the live `steerAxis` / `throttle` / `brake` / `jumpHeld` the on-screen controls are sending), `shotDice` (rolls, hits, crits and the last roll for auto-aimed shots), FPS, `renderScale`, and `graphicsSettings`.
+- `getState()` — full snapshot of phase, `worldReady`, seed/route/biome/weather, rider `(s, d, y, branch, speedKmh, grounded, hp)`, score, `drops`, `bridges`, `jumpCrossings`, split-screen `players[]`, `glider` stats, `touch` (options plus the live `steerAxis` / `throttle` / `brake` / `jumpHeld` the on-screen controls are sending), `shotDice` (rolls, hits, crits and the last roll for auto-aimed shots), `nuggets` (`collected` / `total` / `spots` for P1; per-player `nuggets` in `players[]`), FPS, `renderScale`, and `graphicsSettings`.
 - `startRun()`, `setCameraMode(mode)`, `toggleCamera()`, `setTopDistance(dist)`, `setTouchMode(bool)`, `setGraphicsSettings(patch)`, `setSplitScreenOptions(opts)`.
 - `setFreeCam(enabled, { x, y, z, yawDeg, pitchDeg, lookAt, showRoofs, hideHud })`, `getFreeCamState()`.
 - `openDebugSnapshot()`, `closeDebugSnapshot()`, `openControlsModal(player)`, `getControlProfile()`.

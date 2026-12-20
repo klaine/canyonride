@@ -43,6 +43,7 @@ export interface RunTally {
   dynamiteShots: number;
   bigMomentsSurvived: number;
   finishTime: number | null;
+  nuggets: number;
 }
 
 export function createTally(): RunTally {
@@ -83,6 +84,7 @@ export function createTally(): RunTally {
     dynamiteShots: 0,
     bigMomentsSurvived: 0,
     finishTime: null,
+    nuggets: 0,
   };
 }
 
@@ -160,6 +162,8 @@ export interface Goal {
   count: (tally: RunTally) => number;
   /** For goals that can be lost part-way, or only decided at the finish. */
   state?: (tally: RunTally) => GoalState;
+  /** Shown with the others but never counted toward the medal. */
+  bonus?: boolean;
 }
 
 export function goalState(goal: Goal, tally: RunTally): GoalState {
@@ -430,4 +434,15 @@ export type Medal = 'none' | 'bronze' | 'silver' | 'gold';
 export function medalFor(goalsDone: number, finished: boolean): Medal {
   if (!finished) return 'none';
   return (['none', 'bronze', 'silver', 'gold'] as const)[Math.min(3, goalsDone)];
+}
+
+/**
+ * The gold-nugget goal rides alongside the three from `chooseGoals` instead of joining a pool, so adding it
+ * left every seed's existing picks (and medals) as they were.
+ */
+export function nuggetGoal(path: CanyonPath, nuggetsPerLap: number): Goal | null {
+  const laps = path.isCircuit ? (path.infiniteLaps ? 2 : path.totalLaps) : 1;
+  const n = Math.round(nuggetsPerLap * laps * 0.6);
+  if (n < 5) return null;
+  return { ...atLeast('nuggets', `Bonus: collect ${n} gold nuggets`, n, (t) => t.nuggets), bonus: true };
 }

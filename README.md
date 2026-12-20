@@ -9,7 +9,7 @@ A procedural 3D desert canyon dirt-bike descent, aerial stunt, and pistol-shooti
 - **Riding That Matters**: Fast corners push you wide. Brake, slide or use the rut to hold them, and mind sand, slickrock and rain. Dodge, hop or jump boulders, logs and washed-out gaps, and pick the risk or safe side where the trail splits.
 - **Big Moments**: Rockslides, flash floods, dust walls, outlaw riders and collapsing bridges, steered by the weather.
 - **Assist Switch**: Holds corners and steers around hazards for an easier ride.
-- **Goals, Medals & Ghosts**: Three goals per canyon earn bronze, silver and gold. Race the ghost of your best run, or ride the same daily canyon as everyone else.
+- **Goals, Medals & Ghosts**: Three goals per canyon earn bronze, silver and gold. Race the ghost of your best run, or ride the same daily canyon as everyone else. Strings of gold nuggets line every bike run (worth double on the high lines and gap jumps), with a bonus goal for collecting them.
 - **Career & Liveries**: Solo runs add up to lifetime totals (finishes, golds, flips, headshots, daily streak) that unlock extra bike liveries, picked on the title card.
 - **Airborne Tricks**: Perform backflips, frontflips, 360/720 spins, motocross whips, one-handed Nac-Nacs, and Superman seat-grabs—while firing your pistol mid-air.
 - **Pistol Combat & Hazards**: Shoot bullseye targets, aerial hanging steel plates, explosive fuel barrels, and armed canyon bandits with telegraphed shots.
