@@ -1487,7 +1487,8 @@ export function createPostProcessing(
         // so a hard cut never flashes a single frame of maximum smear.
         const camJump = camera.position.distanceTo(prevCamPos);
         const camTurn = camera.quaternion.angleTo(prevCamQuat);
-        if (camJump > 3.5 || camTurn > 0.6) {
+        // Allow for the distance a fast bike (~45 m/s) legitimately covers in a slow frame
+        if (camJump > 3.5 + 45 * lastSimDt || camTurn > 0.6) {
           prevViewProj.copy(currViewProj);
           ssgiPass.resetHistory();
           taaPass.resetHistory();
