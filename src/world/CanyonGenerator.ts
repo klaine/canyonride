@@ -2003,7 +2003,8 @@ function buildCircuitMonoliths(
       const vx = pos.getX(v);
       const vy = pos.getY(v);
       const vz = pos.getZ(v);
-      const hNorm = (vy + m.height * 0.5) / m.height;
+      // Float32 positions put the base ring a hair below 0, and Math.pow of a negative base is NaN
+      const hNorm = THREE.MathUtils.clamp((vy + m.height * 0.5) / m.height, 0, 1);
       const r = Math.hypot(vx, vz);
       if (r > 0.05) {
         const ang = Math.atan2(vz, vx);
