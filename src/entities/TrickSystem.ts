@@ -110,6 +110,24 @@ export class TrickSystem {
     this.onCalloutCb = cb;
   }
 
+  /** A rotation milestone replaces the previous tier's label, so a double flip is one trick, not two. */
+  private awardRotation(kind: 'back' | 'front' | 'spin', count: number): void {
+    const tier = Math.min(3, count);
+    const labels =
+      kind === 'back'
+        ? ['BACKFLIP', 'DOUBLE BACKFLIP', 'TRIPLE BACKFLIP']
+        : kind === 'front'
+          ? ['FRONTFLIP', 'DOUBLE FRONTFLIP', 'TRIPLE FRONTFLIP']
+          : ['360 SPIN', '720 SPIN', '1080 SPIN'];
+    const points = kind === 'back' ? [250, 450, 650] : kind === 'front' ? [275, 475, 675] : [280, 500, 720];
+    const label = labels[tier - 1];
+    this.jumpRawPoints += points[tier - 1];
+    const at = tier > 1 ? this.jumpLabels.indexOf(count > 3 ? label : labels[tier - 2]) : -1;
+    if (at >= 0) this.jumpLabels[at] = label;
+    else this.jumpLabels.push(label);
+    this.pushCallout(`${label} (AIR)`, points[tier - 1], 'trick', false);
+  }
+
   pushCallout(label: string, points: number, kind: CalloutItem['kind'], addScore = true): number {
     const awarded = addScore ? points * this.multiplier : 0;
     if (addScore && points > 0) {
@@ -352,38 +370,15 @@ export class TrickSystem {
         // Award completed rotation milestones as the auto-trick completes them
         if (this.airPitchAccum > FLIP_COMPLETE_RAD * (this.backflipsDone + 1)) {
           this.backflipsDone++;
-          const label =
-            this.backflipsDone >= 3
-              ? 'TRIPLE BACKFLIP'
-              : this.backflipsDone === 2
-                ? 'DOUBLE BACKFLIP'
-                : 'BACKFLIP';
-          const pts = this.backflipsDone >= 3 ? 650 : this.backflipsDone === 2 ? 450 : 250;
-          this.jumpRawPoints += pts;
-          this.jumpLabels.push(label);
-          this.pushCallout(`${label} (AIR)`, pts, 'trick', false);
+          this.awardRotation('back', this.backflipsDone);
         }
         if (-this.airPitchAccum > FLIP_COMPLETE_RAD * (this.frontflipsDone + 1)) {
           this.frontflipsDone++;
-          const label =
-            this.frontflipsDone >= 3
-              ? 'TRIPLE FRONTFLIP'
-              : this.frontflipsDone === 2
-                ? 'DOUBLE FRONTFLIP'
-                : 'FRONTFLIP';
-          const pts = this.frontflipsDone >= 3 ? 675 : this.frontflipsDone === 2 ? 475 : 275;
-          this.jumpRawPoints += pts;
-          this.jumpLabels.push(label);
-          this.pushCallout(`${label} (AIR)`, pts, 'trick', false);
+          this.awardRotation('front', this.frontflipsDone);
         }
         if (Math.abs(this.airSpinAccum) > SPIN_COMPLETE_RAD * (this.spinsDone + 1)) {
           this.spinsDone++;
-          const label =
-            this.spinsDone >= 3 ? '1080 SPIN' : this.spinsDone === 2 ? '720 SPIN' : '360 SPIN';
-          const pts = this.spinsDone >= 3 ? 720 : this.spinsDone === 2 ? 500 : 280;
-          this.jumpRawPoints += pts;
-          this.jumpLabels.push(label);
-          this.pushCallout(`${label} (AIR)`, pts, 'trick', false);
+          this.awardRotation('spin', this.spinsDone);
         }
       } else {
         // Tiny hop / unplanned air: stay level and settle smoothly onto landing slope
@@ -439,29 +434,11 @@ export class TrickSystem {
     // Track completed full flips (aligned with post-flip auto-level window)
     if (this.airPitchAccum > FLIP_COMPLETE_RAD * (this.backflipsDone + 1)) {
       this.backflipsDone++;
-      const label =
-        this.backflipsDone >= 3
-          ? 'TRIPLE BACKFLIP'
-          : this.backflipsDone === 2
-            ? 'DOUBLE BACKFLIP'
-            : 'BACKFLIP';
-      const pts = this.backflipsDone >= 3 ? 650 : this.backflipsDone === 2 ? 450 : 250;
-      this.jumpRawPoints += pts;
-      this.jumpLabels.push(label);
-      this.pushCallout(`${label} (AIR)`, pts, 'trick', false);
+      this.awardRotation('back', this.backflipsDone);
     }
     if (-this.airPitchAccum > FLIP_COMPLETE_RAD * (this.frontflipsDone + 1)) {
       this.frontflipsDone++;
-      const label =
-        this.frontflipsDone >= 3
-          ? 'TRIPLE FRONTFLIP'
-          : this.frontflipsDone === 2
-            ? 'DOUBLE FRONTFLIP'
-            : 'FRONTFLIP';
-      const pts = this.frontflipsDone >= 3 ? 675 : this.frontflipsDone === 2 ? 475 : 275;
-      this.jumpRawPoints += pts;
-      this.jumpLabels.push(label);
-      this.pushCallout(`${label} (AIR)`, pts, 'trick', false);
+      this.awardRotation('front', this.frontflipsDone);
     }
 
     // Whip (Shift + A/D or Touch WHIP button) vs 360 Spin (A/D or Touch Stick X)
@@ -496,12 +473,7 @@ export class TrickSystem {
         this.airSpinAccum += dSpin;
         if (Math.abs(this.airSpinAccum) > SPIN_COMPLETE_RAD * (this.spinsDone + 1)) {
           this.spinsDone++;
-          const label =
-            this.spinsDone >= 3 ? '1080 SPIN' : this.spinsDone === 2 ? '720 SPIN' : '360 SPIN';
-          const pts = this.spinsDone >= 3 ? 720 : this.spinsDone === 2 ? 500 : 280;
-          this.jumpRawPoints += pts;
-          this.jumpLabels.push(label);
-          this.pushCallout(`${label} (AIR)`, pts, 'trick', false);
+          this.awardRotation('spin', this.spinsDone);
         }
       } else if (isDescending && airTime > 0.24) {
         // Spin settle assist near upright (wider window after completing a spin)

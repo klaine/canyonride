@@ -105,8 +105,10 @@ export function tallyCallout(tally: RunTally, { label, kind }: CalloutItem): voi
       tally.trickKinds.add(
         trick.replace(/^(DOUBLE|TRIPLE) /, '').replace(/^(720|1080)/, '360')
       );
-      if (trick.includes('FLIP')) tally.flips++;
-      if (trick.includes('SPIN')) tally.spins++;
+      // A double or triple is one label that carries its rotation count.
+      const turns = /^(DOUBLE|720)/.test(trick) ? 2 : /^(TRIPLE|1080)/.test(trick) ? 3 : 1;
+      if (trick.includes('FLIP')) tally.flips += turns;
+      if (trick.includes('SPIN')) tally.spins += turns;
     }
     return;
   }
