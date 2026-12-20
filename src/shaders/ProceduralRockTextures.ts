@@ -194,8 +194,12 @@ function fillBiomeDetailRows(
 
         case 'bryce': {
           // Vertical rain-fluted Claron limestone erosion ribs + horizontal chalky bedding undercuts + karst pits
-          const fluteA = Math.sin((u * 14 + (nMacro - 0.5) * 0.85) * Math.PI * 2);
-          const fluteB = Math.sin((u * 29 + (nMid - 0.5) * 0.65 + 2.1) * Math.PI * 2);
+          // Spacing and depth wander and the ribs come in patches: evenly spaced sine ribs repeat every 0.4 m and,
+          // where an oblique wall blends the X and Z projections, beat into curved moire bands across the face.
+          const gateA = smoothstep(0.34, 0.66, periodicFbm2(u, v, 3, 2, 557));
+          const gateB = smoothstep(0.38, 0.70, periodicFbm2(u, v, 5, 2, 881));
+          const fluteA = Math.sin((u * 13 + (nMacro - 0.5) * 1.5 + (nMid - 0.5) * 0.45) * Math.PI * 2) * gateA;
+          const fluteB = Math.sin((u * 29 + (nMid - 0.5) * 0.9 + (nFine - 0.5) * 0.35 + 2.1) * Math.PI * 2) * gateB;
           const flutes = 0.5 + 0.34 * fluteA + 0.16 * fluteB;
           const bedPhase = (v * 9 + (nMacro - 0.5) * 0.42 + 10) % 1;
           const undercut = 1.0 - smoothstep(0.0, 0.18, bedPhase);
