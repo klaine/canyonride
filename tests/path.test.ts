@@ -149,3 +149,42 @@ test('Circuit track coordinates wrap cleanly across the start line', () => {
     assert.ok(before.distanceTo(after) < 3, `${archetype} trail jumps ${before.distanceTo(after).toFixed(2)} m at the seam`);
   }
 });
+
+test('Circuit jumps change size from seed to seed, stay clearable at their stated speed and are fed boost rails', () => {
+  for (const archetype of CIRCUITS) {
+    const gaps = new Set<number>();
+    for (let i = 0; i < 10; i++) {
+      const seed = `VARY-${i * 13 + 1}`;
+      const strict = new CanyonPath(seed, createCanyonTheme(seed, { archetype }), 'circuit', { archetype, forgivingGaps: false });
+      const easy = new CanyonPath(seed, createCanyonTheme(seed, { archetype }), 'circuit', { archetype, forgivingGaps: true });
+      assert.deepEqual(
+        easy.jumpCrossings.map((jc) => [jc.sTakeoff, jc.sLand, jc.kickerHeight]),
+        strict.jumpCrossings.map((jc) => [jc.sTakeoff, jc.sLand, jc.kickerHeight]),
+        `${seed} ${archetype}: Strict and Forgiving lay out different jumps`
+      );
+      const path = strict;
+      const L = path.totalLength;
+      for (let s = 0; s < L; s += 5) {
+        const p = path.samplePath(s, 'main').trailPos;
+        assert.ok(Number.isFinite(p.x + p.y + p.z), `${seed} ${archetype} NaN at s=${s}`);
+      }
+      const collapse = path.layout.collapsingBridge;
+      for (const bp of path.boostPads) {
+        const where = `${seed} ${archetype} pad ${bp.sStart}-${bp.sEnd}`;
+        assert.ok(bp.sStart >= 0 && bp.sEnd < L && bp.sStart < bp.sEnd, `${where} crosses the start line`);
+        assert.ok(!path.jumpCrossings.some((jc) => bp.sStart < jc.sLand && bp.sEnd > jc.sTakeoff), `${where} over a gap`);
+        assert.ok(!collapse || bp.sEnd < collapse.sStart || bp.sStart > collapse.sEnd, `${where} on the Lap 3 bridge`);
+        assert.ok(!path.layout.hazards.some((h) => h.s > bp.sStart - 4 && h.s < bp.sEnd + 4), `${where} runs into a hazard`);
+      }
+      for (const jc of path.jumpCrossings) {
+        const where = `${seed} ${archetype} ${jc.kind} at s=${jc.sTakeoff}`;
+        const need = jumpClearSpeed(jc, (jc.kickerHeight * 1.6) / Math.max(1, jc.kickerLength));
+        assert.ok(need <= jc.minClearSpeed, `${where} states ${jc.minClearSpeed} but needs ${need.toFixed(1)}`);
+        const pad = path.boostPads.find((bp) => bp.sEnd <= jc.sTakeoff && bp.sEnd >= jc.sTakeoff - jc.kickerLength - 10);
+        assert.ok(pad && pad.targetSpeed >= jc.minClearSpeed, `${where} has no boost rails reaching its speed`);
+        if (jc.kind !== 'step_up') gaps.add(jc.sLand - jc.sTakeoff);
+      }
+    }
+    assert.ok(gaps.size >= 3, `${archetype} big jumps are the same size on every seed: ${[...gaps].join(', ')}`);
+  }
+});

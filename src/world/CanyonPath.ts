@@ -645,7 +645,14 @@ export class CanyonPath {
       this.noise = new SimplexNoise(`${seed}-path`);
       this.isCanonicalSeed = false;
 
-      const built = buildCircuitPath(archetype, this.rng, this.noise, this.theme, this.forgivingGaps);
+      const built = buildCircuitPath(
+        archetype,
+        this.rng,
+        this.noise,
+        this.theme,
+        this.forgivingGaps,
+        new SeededRandom(`${seed}-variety`)
+      );
       this.totalLength = built.totalLength;
       this.canyonLength = built.canyonLength;
       this.isRingCanyon = built.isRingCanyon;
@@ -677,6 +684,7 @@ export class CanyonPath {
       this.kickers.push(...built.kickers);
       this.drops.push(...built.drops);
       this.encounters.push(...built.encounters);
+      this.boostPads.push(...built.layout.boostPads);
 
       if (!this.isRingCanyon) {
         this.bakeDownstreamContinuation();

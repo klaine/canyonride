@@ -655,6 +655,21 @@ const MIN_BIG_GAP_LANDING_HALF_WIDTH = 9.6;
 const MIN_STEPUP_LANDING_HALF_WIDTH = 8.8;
 
 /**
+ * Per-seed size of a big circuit jump: how much of the min-speed ballistic range the open gap spans and how tall
+ * the kicker is. The gap stays under that range, so every roll clears at the jump's stated `minClearSpeed`.
+ */
+function rollJumpSize(
+  variety: SeededRandom,
+  kind: 'tier_drop' | 'gorge_gap',
+  kickerHeight: number
+): { kickerHeight: number; gapFraction: number } {
+  return {
+    kickerHeight: Math.round(kickerHeight * variety.range(0.9, 1.12) * 100) / 100,
+    gapFraction: kind === 'tier_drop' ? variety.range(0.64, 0.8) : variety.range(0.7, 0.82),
+  };
+}
+
+/**
  * Appends a multi-level Jump Crossing (gorge_gap, tier_drop, or step_up).
  * The spline traces the nominal flight path from takeoff lip to landing catch ramp.
  * When `forgivingGaps` is true, a bailout bridge/bypass deck is added along this span;
@@ -683,6 +698,8 @@ function appendJumpCrossingSegment(
     toSide: -1 | 1;
     /** Optional unit 2D direction of the receiving lower runway so tier-drops align directly down the landing shelf. */
     landRunwayDir?: THREE.Vector3;
+    /** Share of the min-speed ballistic range the open gap spans (tier_drop / gorge_gap); below 1 keeps it clearable. */
+    gapFraction?: number;
   }
 ): void {
   const minLandingHW =
@@ -720,7 +737,7 @@ function appendJumpCrossingSegment(
       const vyMin = vMin * kickerSlope + 0.8;
       const tFlightMin = (vyMin + Math.sqrt(vyMin * vyMin + 2 * 23.5 * dropH)) / 23.5;
       const minRange = vMin * tFlightMin;
-      const gapLen = clamp(minRange * 0.70, 32, Math.min(50, horizDist * 0.52));
+      const gapLen = clamp(minRange * (opts.gapFraction ?? 0.7), 32, Math.min(50, horizDist * 0.52));
 
       const pCatch = p1.clone();
       const yAtLand = p1.y;
@@ -869,7 +886,7 @@ function appendJumpCrossingSegment(
     const vyMin = opts.minClearSpeed * launchTan + 0.8;
     const tFlightMin = (vyMin + Math.sqrt(vyMin * vyMin + 2 * 23.5 * dropH)) / 23.5;
     const minRange = opts.minClearSpeed * tFlightMin;
-    const targetGap = clamp(minRange * 0.76, 34, 50);
+    const targetGap = clamp(minRange * (opts.gapFraction ?? 0.76), 34, 50);
 
     let loU = 0.06;
     let hiU = 0.36;
@@ -1539,6 +1556,25 @@ function finalizeClosedLoop(
         halfWidth: Math.max(3.6, samples[jc.sTakeoff].halfWidth - 0.35),
       });
     }
+    // Boost rails in the run-up so a rider who scrubbed speed in the corner before still reaches the gap's speed
+    const padEnd = Math.floor(kStart) - 2;
+    const padStart = padEnd - 22;
+    if (
+      kStart < jc.sTakeoff &&
+      padStart > 0 &&
+      !jumpCrossings.some((o) => padStart < o.sLand + 4 && padEnd > o.sTakeoff - 2)
+    ) {
+      layout.boostPads.push({
+        id: layout.boostPads.length,
+        branch: jc.branch,
+        sStart: padStart,
+        sEnd: padEnd,
+        dCenter: 0,
+        halfWidth: Math.min(3.2, samples[padEnd].halfWidth - 0.6),
+        targetSpeed: jc.minClearSpeed + 6,
+        style: archetype === 'corkscrew_mine' ? 'steam_jet' : 'rail_boost',
+      });
+    }
     // Hanging aerial bullseye right over the middle of the multi-level jump!
     layout.encounters.push({
       id: layout.encounters.length,
@@ -2067,7 +2103,8 @@ function buildStackedGorge(
   rng: SeededRandom,
   noise: SimplexNoise,
   theme: CanyonTheme,
-  forgivingGaps: boolean
+  forgivingGaps: boolean,
+  variety: SeededRandom
 ): CircuitBuildResult {
   const canyonLength = 760;
   const spine = createCorridorSpine(canyonLength, rng, noise, theme, {
@@ -2132,7 +2169,7 @@ function buildStackedGorge(
     {
       tag: 'sg_tier_drop',
       kind: 'tier_drop',
-      kickerHeight: 2.3,
+      ...rollJumpSize(variety, 'tier_drop', 2.3),
       kickerLength: 9.0,
       minClearSpeed: 20,
       landingHalfWidth: 9.6,
@@ -2249,7 +2286,8 @@ function buildFigureEight(
   rng: SeededRandom,
   noise: SimplexNoise,
   theme: CanyonTheme,
-  forgivingGaps: boolean
+  forgivingGaps: boolean,
+  variety: SeededRandom
 ): CircuitBuildResult {
   const canyonLength = 820;
   const spine = createCorridorSpine(canyonLength, rng, noise, theme, {
@@ -2307,7 +2345,7 @@ function buildFigureEight(
     {
       tag: 'f8_tier_drop',
       kind: 'tier_drop',
-      kickerHeight: 2.3,
+      ...rollJumpSize(variety, 'tier_drop', 2.3),
       kickerLength: 9.0,
       minClearSpeed: 20,
       landingHalfWidth: 9.6,
@@ -2414,7 +2452,8 @@ function buildMesaRing(
   rng: SeededRandom,
   noise: SimplexNoise,
   theme: CanyonTheme,
-  forgivingGaps: boolean
+  forgivingGaps: boolean,
+  variety: SeededRandom
 ): CircuitBuildResult {
   const baseRadius = rng.range(325, 355);
   const a2 = rng.range(16, 28);
@@ -2604,7 +2643,7 @@ function buildMesaRing(
     {
       tag: 'mr_gorge_jump',
       kind: 'gorge_gap',
-      kickerHeight: 2.8,
+      ...rollJumpSize(variety, 'gorge_gap', 2.8),
       kickerLength: 9.5,
       minClearSpeed: 23,
       landingHalfWidth: 9.6,
@@ -2853,7 +2892,8 @@ function buildCorkscrewMine(
   rng: SeededRandom,
   noise: SimplexNoise,
   theme: CanyonTheme,
-  forgivingGaps: boolean
+  forgivingGaps: boolean,
+  variety: SeededRandom
 ): CircuitBuildResult {
   const canyonLength = 720;
   const spine = createCorridorSpine(canyonLength, rng, noise, theme, {
@@ -2884,7 +2924,7 @@ function buildCorkscrewMine(
     {
       tag: 'cm_chasm_jump',
       kind: 'gorge_gap',
-      kickerHeight: 2.9,
+      ...rollJumpSize(variety, 'gorge_gap', 2.9),
       kickerLength: 9.5,
       minClearSpeed: 22,
       landingHalfWidth: 9.6,
@@ -2993,7 +3033,8 @@ function buildStuntBowl(
   rng: SeededRandom,
   noise: SimplexNoise,
   theme: CanyonTheme,
-  forgivingGaps: boolean
+  forgivingGaps: boolean,
+  variety: SeededRandom
 ): CircuitBuildResult {
   const canyonLength = 660;
   const spine = createCorridorSpine(canyonLength, rng, noise, theme, {
@@ -3033,7 +3074,7 @@ function buildStuntBowl(
     {
       tag: 'sb_bowl_drop',
       kind: 'tier_drop',
-      kickerHeight: 2.2,
+      ...rollJumpSize(variety, 'tier_drop', 2.2),
       kickerLength: 8.5,
       minClearSpeed: 19,
       landingHalfWidth: 9.6,
@@ -3377,18 +3418,20 @@ export function buildCircuitPath(
   rng: SeededRandom,
   noise: SimplexNoise,
   theme: CanyonTheme,
-  forgivingGaps: boolean
+  forgivingGaps: boolean,
+  /** Separate stream for per-seed jump sizing, so the rest of the circuit draws the same numbers as before. */
+  variety: SeededRandom
 ): CircuitBuildResult {
   switch (archetype) {
     case 'stacked_gorge':
-      return buildStackedGorge(rng, noise, theme, forgivingGaps);
+      return buildStackedGorge(rng, noise, theme, forgivingGaps, variety);
     case 'figure_eight':
-      return buildFigureEight(rng, noise, theme, forgivingGaps);
+      return buildFigureEight(rng, noise, theme, forgivingGaps, variety);
     case 'mesa_ring':
-      return buildMesaRing(rng, noise, theme, forgivingGaps);
+      return buildMesaRing(rng, noise, theme, forgivingGaps, variety);
     case 'corkscrew_mine':
-      return buildCorkscrewMine(rng, noise, theme, forgivingGaps);
+      return buildCorkscrewMine(rng, noise, theme, forgivingGaps, variety);
     case 'stunt_bowl':
-      return buildStuntBowl(rng, noise, theme, forgivingGaps);
+      return buildStuntBowl(rng, noise, theme, forgivingGaps, variety);
   }
 }
