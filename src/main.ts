@@ -384,6 +384,9 @@ class CanyonRideApp {
   private splitFinishTimes: Array<number | null> = [null, null, null, null];
   private splitWipedOut: boolean[] = [false, false, false, false];
   private splitHighestLap = 1;
+  /** Rounds won per player and rounds played since the player count last changed (in memory only). */
+  private splitSeriesWins = [0, 0, 0, 0];
+  private splitSeriesRounds = 0;
   private slipstreamCalloutAt: number[] = [-99, -99, -99, -99];
   private pvpFinishCountdown: number | null = null;
   private bikeBumpCooldown = 0;
@@ -2942,6 +2945,8 @@ class CanyonRideApp {
     if (this.playerCount === count) return;
     const wasSplit = this.isSplitScreen;
     this.playerCount = count;
+    this.splitSeriesWins.fill(0);
+    this.splitSeriesRounds = 0;
     this.input.activePlayerCount = count;
     try {
       window.localStorage.setItem(PLAYER_COUNT_KEY, String(count));
@@ -3017,6 +3022,8 @@ class CanyonRideApp {
         // ignore storage errors
       }
       this.saveSwitch(TWO_PLAYER_KEY, false);
+      this.splitSeriesWins.fill(0);
+      this.splitSeriesRounds = 0;
       this.hud.setSplitScreenUI(1, this.pvpCollide, this.pvpShoot, this.splitLayout);
       for (const ep of this.extraPlayers) {
         if (ep.bike) ep.bike.root.visible = false;
@@ -5028,6 +5035,11 @@ class CanyonRideApp {
           ? 'EVERYONE WIPED OUT!'
           : 'DEAD HEAT DRAW!';
 
+    this.splitSeriesRounds++;
+    if (winnerIndex >= 0) this.splitSeriesWins[winnerIndex]++;
+    const seriesLine = `ROUND ${this.splitSeriesRounds} · SERIES ${this.splitSeriesWins
+      .slice(0, this.playerCount)
+      .join('-')}`;
     const ruleSummary = `COLLIDE ${this.pvpCollide ? 'ON' : 'OFF'} · PVP SHOT ${this.pvpShoot ? 'ON' : 'OFF'}`;
     this.setPhase('finished');
     this.hud.showSplitSummary({
@@ -5036,6 +5048,7 @@ class CanyonRideApp {
       circuit,
       hotLap,
       headline,
+      seriesLine,
       eyebrow: `${this.seed} · ${this.currentTheme.displayName.toUpperCase()} · ${ruleSummary}`,
       players: entries.map((e) => {
         const place = placeByIdx.get(e.sl.idx) ?? 1;
@@ -5064,6 +5077,7 @@ class CanyonRideApp {
           tricksLanded: e.sl.tricks.tricksLanded,
           pvpSpinouts: this.pvpSpinoutsScored[e.sl.idx],
           accuracyPct: e.acc,
+          seriesWins: this.splitSeriesWins[e.sl.idx],
         };
       }),
     });

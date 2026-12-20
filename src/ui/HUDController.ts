@@ -84,6 +84,8 @@ export interface SplitPlayerFinishStats {
   tricksLanded: number;
   pvpSpinouts: number;
   accuracyPct: number;
+  /** Rounds won so far in this split-screen series (this one included). */
+  seriesWins: number;
 }
 
 export interface SplitFinishSummary {
@@ -94,6 +96,8 @@ export interface SplitFinishSummary {
   hotLap: boolean;
   headline: string;
   eyebrow: string;
+  /** 'ROUND 3 · SERIES 2-1' style line shown under the headline. */
+  seriesLine: string;
   players: SplitPlayerFinishStats[];
 }
 
@@ -1633,6 +1637,7 @@ export class HUDController {
     this.finishEyebrow.textContent = summary.eyebrow;
     this.finishTitle.textContent = `${summary.playerCount}P SPLIT-SCREEN RESULTS`;
     this.otherWayBtn.classList.add('hidden');
+    this.newCanyonBtn.textContent = 'NEXT ROUND · NEW CANYON';
     this.finishLapsRow?.classList.add('hidden');
     this.finishBreakdown?.classList.add('hidden');
 
@@ -1640,7 +1645,7 @@ export class HUDController {
       this.finishPvpSection.classList.remove('hidden');
     }
     if (this.finishPvpWinner) {
-      this.finishPvpWinner.textContent = summary.headline;
+      this.finishPvpWinner.textContent = `${summary.headline} · ${summary.seriesLine}`;
       const winCls =
         summary.winnerIndex >= 0 && summary.winnerIndex < MAX_PLAYERS
           ? ` ${PLAYER_META[summary.winnerIndex].tagClass}`
@@ -1671,6 +1676,7 @@ export class HUDController {
               </div>
               <div class="finish-pvp-stats">
                 <div><span>SCORE</span><strong>${Math.round(st.score).toLocaleString()}</strong></div>
+                <div><span>WINS</span><strong>${st.seriesWins}</strong></div>
                 ${timeCells}
                 <div><span>PEAK COMBO</span><strong>x${st.bestMultiplier}</strong></div>
                 <div><span>TRICKS</span><strong>${st.tricksLanded}</strong></div>
@@ -2197,6 +2203,7 @@ export class HUDController {
             ? 'CLIMB COMPLETE'
             : 'DESCENT COMPLETE';
     this.otherWayBtn.classList.toggle('hidden', !summary.won);
+    this.newCanyonBtn.textContent = 'NEW RANDOM CANYON';
 
     if (this.finishLapsRow) {
       if (summary.isCircuit && summary.lapTimes && summary.lapTimes.length > 0) {
