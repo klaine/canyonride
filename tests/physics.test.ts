@@ -195,3 +195,38 @@ test('Auto Steering keeps to the safe line in flight and clears barricades past 
   }
   assert.deepEqual(crashes, []);
 });
+
+test('A respawn after hitting a hazard lines the bike up beside it, not in line with it', () => {
+  const input = handsOffInput() as { -readonly [K in keyof PlayerInput]: PlayerInput[K] };
+  input.steerHold = false;
+  input.isTouchActive = false;
+  let tried = 0;
+  const again: string[] = [];
+  for (const seed of ['KAIBAB-402', 'ZION-9', 'DUST-12']) {
+    const path = new CanyonPath(seed, createCanyonTheme(seed), 'descent', {});
+    for (const h of path.layout.hazards) {
+      if (h.kind === 'washout' || (h.minLap ?? 1) > 1) continue;
+      const bike = new BikePhysics(path, new TrickSystem());
+      bike.resetToStart();
+      bike.teleportTo(h.s - 25, 'main', h.d);
+      bike.speed = 15;
+      let crashed = false;
+      let respawned = false;
+      for (let i = 0; i < 120 * 12; i++) {
+        input.throttle = !crashed && bike.speed < 15;
+        input.throttleAxis = input.throttle ? 1 : 0;
+        const ev = bike.step(1 / 120, input, false, i / 120);
+        if (!crashed && ev.hitHazard?.crashed) crashed = true;
+        else if (crashed && !respawned && !bike.isRespawning && ev.hitHazard === undefined && bike.grounded) respawned = true;
+        if (respawned && ev.hitHazard?.crashed) {
+          again.push(`${seed} ${h.kind}@${h.s.toFixed(0)}`);
+          break;
+        }
+        if (respawned && bike.s > h.s + h.length / 2 + 5) break;
+      }
+      if (crashed && respawned) tried++;
+    }
+  }
+  assert.ok(tried >= 10, `only ${tried} hazards crashed into and respawned from`);
+  assert.deepEqual(again, [], `crashed again after respawning from ${again.length} of ${tried}`);
+});

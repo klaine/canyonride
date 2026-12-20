@@ -65,6 +65,8 @@ const HAZARD_GRACE = 0.6;
 /** Sideways speed into the cliff (m/s) that counts as a scrape rather than leaning on it. */
 const SCRAPE_SPEED = 2.4;
 const RESPAWN_BACKUP = 12;
+/** How far ahead (m) a respawn looks for the hazard to line up beside. */
+const RESPAWN_LANE_LOOKAHEAD = 45;
 /** Steepest off-trail terrain normal.y still rideable as a gentle shoulder (~30° slope). Steeper is a cliff drop. */
 const SHOULDER_MIN_NORMAL_Y = 0.86;
 /** Maximum lateral distance (m) past the trail's drop edge where a gentle visual shoulder can still be ridden. */
@@ -2506,7 +2508,7 @@ export class BikePhysics {
       }
     }
     const ps = this.path.samplePath(this.s, this.branch);
-    this.d = this.branch === 'main' ? this.path.safeLine(this.s, this.lap) : 0;
+    this.d = this.branch === 'main' ? this.respawnLaneD() : 0;
     this.slideVel = 0;
     this.slideYaw = 0;
     this.wheelSpin = 0;
@@ -2528,6 +2530,32 @@ export class BikePhysics {
     this.airTime = 0;
     this.preload = 0;
     this.tricks.resetAirState();
+  }
+
+  /**
+   * Where across the trail to restart: the safe line beside the next hazard rather than here, because a few
+   * metres back the line has not moved over yet and would aim the bike straight at what just put it down.
+   */
+  private respawnLaneD(): number {
+    let next: HazardDef | null = null;
+    let nextAhead = RESPAWN_LANE_LOOKAHEAD;
+    for (const h of this.path.layout.hazards) {
+      if ((h.minLap ?? 1) > this.lap) continue;
+      if (h.kind === 'barricade' && h.breachId !== undefined && this.path.breachedBarricades.has(h.breachId)) continue;
+      const ahead = this.path.wrapDelta(h.s - h.length / 2, this.s);
+      // Already beside one (spines are not backed out of): the line here is the clear one
+      if (ahead < 0 && ahead > -h.length - 1) return this.path.safeLine(this.s, this.lap);
+      if (ahead >= 0 && ahead < nextAhead) {
+        next = h;
+        nextAhead = ahead;
+      }
+    }
+    if (!next) return this.path.safeLine(this.s, this.lap);
+    const at = next.kind === 'spine' ? next.s - next.length / 2 + 2 : next.s;
+    const surf = this.path.getSurfaceInfo(this.s, 0, undefined, 'main');
+    const minD = surf.minLedgeD + (surf.leftBound === 'wall' ? WALL_CLEARANCE : 0.65);
+    const maxD = surf.maxLedgeD - (surf.rightBound === 'wall' ? WALL_CLEARANCE : 0.65);
+    return THREE.MathUtils.clamp(this.path.safeLine(at, this.lap), minD, Math.max(minD, maxD));
   }
 
   syncWorldTransform(): void {
