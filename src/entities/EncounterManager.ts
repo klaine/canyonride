@@ -1701,7 +1701,8 @@ export class EncounterManager {
     const baseZ = aimSpot.z;
     for (let p = 0; p < cfg.pellets; p++) {
       aimSpot.set(baseX, baseY, baseZ);
-      aimSpot.x += (Math.random() - 0.5) * cfg.jitterX;
+      // Sideways scatter would eat into the miss margin below (a shotgun's 1.3 m reached the rider), so it skips assist
+      if (!assisted) aimSpot.x += (Math.random() - 0.5) * cfg.jitterX;
       aimSpot.y += (Math.random() - 0.5) * cfg.jitterY;
       if (assisted) {
         // An Auto Steering rider cannot dodge, so the round passes 2-3.5 m to one side of the line
