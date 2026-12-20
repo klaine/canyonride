@@ -99,8 +99,53 @@ test('Linear gap jumps state the speed they really take and are fed a boost pad 
         );
         assert.ok(pad, `${where} has no boost pad in its run-up`);
         assert.ok(pad.targetSpeed >= jc.minClearSpeed, `${where} pad ${pad.targetSpeed} < ${jc.minClearSpeed}`);
+        const lip = path.getSurfaceInfo(jc.sTakeoff, 0, undefined, jc.branch);
+        assert.ok(Math.abs(lip.groundY - (jc.yTakeoff + jc.kickerHeight)) < 0.5, `${where} lip at ${lip.groundY.toFixed(2)}`);
+        const land = path.getSurfaceInfo(jc.sLand + 1, 0, undefined, jc.branch);
+        assert.ok(!land.isGapAir && Math.abs(land.groundY - jc.yLand) < 1.5, `${where} deck at ${land.groundY.toFixed(2)} vs ${jc.yLand.toFixed(2)}`);
       }
     }
   }
   assert.ok(jumps > 10, `only ${jumps} jumps sampled`);
+});
+
+const CIRCUITS = ['stacked_gorge', 'figure_eight', 'mesa_ring', 'corkscrew_mine', 'stunt_bowl'] as const;
+
+test('Circuit jumps are reachable below top speed and their decks match the surface physics reads', () => {
+  let jumps = 0;
+  for (const archetype of CIRCUITS) {
+    for (const seed of ['LOOP-3', 'LOOP-41']) {
+      const opts = { archetype, forgivingGaps: false } as const;
+      const path = new CanyonPath(seed, createCanyonTheme(seed, opts), 'circuit', opts);
+      for (const jc of path.jumpCrossings) {
+        jumps++;
+        const where = `${seed} ${archetype} ${jc.kind} at s=${jc.sTakeoff.toFixed(0)}`;
+        const need = jumpClearSpeed(jc, (jc.kickerHeight * 1.6) / Math.max(1, jc.kickerLength));
+        assert.ok(need <= 36.15, `${where} needs ${need.toFixed(1)} m/s`);
+        const lip = path.getSurfaceInfo(jc.sTakeoff, 0, undefined, jc.branch);
+        assert.ok(Math.abs(lip.groundY - (jc.yTakeoff + jc.kickerHeight)) < 0.5, `${where} lip at ${lip.groundY.toFixed(2)}`);
+        assert.equal(path.getSurfaceInfo(path.advanceS(jc.sTakeoff, 3), 0, undefined, jc.branch).isGapAir, true, `${where} gap`);
+        const land = path.getSurfaceInfo(path.advanceS(jc.sLand, 1), 0, undefined, jc.branch);
+        assert.ok(!land.isGapAir && Math.abs(land.groundY - jc.yLand) < 1.5, `${where} deck at ${land.groundY.toFixed(2)} vs ${jc.yLand.toFixed(2)}`);
+      }
+    }
+  }
+  assert.ok(jumps >= 5, `only ${jumps} circuit jumps sampled`);
+});
+
+test('Circuit track coordinates wrap cleanly across the start line', () => {
+  for (const archetype of CIRCUITS) {
+    const opts = { archetype } as const;
+    const path = new CanyonPath('WRAP-8', createCanyonTheme('WRAP-8', opts), 'circuit', opts);
+    const L = path.totalLength;
+    const near = (a: number, b: number, what: string) => assert.ok(Math.abs(a - b) < 1e-6, `${archetype} ${what}: ${a} vs ${b}`);
+    near(path.wrapS(-3), L - 3, 'wrapS(-3)');
+    near(path.wrapS(L + 3), 3, 'wrapS(L+3)');
+    near(path.advanceS(L - 1, 3), 2, 'advanceS(L-1, 3)');
+    near(path.wrapDelta(1, L - 1), 2, 'wrapDelta(1, L-1)');
+    near(path.wrapDelta(L - 1, 1), -2, 'wrapDelta(L-1, 1)');
+    const before = path.samplePath(L - 0.5, 'main').trailPos;
+    const after = path.samplePath(0.5, 'main').trailPos;
+    assert.ok(before.distanceTo(after) < 3, `${archetype} trail jumps ${before.distanceTo(after).toFixed(2)} m at the seam`);
+  }
 });
