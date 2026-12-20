@@ -158,3 +158,25 @@ test('glider rings blocked by a structure slide clear or drop out, a ribbon as a
   plain.dispose();
   course.dispose();
 });
+
+test('a crashed glider respawns in open air, not facing rock', () => {
+  const { glider, path } = makeGlider('GL-2');
+  const g = glider as unknown as {
+    s: number;
+    worldPos: THREE.Vector3;
+    obstacles: { castRay: (o: THREE.Vector3, d: THREE.Vector3, max: number) => unknown };
+    triggerCrash(label: string, damage: number): void;
+    respawnSafeInAir(): void;
+  };
+  g.s = path.canyonLength * 0.8;
+  const dw = path.sampleDualWall(g.s);
+  // Solid rock up to 30 m above the usual respawn height
+  const roof = dw.riverY + 38 + 30;
+  g.obstacles.castRay = (o, d, max) =>
+    o.y + Math.min(0, d.y) * max < roof ? { distance: 1, point: o.clone(), normal: new THREE.Vector3(0, 1, 0) } : null;
+  g.worldPos.y = dw.riverY + 2;
+  g.triggerCrash('SPLASHED IN RIVER', 32);
+  g.respawnSafeInAir();
+  assert.ok(glider.worldPos.y - 4 >= roof, `respawn y ${glider.worldPos.y} inside rock below ${roof}`);
+  assert.ok(glider.worldPos.y <= roof + 12, `respawn y ${glider.worldPos.y} lifted further than needed`);
+});

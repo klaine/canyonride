@@ -39,6 +39,11 @@ const ROLL_MIN_POINTS = 50;
 const PROX_ROLL_POINTS = 550;
 /** Wall-hugging rolls fade like plain ones, but only a ring, bridge or thermal restores full pay (skims do not). */
 const PROX_ROLL_DECAY = 0.6;
+/** A respawn spot needs this much open air ahead along the gorge and beside the wings (m). */
+const RESPAWN_CLEAR_AHEAD = 45;
+const RESPAWN_CLEAR_SIDE = 6;
+/** Highest a respawn is lifted above its usual height to find open air (m). */
+const RESPAWN_MAX_LIFT = 64;
 /** A roll press made while a roll or its cooldown is still running is remembered this long (s). */
 const ROLL_PRESS_BUFFER = 0.4;
 
@@ -975,9 +980,33 @@ export class GliderPhysics {
 
     // Restart near the height that was lost, never above the old bench cap: a crash must not refill the glide budget.
     const safeY = Math.min((dw.leftY + dw.rightY) * 0.5 + 16, Math.max(dw.riverY + 38, this.crashY + 10));
+    // Down in a narrow gorge, or beside a Moria hall, that spot can face rock and crash again before the pilot can turn,
+    // over and over until the run ends. Take the first clear spot over the ledge midpoint or the river, rising only as
+    // far as it takes.
+    const probeDirs = [
+      fwd,
+      new THREE.Vector3(-fwd.z, 0, fwd.x),
+      new THREE.Vector3(fwd.z, 0, -fwd.x),
+      new THREE.Vector3(0, -1, 0),
+      new THREE.Vector3(0, 1, 0),
+    ];
+    const spot = new THREE.Vector3();
+    const respawnClear = (p: THREE.Vector3) =>
+      probeDirs.every((d, i) => !this.obstacles.castRay(p, d, i === 0 ? RESPAWN_CLEAR_AHEAD : RESPAWN_CLEAR_SIDE, resumeS));
+    let placed = false;
+    for (let lift = 0; lift <= RESPAWN_MAX_LIFT && !placed; lift += 8) {
+      for (const c of [mid, dw.riverCenter]) {
+        spot.set(c.x, safeY + lift, c.z);
+        if (respawnClear(spot)) {
+          placed = true;
+          break;
+        }
+      }
+    }
+    if (!placed) spot.set(mid.x, safeY, mid.z);
     this.s = resumeS;
-    this.worldPos.set(mid.x, safeY, mid.z);
-    this.y = safeY;
+    this.worldPos.copy(spot);
+    this.y = spot.y;
     this.yaw = Math.atan2(-fwd.x, -fwd.z);
     this.pitch = CRUISE_PITCH;
     this.roll = 0;
