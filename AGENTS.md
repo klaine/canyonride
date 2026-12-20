@@ -14,7 +14,7 @@ npm run preview      # Preview production dist/ bundle
 npm test             # Headless invariant tests (tests/*.test.ts via esbuild + node --test)
 ```
 
-- **`npm test`** runs every `tests/*.test.ts` headless (each bundled by esbuild, run with `node --test`; physics, layout, touch line hold, tilt maths, shot dice). There is no browser test suite. Always run `npm run build` after changes to verify strict TypeScript (`strict`, `noUnusedLocals`, `noUnusedParameters`, `noFallthroughCasesInSwitch`) and bundle integrity (including Web Workers).
+- **`npm test`** runs every `tests/*.test.ts` headless (each bundled by esbuild, run with `node --test`; physics, layout, touch line hold, tilt maths, shot dice, the worker's terrain payload). There is no browser test suite. Always run `npm run build` after changes to verify strict TypeScript (`strict`, `noUnusedLocals`, `noUnusedParameters`, `noFallthroughCasesInSwitch`) and bundle integrity (including Web Workers).
 - **Runtime & visual verification:** Use `npm run dev` with the built-in URL query parameters, `window.__CANYON_RIDE__` telemetry API, `F8` Free-Fly camera, and `F9`/`` ` `` Debug Snapshot modal (see Section 6).
 - **Deployment:** `.github/workflows/deploy.yml` runs `npm ci && npm run build` and publishes `dist/` to GitHub Pages (`vite.config.ts` uses `base: './'`). The build also writes `dist/sw.js`; the service worker, the install prompt and the refresh-rolls-a-new-seed rule exist only in production builds, so check them with `npm run build && npm run preview`, not `npm run dev`.
 
@@ -90,6 +90,7 @@ Violating any of these causes subtle, hard-to-diagnose bugs:
    - `s` is not metres: on linear runs it follows the canyon, so a bridge's deck can run 2-3.7x its `s` span. `PathSample.arcScale` / `path.arcScaleAt()` is world metres per unit `s` (measured from `trailPos` on every branch; set it on any new sample array) and `slopeTan` is per world metre: divide any distance or `speed * dt` by it before adding it to `s`, and measure gaps and flights in metres (`advanceWorldS`, `worldLengthBetween`, `jumpClearSpeedOf`, `getCollapsedBridgeGap`).
    - `CanyonGenerator.sampleTerrainSurface` uses the exact quad triangulation `(a, b, d)` / `(b, e, d)` from `CanyonTerrainKernel.ts`.
    - `WALL_CLEARANCE = 1.05` (`RunLayout.ts`) must stay aligned with bike wall-clamp clearance in `BikePhysics.ts` and `SafeLine.ts`.
+   - Wall reshaping (hero cliff slabs, talus, strata-following geometry) must leave the trail columns on the physics surface and keep hero-cliff vertices less than 2.4 m above the trail at least `0.65 m x trail weight` behind the toe (the `headClear` / `safeProtrude` floor in `CanyonTerrainKernel.ts`). `tests/terrain-payload.test.ts` checks this, plus byte-identical rebuilds and matching chunk seams, without golden hashes.
    - Decorative formations/trees (`BiomeFormations.ts`, `BiomeTrees.ts`) must query `TrackClearanceIndex` (`TrackClearance.ts`) so nothing clips into `main` or `alt` lanes, bridges, or jump arcs.
 
 3. **Track Coordinate System & Circuit Wraparound:**
