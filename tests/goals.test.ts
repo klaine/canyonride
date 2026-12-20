@@ -117,3 +117,20 @@ test('the high line calls each of its kickers', async () => {
   }
   assert.ok(checked > 0);
 });
+
+test('holding NAC and SUPER together in the air clicks heels once, manual only', async () => {
+  const { TrickSystem } = await import('../src/entities/TrickSystem');
+  const run = (auto: boolean) => {
+    const t = new TrickSystem();
+    t.autoTricks = auto;
+    const input = { airPitchAxis: 0, steerAxis: 0, whipDir: 0, jumpHeld: false, shift: false, nacHeld: true, supermanHeld: true, controlSensitivity: 1 } as never;
+    for (let i = 0; i < 60; i++) t.updateAirborne(1 / 60, 0.2 + i / 60, input, 0, 0, false);
+    return t;
+  };
+  const manual = run(false);
+  const priv = manual as unknown as { jumpLabels: string[]; jumpRawPoints: number };
+  assert.equal(manual.currentStuntPose, 'heelclicker');
+  assert.deepEqual(priv.jumpLabels.filter((l) => l === 'HEEL CLICKER').length, 1);
+  assert.equal(priv.jumpRawPoints, 260);
+  assert.equal((run(true) as unknown as { jumpLabels: string[] }).jumpLabels.includes('HEEL CLICKER'), false);
+});

@@ -16,7 +16,7 @@ import {
 } from './EntityMaterials';
 import { applyTrailDust, bakeJoint, createHardwareMaterial, loft, panel, rod, Vec3 } from './ModelGeometry';
 
-export type RiderStuntPose = 'none' | 'nacnac' | 'superman';
+export type RiderStuntPose = 'none' | 'nacnac' | 'superman' | 'heelclicker';
 
 export interface BikeLivery {
   moto: MotoGraphicsColors;
@@ -386,6 +386,7 @@ export class DirtBike {
   private rearWheelSpeed = 0;
   private nacBlend = 0;
   private superBlend = 0;
+  private heelBlend = 0;
   private windClock = 0;
 
   // Scratch vectors/quaternions for left-arm 2-bone IK, pistol aim & helmet cam framing (zero per-frame allocations)
@@ -1850,6 +1851,7 @@ export class DirtBike {
     const blendRate = Math.min(1, dt * 11.0);
     this.nacBlend += (targetNac - this.nacBlend) * blendRate;
     this.superBlend += (targetSup - this.superBlend) * blendRate;
+    this.heelBlend += ((stuntPose === 'heelclicker' ? 1 : 0) - this.heelBlend) * blendRate;
 
     // Dynamic rider body lean into turns + stunt poses (tame extreme Superman torso pitch in Helmet Cam)
     const fpStuntScale = this.isFirstPerson ? 0.35 : 1.0;
@@ -1858,7 +1860,7 @@ export class DirtBike {
       0.92 + this.superBlend * 0.14 * fpStuntScale,
       0.18 + this.superBlend * 0.65 * fpStuntScale
     );
-    this.torsoGroup.rotation.x = 0.30 + this.superBlend * 0.95 * fpStuntScale;
+    this.torsoGroup.rotation.x = 0.30 + (this.superBlend * 0.95 + this.heelBlend * 0.5) * fpStuntScale;
     this.torsoGroup.rotation.z = (-steerVisual * 0.24 + this.nacBlend * 0.22) * (this.isFirstPerson ? 0.45 : 1.0);
 
     // Live vertex-rippling wind cloth on bandana tails & split gunslinger jacket coattails (skip when hidden in Helmet Cam)
@@ -1879,10 +1881,12 @@ export class DirtBike {
     }
 
     // Legs stretch back in Superman or swing right leg across seat in Nac-Nac
-    this.leftLegGroup.rotation.x = this.superBlend * 1.25;
-    this.leftLegGroup.rotation.z = -this.nacBlend * 0.2;
-    this.rightLegGroup.rotation.x = this.superBlend * 1.28 + this.nacBlend * 0.55;
-    this.rightLegGroup.rotation.z = this.nacBlend * 0.95;
+    // Heel clicker kicks both legs up behind, then clicks them together
+    const click = this.heelBlend * (0.5 + 0.5 * Math.sin(this.windClock * 22));
+    this.leftLegGroup.rotation.x = this.superBlend * 1.25 + this.heelBlend * 1.45;
+    this.leftLegGroup.rotation.z = -this.nacBlend * 0.2 - this.heelBlend * 0.26 + click * 0.22;
+    this.rightLegGroup.rotation.x = this.superBlend * 1.28 + this.nacBlend * 0.55 + this.heelBlend * 1.45;
+    this.rightLegGroup.rotation.z = this.nacBlend * 0.95 + this.heelBlend * 0.26 - click * 0.22;
 
     // Update world matrices once so live handlebar steering & torso lean feed exact 2-bone Left Arm IK
     this.root.updateMatrixWorld(true);

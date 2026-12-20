@@ -12,7 +12,7 @@ A procedural 3D desert canyon dirt-bike descent, aerial stunt, and pistol-shooti
 - **Goals, Medals & Ghosts**: Three goals per canyon earn bronze, silver and gold. Race the ghost of your best run, or ride the same daily canyon as everyone else. Strings of gold nuggets line every bike run (worth double on the high lines and gap jumps), with a bonus goal for collecting them.
 - **Run Mutators**: Title-card rule twists for solo bike runs, each with its own records and ghost: Glass Cannon (one crash ends the run, score x1.5), Time Attack (a 45 s clock that clean sections refill, x1.25), Pacifist (no bandits, x1.3) and Low Gravity. The daily canyon brings its own date-seeded twist instead, and tracks your best streak and twists cleared. The daily run rotates through the week (rim to river, climb, circuit, glider flight), and a missed day is covered by a streak freeze (earned every 7 days, up to two).
 - **Career & Liveries**: Solo runs add up to lifetime totals (finishes, golds, flips, headshots, daily streak) that unlock extra bike liveries, picked on the title card.
-- **Airborne Tricks**: Perform backflips, frontflips, 360/720 spins, motocross whips, one-handed Nac-Nacs, and Superman seat-grabs—while firing your pistol mid-air.
+- **Airborne Tricks**: Perform backflips, frontflips, 360/720 spins, motocross whips, one-handed Nac-Nacs, Superman seat-grabs, and the manual-only Heel Clicker (Q + E together)—while firing your pistol mid-air.
 - **Pistol Combat & Hazards**: Shoot bullseye targets, aerial hanging steel plates, explosive fuel barrels, and armed canyon bandits with telegraphed shots.
 - **Four Camera Modes**: 3rd-person chase, side-scroller, from above and helmet cam (`V`).
 
@@ -25,7 +25,7 @@ A procedural 3D desert canyon dirt-bike descent, aerial stunt, and pistol-shooti
 | `A` / `D` or `Left` / `Right` | Steer (Ground) · Add Brake to Slide · 360 Spin (Air) |
 | `Shift` + `A` / `D` | Motocross Tailwhip (Air) |
 | `Space` | Hold to Preload Suspension · Release to Pop |
-| `Q` / `E` | One-Handed Nac-Nac / Superman Seat-Grab (Air) |
+| `Q` / `E` | One-Handed Nac-Nac / Superman Seat-Grab (Air); both together: Heel Clicker (manual only) |
 | `Mouse` + `Left Click` (or `F`) | Aim & Fire Desert Pistol |
 | `R` | Reload (Faster Airborne Trick Reload!) |
 | `V` or `C` | Next Camera Mode |

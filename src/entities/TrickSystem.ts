@@ -98,6 +98,7 @@ export class TrickSystem {
   private whipAwarded = false;
   private nacAwarded = false;
   private superAwarded = false;
+  private heelAwarded = false;
   private poseHoldTime = 0;
   private jumpRawPoints = 0;
   private jumpLabels: string[] = [];
@@ -176,6 +177,7 @@ export class TrickSystem {
     this.whipAwarded = false;
     this.nacAwarded = false;
     this.superAwarded = false;
+    this.heelAwarded = false;
     this.poseHoldTime = 0;
     this.jumpRawPoints = 0;
     this.jumpLabels = [];
@@ -488,7 +490,18 @@ export class TrickSystem {
 
     // Stunt Pose Modifiers: Q / Touch NAC = One-Handed Nac-Nac, E / Touch SUPER = Superman Pistol-Grab
     // Require a brief deliberate hold (0.14s) so stunts feel earned rather than 1-frame freebies
-    if (airTime > 0.14 && input.supermanHeld) {
+    if (airTime > 0.14 && input.supermanHeld && input.nacHeld) {
+      // Both stunt keys together: hands off, feet kicked up and clicked. Manual only, never planned
+      if (this.currentStuntPose !== 'heelclicker') this.poseHoldTime = 0;
+      this.currentStuntPose = 'heelclicker';
+      this.poseHoldTime += dt;
+      if (!this.heelAwarded && this.poseHoldTime >= 0.14) {
+        this.heelAwarded = true;
+        this.jumpRawPoints += 260;
+        this.jumpLabels.push('HEEL CLICKER');
+        this.pushCallout('HEEL CLICKER', 260, 'trick', false);
+      }
+    } else if (airTime > 0.14 && input.supermanHeld) {
       if (this.currentStuntPose !== 'superman') this.poseHoldTime = 0;
       this.currentStuntPose = 'superman';
       this.poseHoldTime += dt;
