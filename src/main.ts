@@ -5848,7 +5848,8 @@ class CanyonRideApp {
 
   private currentTrailNote(): { text: string; warning: boolean } | null {
     const { s, speed, branch, assist, grip, wetTyreTimer } = this.physics;
-    const guided = assist || this.cameraRig.mode === 'side';
+    // Braking in a loop or corkscrew drops the rider off it: never call BRAKE for the bend past the exit from inside one
+    const guided = assist || this.cameraRig.mode === 'side' || this.physics.activeStunt !== null;
     const isOverspeedTurn = (note: PaceNote) =>
       !guided &&
       note.turnRadius !== undefined &&
