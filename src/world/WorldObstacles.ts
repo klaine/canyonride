@@ -81,6 +81,76 @@ interface IndexedStructureMesh {
   gates: THREE.Object3D[];
   invMatrix: THREE.Matrix4;
   isInstanced: boolean;
+  /** Local-space AABBs of consecutive triangle runs (6 floats per group); null for small or instanced meshes. */
+  groupBoxes: Float32Array | null;
+  /** Position attribute version the boxes were built from; a mismatch means vertices moved (collapsing deck). */
+  groupVersion: number;
+}
+
+const GROUP_MIN_TRIANGLES = 256;
+const GROUP_TRIANGLES = 32;
+
+/** Local AABB per run of GROUP_TRIANGLES triangles, so a ray only walks the runs it can actually touch. */
+function buildGroupBoxes(geo: THREE.BufferGeometry): Float32Array | null {
+  const pos = geo.attributes.position as THREE.BufferAttribute | undefined;
+  if (!pos) return null;
+  const idx = geo.index;
+  const triCount = idx ? idx.count / 3 : pos.count / 3;
+  if (triCount <= GROUP_MIN_TRIANGLES) return null;
+  const groups = Math.ceil(triCount / GROUP_TRIANGLES);
+  const out = new Float32Array(groups * 6);
+  const pad = 1e-3;
+  for (let g = 0; g < groups; g++) {
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+    const tEnd = Math.min(triCount, (g + 1) * GROUP_TRIANGLES);
+    for (let t = g * GROUP_TRIANGLES; t < tEnd; t++) {
+      for (let k = 0; k < 3; k++) {
+        const v = idx ? idx.getX(t * 3 + k) : t * 3 + k;
+        const x = pos.getX(v), y = pos.getY(v), z = pos.getZ(v);
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+        if (z < z0) z0 = z;
+        if (z > z1) z1 = z;
+      }
+    }
+    out[g * 6] = x0 - pad;
+    out[g * 6 + 1] = y0 - pad;
+    out[g * 6 + 2] = z0 - pad;
+    out[g * 6 + 3] = x1 + pad;
+    out[g * 6 + 4] = y1 + pad;
+    out[g * 6 + 5] = z1 + pad;
+  }
+  return out;
+}
+
+/** Slab test of a ray (t >= 0) against one packed box; true when it may touch. */
+export function rayTouchesPackedBox(
+  boxes: Float32Array,
+  o: number,
+  ox: number, oy: number, oz: number,
+  ix: number, iy: number, iz: number
+): boolean {
+  let tmin = 0;
+  let tmax = Infinity;
+  let a = (boxes[o] - ox) * ix;
+  let b = (boxes[o + 3] - ox) * ix;
+  if (a > b) { const t = a; a = b; b = t; }
+  if (a > tmin) tmin = a;
+  if (b < tmax) tmax = b;
+  a = (boxes[o + 1] - oy) * iy;
+  b = (boxes[o + 4] - oy) * iy;
+  if (a > b) { const t = a; a = b; b = t; }
+  if (a > tmin) tmin = a;
+  if (b < tmax) tmax = b;
+  a = (boxes[o + 2] - oz) * iz;
+  b = (boxes[o + 5] - oz) * iz;
+  if (a > b) { const t = a; a = b; b = t; }
+  if (a > tmin) tmin = a;
+  if (b < tmax) tmax = b;
+  // NaN (0 * Infinity on a slab edge) makes every comparison false, which keeps the group: safe side.
+  return !(tmin > tmax);
 }
 
 /**
@@ -283,6 +353,8 @@ export class WorldObstacleIndex {
           gates,
           invMatrix: child.matrixWorld.clone().invert(),
           isInstanced: child instanceof THREE.InstancedMesh,
+          groupBoxes: child instanceof THREE.InstancedMesh ? null : buildGroupBoxes(child.geometry),
+          groupVersion: (child.geometry.attributes.position as THREE.BufferAttribute | undefined)?.version ?? 0,
         });
       });
     }
@@ -545,7 +617,21 @@ export class WorldObstacleIndex {
         this.tmpLocalRay.origin.copy(this.tmpLocalOrigin);
         this.tmpLocalRay.direction.subVectors(this.tmpLocalEnd, this.tmpLocalOrigin).normalize();
 
+        const boxes = st.groupBoxes !== null && posAttr.version === st.groupVersion ? st.groupBoxes : null;
+        const lo = this.tmpLocalRay.origin;
+        const ld = this.tmpLocalRay.direction;
+        const ix = 1 / ld.x;
+        const iy = 1 / ld.y;
+        const iz = 1 / ld.z;
+
         for (let t = 0; t < triCount; t++) {
+          if (boxes !== null && t % GROUP_TRIANGLES === 0) {
+            const g = t / GROUP_TRIANGLES;
+            if (!rayTouchesPackedBox(boxes, g * 6, lo.x, lo.y, lo.z, ix, iy, iz)) {
+              t += GROUP_TRIANGLES - 1;
+              continue;
+            }
+          }
           const i0 = idxAttr ? idxAttr.getX(t * 3) : t * 3;
           const i1 = idxAttr ? idxAttr.getX(t * 3 + 1) : t * 3 + 1;
           const i2 = idxAttr ? idxAttr.getX(t * 3 + 2) : t * 3 + 2;
