@@ -1061,7 +1061,7 @@ class CanyonRideApp {
     this.combat = new PistolCombat(this.scene);
 
     this.skyRig.applyTheme(this.currentTheme, this.renderer, this.scene);
-    this.skyRig.setLiveVolumetricClouds(this.graphicsSettings.liveClouds && !this.adaptiveFastMode);
+    this.syncSkyClouds();
 
     const params = new URLSearchParams(window.location.search);
     const isDevShot = import.meta.env.DEV && params.has('shot');
@@ -1141,7 +1141,7 @@ class CanyonRideApp {
     this.currentTheme = createCanyonTheme(this.seed, this.customOptions);
     this.renderer.toneMappingExposure = this.currentTheme.exposure;
     this.skyRig.applyTheme(this.currentTheme, this.renderer, this.scene);
-    this.skyRig.setLiveVolumetricClouds(this.graphicsSettings.liveClouds && !this.adaptiveFastMode);
+    this.syncSkyClouds();
 
     if (!this.isSoftware && !this.isMobileLite) {
       this.dynamicResolution = new DynamicResolution(
@@ -2740,7 +2740,7 @@ class CanyonRideApp {
     // Fast mode keeps its cut-down shadows, filtering & sharpness until a reload; the choice is still saved for then
     if (!this.isSoftware && !this.isMobileLite && !this.adaptiveFastMode && this.engineReady) {
       this.post.setGraphicsSettings(this.graphicsSettings);
-      this.skyRig.setLiveVolumetricClouds(this.graphicsSettings.liveClouds && !this.adaptiveFastMode);
+      this.syncSkyClouds();
       this.skyRig.setShadowQuality(this.graphicsSettings.shadows, this.shaderUniforms);
       this.rockTextures.setTextureQuality(this.graphicsSettings.textures);
       setCanyonTextureSharpness(this.shaderUniforms, this.graphicsSettings.textures);
@@ -3212,6 +3212,16 @@ class CanyonRideApp {
     );
   }
 
+  /**
+   * The live cloud ray-march runs only on the full 1P path; fast mode and split-screen (every pane, no TAA)
+   * use the baked sky. Its per-frame dither moves only when the TAA pass is there to resolve it.
+   */
+  private syncSkyClouds(): void {
+    const fullPath = !this.adaptiveFastMode && !this.isSplitScreen;
+    this.skyRig.setLiveVolumetricClouds(this.graphicsSettings.liveClouds && fullPath);
+    this.skyRig.setTemporalJitter(fullPath && this.graphicsSettings.taa && !this.isSoftware && !this.isMobileLite);
+  }
+
   private releaseSplitRenderer(): void {
     this.splitRenderer?.dispose();
     this.splitRenderer = null;
@@ -3286,6 +3296,7 @@ class CanyonRideApp {
     }
     this.hud.setSplitScreenUI(this.playerCount, this.pvpCollide, this.pvpShoot, this.splitLayout);
     if (count === 1) this.releaseSplitRenderer();
+    if (this.engineReady) this.syncSkyClouds();
     // Split-screen P1 rides the fixed orange; back in solo the chosen livery returns
     this.applyBikeLivery();
 
@@ -3347,6 +3358,7 @@ class CanyonRideApp {
         if (ep.bike) ep.bike.root.visible = false;
       }
       this.releaseSplitRenderer();
+      if (this.engineReady) this.syncSkyClouds();
       this.applyBikeLivery();
     }
     this.route = route;
@@ -4113,7 +4125,7 @@ class CanyonRideApp {
         this.dynamicResolution?.dispose();
         this.dynamicResolution = null;
         this.post.forceDirectRender();
-        this.skyRig.setLiveVolumetricClouds(false);
+        this.syncSkyClouds();
         this.rockTextures.setFastFilterMode();
         setCanyonTextureSharpness(this.shaderUniforms, 'med');
         this.renderer.setPixelRatio(1.0);

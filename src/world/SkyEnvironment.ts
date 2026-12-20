@@ -15,6 +15,8 @@ export interface SkyEnvironmentRig {
   rebakeAfterContextRestore: (renderer: THREE.WebGLRenderer, scene: THREE.Scene) => void;
   setElevationScale: (scale: number) => void;
   setLiveVolumetricClouds: (enabled: boolean) => void;
+  /** Off where no TAA pass follows: the live clouds' ray-march dither then holds still instead of shimmering. */
+  setTemporalJitter: (enabled: boolean) => void;
   setShadowQuality: (quality: ShadowQuality, uniforms?: CanyonShaderUniforms) => void;
   setLanternPositions: (positions: readonly THREE.Vector3[], theme: CanyonTheme) => void;
   renderFarCascade: (
@@ -753,6 +755,7 @@ export function createSkyEnvironment(
 
   let hemiBase = hemiLight.intensity;
   let flashStrength = 0;
+  let temporalJitter = true;
   let flashStart = 0;
   const flashPulse = (x: number): number => (x < 0 || x > 0.3 ? 0 : Math.exp(-x * 14));
 
@@ -805,6 +808,10 @@ export function createSkyEnvironment(
     setLiveVolumetricClouds(enabled: boolean) {
       if (!bakesSky) return;
       skyMesh.material = enabled ? liveVolumetricSkyMat : cubeSkyMat;
+    },
+    setTemporalJitter(enabled: boolean) {
+      temporalJitter = enabled;
+      if (!enabled) skyUniforms.uFrameSeed.value = 0;
     },
     setShadowQuality(quality: ShadowQuality, uniforms?: CanyonShaderUniforms) {
       if (isSoftwareRenderer || IS_MOBILE_LITE) return;
@@ -1014,7 +1021,7 @@ export function createSkyEnvironment(
         skyUniforms.uLightning.value = lvl;
         hemiLight.intensity = hemiBase * (1 + lvl * 3.2);
       }
-      skyUniforms.uFrameSeed.value = (skyUniforms.uFrameSeed.value + 1) % 1024;
+      if (temporalJitter) skyUniforms.uFrameSeed.value = (skyUniforms.uFrameSeed.value + 1) % 1024;
       skyUniforms.uViewOrigin.value.copy(playerPos);
       skyMesh.position.copy(playerPos);
 
