@@ -180,3 +180,23 @@ test('a crashed glider respawns in open air, not facing rock', () => {
   assert.ok(glider.worldPos.y - 4 >= roof, `respawn y ${glider.worldPos.y} inside rock below ${roof}`);
   assert.ok(glider.worldPos.y <= roof + 12, `respawn y ${glider.worldPos.y} lifted further than needed`);
 });
+
+test('a glider course with slalom ribbons can set the ribbon goal, cleared by threading a whole ribbon', async () => {
+  const { chooseGoals, createTally, tallyCallout, goalState } = await import('../src/core/Goals');
+  let offered = 0;
+  for (let i = 0; i < 40; i++) {
+    const seed = `GL-${i}`;
+    const path = new CanyonPath(seed, createCanyonTheme(seed, { route: 'glider' }), 'glider', {});
+    // No ribbons on the course, no ribbon goal
+    assert.ok(chooseGoals(path, 150, true, 12, 0).every((g) => g.id !== 'glider_ribbon'));
+    const goal = chooseGoals(path, 150, true, 12, 2).find((g) => g.id === 'glider_ribbon');
+    if (!goal) continue;
+    offered++;
+    const tally = createTally();
+    tallyCallout(tally, { label: 'GATE', points: 120, kind: 'bonus' } as never);
+    assert.equal(goalState(goal, tally), 'open');
+    tallyCallout(tally, { label: 'RIBBON CLEARED', points: 800, kind: 'bonus' } as never);
+    assert.equal(goalState(goal, tally), 'done');
+  }
+  assert.ok(offered > 0, 'no seed offered the ribbon goal');
+});

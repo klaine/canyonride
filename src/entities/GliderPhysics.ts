@@ -193,6 +193,7 @@ export class GliderPhysics {
       else singles++;
     }
     this.totalRings = singles + ribbons.size;
+    this.ribbonCount = ribbons.size;
     this.resetToStart();
   }
 
@@ -795,6 +796,8 @@ export class GliderPhysics {
   /** Rings threaded in a row without letting one slip behind. */
   ringStreak = 0;
   ribbonsCleared = 0;
+  /** Slalom ribbons on this course. */
+  ribbonCount = 0;
 
   private checkRings(prevPos: THREE.Vector3, curPos: THREE.Vector3): GliderRingDef | null {
     this.tmpSeg.subVectors(curPos, prevPos);

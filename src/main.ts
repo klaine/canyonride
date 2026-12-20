@@ -2877,7 +2877,8 @@ class CanyonRideApp {
       this.world.path,
       this.parTime(),
       this.enemiesOn(),
-      this.gliderPhysics?.totalRings ?? 0
+      this.gliderPhysics?.totalRings ?? 0,
+      this.gliderPhysics?.ribbonCount ?? 0
     );
     // Sized from the main trail: a rider can't take a high line and the stretch of main trail it bypasses
     const bonus = this.nuggets
