@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chooseGoals, createTally, tallyCallout } from '../src/core/Goals';
+import { chooseGoals, createTally, medalFor, tallyCallout } from '../src/core/Goals';
+import * as THREE from 'three';
+import { GhostRecorder, GhostRider } from '../src/entities/GhostRider';
+import { getRecord, saveGhost, saveRun } from '../src/core/RunRecords';
 import { CanyonPath } from '../src/world/CanyonPath';
 import { createCanyonTheme } from '../src/world/CanyonTheme';
 
@@ -153,4 +156,120 @@ test('the safe line keeps off washout pit edges wherever the lane has room', () 
   }
   assert.ok(total >= 5, `only ${total} washouts checked`);
   assert.ok(tight / total < 0.3, `${tight} of ${total} washouts still pass within 0.8 m`);
+});
+
+/** A Map-backed window.localStorage; `quota` caps the bytes held so setItem can throw like a full disk. */
+function stubStorage(quota = Infinity) {
+  const m = new Map<string, string>();
+  const bytes = () => [...m].reduce((n, [k, v]) => n + k.length + v.length, 0);
+  const ls = {
+    getItem: (k: string) => m.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      if (bytes() - (m.has(k) ? k.length + m.get(k)!.length : 0) + k.length + v.length > quota) throw new Error('quota');
+      m.set(k, v);
+    },
+    removeItem: (k: string) => void m.delete(k),
+    key: (i: number) => [...m.keys()][i] ?? null,
+    get length() { return m.size; },
+  };
+  // saveGhost lists keys with Object.keys(localStorage)
+  const proxy = new Proxy(ls, { ownKeys: () => [...m.keys()], getOwnPropertyDescriptor: (_t, k) => (m.has(String(k)) ? { enumerable: true, configurable: true, value: m.get(String(k)) } : undefined) });
+  (globalThis as unknown as { window: unknown }).window = { localStorage: proxy };
+  return m;
+}
+const dropStorage = () => { delete (globalThis as unknown as { window?: unknown }).window; };
+
+test('chooseGoals gives three defined goals, the same on a second call, for every route kind', () => {
+  for (let i = 0; i < 6; i++) {
+    const seed = `GOALMATRIX-${i}`;
+    const paths: Array<[CanyonPath, boolean]> = [
+      [new CanyonPath(seed, createCanyonTheme(seed), 'descent', {}), false],
+      [new CanyonPath(seed, createCanyonTheme(seed), 'climb', {}), false],
+      [new CanyonPath(seed, createCanyonTheme(seed), 'circuit', {}), false],
+      [new CanyonPath(seed, createCanyonTheme(seed), 'circuit', { infiniteLaps: true } as never), false],
+      [new CanyonPath(seed, createCanyonTheme(seed), 'glider', {}), true],
+    ];
+    for (const [path, glider] of paths) {
+      for (const enemies of [true, false]) {
+        const a = chooseGoals(path, 200, enemies, glider ? 12 : 0, glider ? 1 : 0);
+        assert.equal(a.length, 3);
+        assert.ok(a.every((g) => g !== undefined && g.id));
+        assert.deepEqual(a.map((g) => g.id), chooseGoals(path, 200, enemies, glider ? 12 : 0, glider ? 1 : 0).map((g) => g.id));
+      }
+    }
+  }
+});
+
+test('medals follow goals done and only count on a finish', () => {
+  assert.deepEqual([0, 1, 2, 3, 5].map((n) => medalFor(n, true)), ['none', 'bronze', 'silver', 'gold', 'gold']);
+  assert.equal(medalFor(3, false), 'none');
+});
+
+test('pushCallout pays the combo multiplier only when asked to', async () => {
+  const { TrickSystem } = await import('../src/entities/TrickSystem');
+  const t = new TrickSystem();
+  t.multiplier = 3;
+  t.pushCallout('BONUS', 100, 'bonus', false);
+  assert.equal(t.score, 0);
+  assert.equal(t.pushCallout('BONUS', 100, 'bonus', true), 300);
+  assert.equal(t.score, 300);
+});
+
+test('saveRun folds records: medals never downgrade, best time and score keep the best', () => {
+  stubStorage();
+  try {
+    saveRun('k', { time: 90, score: 500, medal: 'gold' }, 1);
+    const r = saveRun('k', { time: 100, score: 900, medal: 'bronze' }, 2);
+    assert.equal(r.record.medal, 'gold');
+    assert.equal(r.record.bestTime, 90);
+    assert.equal(r.record.bestScore, 900);
+    assert.equal(r.newBestTime, false);
+    assert.equal(r.newBestScore, true);
+    const wiped = saveRun('k', { time: null, score: 0, medal: 'none' }, 3);
+    assert.equal(wiped.record.bestTime, 90);
+    assert.equal(getRecord('k')?.medal, 'gold');
+  } finally { dropStorage(); }
+});
+
+test('saveGhost keeps the newest 8 ghosts and still stores the new one on a full disk', () => {
+  const m = stubStorage();
+  try {
+    for (let i = 0; i < 12; i++) {
+      saveRun(`g${i}`, { time: 10, score: 0, medal: 'none' }, i + 1);
+      saveGhost(`g${i}`, 'x'.repeat(20));
+    }
+    const ghosts = [...m.keys()].filter((k) => k.startsWith('canyonride_ghost_v1:'));
+    assert.equal(ghosts.length, 8);
+    assert.ok(m.has('canyonride_ghost_v1:g11') && !m.has('canyonride_ghost_v1:g0'));
+    // Tight quota: the old ghosts go so the new one fits
+    const used = [...m].reduce((n, [k, v]) => n + k.length + v.length, 0);
+    dropStorage();
+    const tight = stubStorage(used + 10);
+    for (const [k, v] of m) tight.set(k, v);
+    saveRun('new', { time: 10, score: 0, medal: 'none' }, 99);
+    saveGhost('new', 'y'.repeat(60));
+    assert.ok(tight.has('canyonride_ghost_v1:new'), 'the new ghost must survive a full store');
+  } finally { dropStorage(); }
+});
+
+test('GhostRider.delta on a circuit is about zero for the recorded lap itself, across the s = 0 seam', () => {
+  const L = 1000;
+  const fake = { isCircuit: true, totalLength: L, toWorld: () => new THREE.Vector3() } as unknown as ConstructorParameters<typeof GhostRider>[0];
+  const rec = new GhostRecorder();
+  const q = new THREE.Quaternion();
+  const pos = new THREE.Vector3();
+  const speed = 40;
+  const at = (t: number) => (24 + speed * t) % L; // a lap starts on the line (progress 0) and wraps at s = L
+  const times: number[] = [];
+  for (let t = 0; t <= 24; t += 0.1) {
+    rec.update(t, { s: at(t), d: 0, y: 0, worldQuat: q, branch: 'main', renderPos: pos });
+    times.push(t);
+  }
+  const ghost = new GhostRider(fake, { root: new THREE.Object3D() });
+  ghost.load(rec.encode());
+  for (const t of [0.5, 5.05, 24 - 0.95 - 0.1, 12, 20]) {
+    const d = ghost.delta(t, at(t));
+    assert.ok(d !== null && Math.abs(d) < 0.2, `delta at ${t}s was ${d}`);
+  }
+  ghost.dispose();
 });
