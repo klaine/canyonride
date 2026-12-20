@@ -8,6 +8,7 @@ import {
   CanyonShaderUniforms,
 } from '../shaders/CanyonRockMaterial';
 import { SeededRandom } from '../core/SeededRandom';
+import { IS_MOBILE_LITE } from '../core/DeviceProfile';
 
 export interface CanyonAtmosphereRig {
   group: THREE.Group;
@@ -107,7 +108,7 @@ void main() {
   if (vAlpha <= 0.01) discard;
   float tipFade = smoothstep(0.0, 0.35, vEndpoint) * (1.0 - smoothstep(0.85, 1.0, vEndpoint) * 0.35);
   vec3 rainCol = vec3(0.74, 0.82, 0.90);
-  gl_FragColor = vec4(rainCol, vAlpha * tipFade * 0.42);
+  gl_FragColor = vec4(rainCol, vAlpha * tipFade * 0.52);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
@@ -451,7 +452,8 @@ export function buildCanyonAtmosphere(
   let rainGeo: THREE.BufferGeometry | null = null;
   let rainMat: THREE.ShaderMaterial | null = null;
   if (rainIntensity > 0.05) {
-    const dropCount = 1250;
+    // Dense enough that a monsoon reads as a downpour; phones keep the old cheaper count
+    const dropCount = IS_MOBILE_LITE ? 1250 : 3000;
     const rBoxX = 56.0;
     const rBoxY = 38.0;
     const rBoxZ = 56.0;
