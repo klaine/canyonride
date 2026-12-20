@@ -12,6 +12,10 @@ import { FlashFlood } from './moments/FlashFlood';
 import type { Moment, MomentHooks, MomentStage } from './moments/Moment';
 import { OutlawRiders } from './moments/OutlawRiders';
 import { Rockslide } from './moments/Rockslide';
+import { tailWindowsFor } from './moments/TailTriggers';
+
+/** Seconds a tail rider keeps at it before it drops back. */
+const TAIL_GIVE_UP = 12;
 
 export interface BigMomentsInput {
   path: CanyonPath;
@@ -24,12 +28,15 @@ export interface BigMomentsInput {
   cliffAt: CliffProbe;
   encounters: () => EncounterManager;
   enemiesEnabled: () => boolean;
+  /** Tail riders: enemies on, one bike rider (they would pick on whoever leads a split-screen race). */
+  tailRidersEnabled: () => boolean;
 }
 
 /** The one or two things in each run you'll remember. Where they happen is planned in RunLayout.ts. */
 export class BigMoments {
   readonly group = new THREE.Group();
   private readonly moments: Moment[] = [];
+  private readonly tails: OutlawRiders[] = [];
   private readonly path: CanyonPath;
   private bridgeCollapse: BridgeCollapse | null = null;
   private readonly rockMat: THREE.MeshStandardMaterial;
@@ -37,7 +44,7 @@ export class BigMoments {
   /** Moments write shove/flooded only on the rider they are handed; split-screen hands over on a lead change. */
   private lastRider: BikePhysics | null = null;
 
-  constructor({ path, uniforms, hooks, bike, decks, boulder, cliffAt, encounters, enemiesEnabled }: BigMomentsInput) {
+  constructor({ path, uniforms, hooks, bike, decks, boulder, cliffAt, encounters, enemiesEnabled, tailRidersEnabled }: BigMomentsInput) {
     this.path = path;
     this.hooks = hooks;
     const stage: MomentStage = { path, hooks };
@@ -69,6 +76,19 @@ export class BigMoments {
         }
       }
     }
+    // Seeded at runtime between the planned set pieces, so no layout (or LAYOUT_VERSION) depends on them
+    for (const window of tailWindowsFor(path)) {
+      const tail = new OutlawRiders(window, stage, [bike.createOutlaw()], encounters, { tail: { giveUpAfter: TAIL_GIVE_UP } });
+      this.tails.push(tail);
+      this.moments.push({
+        group: tail.group,
+        update: (dt, time, rider) => {
+          if (tailRidersEnabled()) tail.update(dt, time, rider);
+        },
+        reset: () => tail.reset(),
+        dispose: () => tail.dispose(),
+      });
+    }
     const bridge = path.layout.collapsingBridge;
     const deck = bridge && decks.get(bridge.id);
     if (bridge && deck) {
@@ -86,6 +106,11 @@ export class BigMoments {
     // On circuit runs, Lap 1 is a clean sighting lap; Big Moments & bridge collapse fire starting Lap 2!
     if (this.path.isCircuit && rider.lap < 2) return;
     for (const m of this.moments) m.update(dt, time, rider);
+  }
+
+  /** Telemetry only: where the tail riders work and what they are doing. */
+  tailTelemetry(): ReturnType<OutlawRiders['telemetry']>[] {
+    return this.tails.map((t) => t.telemetry());
   }
 
   /** Ensures the mutating circuit bridge is collapsed when entering Lap 3 (even if skipped via dev tools). */

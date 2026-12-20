@@ -14,6 +14,8 @@ const MAX_SPEED = 41;
 const PURSUIT = 170;
 /** Metres past the open stage an outlaw may ride before it is retired. */
 const STAGE_GRACE = 12;
+/** A tail rider's stretch keeps this much plain trail past its end (TailTriggers.ts) for it to brake in. */
+const TAIL_GRACE = 50;
 /** Dynamite: seconds in the air, seconds until it goes off, and how far the blast reaches (m). */
 const THROW_FLIGHT = 0.6;
 const FUSE = 1.05;
@@ -51,6 +53,14 @@ interface Stick {
   detonated: boolean;
 }
 
+export interface OutlawRidersOptions {
+  /**
+   * A tail rider between set pieces: it rides alongside and rams instead of riding ahead and throwing, and drops
+   * back once the rider passes the stretch's end, `giveUpAfter` seconds have gone by, or the rider is respawning.
+   */
+  tail?: { giveUpAfter: number };
+}
+
 /** Outlaws on bikes come past, lean on the rider, then ride ahead tossing dynamite over their shoulders. */
 export class OutlawRiders implements Moment {
   readonly group = new THREE.Group();
@@ -75,12 +85,16 @@ export class OutlawRiders implements Moment {
   private clock = 0;
   private dustIn = 0;
   private nextStickId = -500;
+  private readonly tail: OutlawRidersOptions['tail'] | null;
+  /** Tail rider only: it has given up and is dropping back for good. */
+  private gaveUp = false;
 
-  constructor(stretch: Stretch, stage: MomentStage, bikes: OutlawBike[], encounters: () => EncounterManager) {
+  constructor(stretch: Stretch, stage: MomentStage, bikes: OutlawBike[], encounters: () => EncounterManager, options: OutlawRidersOptions = {}) {
     this.stretch = stretch;
     this.stage = stage;
     this.encounters = encounters;
-    this.rng = new SeededRandom(`${stage.path.seed}-outlaws`);
+    this.tail = options.tail ?? null;
+    this.rng = new SeededRandom(this.tail ? `${stage.path.seed}-tail-${Math.round(stretch.sStart)}` : `${stage.path.seed}-outlaws`);
     this.outlaws = bikes.map((bike, i) => {
       this.group.add(bike.root);
       const target = (kind: ShootableTarget['kind'], radius: number): ShootableTarget => ({
@@ -93,8 +107,8 @@ export class OutlawRiders implements Moment {
       return {
         bike,
         state: 'waiting',
-        side: i % 2 === 0 ? 1 : -1,
-        hold: 23 + i * 8,
+        side: (i % 2 === 0) !== (this.tail !== null && this.rng.chance(0.5)) ? 1 : -1,
+        hold: this.tail ? 0 : 23 + i * 8,
         s: 0,
         d: 0,
         y: 0,
@@ -116,6 +130,7 @@ export class OutlawRiders implements Moment {
     this.started = false;
     this.finished = false;
     this.clearBonusPaid = false;
+    this.gaveUp = false;
     this.clock = 0;
     for (const o of this.outlaws) {
       this.retire(o);
@@ -133,8 +148,10 @@ export class OutlawRiders implements Moment {
     if (this.finished) return;
     if (!this.started) {
       if (rider.branch !== 'main' || rider.s < sStart || rider.s > sEnd - 80) return;
+      if (this.tail && rider.isRespawning) return;
       this.started = true;
-      this.outlaws.forEach((o, i) => this.spawn(o, rider, 24 + i * 11));
+      this.outlaws.forEach((o, i) => this.spawn(o, rider, (this.tail ? 32 : 24) + i * 11));
+      if (this.tail) this.stage.hooks.announce('TAIL RIDER', 'SHAKE HIM OFF');
     }
     this.clock += dt;
     this.dustIn -= dt;
@@ -142,9 +159,15 @@ export class OutlawRiders implements Moment {
     if (puff) this.dustIn = 0.16;
 
     const { path } = this.stage;
-    const leaving =
-      (path.isCircuit ? path.wrapDelta(rider.s, sEnd) > PURSUIT : rider.s > sEnd + PURSUIT) ||
-      rider.branch !== 'main';
+    if (this.tail && !this.gaveUp && (rider.s > sEnd || this.clock > this.tail.giveUpAfter || rider.isRespawning || rider.branch !== 'main')) {
+      this.gaveUp = true;
+      // A respawn moves the rider back past it, so it just slips away while the screen is busy
+      if (rider.isRespawning) for (const o of this.outlaws) if (o.state === 'riding') this.retire(o);
+      if (this.outlaws.some((o) => o.state === 'riding')) this.stage.hooks.bonus('SHOOK OFF THE TAIL', 300);
+    }
+    const leaving = this.tail
+      ? this.gaveUp
+      : (path.isCircuit ? path.wrapDelta(rider.s, sEnd) > PURSUIT : rider.s > sEnd + PURSUIT) || rider.branch !== 'main';
     for (const o of this.outlaws) {
       if (o.state === 'riding') this.ride(o, dt, rider, leaving, puff);
       else if (o.state === 'down') this.crash(o, dt);
@@ -157,7 +180,7 @@ export class OutlawRiders implements Moment {
       if (o.hp > 0) allDown = false;
       if (o.state !== 'gone') allGone = false;
     }
-    if (!this.clearBonusPaid && allDown) {
+    if (!this.clearBonusPaid && allDown && !this.tail) {
       this.clearBonusPaid = true;
       this.stage.hooks.bonus('OUTLAW RIDERS CLEARED', 500);
     }
@@ -229,9 +252,9 @@ export class OutlawRiders implements Moment {
     const { path, hooks } = this.stage;
     const gap = path.wrapDelta(o.s, rider.s);
     const passing = gap < 7;
-    const wantGap = leaving ? 160 : o.hold + Math.sin(this.clock * 0.8 + o.side) * 4;
-    // Sweep past briskly, then match the rider's pace from up ahead
-    const want = rider.speed + THREE.MathUtils.clamp((wantGap - gap) * 1.1, -10, passing ? 8 : 12);
+    const wantGap = leaving ? (this.tail ? -120 : 160) : o.hold + Math.sin(this.clock * 0.8 + o.side) * 4;
+    // Sweep past briskly, then match the rider's pace from up ahead (a tail rider sits on the brakes to drop back)
+    const want = rider.speed + THREE.MathUtils.clamp((wantGap - gap) * 1.1, this.tail && leaving ? -30 : -10, passing ? 8 : 12);
     o.speed += THREE.MathUtils.clamp(want - o.speed, -26 * dt, 24 * dt);
     o.speed = THREE.MathUtils.clamp(o.speed, 8, MAX_SPEED);
 
@@ -247,7 +270,7 @@ export class OutlawRiders implements Moment {
     if (passing && gap > -9) {
       // Alongside: hold a bike's width away, then swing in for a shove
       o.ramIn -= dt;
-      const ramming = !rider.assist && o.ramIn < 0 && o.ramIn > -0.6;
+      const ramming = !rider.assist && !(this.tail && leaving) && o.ramIn < 0 && o.ramIn > -0.6;
       lane = rider.d + o.side * (ramming ? 0.3 : 2.1);
       if (o.ramIn < -1.3) o.ramIn = this.rng.range(0.5, 1.2);
     }
@@ -274,6 +297,7 @@ export class OutlawRiders implements Moment {
     if (
       o.bumpCooldown <= 0 &&
       !rider.isRespawning &&
+      !(this.tail && leaving) &&
       Math.abs(gap) < 1.9 &&
       Math.abs(side) < 0.95 &&
       Math.abs(rider.y - o.y) < 1
@@ -290,7 +314,7 @@ export class OutlawRiders implements Moment {
     o.throwIn -= dt;
     // The stage is a hazard-free straight; past its end outlaws stop throwing and are retired shortly after
     const pastStage = this.stage.path.wrapDelta(o.s, this.stretch.sEnd);
-    if (o.throwIn <= 0 && !leaving && pastStage < 0 && gap > 13 && gap < 42 && !rider.isRespawning) {
+    if (!this.tail && o.throwIn <= 0 && !leaving && pastStage < 0 && gap > 13 && gap < 42 && !rider.isRespawning) {
       o.throwIn = this.rng.range(2.4, 3.6);
       this.throwDynamite(o, rider);
     }
@@ -301,7 +325,7 @@ export class OutlawRiders implements Moment {
     o.head.worldPos.set(x, y + 1.62, z);
     o.body.worldPos.set(x, y + 1.05, z);
     // Out of sight ahead, or hopelessly left behind
-    if ((leaving && gap > 130) || gap < -70 || pastStage > STAGE_GRACE) this.retire(o);
+    if ((leaving && gap > 130) || gap < -70 || pastStage > (this.tail ? TAIL_GRACE : STAGE_GRACE)) this.retire(o);
   }
 
   private pose(o: Outlaw, pitch: number, roll: number, dt: number): void {
@@ -422,6 +446,16 @@ export class OutlawRiders implements Moment {
         hooks.hurt();
       }
     }
+  }
+
+  /** Telemetry only (allocates). */
+  telemetry(): { sStart: number; sEnd: number; gaveUp: boolean; riders: Array<{ state: string; s: number; d: number; speed: number; hp: number }> } {
+    return {
+      sStart: this.stretch.sStart,
+      sEnd: this.stretch.sEnd,
+      gaveUp: this.gaveUp,
+      riders: this.outlaws.map((o) => ({ state: o.state, s: Math.round(o.s * 10) / 10, d: Math.round(o.d * 100) / 100, speed: Math.round(o.speed * 10) / 10, hp: o.hp })),
+    };
   }
 
   dispose(): void {

@@ -15,7 +15,20 @@ import { FastModeFallback, FAST_MODE_SETTLE_MS } from '../src/core/FastModeFallb
 test('BigMoments clears shove and flooded on a rider it stops following', () => {
   const noop = () => {};
   const moments = new BigMoments({
-    path: { isCircuit: false, layout: { sections: [], collapsingBridge: null } },
+    path: {
+      isCircuit: false,
+      isGlider: false,
+      seed: 'STUB',
+      totalLength: 0,
+      jumpCrossings: [],
+      drops: [],
+      bridges: [],
+      stunts: [],
+      layout: {
+        sections: [], stunts: [], boostPads: [], trestles: [], halls: [], camps: [],
+        linearJumps: [], drops: [], vents: [], barricades: [], collapsingBridge: null,
+      },
+    },
     uniforms: {},
     hooks: { rumble: noop, dustVolume: noop },
     bike: {},

@@ -1800,6 +1800,7 @@ class CanyonRideApp {
       cliffAt: createCliffProbe(path, worldGeo.terrainColliders),
       encounters: () => this.world.encounters,
       enemiesEnabled: () => this.enemiesOn(),
+      tailRidersEnabled: () => this.enemiesOn() && !this.isSplitScreen,
     });
     partials.push(() => moments.dispose());
     const ghost = new GhostRider(path, this.isGliderMode ? this.glider : this.bike);
@@ -2075,6 +2076,7 @@ class CanyonRideApp {
       cliffAt: createCliffProbe(path, worldGeo.terrainColliders),
       encounters: () => this.world.encounters,
       enemiesEnabled: () => this.enemiesOn(),
+      tailRidersEnabled: () => this.enemiesOn() && !this.isSplitScreen,
     });
     const ghost = new GhostRider(path, this.isGliderMode ? this.glider : this.bike);
     const gliderCourse = this.isGliderMode ? buildGliderCourse(path, this.shaderUniforms) : null;
@@ -6238,6 +6240,7 @@ class CanyonRideApp {
           : null,
         banditsEliminated: this.worldReady ? this.world.encounters.banditsEliminated : 0,
         bandits: this.worldReady ? this.world.encounters.banditTelemetry() : null,
+        tailRiders: this.worldReady ? this.world.moments.tailTelemetry() : [],
         targetsHit: this.worldReady ? this.world.encounters.targetsHit : 0,
         cameraMode: this.cameraRig.mode,
         topCameraDistance: Math.round(this.cameraRig.topDistance * 10) / 10,
