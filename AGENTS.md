@@ -14,7 +14,7 @@ npm run preview      # Preview production dist/ bundle
 npm test             # Headless invariant tests (tests/*.test.ts via esbuild + node --test)
 ```
 
-- **`npm test`** runs the headless invariant tests in `tests/` (esbuild + `node --test`; physics, layout, touch line hold, tilt maths, shot dice). There is no browser test suite. Always run `npm run build` after changes to verify strict TypeScript (`strict`, `noUnusedLocals`, `noUnusedParameters`, `noFallthroughCasesInSwitch`) and bundle integrity (including Web Workers).
+- **`npm test`** runs every `tests/*.test.ts` headless (each bundled by esbuild, run with `node --test`; physics, layout, touch line hold, tilt maths, shot dice). There is no browser test suite. Always run `npm run build` after changes to verify strict TypeScript (`strict`, `noUnusedLocals`, `noUnusedParameters`, `noFallthroughCasesInSwitch`) and bundle integrity (including Web Workers).
 - **Runtime & visual verification:** Use `npm run dev` with the built-in URL query parameters, `window.__CANYON_RIDE__` telemetry API, `F8` Free-Fly camera, and `F9`/`` ` `` Debug Snapshot modal (see Section 6).
 - **Deployment:** `.github/workflows/deploy.yml` runs `npm ci && npm run build` and publishes `dist/` to GitHub Pages (`vite.config.ts` uses `base: './'`). The build also writes `dist/sw.js`; the service worker, the install prompt and the refresh-rolls-a-new-seed rule exist only in production builds, so check them with `npm run build && npm run preview`, not `npm run dev`.
 

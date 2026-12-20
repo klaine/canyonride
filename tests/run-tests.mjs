@@ -1,23 +1,29 @@
 import { build } from 'esbuild';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+// Every tests/*.test.ts is bundled on its own and handed to `node --test`.
+const testFiles = readdirSync('tests')
+  .filter((name) => name.endsWith('.test.ts'))
+  .sort();
+
 const outDir = mkdtempSync(join(tmpdir(), 'canyonride-tests-'));
-const outfile = join(outDir, 'invariants.test.mjs');
 
 try {
   await build({
-    entryPoints: ['tests/invariants.test.ts'],
+    entryPoints: testFiles.map((name) => join('tests', name)),
     bundle: true,
     platform: 'node',
     format: 'esm',
     target: 'es2022',
-    outfile,
+    outdir: outDir,
+    outExtension: { '.js': '.mjs' },
     external: ['node:test', 'node:assert/strict'],
   });
-  const res = spawnSync(process.execPath, ['--test', outfile], { stdio: 'inherit' });
+  const outfiles = testFiles.map((name) => join(outDir, name.replace(/\.ts$/, '.mjs')));
+  const res = spawnSync(process.execPath, ['--test', ...outfiles], { stdio: 'inherit' });
   process.exitCode = res.status ?? 1;
 } finally {
   rmSync(outDir, { recursive: true, force: true });
