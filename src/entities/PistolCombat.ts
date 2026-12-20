@@ -44,6 +44,13 @@ interface ConeCandidate {
   score: number;
 }
 
+/** Strict weak ordering: rank by composite score where direct hits get strong priority and closer beats farther */
+function compareConeCandidates(a: ConeCandidate, b: ConeCandidate): number {
+  const keyA = (a.directHit ? -2.0 : 0) + a.score + a.along * 0.008;
+  const keyB = (b.directHit ? -2.0 : 0) + b.score + b.along * 0.008;
+  return keyA - keyB;
+}
+
 export class PistolCombat {
   readonly maxAmmo = 8;
   ammo = 8;
@@ -81,6 +88,10 @@ export class PistolCombat {
   private readonly tmpMuzzleDir = new THREE.Vector3();
   private readonly tmpToTarget = new THREE.Vector3();
   private readonly candidateScratch: ConeCandidate[] = [];
+  /** Every candidate object made so far; `candidateScratch` borrows from it by index each shot. */
+  private readonly candidatePool: ConeCandidate[] = [];
+  /** Reused every shot: `onHit` must read it before the next trigger pull. */
+  private readonly shotHit: ShotHitResult = { hitTarget: null as unknown as ShootableTarget, hitPoint: new THREE.Vector3(), critical: false };
   private readonly tmpSegVec = new THREE.Vector3();
   private readonly tmpSegDir = new THREE.Vector3();
   private readonly tmpToOther = new THREE.Vector3();
@@ -449,18 +460,24 @@ export class PistolCombat {
         const directHit = perp <= t.radius * 1.05;
         const headBonus = t.kind === 'bandit_head' ? -0.18 : 0;
         const score = normDist + along * 0.004 + headBonus;
-        candidates.push({ target: t, along, perp, directHit, score });
+        let cand = this.candidatePool[candidates.length];
+        if (!cand) {
+          cand = { target: t, along, perp, directHit, score };
+          this.candidatePool.push(cand);
+        } else {
+          cand.target = t;
+          cand.along = along;
+          cand.perp = perp;
+          cand.directHit = directHit;
+          cand.score = score;
+        }
+        candidates.push(cand);
       }
     }
 
     if (candidates.length === 0) return null;
 
-    // Strict weak ordering: rank by composite score where direct hits get strong priority and closer beats farther
-    candidates.sort((a, b) => {
-      const keyA = (a.directHit ? -2.0 : 0) + a.score + a.along * 0.008;
-      const keyB = (b.directHit ? -2.0 : 0) + b.score + b.along * 0.008;
-      return keyA - keyB;
-    });
+    candidates.sort(compareConeCandidates);
 
     // Pick the first candidate with unobstructed line-of-sight from BOTH camera and gun muzzle
     let bestTarget: ShootableTarget | null = null;
@@ -498,10 +515,11 @@ export class PistolCombat {
       }
     }
 
-    return {
-      hitTarget: bestTarget,
-      hitPoint: bestTarget.worldPos.clone(),
-    };
+    const out = this.shotHit;
+    out.hitTarget = bestTarget;
+    out.hitPoint.copy(bestTarget.worldPos);
+    out.critical = false;
+    return out;
   }
 
   private spawnMuzzleFlash(pos: THREE.Vector3, lookPoint: THREE.Vector3): void {

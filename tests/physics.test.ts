@@ -494,3 +494,68 @@ test('Assisted hands-off riders finish linear runs and lap every circuit without
     assert.ok(r.done && r.wipeOuts <= 1, `LOOP-3 ${archetype}: lapped ${r.done}, ${r.wipeOuts} wipe-outs, stopped at s=${r.at}`);
   }
 });
+
+test('Bandit rounds hit the rider for their damage once, and spent rounds are reused instead of rebuilt', async () => {
+  // EncounterManager paints its target and barrel textures on a 2D canvas: give it one that draws nothing
+  const imageData = (w: number, h: number) => ({ width: w, height: h, data: new Uint8ClampedArray(Math.max(4, w * h * 4)) });
+  const context = (canvas: object): unknown =>
+    new Proxy({} as Record<string | symbol, unknown>, {
+      get: (store, key) => {
+        if (key === 'canvas') return canvas;
+        if (key === 'getImageData') return (_x: number, _y: number, w: number, h: number) => imageData(w, h);
+        if (key === 'createImageData') return (w: number, h: number) => imageData(w, h);
+        if (key === 'measureText') return () => ({ width: 10 });
+        if (key === 'createLinearGradient' || key === 'createRadialGradient' || key === 'createPattern') {
+          return () => ({ addColorStop: () => undefined });
+        }
+        return key in store ? store[key] : () => undefined;
+      },
+      set: (store, key, value) => {
+        store[key] = value;
+        return true;
+      },
+    });
+  const makeCanvas = () => {
+    const canvas: Record<string, unknown> = { width: 1, height: 1, style: {}, addEventListener: () => undefined };
+    let ctx: unknown;
+    canvas.getContext = () => (ctx ??= context(canvas));
+    return canvas;
+  };
+  const g = globalThis as unknown as { document?: unknown };
+  const hadDocument = 'document' in g;
+  g.document ??= { createElement: makeCanvas, createElementNS: makeCanvas };
+  try {
+    const { EncounterManager } = await import('../src/entities/EncounterManager');
+    const uniforms = new Proxy({} as Record<string | symbol, { value: unknown }>, {
+      get: (store, key) => (store[key] ??= { value: 0 }),
+    });
+    const path = new CanyonPath('KAIBAB-402', createCanyonTheme('KAIBAB-402'), 'descent', {});
+    const enc = new EncounterManager(path, uniforms as never, new TrickSystem(), false);
+    const ps = path.samplePath(200, 'main');
+    const rider = ps.trailPos.clone();
+    const chest = rider.clone().setY(rider.y + 1.15);
+    const muzzle = chest.clone().addScaledVector(ps.tangent2D, 30);
+    const still = new THREE.Vector3();
+    const fire = () => {
+      for (let i = 0; i < 3; i++) enc.fireAtRider(muzzle, chest, still, 200 + 30);
+    };
+    const fly = (): number => {
+      let damage = 0;
+      for (let f = 0; f < 90; f++) damage += enc.update(1 / 60, f / 60, 200, rider, still).playerHitDamage;
+      return damage;
+    };
+    const before = enc.group.children.length;
+    fire();
+    const rounds = enc.group.children.slice(before);
+    assert.equal(rounds.length, 3);
+    assert.equal(fly(), 3 * 14, 'first volley');
+    assert.ok(rounds.every((m) => !m.visible), 'spent rounds still drawn');
+    fire();
+    assert.equal(enc.group.children.length, before + 3, 'the second volley built new meshes');
+    assert.ok(rounds.every((m) => m.visible && m.parent === enc.group), 'spent rounds not reused');
+    assert.equal(fly(), 3 * 14, 'second volley');
+    enc.dispose();
+  } finally {
+    if (!hadDocument) delete g.document;
+  }
+});

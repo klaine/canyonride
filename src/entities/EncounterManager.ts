@@ -391,6 +391,8 @@ export class EncounterManager {
   private readonly explosionFX = new BarrelExplosionFX();
   private readonly bandits: BanditEntity[] = [];
   private readonly enemyBullets: EnemyBullet[] = [];
+  /** Spent rounds, meshes hidden but still in `group`, for `fireAtRider` to reuse. */
+  private readonly bulletPool: EnemyBullet[] = [];
   private readonly particles: ParticleBurst[] = [];
 
   // Soft billowing desert dust particle system (THREE.Points, no depth write)
@@ -426,10 +428,18 @@ export class EncounterManager {
   private landingSkidBoost = 0;
 
   // Pooled debris chip meshes + scratch vectors for zero-allocation combat & update loops
-  private readonly burstMeshPool: THREE.Mesh[] = [];
+  /** Finished debris bits, meshes hidden but still in `group`, for `acquireBurst` to reuse. */
+  private readonly burstPool: ParticleBurst[] = [];
   private readonly tmpRiderChest = new THREE.Vector3();
   private readonly tmpToPlayer = new THREE.Vector3();
   private readonly tmpAimSpot = new THREE.Vector3();
+  private readonly shotResult: EncounterUpdateResult = {
+    playerHitDamage: 0,
+    explosionShake: 0,
+    targetHitCombo: false,
+    barrelExploded: false,
+    explosionPos: undefined,
+  };
   private readonly updateResult: EncounterUpdateResult = {
     playerHitDamage: 0,
     explosionShake: 0,
@@ -459,7 +469,7 @@ export class EncounterManager {
   private readonly extraGeos: THREE.BufferGeometry[] = [];
   private readonly extraMats: THREE.Material[] = [];
   private readonly extraTexs: THREE.Texture[] = [];
-  private readonly burstMatCache = new Map<string, THREE.Material>();
+  private readonly burstMatCache = new Map<number, THREE.Material>();
 
   private readonly bullseyeGeo = new THREE.CylinderGeometry(0.85, 0.85, 0.14, 20);
   private readonly bullseyeRimGeo = new THREE.TorusGeometry(0.86, 0.055, 8, 24);
@@ -1589,10 +1599,7 @@ export class EncounterManager {
   /** Restores targets, explosive drums, and canyon bandits for the next lap on a circuit run. */
   resetForNextLap(): void {
     this.pendingChainBlasts.length = 0;
-    for (let i = this.enemyBullets.length - 1; i >= 0; i--) {
-      this.group.remove(this.enemyBullets[i].mesh);
-    }
-    this.enemyBullets.length = 0;
+    while (this.enemyBullets.length > 0) this.retireBullet(this.enemyBullets.length - 1);
 
     for (const b of this.bullseyes) {
       b.alive = true;
@@ -1676,21 +1683,33 @@ export class EncounterManager {
       }
       const dir = aimSpot.sub(muzzle).normalize();
 
-      const bMesh = new THREE.Mesh(this.bulletGeo, this.bulletMat);
-      bMesh.position.copy(muzzle);
+      let eb = this.bulletPool.pop();
+      if (!eb) {
+        const mesh = new THREE.Mesh(this.bulletGeo, this.bulletMat);
+        this.group.add(mesh);
+        eb = { pos: new THREE.Vector3(), vel: new THREE.Vector3(), mesh, life: 0, s: 0, whizzed: false, damage: 0 };
+      }
+      eb.mesh.visible = true;
+      eb.mesh.position.copy(muzzle);
       this.tmpBulletLook.copy(muzzle).add(dir);
-      bMesh.lookAt(this.tmpBulletLook);
-      this.group.add(bMesh);
-      this.enemyBullets.push({
-        pos: muzzle.clone(),
-        vel: dir.clone().multiplyScalar(projSpeed),
-        mesh: bMesh,
-        life: 2.2,
-        s: originS,
-        whizzed: false,
-        damage: cfg.damage,
-      });
+      eb.mesh.lookAt(this.tmpBulletLook);
+      eb.pos.copy(muzzle);
+      eb.vel.copy(dir).multiplyScalar(projSpeed);
+      eb.life = 2.2;
+      eb.s = originS;
+      eb.whizzed = false;
+      eb.damage = cfg.damage;
+      this.enemyBullets.push(eb);
     }
+  }
+
+  /** Takes live round `i` out of flight (swap-remove, so callers walk the list backwards). */
+  private retireBullet(i: number): void {
+    const eb = this.enemyBullets[i];
+    eb.mesh.visible = false;
+    this.bulletPool.push(eb);
+    const last = this.enemyBullets.pop()!;
+    if (i < this.enemyBullets.length) this.enemyBullets[i] = last;
   }
 
   handlePlayerShotHit(
@@ -1701,12 +1720,12 @@ export class EncounterManager {
     ownerPlayerIdx?: number
   ): EncounterUpdateResult {
     const tricks = tricksOverride ?? this.tricks;
-    const res: EncounterUpdateResult = {
-      playerHitDamage: 0,
-      explosionShake: 0,
-      targetHitCombo: false,
-      barrelExploded: false,
-    };
+    // Reused every shot: callers read it before the next hit
+    const res = this.shotResult;
+    res.explosionShake = 0;
+    res.targetHitCombo = false;
+    res.barrelExploded = false;
+    res.explosionPos = undefined;
 
     const t = hit.hitTarget;
     if (!t.active) return res;
@@ -1898,7 +1917,7 @@ export class EncounterManager {
   }
 
   private getBurstMaterial(colorHex: number, emissive: boolean): THREE.Material {
-    const key = `${emissive ? 'b' : 's'}_${colorHex}`;
+    const key = colorHex * 2 + (emissive ? 1 : 0);
     let mat = this.burstMatCache.get(key);
     if (!mat) {
       mat = emissive
@@ -1909,16 +1928,35 @@ export class EncounterManager {
     return mat;
   }
 
-  private acquireBurstMesh(mat: THREE.Material): THREE.Mesh {
-    const recycled = this.burstMeshPool.pop();
-    if (recycled) {
-      recycled.material = mat;
-      recycled.visible = true;
-      return recycled;
+  /** A live debris bit (already in `particles`) at `pos`, flying off at (vx, vy, vz). */
+  private acquireBurst(
+    mat: THREE.Material,
+    pos: THREE.Vector3,
+    scale: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    life: number,
+    gravity: number,
+    scaleRate: number
+  ): void {
+    let p = this.burstPool.pop();
+    if (p) {
+      p.mesh.material = mat;
+      p.mesh.visible = true;
+    } else {
+      const mesh = new THREE.Mesh(this.particleGeo, mat);
+      this.group.add(mesh);
+      p = { mesh, vel: new THREE.Vector3(), life: 0, maxLife: 0, gravity: 0, scaleRate: 0 };
     }
-    const mesh = new THREE.Mesh(this.particleGeo, mat);
-    this.group.add(mesh);
-    return mesh;
+    p.mesh.position.copy(pos);
+    p.mesh.scale.setScalar(scale);
+    p.vel.set(vx, vy, vz);
+    p.life = life;
+    p.maxLife = life;
+    p.gravity = gravity;
+    p.scaleRate = scaleRate;
+    this.particles.push(p);
   }
 
   spawnBurst(
@@ -1930,23 +1968,17 @@ export class EncounterManager {
   ): void {
     const mat = this.getBurstMaterial(colorHex, emissive);
     for (let i = 0; i < count; i++) {
-      const mesh = this.acquireBurstMesh(mat);
-      mesh.position.copy(pos);
-      mesh.scale.setScalar(emissive ? 1.5 : 0.75);
-
-      const vel = new THREE.Vector3(
+      this.acquireBurst(
+        mat,
+        pos,
+        emissive ? 1.5 : 0.75,
         (Math.random() - 0.5) * speed * 2,
         Math.random() * speed * 1.2 + 1.5,
-        (Math.random() - 0.5) * speed * 2
+        (Math.random() - 0.5) * speed * 2,
+        emissive ? 0.45 : 0.65,
+        emissive ? 8 : 18,
+        emissive ? 2.4 : -0.7
       );
-      this.particles.push({
-        mesh,
-        vel,
-        life: emissive ? 0.45 : 0.65,
-        maxLife: emissive ? 0.45 : 0.65,
-        gravity: emissive ? 8 : 18,
-        scaleRate: emissive ? 2.4 : -0.7,
-      });
     }
   }
 
@@ -2043,24 +2075,18 @@ export class EncounterManager {
     const chipMat = this.getBurstMaterial(0xb68158, false);
     for (let i = 0; i < 5; i++) {
       const isSpark = i < 2;
-      const mesh = this.acquireBurstMesh(isSpark ? sparkMat : chipMat);
-      mesh.position.copy(pos);
-      mesh.scale.setScalar(isSpark ? 0.52 : 0.44);
-
       const spread = isSpark ? 6.2 : 4.0;
-      const vel = new THREE.Vector3(
+      this.acquireBurst(
+        isSpark ? sparkMat : chipMat,
+        pos,
+        isSpark ? 0.52 : 0.44,
         nx * (2.2 + Math.random() * 3.2) + (Math.random() - 0.5) * spread,
         ny * (2.0 + Math.random() * 2.8) + Math.random() * 2.2,
-        nz * (2.2 + Math.random() * 3.2) + (Math.random() - 0.5) * spread
+        nz * (2.2 + Math.random() * 3.2) + (Math.random() - 0.5) * spread,
+        isSpark ? 0.16 : 0.42,
+        isSpark ? 10 : 18,
+        -0.9
       );
-      this.particles.push({
-        mesh,
-        vel,
-        life: isSpark ? 0.16 : 0.42,
-        maxLife: isSpark ? 0.16 : 0.42,
-        gravity: isSpark ? 10 : 18,
-        scaleRate: -0.9,
-      });
     }
     this.emitSoftDustPuff(
       pos.x + nx * 0.14,
@@ -2368,29 +2394,25 @@ export class EncounterManager {
       }
 
       if (blockedByObstacle) {
-        this.group.remove(eb.mesh);
-        this.enemyBullets.splice(i, 1);
+        this.retireBullet(i);
         continue;
       }
 
       if (hitRiderIdx === 0) {
         res.playerHitDamage += eb.damage;
-        this.group.remove(eb.mesh);
-        this.enemyBullets.splice(i, 1);
+        this.retireBullet(i);
         continue;
       }
       if (hitRiderIdx > 0 && extraHitDamages) {
         extraHitDamages[hitRiderIdx - 1] += eb.damage;
-        this.group.remove(eb.mesh);
-        this.enemyBullets.splice(i, 1);
+        this.retireBullet(i);
         continue;
       }
 
       eb.mesh.position.copy(eb.pos);
 
       if (eb.life <= 0) {
-        this.group.remove(eb.mesh);
-        this.enemyBullets.splice(i, 1);
+        this.retireBullet(i);
       }
     }
 
@@ -2627,8 +2649,9 @@ export class EncounterManager {
       p.life -= dt;
       if (p.life <= 0) {
         p.mesh.visible = false;
-        this.burstMeshPool.push(p.mesh);
-        this.particles.splice(i, 1);
+        this.burstPool.push(p);
+        const last = this.particles.pop()!;
+        if (i < this.particles.length) this.particles[i] = last;
         continue;
       }
       p.vel.y -= p.gravity * dt;

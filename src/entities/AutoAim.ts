@@ -32,6 +32,15 @@ const REACH_X = 0.9;
 const REACH_Y = 0.86;
 /** Where the sight rests with nothing to shoot at (NDC). */
 const REST = new THREE.Vector2(0, 0.08);
+
+interface AimOption {
+  target: ShootableTarget;
+  score: number;
+}
+
+function byScore(a: AimOption, b: AimOption): number {
+  return a.score - b.score;
+}
 /** Head start the current target gets, so the sight doesn't dither between two. */
 const LOYALTY = 0.4;
 
@@ -78,6 +87,9 @@ export class AutoAim {
   private readonly screen = new THREE.Vector3();
   private readonly point = new THREE.Vector3();
   private readonly goal = new THREE.Vector2();
+  /** `choose` ranks reused option objects: `optionPool` keeps every one made so far. */
+  private readonly options: AimOption[] = [];
+  private readonly optionPool: AimOption[] = [];
 
   /** How long the sight has been settled on the current target (s); a steady sight shoots straighter. */
   get steadyFor(): number {
@@ -171,15 +183,22 @@ export class AutoAim {
     if (target.kind === 'bandit_body') {
       const headDelay = airborne ? AIR_HEAD_AFTER : HEAD_AFTER;
       const rise = THREE.MathUtils.smoothstep(this.heldFor, headDelay, headDelay + HEAD_RISE);
-      const head = rise > 0 && targets.find((t) => t.id === target.id && t.kind === 'bandit_head' && t.active);
-      if (head) this.point.lerp(head.worldPos, rise);
+      if (rise > 0) {
+        for (const t of targets) {
+          if (t.id === target.id && t.kind === 'bandit_head' && t.active) {
+            this.point.lerp(t.worldPos, rise);
+            break;
+          }
+        }
+      }
     }
     this.screen.copy(this.point).project(camera);
     return this.goal.set(this.screen.x, this.screen.y);
   }
 
   private choose({ camera, targets, obstacles, riderS, aim, muzzlePos }: AutoAimView): ShootableTarget | null {
-    const options: { target: ShootableTarget; score: number }[] = [];
+    const options = this.options;
+    options.length = 0;
     for (const target of targets) {
       const priority = target.priority ?? PRIORITY[target.kind];
       if (!target.active || priority === -Infinity) continue;
@@ -188,11 +207,20 @@ export class AutoAim {
       const range = target.worldPos.distanceTo(camera.position);
       const score =
         swing * 0.8 + (range / MAX_RANGE) * 0.9 - priority - (target === this.target ? LOYALTY : 0);
-      options.push({ target, score });
+      let option = this.optionPool[options.length];
+      if (!option) {
+        option = { target, score };
+        this.optionPool.push(option);
+      } else {
+        option.target = target;
+        option.score = score;
+      }
+      options.push(option);
     }
-    options.sort((a, b) => a.score - b.score);
+    options.sort(byScore);
     // Best one that isn't behind rock (check camera AND gun muzzle LOS so low cover never causes false locks)
-    for (const { target } of options.slice(0, 12)) {
+    for (let i = 0; i < Math.min(12, options.length); i++) {
+      const { target } = options[i];
       const margin = Math.min(0.65, target.radius * 0.75);
       if (obstacles) {
         if (!obstacles.hasLineOfSight(camera.position, target.worldPos, riderS, 0.45, margin)) continue;

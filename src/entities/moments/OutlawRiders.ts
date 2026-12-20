@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { SeededRandom } from '../../core/SeededRandom';
+import { createPathSample, createSurfaceQuery } from '../../world/CanyonPath';
 import type { Stretch } from '../../world/RunLayout';
 import type { BikePhysics } from '../BikePhysics';
 import type { OutlawBike } from '../DirtBike';
@@ -64,6 +65,10 @@ export class OutlawRiders implements Moment {
   private readonly sparkGeo = new THREE.SphereGeometry(0.09, 8, 6);
   private readonly sparkMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(6, 3.4, 1) });
   private readonly euler = new THREE.Euler(0, 0, 0, 'YXZ');
+  // Per-frame path lookups for every outlaw: `rideSample` is read after `pose` fills `poseSample`
+  private readonly rideSample = createPathSample();
+  private readonly poseSample = createPathSample();
+  private readonly surface = createSurfaceQuery();
   private started = false;
   private finished = false;
   private clearBonusPaid = false;
@@ -146,11 +151,17 @@ export class OutlawRiders implements Moment {
     }
     this.updateSticks(dt, rider);
 
-    if (!this.clearBonusPaid && this.outlaws.every((o) => o.hp <= 0)) {
+    let allDown = true;
+    let allGone = true;
+    for (const o of this.outlaws) {
+      if (o.hp > 0) allDown = false;
+      if (o.state !== 'gone') allGone = false;
+    }
+    if (!this.clearBonusPaid && allDown) {
       this.clearBonusPaid = true;
       this.stage.hooks.bonus('OUTLAW RIDERS CLEARED', 500);
     }
-    if (this.outlaws.every((o) => o.state === 'gone') && this.sticks.length === 0) {
+    if (allGone && this.sticks.length === 0) {
       this.finished = true;
     }
   }
@@ -224,8 +235,14 @@ export class OutlawRiders implements Moment {
     o.speed += THREE.MathUtils.clamp(want - o.speed, -26 * dt, 24 * dt);
     o.speed = THREE.MathUtils.clamp(o.speed, 8, MAX_SPEED);
 
-    const ps = path.samplePath(o.s, 'main');
-    const hazardNear = path.layout.hazards.some((h) => Math.abs(path.wrapDelta(h.s, o.s)) < h.length / 2 + 16);
+    const ps = path.samplePathInto(o.s, 'main', this.rideSample);
+    let hazardNear = false;
+    for (const h of path.layout.hazards) {
+      if (Math.abs(path.wrapDelta(h.s, o.s)) < h.length / 2 + 16) {
+        hazardNear = true;
+        break;
+      }
+    }
     let lane = path.safeLine(path.advanceS(o.s, (o.speed * 0.25) / (ps.arcScale ?? 1)), rider.lap) + o.side * (hazardNear ? 0 : 1.6);
     if (passing && gap > -9) {
       // Alongside: hold a bike's width away, then swing in for a shove
@@ -242,7 +259,7 @@ export class OutlawRiders implements Moment {
     o.s = path.isCircuit ? path.wrapS(o.s + dsOut) : Math.min(path.totalLength - 4, o.s + dsOut);
     o.heading += (Math.atan2(sideways, o.speed) - o.heading) * Math.min(1, dt * 9);
 
-    const surf = path.getSurfaceInfo(o.s, o.d, o.y, 'main');
+    const surf = path.getSurfaceInfoInto(o.s, o.d, o.y, 'main', this.surface);
     o.vy -= GRAVITY * dt;
     o.y += o.vy * dt;
     const grounded = o.y <= surf.groundY + 0.02;
@@ -288,12 +305,13 @@ export class OutlawRiders implements Moment {
   }
 
   private pose(o: Outlaw, pitch: number, roll: number, dt: number): void {
-    const ps = this.stage.path.samplePath(o.s, 'main');
+    const ps = this.stage.path.samplePathInto(o.s, 'main', this.poseSample);
     const { root, frontWheel, rearWheel } = o.bike;
     root.position.set(ps.trailPos.x + ps.right2D.x * o.d, o.y, ps.trailPos.z + ps.right2D.z * o.d);
     this.euler.set(pitch, Math.atan2(-ps.tangent2D.x, -ps.tangent2D.z) - o.heading, roll);
     root.quaternion.setFromEuler(this.euler);
-    for (const wheel of [frontWheel, rearWheel]) wheel.rotation.x -= (o.speed / 0.33) * dt;
+    frontWheel.rotation.x -= (o.speed / 0.33) * dt;
+    rearWheel.rotation.x -= (o.speed / 0.33) * dt;
   }
 
   /** Shot off the bike: it cartwheels on and over the edge. */
@@ -303,10 +321,10 @@ export class OutlawRiders implements Moment {
     o.speed *= Math.exp(-0.9 * dt);
     const dsOut = (o.speed * dt) / path.arcScaleAt(o.s, 'main');
     o.s = path.isCircuit ? path.wrapS(o.s + dsOut) : Math.min(path.totalLength - 4, o.s + dsOut);
-    o.d -= (path.samplePath(o.s, 'main').wallSide || o.side) * 6.5 * dt;
+    o.d -= (path.samplePathInto(o.s, 'main', this.rideSample).wallSide || o.side) * 6.5 * dt;
     o.vy -= GRAVITY * dt;
     o.y += o.vy * dt;
-    const surf = path.getSurfaceInfo(o.s, o.d, o.y, 'main');
+    const surf = path.getSurfaceInfoInto(o.s, o.d, o.y, 'main', this.surface);
     if (surf.isOnLedge && o.y < surf.groundY) {
       o.y = surf.groundY;
       o.vy = Math.abs(o.vy) * 0.45;
