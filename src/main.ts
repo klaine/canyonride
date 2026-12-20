@@ -384,6 +384,7 @@ class CanyonRideApp {
   private splitFinishTimes: Array<number | null> = [null, null, null, null];
   private splitWipedOut: boolean[] = [false, false, false, false];
   private splitHighestLap = 1;
+  private slipstreamCalloutAt: number[] = [-99, -99, -99, -99];
   private pvpFinishCountdown: number | null = null;
   private bikeBumpCooldown = 0;
   private readonly tmpCollisionReport: BikeCollisionReport = {
@@ -2926,6 +2927,7 @@ class CanyonRideApp {
     this.splitFinishTimes = [null, null, null, null];
     this.splitWipedOut = [false, false, false, false];
     this.splitHighestLap = 1;
+    this.slipstreamCalloutAt.fill(-99);
     this.pvpFinishCountdown = null;
     this.bikeBumpCooldown = 0;
     this.spinoutFlash1 = 0;
@@ -4473,6 +4475,26 @@ class CanyonRideApp {
               }
             }
           }
+        }
+      }
+
+      // Slipstream: tucking in behind a rider on the same line tows you past the speed cap.
+      for (let i = 0; i < count; i++) {
+        const me = slots[i].physics;
+        if (me.speed <= 20 || !me.grounded || me.isRespawning || me.finished || me.activeStunt) continue;
+        for (let j = 0; j < count; j++) {
+          if (j === i) continue;
+          const lead = slots[j].physics;
+          if (lead.branch !== me.branch || !lead.grounded || lead.isRespawning || lead.finished) continue;
+          const ahead = this.world.path.wrapDelta(lead.s, me.s);
+          if (ahead < 2.5 || ahead > 14 || Math.abs(lead.d - me.d) > 1.3) continue;
+          me.grantOverdrive(0.9);
+          const idx = slots[i].idx;
+          if (this.elapsed - this.slipstreamCalloutAt[idx] > 4) {
+            this.slipstreamCalloutAt[idx] = this.elapsed;
+            slots[i].tricks.pushCallout('SLIPSTREAM', 0, 'bonus', false);
+          }
+          break;
         }
       }
 
