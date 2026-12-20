@@ -205,6 +205,16 @@ export interface FinishSummary {
   isGlider?: boolean;
   ringsPassed?: number;
   totalRings?: number;
+  /** Labels of bike liveries this run unlocked. */
+  liveriesUnlocked?: string[];
+}
+
+export interface LiveryChoice {
+  id: string;
+  label: string;
+  requirement: string;
+  color: string;
+  locked: boolean;
 }
 
 export interface LoadingUIState {
@@ -267,6 +277,8 @@ export class HUDController {
   private readonly dropAlert = document.getElementById('drop-alert')!;
   private readonly goalLists = Array.from(document.querySelectorAll<HTMLElement>('.goal-list'));
   private readonly titleRecord = document.getElementById('title-record')!;
+  private readonly titleLiverySwatches = document.getElementById('title-livery-swatches');
+  private readonly titleLiveryHint = document.getElementById('title-livery-hint');
   private readonly ghostDelta = document.getElementById('hud-ghost-delta')!;
   private readonly finishMedal = document.getElementById('finish-medal')!;
   private readonly finishMedalName = document.getElementById('finish-medal-name')!;
@@ -1785,6 +1797,35 @@ export class HUDController {
     this.hudToast.classList.add('show');
   }
 
+  /** Swatch row on the title card; a locked swatch only tells the rider what unlocks it. */
+  setLiveryChoices(choices: LiveryChoice[], selected: string, onPick: (id: string) => void): void {
+    const row = this.titleLiverySwatches;
+    if (!row) return;
+    const buttons = choices.map((c) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'livery-swatch';
+      b.style.setProperty('--livery-color', c.color);
+      b.classList.toggle('active', c.id === selected);
+      b.classList.toggle('locked', c.locked);
+      b.setAttribute('aria-label', c.locked ? `${c.label} livery, locked: ${c.requirement}` : `${c.label} livery`);
+      b.setAttribute('aria-pressed', String(c.id === selected));
+      b.title = c.locked ? `${c.label}: ${c.requirement}` : c.label;
+      b.addEventListener('click', () => {
+        if (c.locked) {
+          if (this.titleLiveryHint) this.titleLiveryHint.textContent = `${c.label.toUpperCase()} · ${c.requirement.toUpperCase()}`;
+          return;
+        }
+        onPick(c.id);
+      });
+      return b;
+    });
+    row.replaceChildren(...buttons);
+    if (this.titleLiveryHint) {
+      this.titleLiveryHint.textContent = (choices.find((c) => c.id === selected)?.label ?? '').toUpperCase();
+    }
+  }
+
   setRecordLine(text: string): void {
     this.titleRecord.textContent = text;
   }
@@ -2325,6 +2366,9 @@ export class HUDController {
       }
     } else {
       lines.push(line(`PAR ${formatTime(summary.parTime)}`));
+    }
+    if (summary.liveriesUnlocked?.length) {
+      lines.push(line(`LIVERY UNLOCKED · ${summary.liveriesUnlocked.join(', ').toUpperCase()}`, 'faster'));
     }
     el.replaceChildren(...lines);
     el.classList.remove('hidden');

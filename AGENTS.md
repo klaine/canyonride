@@ -141,6 +141,7 @@ Violating any of these causes subtle, hard-to-diagnose bugs:
 
 - Gameplay switches (`src/main.ts`): `canyonride_assist_v1`, `canyonride_autoaim_v1`, `canyonride_autothrottle_v2`, `canyonride_autotricks_v1`, `canyonride_audio_v1`, `canyonride_camera_v1`, `canyonride_enemies_v1`, `canyonride_forgiving_gaps_v1`, `canyonride_circuit_mode_v1`, `canyonride_two_player_v1`, `canyonride_player_count_v2`, `canyonride_pvp_collide_v1`, `canyonride_pvp_shoot_v1`, `canyonride_split_layout_v1`.
 - Touch controls (`src/main.ts`, `TouchControls.ts`): `canyonride_touch_steer_v1` (`drag` / `arrows` / `tilt`), `canyonride_touch_linehold_v1`, `canyonride_touch_autofire_v1`, `canyonride_touch_swap_v1`, `canyonride_touch_coach_v1` (rides the first-run tips have been shown on).
+- Career (`src/core/Career.ts`, DOM-free): `canyonride_career_v1` holds lifetime solo totals and the chosen bike livery; unlocked liveries are derived from the totals (`LIVERY_UNLOCKS`). Split-screen riders keep the fixed P1-P4 liveries.
 - Graphics (`GraphicsSettings.ts`): `canyonride_graphics_v2`.
 - Controls (`ControlBindings.ts`): `canyonride_controls_v1`.
 - Records & ghosts (`RunRecords.ts`): `canyonride_records_v1`, `canyonride_ghost_v1:<key>`, `canyonride_daily_v1`.

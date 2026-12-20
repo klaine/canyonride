@@ -1690,6 +1690,43 @@ body.mode-glider.touch-active .glider-only-controls.controls-grid-touch {
   color: var(--sun-gold);
 }
 
+body.mode-two-player .livery-row {
+  display: none;
+}
+
+.livery-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.livery-swatches {
+  display: flex;
+  gap: 6px;
+}
+
+.livery-swatch {
+  inline-size: 26px;
+  block-size: 26px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  background: var(--livery-color);
+  cursor: pointer;
+}
+
+.livery-swatch.active {
+  border-color: var(--sun-gold);
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.5);
+}
+
+.livery-swatch.locked {
+  background: repeating-linear-gradient(45deg, #2a2a2e 0 4px, #1c1c20 4px 8px);
+  opacity: 0.7;
+}
+
 .timer-block {
   display: flex;
   flex-direction: column;

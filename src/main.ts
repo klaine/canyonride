@@ -58,7 +58,8 @@ import { buildCanyonAtmosphere, CanyonAtmosphereRig } from './world/CanyonAtmosp
 import { WorldObstacleIndex } from './world/WorldObstacles';
 import { createPostProcessing, detectSoftwareWebGL, PostPipeline } from './shaders/PostProcessing';
 import { SplitLayout, SplitPlayerCount, SplitScreenRenderer, type SplitViewportInput } from './shaders/SplitScreenRenderer';
-import { DirtBike, PLAYER_BIKE_LIVERIES } from './entities/DirtBike';
+import { DirtBike, P1_BIKE_LIVERY, PLAYER_BIKE_LIVERIES, UNLOCKABLE_LIVERIES, type BikeLivery } from './entities/DirtBike';
+import { CLASSIC_LIVERY, LIVERY_UNLOCKS, activeLiveryId, addRun, loadCareer, saveCareer, unlockedLiveryIds, type Career } from './core/Career';
 import { MAX_PLAYERS, type PlayerCount, type PlayerIndex } from './core/ControlBindings';
 import { HangGlider } from './entities/HangGlider';
 import { TrickSystem } from './entities/TrickSystem';
@@ -309,6 +310,10 @@ class CanyonRideApp {
   private lapBestTime = Infinity;
   /** The canyon's stored record as it stood when this run was set up (per-lap saves change the live one). */
   private recordAtStart: RunRecord | null = null;
+  private career: Career = loadCareer();
+  private bikeLivery: BikeLivery = P1_BIKE_LIVERY;
+  /** Bikes replaced by a livery change; outlaws cloned from them may live until the world is rebuilt. */
+  private retiredBikes: DirtBike[] = [];
   /** Lap time of the ghost now playing; a session lap only replaces it by being faster. */
   private ghostLapTime = Infinity;
   private lapMutationBadge: string | null = null;
@@ -986,7 +991,7 @@ class CanyonRideApp {
     this.post.setGraphicsSettings(this.graphicsSettings);
     this.skyRig.setShadowQuality(this.graphicsSettings.shadows, this.shaderUniforms);
 
-    this.bike = new DirtBike();
+    this.bike = new DirtBike(this.chosenBikeLivery());
     this.glider = new HangGlider();
     this.bike.bindMacroLighting(this.shaderUniforms);
     this.glider.bindMacroLighting(this.shaderUniforms);
@@ -1062,7 +1067,7 @@ class CanyonRideApp {
 
     this.reportLoadingProgress(20, 'ASSEMBLING VEHICLES & GEAR');
     await yieldToPaint();
-    this.bike = new DirtBike();
+    this.bike = new DirtBike(this.chosenBikeLivery());
     this.glider = new HangGlider();
     this.bike.bindMacroLighting(this.shaderUniforms);
     this.glider.bindMacroLighting(this.shaderUniforms);
@@ -1398,8 +1403,64 @@ class CanyonRideApp {
     this.terrainWorker.postMessage(msg);
   }
 
+  private chosenBikeLivery(): BikeLivery {
+    const id = activeLiveryId(this.career);
+    const livery = this.playerCount > 1 ? P1_BIKE_LIVERY : (UNLOCKABLE_LIVERIES[id] ?? P1_BIKE_LIVERY);
+    this.bikeLivery = livery;
+    return livery;
+  }
+
+  /** Solo riders wear their chosen livery; split-screen P1 goes back to the fixed orange so players stay distinguishable. */
+  private applyBikeLivery(): void {
+    if (!this.engineReady) return;
+    const prev = this.bikeLivery;
+    const livery = this.chosenBikeLivery();
+    if (livery === prev) return;
+    const old = this.bike;
+    const next = new DirtBike(livery);
+    next.bindMacroLighting(this.shaderUniforms);
+    next.setFirstPersonView(this.cameraRig.mode === 'first');
+    next.root.position.copy(old.root.position);
+    next.root.quaternion.copy(old.root.quaternion);
+    next.root.visible = old.root.visible;
+    this.scene.remove(old.root);
+    this.scene.add(next.root);
+    this.retiredBikes.push(old);
+    this.bike = next;
+    this.splitSlotCache = [];
+  }
+
+  private disposeRetiredBikes(): void {
+    for (const b of this.retiredBikes) b.dispose();
+    this.retiredBikes.length = 0;
+  }
+
+  private refreshLiveryPicker(): void {
+    const unlocked = unlockedLiveryIds(this.career);
+    const selected = activeLiveryId(this.career);
+    const swatch = (id: string, label: string, requirement: string, color: string) => ({
+      id, label, requirement, color, locked: id !== CLASSIC_LIVERY && !unlocked.includes(id),
+    });
+    this.hud.setLiveryChoices(
+      [
+        swatch(CLASSIC_LIVERY, 'Classic', '', P1_BIKE_LIVERY.moto.gradMid),
+        ...LIVERY_UNLOCKS.map((u) => swatch(u.id, u.label, u.requirement, UNLOCKABLE_LIVERIES[u.id].moto.gradMid)),
+      ],
+      selected,
+      (id) => {
+        this.career.livery = id === CLASSIC_LIVERY ? '' : id;
+        saveCareer(this.career);
+        this.applyBikeLivery();
+        this.refreshLiveryPicker();
+      }
+    );
+  }
+
   private disposeCurrentWorld(): void {
-    if (!this.world) return;
+    if (!this.world) {
+      this.disposeRetiredBikes();
+      return;
+    }
     this.scene.remove(this.world.worldGeo.group);
     this.scene.remove(this.world.riverMesh);
     this.scene.remove(this.world.props.group);
@@ -1420,6 +1481,7 @@ class CanyonRideApp {
     this.world.atmosphere.dispose();
     this.world.encounters.dispose();
     this.world = undefined as unknown as WorldBundle;
+    this.disposeRetiredBikes();
   }
 
   /**
@@ -2665,6 +2727,7 @@ class CanyonRideApp {
     this.hud.setRecordLine(parts.join(' · '));
     const { streak, doneToday } = getDaily(new Date());
     this.hud.setDailyButton(streak, doneToday);
+    this.refreshLiveryPicker();
   }
 
   private showGoals(celebrate = true): void {
@@ -3024,6 +3087,7 @@ class CanyonRideApp {
     }
     this.hud.setSplitScreenUI(this.playerCount, this.pvpCollide, this.pvpShoot, this.splitLayout);
     this.syncSplitViewports();
+    this.applyBikeLivery();
   }
 
   private changeRoute(route: Route, onReady?: () => void): void {
@@ -3043,6 +3107,7 @@ class CanyonRideApp {
         if (ep.bike) ep.bike.root.visible = false;
       }
       this.releaseSplitRenderer();
+      this.applyBikeLivery();
     }
     this.route = route;
     this.hud.setRouteUI(route);
@@ -5450,6 +5515,7 @@ class CanyonRideApp {
     const medal = medalFor(goalsDone, banked);
     const prevRecord = this.recordAtStart;
     const { newBestTime, newBestLap, newBestScore } = this.recordRun(won, finalScore, medal);
+    const unlocked = this.recordCareer(won, medal, isCircuit ? totalLength * this.physics.lapTimes.length : won ? totalLength : Math.min(totalLength, Math.max(0, this.physics.s)));
 
     const lengthScale = isCircuit
       ? infiniteLaps
@@ -5487,7 +5553,30 @@ class CanyonRideApp {
       isGlider,
       ringsPassed: this.gliderPhysics?.ringsPassed,
       totalRings: this.gliderPhysics?.totalRings,
+      liveriesUnlocked: unlocked,
     });
+  }
+
+  /** Folds the run into the lifetime career; returns the labels of any liveries it just unlocked. */
+  private recordCareer(won: boolean, medal: Medal, metres: number): string[] {
+    if (import.meta.env.DEV && new URLSearchParams(window.location.search).has('startS')) return [];
+    const t = this.tally;
+    const unlocked = addRun(this.career, {
+      won,
+      gold: won && medal === 'gold',
+      metres,
+      flips: t.flips,
+      spins: t.spins,
+      gaps: t.gapsJumped,
+      headshots: t.headshots,
+      barrels: t.barrels,
+      rings: t.ringsPassed,
+      bestMultiplier: this.tricks.bestMultiplier,
+      streak: getDaily(new Date()).streak,
+    });
+    saveCareer(this.career);
+    this.refreshLiveryPicker();
+    return unlocked.map((u) => u.label);
   }
 
   private recordRun(

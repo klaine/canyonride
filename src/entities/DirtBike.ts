@@ -113,6 +113,44 @@ export const PLAYER_BIKE_LIVERIES: readonly [BikeLivery, BikeLivery, BikeLivery,
   P4_BIKE_LIVERY,
 ];
 
+function hexStr(n: number): string {
+  return `#${n.toString(16).padStart(6, '0')}`;
+}
+
+function unlockLivery(
+  id: string,
+  plate: string,
+  grad: [string, string, string],
+  pinstripe: string,
+  accent: number,
+  goggle: number,
+  goggleGlow: number,
+  scarf: number,
+  scarfSheen: number
+): BikeLivery {
+  return {
+    moto: { key: `moto-graphics-${id}`, gradTop: grad[0], gradMid: grad[1], gradBot: grad[2], pinstripe },
+    plateNumber: plate,
+    plateBandColor: hexStr(accent),
+    plasticAccentHex: accent,
+    helmetSwooshColor: hexStr(accent),
+    helmetStripeHex: accent,
+    goggleHex: goggle,
+    goggleEmissiveHex: goggleGlow,
+    scarfTintHex: scarf,
+    scarfSheenHex: scarfSheen,
+  };
+}
+
+/** Solo-only liveries, unlocked through `Career.ts`; split-screen riders keep the fixed P1-P4 colours. */
+export const UNLOCKABLE_LIVERIES: Readonly<Record<string, BikeLivery>> = {
+  dune: unlockLivery('dune', '11', ['#e6c88a', '#c49a56', '#7d5c2e'], '#fff1c9', 0xc9a050, 0xf6e2a8, 0x2a2208, 0xf0dcae, 0xfff0c8),
+  gilt: unlockLivery('gilt', '01', ['#f6d34a', '#cf9d12', '#7a5a08'], '#fff7b0', 0xe8b81c, 0xfff08a, 0x2a2204, 0xf8e27a, 0xfff4a8),
+  nightfall: unlockLivery('nightfall', '66', ['#3c3f66', '#22254a', '#101226'], '#9aa4ff', 0x4a4fa8, 0x9aa4ff, 0x0a0c2a, 0x6a70c8, 0x9aa4ff),
+  ember: unlockLivery('ember', '13', ['#d42a2a', '#8e1414', '#4a0a0a'], '#ffb06a', 0xc42222, 0xff9a4a, 0x2a0a04, 0xe05a4a, 0xff9a7a),
+  aurora: unlockLivery('aurora', '77', ['#3ee0b8', '#1f8f9e', '#27407a'], '#c8ffe8', 0x2cc6a8, 0x9affe0, 0x042a22, 0x6ae0c8, 0xb0fff0),
+};
+
 function createContactShadowTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 128;
