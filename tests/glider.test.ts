@@ -239,3 +239,54 @@ test('hugging a wall with barrel rolls fades their pay and raises the multiplier
   assert.ok(tricks.multiplier <= 5, `multiplier x${tricks.multiplier}`);
   assert.ok(rollPays[rollPays.length - 1] < rollPays[0] * 0.2, `roll pay ${rollPays.join(',')}`);
 });
+
+function gliderInput(pull = 0): InputManager {
+  return {
+    airPitchAxis: pull, steerAxis: 0, jumpHeld: false, shift: false, nacHeld: false, supermanHeld: false,
+    controlSensitivity: 1,
+  } as unknown as InputManager;
+}
+
+test('glider courses keep rings above the river, in order of s, finish last', async () => {
+  const { buildGliderCourse } = await import('../src/world/GliderCourse');
+  for (let i = 0; i < 8; i++) {
+    const seed = `GL-${i}`;
+    const path = new CanyonPath(seed, createCanyonTheme(seed, { route: 'glider' }), 'glider', {});
+    const course = buildGliderCourse(path, { uTime: { value: 0 } } as never);
+    assert.ok(course.rings.length > 3, `${seed}: ${course.rings.length} rings`);
+    assert.equal(course.rings[course.rings.length - 1].kind, 'finish');
+    for (let k = 0; k < course.rings.length; k++) {
+      const r = course.rings[k];
+      if (k > 0) assert.ok(r.s >= course.rings[k - 1].s - 1e-6, `${seed} ring ${r.id} out of order`);
+      assert.ok(r.position.y >= path.sampleDualWall(r.s).riverY + r.radius + 1.5 - 1e-6, `${seed} ring ${r.id} dips into the river`);
+    }
+    course.dispose();
+  }
+});
+
+test('a hands-off glide keeps flying speed and never gains altitude', () => {
+  const { glider } = makeGlider('GL-3');
+  glider.resetToStart();
+  const input = gliderInput();
+  const y0 = glider.worldPos.y;
+  let top = y0;
+  for (let i = 0; i < 120 * 12; i++) {
+    glider.step(1 / 120, input);
+    top = Math.max(top, glider.worldPos.y);
+    assert.ok(Number.isFinite(glider.worldPos.y) && glider.speed >= 13.5 - 0.5 && glider.speed <= 64 + 0.5, `speed ${glider.speed} at ${i}`);
+  }
+  assert.ok(top <= y0 + 1, `climbed ${top - y0} m with no input`);
+});
+
+test('holding pull-up stalls the glider instead of climbing indefinitely', () => {
+  const { glider } = makeGlider('GL-3');
+  glider.resetToStart();
+  const input = gliderInput(1);
+  const y0 = glider.worldPos.y;
+  let top = y0;
+  for (let i = 0; i < 120 * 20; i++) {
+    glider.step(1 / 120, input);
+    top = Math.max(top, glider.worldPos.y);
+  }
+  assert.ok(top <= y0 + 20, `zoomed ${top - y0} m up on pull-up alone`);
+});
