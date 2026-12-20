@@ -996,6 +996,21 @@ body.mobile-lite .graphics-details {
   margin: 0 0 14px;
 }
 
+.assist-inline .param-label {
+  text-align: start;
+}
+
+.pause-section-title {
+  margin: 4px 0 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(244, 185, 66, 0.18);
+  font-family: var(--font-hud);
+  font-size: 0.7rem;
+  letter-spacing: 0.16em;
+  text-align: start;
+  color: var(--sun-gold);
+}
+
 .route-row {
   display: flex;
   flex-direction: column;
