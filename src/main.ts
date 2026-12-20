@@ -4136,7 +4136,7 @@ class CanyonRideApp {
       if (this.timeAttackLeft <= 0) {
         this.timeAttackLeft = 0;
         this.hud.showSection('TIME UP', 'THE CLOCK RAN OUT');
-        this.finishRun(false);
+        this.finishRun(false, { eyebrow: 'TIME ATTACK · THE CLOCK RAN OUT', title: 'TIME UP' });
         return;
       }
     }
@@ -4207,7 +4207,7 @@ class CanyonRideApp {
       }
       if (this.mutGlass && this.physics.isRespawning) {
         this.hud.showSection('SHATTERED', 'GLASS CANNON · ONE CRASH ENDS THE RUN');
-        this.finishRun(false);
+        this.finishRun(false, { eyebrow: 'GLASS CANNON · ONE CRASH ENDS THE RUN', title: 'SHATTERED' });
         return;
       }
 
@@ -5743,7 +5743,7 @@ class CanyonRideApp {
     return 8 + 17 * this.stormRand(index, 1);
   }
 
-  private finishRun(won: boolean): void {
+  private finishRun(won: boolean, endReason?: { eyebrow: string; title: string }): void {
     const { totalLength, isCircuit, infiniteLaps, totalLaps, circuitArchetype } = this.world.path;
     const parTime = this.parTime();
     const timeBonus = won
@@ -5816,6 +5816,7 @@ class CanyonRideApp {
       prevBestScore: prevRecord?.bestScore ?? null,
       stats: this.runStatRows(isGlider),
       goals: this.goals.map((g) => ({ text: g.text, state: goalState(g, this.tally) })),
+      endReason,
     });
   }
 

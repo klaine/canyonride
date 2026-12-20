@@ -212,6 +212,8 @@ export interface FinishSummary {
   totalRings?: number;
   /** Mutators the run was played under, with the score multiplier. */
   mutators?: string;
+  /** Why a lost run ended, when it was not a wipe-out (a mutator's rule). */
+  endReason?: { eyebrow: string; title: string };
   /** Labels of bike liveries this run unlocked. */
   liveriesUnlocked?: string[];
   /** The score this run was up against, before it was saved. */
@@ -2290,11 +2292,15 @@ export class HUDController {
           : this.climbing
             ? 'BACK ON THE RIM'
             : 'CANYON RIVER REACHED'
-      : summary.isGlider
-        ? 'GLIDER DOWN IN THE CANYON'
-        : 'OUT OF GRIT ON THE LEDGE';
+      : summary.endReason
+        ? summary.endReason.eyebrow
+        : summary.isGlider
+          ? 'GLIDER DOWN IN THE CANYON'
+          : 'OUT OF GRIT ON THE LEDGE';
     this.finishTitle.textContent = !summary.won
-      ? summary.isGlider
+      ? summary.endReason
+        ? summary.endReason.title
+        : summary.isGlider
         ? 'CRASHED'
         : 'WIPED OUT'
       : summary.isGlider
