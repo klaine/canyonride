@@ -325,7 +325,8 @@ export function buildGliderCourse(
     const g = gorgeAt(r.s);
     if (u < 0.14) {
       // Slalom ribbon: five tight gates 40 m apart, alternating sides, in place of this ring
-      const clear = rings.every((o) => o === r || o.kind === 'slalom' || Math.abs(o.s - r.s) >= 120);
+      // Earlier ribbons count too, or two ribbons would interleave their gates
+      const clear = rings.every((o) => o === r || Math.abs(o.s - r.s) >= 120);
       if (!clear) continue;
       const lat = Math.max(4, Math.min(13, g.wallSpan * 0.2));
       const guide0 = glideGuideAt(g, r.s);

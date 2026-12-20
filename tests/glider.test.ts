@@ -83,7 +83,7 @@ test('ring pass needs a downstream crossing of the hoop disc, not a fly-by', () 
 test('glider course mixes in boost rings and slalom ribbons that count once', async () => {
   const { buildGliderCourse } = await import('../src/world/GliderCourse');
   const kinds = new Set<string>();
-  for (const seed of ['GL-0', 'GL-1', 'GL-2', 'GL-3', 'GL-4', 'GL-5', 'GL-6', 'GL-7']) {
+  for (const seed of ['GL-0', 'GL-1', 'GL-2', 'GL-3', 'GL-4', 'GL-5', 'GL-6', 'GL-7', 'GL-8', 'GL-9', 'GL-10', 'GL-11']) {
     const path = new CanyonPath(seed, createCanyonTheme(seed), 'glider', {});
     const course = buildGliderCourse(path, {} as never);
     for (const r of course.rings) kinds.add(r.kind);
@@ -91,6 +91,11 @@ test('glider course mixes in boost rings and slalom ribbons that count once', as
     for (const r of course.rings) if (r.kind === 'slalom') ribbons.set(r.ribbonId!, (ribbons.get(r.ribbonId!) ?? 0) + 1);
     for (const n of ribbons.values()) assert.equal(n, 5);
     for (let i = 1; i < course.rings.length; i++) assert.ok(course.rings[i].s >= course.rings[i - 1].s);
+    for (let i = 1; i < course.rings.length; i++) {
+      const a = course.rings[i - 1];
+      const b = course.rings[i];
+      if (a.kind === 'slalom' && b.kind === 'slalom' && a.ribbonId !== b.ribbonId) assert.ok(b.s - a.s >= 35, `${seed}: ribbons interleave at s=${a.s}`);
+    }
     assert.equal(course.rings[course.rings.length - 1].kind, 'finish');
     const glider = new GliderPhysics(path, course, new TrickSystem(), { castRay: () => null } as unknown as WorldObstacleIndex);
     const singles = course.rings.filter((r) => r.kind !== 'finish' && r.kind !== 'slalom').length;
