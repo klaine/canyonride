@@ -1424,6 +1424,8 @@ class CanyonRideApp {
     if (!this.terrainWorker) return;
     const reqId = ++this.terrainReqCounter;
     this.activeTerrainReqId = reqId;
+    // A payload kept from the boot sculpt belongs to an older request
+    this.bootTerrainPayload = null;
     this.terrainReqKey = this.computeWorldKey(cleanSeed);
     const msg: TerrainWorkerRequest = {
       reqId,
