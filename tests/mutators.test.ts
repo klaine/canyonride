@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MUTATORS, dailyMutator, mutatorSuffix, parseMutators, scoreMultiplier } from '../src/core/Mutators';
-import { advanceDaily, dailyRoute, dailyStatus, sanitizeDaily, type DailyProgress } from '../src/core/RunRecords';
+import { advanceDaily, dailyRoute, finishDaily, getDaily, dailyStatus, sanitizeDaily, type DailyProgress } from '../src/core/RunRecords';
 
 test('the default record key is untouched when no mutator is on', () => {
   assert.equal(mutatorSuffix([]), '');
@@ -79,4 +79,46 @@ test('the daily route follows the weekday, the same for everyone', () => {
   assert.deepEqual([...kinds].sort(), ['circuit', 'climb', 'descent', 'glider']);
   assert.equal(dailyRoute(new Date('2026-12-20T00:00:00Z')), 'descent');
   assert.equal(dailyRoute(new Date('2026-12-16T23:59:59Z')), 'circuit');
+});
+
+function withStorage(initial: Record<string, string>, body: () => void): void {
+  const m = new Map(Object.entries(initial));
+  const w = globalThis as unknown as { window?: unknown };
+  w.window = { localStorage: { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) } };
+  try { body(); } finally { delete w.window; }
+}
+
+test('the daily streak survives a save, a reload and the UTC midnight edge', () => {
+  withStorage({}, () => {
+    const late = new Date('2026-12-19T23:59:59Z');
+    const early = new Date('2026-12-20T00:00:01Z');
+    assert.equal(getDaily(late).streak, 0);
+    finishDaily(late, true);
+    assert.equal(getDaily(late).doneToday, true);
+    const next = getDaily(early);
+    assert.equal(next.doneToday, false);
+    assert.equal(next.streak, 1);
+    assert.equal(finishDaily(early, false).streak, 2);
+    assert.equal(getDaily(new Date('2026-12-22T12:00:00Z')).streak, 0, 'a missed day with no freeze ends it');
+  });
+});
+
+test('an old-format daily save in storage loads with defaults, and garbage is ignored', () => {
+  withStorage({ canyonride_daily_v1: JSON.stringify({ lastDay: '2026-12-19', streak: 4 }) }, () => {
+    const d = getDaily(new Date('2026-12-20T09:00:00Z'));
+    assert.deepEqual([d.streak, d.bestStreak, d.freezes, d.mutatorsCleared], [4, 4, 0, 0]);
+  });
+  withStorage({ canyonride_daily_v1: '{broken' }, () => {
+    assert.equal(getDaily(new Date('2026-12-20T09:00:00Z')).streak, 0);
+  });
+});
+
+test('the daily mutator differs across a 30-day window and repeats for the same date', () => {
+  const picks = new Set<string>();
+  for (let i = 0; i < 30; i++) {
+    const day = new Date(Date.UTC(2026, 10, 25 + i)).toISOString().slice(0, 10);
+    picks.add(dailyMutator(`DAILY-${day}`));
+    assert.equal(dailyMutator(`DAILY-${day}`), dailyMutator(`DAILY-${day}`));
+  }
+  assert.ok(picks.size >= 3);
 });
