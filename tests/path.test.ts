@@ -80,6 +80,30 @@ test('A rider who crashes just past a fallen deck respawns beyond it, not back o
   assert.ok(bike.s > br.sEnd, `respawned at s=${bike.s.toFixed(1)}, deck ends at ${br.sEnd.toFixed(1)}`);
 });
 
+test('A trailing rider who falls through a fallen deck carries on beyond it instead of riding back into the hole', () => {
+  // DECK-1's climb bridge is long enough that a fall near its start would back the run-up restart off the deck
+  const path = new CanyonPath('DECK-1', createCanyonTheme('DECK-1'), 'climb', {});
+  const br = path.layout.collapsingBridge!;
+  path.brokenDeckIds.add(br.id);
+  const tricks = new TrickSystem();
+  let falls = 0;
+  tricks.setCalloutListener((c) => {
+    if (c.kind === 'crash') falls++;
+  });
+  const bike = new BikePhysics(path, tricks);
+  bike.assist = true;
+  bike.autoThrottle = true;
+  bike.resetToStart(0, br.sStart - 60);
+  const input = idleInput();
+  let past = false;
+  for (let i = 0; i < 120 * 30 && !past; i++) {
+    bike.step(1 / 120, input, false, i / 120);
+    past = !bike.isRespawning && bike.s > br.sEnd + 5;
+  }
+  assert.ok(past, `stuck at s=${bike.s.toFixed(1)} after ${falls} falls (deck ${br.sStart.toFixed(0)}-${br.sEnd.toFixed(0)})`);
+  assert.equal(falls, 1);
+});
+
 const JUMP_SEEDS = Array.from({ length: 16 }, (_, i) => `JUMP-${i * 7 + 3}`);
 
 test('Linear gap jumps state the speed they really take and are fed a boost pad that reaches it', () => {

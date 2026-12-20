@@ -2476,6 +2476,7 @@ export class BikePhysics {
     this.activeStuntNormal.set(0, 1, 0);
     let resumeSpeed = this.pendingResumeSpeed ?? 15;
     this.pendingResumeSpeed = null;
+    const crashS = this.s;
     if (this.pendingResumeS !== null) {
       this.s = this.path.isCircuit ? this.path.wrapS(this.pendingResumeS) : Math.max(16, this.pendingResumeS);
       this.pendingResumeS = null;
@@ -2515,11 +2516,6 @@ export class BikePhysics {
         resumeSpeed = Math.max(resumeSpeed, 22);
       }
     }
-    // A deck that fell during the run cannot be crossed any more: carry on from its far end
-    for (const br of this.path.bridges) {
-      if ((br.branch ?? 'main') !== this.branch || !this.path.brokenDeckIds.has(br.id)) continue;
-      if (this.s >= br.sStart - 4 && this.s <= br.sEnd + 3) this.s = br.sEnd + 10;
-    }
     if (this.branch === 'main') {
       // Back far enough to see what's coming: a run-up for gaps, a bike length or two for the rest
       for (const h of [...this.path.layout.hazards].sort((a, b) => b.s - a.s)) {
@@ -2532,6 +2528,13 @@ export class BikePhysics {
           this.s = this.path.isCircuit ? this.path.advanceS(h.s, -runUp) : Math.max(16, h.s - runUp);
         }
       }
+    }
+    // A deck that fell during the run cannot be crossed any more: carry on from its far end. That holds for a rider
+    // who went down on it too, whose run-up restart would otherwise put them back in front of the hole for good.
+    for (const br of this.path.bridges) {
+      if ((br.branch ?? 'main') !== this.branch || !this.path.brokenDeckIds.has(br.id)) continue;
+      const onDeck = (s: number): boolean => s >= br.sStart - 4 && s <= br.sEnd + 3;
+      if (onDeck(this.s) || onDeck(crashS)) this.s = br.sEnd + 10;
     }
     const ps = this.path.samplePath(this.s, this.branch);
     this.d = this.branch === 'main' && !onCatwalk ? this.respawnLaneD() : 0;
