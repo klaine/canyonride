@@ -103,6 +103,9 @@ import {
   type GraphicsSettings,
 } from './core/GraphicsSettings';
 
+/** Start-line 3-2-1 hold; GO shows (and the run begins) as it ends. */
+const COUNT_STEP_SECONDS = 0.55;
+const START_HOLD_SECONDS = COUNT_STEP_SECONDS * 3;
 const ASSIST_KEY = 'canyonride_assist_v1';
 const AUTO_AIM_KEY = 'canyonride_autoaim_v1';
 const AUTO_GAS_KEY = 'canyonride_autothrottle_v2';
@@ -315,6 +318,10 @@ class CanyonRideApp {
   private damageFlash = 0;
   /** `elapsed` when the results card appeared, so a jump mashed across the line cannot skip it. */
   private resultsSince = 0;
+  /** Seconds of start-line countdown left (physics and the run clock wait), and how long GO stays up after. */
+  private startHold = 0;
+  private startGoTimer = 0;
+  private lastCountLabel = '';
   private elapsed = 0;
   private lastFrameMs = performance.now();
   private physicsAccum = 0;
@@ -2061,18 +2068,18 @@ class CanyonRideApp {
       if (!this.worldReady || this.isLoadingWorld) {
         if (inputSeed === this.seed && this.isLoadingWorld) {
           this.launchQueued = true;
-          this.pendingTerrainDoneCb = () => this.startPlaying();
+          this.pendingTerrainDoneCb = () => this.startPlaying(true);
           this.reportLoadingProgress(this.loadingPct, this.loadingStage, this.loadingDetail);
         } else {
-          this.requestSeedWorldAsync(inputSeed, () => this.startPlaying());
+          this.requestSeedWorldAsync(inputSeed, () => this.startPlaying(true));
         }
         return;
       }
       if (this.loadedWorldKey !== expectedKey) {
-        this.requestSeedWorldAsync(inputSeed, () => this.startPlaying());
+        this.requestSeedWorldAsync(inputSeed, () => this.startPlaying(true));
       } else {
         this.restartCurrentSeed();
-        this.startPlaying();
+        this.startPlaying(true);
       }
     });
 
@@ -2211,7 +2218,7 @@ class CanyonRideApp {
             : this.route === 'circuit'
               ? 'glider'
               : 'descent';
-      this.changeRoute(nextRoute, () => this.startPlaying());
+      this.changeRoute(nextRoute, () => this.startPlaying(true));
     });
 
     for (const pill of this.hud.autoAimPills) {
@@ -2417,12 +2424,12 @@ class CanyonRideApp {
     this.hud.retrySeedBtn.addEventListener('click', () => {
       this.audio.unlock();
       this.restartCurrentSeed();
-      this.startPlaying();
+      this.startPlaying(true);
     });
 
     this.hud.newCanyonBtn.addEventListener('click', () => {
       this.audio.unlock();
-      this.requestSeedWorldAsync(generateRandomSeedString(), () => this.startPlaying());
+      this.requestSeedWorldAsync(generateRandomSeedString(), () => this.startPlaying(true));
     });
 
     // Local 1–4 Player Split-Screen Controls & Options
@@ -3246,8 +3253,18 @@ class CanyonRideApp {
     }
   }
 
-  private startPlaying(): void {
+  /** `countdown`: a 3-2-1-GO hold for runs begun from START / replay buttons (never for DEV capture hooks). */
+  private startPlaying(countdown = false): void {
     this.physicsAccum = 0;
+    this.startHold =
+      countdown &&
+      this.worldReady &&
+      this.devShotFreezeAt < 0 &&
+      !(import.meta.env.DEV && new URLSearchParams(window.location.search).has('startS'))
+        ? START_HOLD_SECONDS
+        : 0;
+    this.startGoTimer = 0;
+    this.lastCountLabel = '';
     this.resumeLoopIfHalted();
     if (this.worldReady) {
       this.physics.snapInterpolationToCurrent();
@@ -3302,6 +3319,11 @@ class CanyonRideApp {
     this.input.isPlaying = phase === 'playing';
     this.input.isFreeCam = phase === 'freecam';
     this.hud.setPhase(phase);
+    if (phase !== 'playing') {
+      this.hud.setCountdown(null);
+      this.lastCountLabel = '';
+      if (phase !== 'paused') this.startHold = 0;
+    }
     if (phase === 'finished' || phase === 'gameover') this.resultsSince = this.elapsed;
     if (phase === 'playing') {
       this.dynamicResolution?.pause(performance.now(), 2000);
@@ -3549,7 +3571,11 @@ class CanyonRideApp {
     this.dynamicResolution?.beginFrame(dynActive);
 
     if (this.phase === 'playing' && this.worldReady) {
-      this.stepPlaying(rawDt);
+      if (this.startHold > 0 || this.startGoTimer > 0) {
+        this.stepStartHold(rawDt);
+      } else {
+        this.stepPlaying(rawDt);
+      }
       if (this.devShotFreezeAt > 0 && this.runTime >= this.devShotFreezeAt) {
         this.devShotFreezeAt = -1;
         this.input.forceThrottle = false;
@@ -3774,6 +3800,32 @@ class CanyonRideApp {
         }
       }
     }
+  }
+
+  /**
+   * Start-line countdown: camera, HUD and visuals update but with a near-zero step, so the 120 Hz physics,
+   * run clock, ghost and lap timers all begin at GO.
+   */
+  private stepStartHold(rawDt: number): void {
+    if (this.startHold > 0) {
+      const savedRunTime = this.runTime;
+      this.stepPlaying(1e-4);
+      this.runTime = savedRunTime;
+      this.physicsAccum = 0;
+      this.startHold -= rawDt;
+      const label =
+        this.startHold > 0 ? String(Math.min(3, Math.ceil(this.startHold / COUNT_STEP_SECONDS))) : 'GO!';
+      if (label !== this.lastCountLabel) {
+        this.lastCountLabel = label;
+        this.hud.setCountdown(label);
+        this.audio.playCountdownBeep(label === 'GO!');
+      }
+      if (this.startHold <= 0) this.startGoTimer = 0.6;
+      return;
+    }
+    this.startGoTimer -= rawDt;
+    if (this.startGoTimer <= 0) this.hud.setCountdown(null);
+    this.stepPlaying(rawDt);
   }
 
   private stepPlaying(dt: number): void {

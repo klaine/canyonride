@@ -1791,6 +1791,28 @@ export class HUDController {
     this.sectionBanner.classList.add('show');
   }
 
+  private countdownEl = document.getElementById('start-countdown');
+  private countdownText = '';
+
+  /** READY-set-go text over the view; `null` hides it. Re-triggers the pop animation when the text changes. */
+  setCountdown(text: string | null): void {
+    const el = this.countdownEl;
+    if (!el) return;
+    const next = text ?? '';
+    if (next === this.countdownText) return;
+    this.countdownText = next;
+    if (!text) {
+      el.classList.add('hidden');
+      return;
+    }
+    el.textContent = text;
+    el.classList.toggle('go', text === 'GO!');
+    el.classList.remove('hidden');
+    el.style.animation = 'none';
+    void el.offsetWidth;
+    el.style.animation = '';
+  }
+
   hideSection(): void {
     this.sectionBanner.classList.add('hidden');
   }

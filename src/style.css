@@ -726,6 +726,31 @@ body.playing-cursor:not(.touch-active) .weapon-panel {
   100% { opacity: 0; transform: translate(-50%, -4px); }
 }
 
+.start-countdown {
+  position: fixed;
+  left: 50%;
+  top: 30%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 24;
+  font-family: var(--font-display);
+  font-size: clamp(4rem, 14vw, 8rem);
+  letter-spacing: 0.06em;
+  color: var(--bone-cream);
+  text-shadow: 0 4px 24px rgba(0, 0, 0, 0.8);
+  animation: start-count-pop 0.55s ease-out;
+}
+
+.start-countdown.go {
+  color: var(--sun-gold);
+}
+
+@keyframes start-count-pop {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(1.5); }
+  25% { opacity: 1; }
+  100% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+}
+
 .section-banner {
   position: fixed;
   left: 50%;

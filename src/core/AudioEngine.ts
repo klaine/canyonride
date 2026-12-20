@@ -340,6 +340,24 @@ export class AudioEngine {
     osc.stop(now + 0.06);
   }
 
+  /** Start-line beep: a short tick for 3-2-1, a longer higher one for GO. */
+  playCountdownBeep(go: boolean): void {
+    if (!this.ctx || !this.sfxBus) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(go ? 1320 : 660, now);
+    const len = go ? 0.5 : 0.14;
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.exponentialRampToValueAtTime(0.14, now + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.001, now + len);
+    osc.connect(g);
+    g.connect(this.sfxBus);
+    osc.start(now);
+    osc.stop(now + len + 0.02);
+  }
+
   playTargetPing(comboLevel = 1): void {
     if (!this.ctx || !this.sfxBus) return;
     const now = this.ctx.currentTime;

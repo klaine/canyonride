@@ -39,6 +39,7 @@ npm test             # Headless invariant tests (tests/*.test.ts via esbuild + n
 
 ### Frame Loop (`CanyonRideApp.loop` in `src/main.ts`)
 - Fixed-timestep **120 Hz** physics (`fixedStep = 1 / 120`) with sub-frame render interpolation (`capturePrevState` / `updateRenderInterpolation`) to eliminate stutter.
+- Runs begun from START / replay buttons hold a 3-2-1-GO countdown (`startPlaying(true)`, `stepStartHold`): the step runs with a near-zero dt and `runTime` restored, so physics, records and ghosts begin at GO. Backspace restarts, resumes, `?shot=`, `?startS=` and `__CANYON_RIDE__.startRun()` skip it.
 - `stepPlaying` dispatches to `stepMultiPlayerPlaying` (split-screen), `stepGliderPlaying` (glider), or solo bike update.
 - Rendering: desktop 1P uses `PostProcessing` (`EffectComposer` with 4× MSAA HalfFloat scene target); split-screen uses `SplitScreenRenderer`; mobile (`IS_MOBILE_LITE`), software WebGL, or sustained `<10 fps` (`adaptiveFastMode`) fall back to direct rendering.
 
