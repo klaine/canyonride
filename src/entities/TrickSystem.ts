@@ -534,7 +534,9 @@ export class TrickSystem {
 
     const hadTricks = this.jumpRawPoints > 0;
     const bigAirPts = airTime > 0.9 ? Math.round(airTime * 75) : 0;
-    const rawTotal = (this.jumpRawPoints + (hadTricks ? bigAirPts : 0)) * this.trickValue;
+    // Manual execution risks a wipeout, so a clean landing pays a premium (extra for a near-perfect one).
+    const manualPremium = !this.autoTricks && hadTricks ? (totalErr < 0.12 ? 1.5 * 1.25 : 1.5) : 1;
+    const rawTotal = Math.round((this.jumpRawPoints + (hadTricks ? bigAirPts : 0)) * this.trickValue * manualPremium);
 
     let report: LandingReport;
 
@@ -581,10 +583,14 @@ export class TrickSystem {
       // Clean stomped landing!
       if (rawTotal > 0) {
         const distinct = Math.max(1, this.jumpLabels.length);
-        this.bumpMultiplier(distinct);
+        // Auto plans stack several labels per jump, so they only raise the multiplier once.
+        this.bumpMultiplier(this.autoTricks ? 1 : distinct);
         this.tricksLanded += distinct;
         const label = this.jumpLabels.join(' + ') || 'CLEAN AIR';
         const awarded = this.pushCallout(`STOMPED ${label}`, rawTotal, 'trick', true);
+        if (manualPremium > 1) {
+          this.pushCallout(manualPremium > 1.5 ? 'MANUAL PERFECT x1.9' : 'MANUAL x1.5', 0, 'trick', false);
+        }
         const heal = rawTotal >= 400 ? 6 : 3;
         report = {
           grade: 'clean',
