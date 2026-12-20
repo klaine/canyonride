@@ -5711,7 +5711,8 @@ class CanyonRideApp {
       return;
     }
     const t = this.elapsed;
-    if (this.stormNextAt < 0 || t < this.stormNextAt - 26) {
+    // Rescheduled after any time away (title, pause, a new world): a stale due time must not flash on the first frame back
+    if (this.stormNextAt < 0 || t < this.stormNextAt - 80 || t > this.stormNextAt + 2) {
       this.stormIndex = 0;
       this.stormNextAt = t + this.stormGap(0);
       this.stormThunderAt = -1;
@@ -5742,7 +5743,8 @@ class CanyonRideApp {
     let h = 0;
     for (let i = 0; i < this.seed.length; i++) h = Math.imul(h ^ this.seed.charCodeAt(i), 0x01000193);
     this.stormSeedHash = h;
-    return 8 + 17 * this.stormRand(index, 1);
+    // Overcast is dry, so its lightning is rarer (24-75 s) than a monsoon's (8-25 s)
+    return (this.currentTheme?.weatherId === 'overcast' ? 3 : 1) * (8 + 17 * this.stormRand(index, 1));
   }
 
   private finishRun(won: boolean, endReason?: { eyebrow: string; title: string }): void {
