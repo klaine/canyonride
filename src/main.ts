@@ -6403,6 +6403,10 @@ class CanyonRideApp {
             fastForward: (seconds: number) => this.devFastForward(seconds),
             audioLevel: () => this.audio.outputLevel(),
             gliderRingClearance: () => this.devGliderRingClearance(),
+            /** Sets P1's grit to a fraction of full (damage smoke, tail light) without crashing. */
+            setHealth: (fraction: number) => {
+              if (this.worldReady) this.physics.hp = Math.max(1, this.physics.maxHp * fraction);
+            },
           }
         : {}),
     };

@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 
-const MAX_PUFFS = 64;
+const MAX_PUFFS = 96;
 const LIFETIME = 1.6;
+const DRAG = 4.0;
 
 const SMOKE_VERT = /* glsl */ `
 uniform float uTime;
@@ -14,13 +15,16 @@ varying float vDark;
 void main() {
   float age = uTime - aLaunch.w;
   float life = clamp(age / ${LIFETIME.toFixed(1)}, 0.0, 1.0);
-  vec3 p = position + aLaunch.xyz * age;
-  p.y += 0.6 * age * age;
+  // Horizontal drift drags to a halt, so a puff shed at speed hangs in the air just behind the bike
+  // instead of streaking out of view behind the camera
+  vec3 p = position;
+  p.xz += aLaunch.xz * (1.0 - exp(-${DRAG.toFixed(1)} * age)) / ${DRAG.toFixed(1)};
+  p.y += aLaunch.y * age + 0.6 * age * age;
   float alive = step(0.0, age) * step(age, ${LIFETIME.toFixed(1)});
-  vAlpha = alive * (1.0 - life) * smoothstep(0.0, 0.08, life) * 0.7;
+  vAlpha = alive * (1.0 - life) * smoothstep(0.0, 0.06, life) * 0.92;
   vDark = aPuff.x;
   vec4 mv = viewMatrix * vec4(p, 1.0);
-  float size = (0.16 + 0.5 * life) * (0.8 + 0.4 * aPuff.y);
+  float size = (0.45 + 1.8 * life) * (0.8 + 0.4 * aPuff.y);
   gl_PointSize = alive * clamp(size * uPixelsPerUnit / max(0.3, -mv.z), 1.0, 90.0);
   gl_Position = alive > 0.5 ? projectionMatrix * mv : vec4(2.0, 2.0, 2.0, 1.0);
 }
@@ -34,7 +38,7 @@ void main() {
   float r = length(uv);
   if (r > 1.0) discard;
   float soft = 1.0 - r * r;
-  vec3 col = mix(vec3(0.46, 0.45, 0.43), vec3(0.07, 0.065, 0.06), vDark);
+  vec3 col = mix(vec3(0.50, 0.49, 0.47), vec3(0.04, 0.04, 0.04), vDark);
   gl_FragColor = vec4(col, vAlpha * soft);
 }
 `;
@@ -78,13 +82,13 @@ export class DamageSmokeFX {
     };
   }
 
-  /** @param severity 0..1, 0 = no smoke; (x, y, z) = world-space exhaust outlet */
-  update(dt: number, severity: number, x: number, y: number, z: number): void {
+  /** @param severity 0..1, 0 = no smoke; (x, y, z) = world-space exhaust outlet, (vx, vz) = the bike's horizontal velocity */
+  update(dt: number, severity: number, x: number, y: number, z: number, vx = 0, vz = 0): void {
     this.clock += dt;
     this.mat.uniforms.uTime.value = this.clock;
     this.points.visible = this.clock - this.lastSpawn < LIFETIME;
     if (severity <= 0) return;
-    this.owed += dt * (5 + 20 * severity);
+    this.owed += dt * (9 + 26 * severity);
     if (this.owed < 1) return;
     this.points.visible = true;
     this.lastSpawn = this.clock;
@@ -98,9 +102,9 @@ export class DamageSmokeFX {
       this.start.setXYZ(i, x + (Math.random() - 0.5) * 0.1, y, z + (Math.random() - 0.5) * 0.1);
       this.launch.setXYZW(
         i,
-        (Math.random() - 0.5) * 0.7,
-        0.9 + Math.random() * 0.9,
-        (Math.random() - 0.5) * 0.7,
+        vx * 0.85 + (Math.random() - 0.5) * 1.6,
+        1.1 + Math.random() * 1.0,
+        vz * 0.85 + (Math.random() - 0.5) * 1.6,
         this.clock
       );
       this.puff.setXY(i, Math.min(1, severity * (0.6 + Math.random() * 0.6)), Math.random());

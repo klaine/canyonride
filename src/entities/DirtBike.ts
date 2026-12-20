@@ -2057,11 +2057,20 @@ export class DirtBike {
     if (severity <= 0 && !this.smoke) return;
     const smoke = (this.smoke ??= new DamageSmokeFX());
     if (!smoke.points.parent && this.root.parent) this.root.parent.add(smoke.points);
+    let vx = 0;
+    let vz = 0;
     if (severity > 0) {
+      const px = this.tmpExhaust.x;
+      const pz = this.tmpExhaust.z;
       this.exhaustAnchor.updateWorldMatrix(true, false);
       this.tmpExhaust.setFromMatrixPosition(this.exhaustAnchor.matrixWorld);
+      // Respawns and the first frame jump the anchor: no velocity then
+      if (dt > 0 && Math.abs(this.tmpExhaust.x - px) < 3 && Math.abs(this.tmpExhaust.z - pz) < 3) {
+        vx = (this.tmpExhaust.x - px) / dt;
+        vz = (this.tmpExhaust.z - pz) / dt;
+      }
     }
-    smoke.update(dt, severity, this.tmpExhaust.x, this.tmpExhaust.y, this.tmpExhaust.z);
+    smoke.update(dt, severity, this.tmpExhaust.x, this.tmpExhaust.y, this.tmpExhaust.z, vx, vz);
     if (health01 < 0.25) {
       const flicker = Math.sin(this.windClock * 37) * Math.sin(this.windClock * 11.3);
       this.tailLightMat.emissiveIntensity *= flicker > 0.15 ? 1 : 0.15;
