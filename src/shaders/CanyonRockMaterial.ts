@@ -2204,6 +2204,18 @@ export function createCanyonRockMaterial(
         float slickEdgeGrad = slickrockMask * (1.0 - slickrockMask) * 2.4;
         sandCavityAO *= (1.0 - slickEdgeGrad * 0.34);
 
+        #ifdef CANYON_HAS_TRAIL
+          // Bedrock the trail runs over (shoulders, slickrock slabs, the tops of rock-arch bridges, which carry only a faint
+          // trail weight) is coated in the same warm dust as the dirt, so pale grey limestone does not lay a cold slate
+          // road through desert canyons
+          float trailDustCoat = smoothstep(0.0, 0.06, rawOnTrail) * flatSlope * (1.0 - smoothstep(0.3, 0.7, uBiomeGeoStyle.z));
+          if (trailDustCoat > 0.01) {
+            float rockLum = dot(rockAlbedo, vec3(0.30, 0.59, 0.11));
+            // Relative warmth: pale limestone is bright, so even a fair red-blue gap leaves it near-neutral under sky light
+            float rockGrey = 1.0 - smoothstep(0.15, 0.55, (rockAlbedo.r - rockAlbedo.b) / max(rockLum, 0.02));
+            rockAlbedo = mix(rockAlbedo, rockLum * vec3(1.42, 0.97, 0.58), rockGrey * trailDustCoat * 0.9);
+          }
+        #endif
         vec3 finalAlbedo = mix(sandAlbedo, rockAlbedo, rockMask);
 
         #ifdef CANYON_HAS_TRAIL
@@ -2241,6 +2253,9 @@ export function createCanyonRockMaterial(
         rockRough = mix(rockRough, 0.96, rubbleMask * 0.75);
         rockRough = mix(rockRough, clamp(0.84 + uBiomeParams.y * 0.45, 0.64, 0.92), slickrockMask * 0.70);
         rockRough = mix(rockRough, 0.93, propContactSoften * 0.85);
+        #ifdef CANYON_HAS_TRAIL
+          rockRough = mix(rockRough, 0.95, trailDustCoat * 0.85);
+        #endif
         rockRough = mix(rockRough, 0.56, riverWetMask * 0.80);
         // Mountain surface roughness: matte alpine grass, crisp frosty snow, glassy blue glacial ice
         rockRough = mix(rockRough, 0.94, alpineGrassMask * 0.85);
@@ -2369,6 +2384,15 @@ export function createCanyonRockMaterial(
             }
           #endif
           reflectedLight.indirectDiffuse += diffuseColor.rgb * bounceLight * finalAO * macroAlcoveAO;
+          #ifdef CANYON_HAS_TRAIL
+            // A desert trail down in the canyon sees far more sunlit wall than the slot of sky above it, so in shade its
+            // dust should not turn sky-blue slate: take most of the blue cast out of the light it gets there
+            float trailShadeWarm = trailDustCoat * 0.6;
+            if (trailShadeWarm > 0.01) {
+              float indLum = dot(reflectedLight.indirectDiffuse, vec3(0.2126, 0.7152, 0.0722));
+              reflectedLight.indirectDiffuse = mix(reflectedLight.indirectDiffuse, indLum * vec3(1.06, 0.99, 0.9), trailShadeWarm);
+            }
+          #endif
         }
         `
       )
