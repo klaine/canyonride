@@ -4461,6 +4461,7 @@ class CanyonRideApp {
     );
 
     // Update Camera BEFORE aiming/shooting so raycaster uses current view matrix
+    this.cameraRig.occluder = this.world.obstacles;
     this.cameraRig.update(dt, this.elapsed, this.physics, this.bike, this.world.path, false);
     this.cameraRig.camera.updateMatrixWorld();
 
@@ -5000,6 +5001,7 @@ class CanyonRideApp {
           sl.cameraRig.camera.updateProjectionMatrix();
         }
       }
+      sl.cameraRig.occluder = this.world.obstacles;
       sl.cameraRig.update(dt, this.elapsed, sl.physics, sl.bike, this.world.path, false);
       sl.cameraRig.camera.updateMatrixWorld();
     }

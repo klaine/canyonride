@@ -83,7 +83,7 @@ interface IndexedStructureMesh {
   isInstanced: boolean;
   /** Local-space AABBs of consecutive triangle runs (6 floats per group); null for small or instanced meshes. */
   groupBoxes: Float32Array | null;
-  /** Position attribute version the boxes were built from; a mismatch means vertices moved (collapsing deck). */
+  /** Position attribute version the boxes were built from; a mismatch means vertices moved (collapsing deck) and the boxes are rebuilt in place. */
   groupVersion: number;
 }
 
@@ -91,14 +91,14 @@ const GROUP_MIN_TRIANGLES = 256;
 const GROUP_TRIANGLES = 32;
 
 /** Local AABB per run of GROUP_TRIANGLES triangles, so a ray only walks the runs it can actually touch. */
-function buildGroupBoxes(geo: THREE.BufferGeometry): Float32Array | null {
+function buildGroupBoxes(geo: THREE.BufferGeometry, reuse: Float32Array | null = null): Float32Array | null {
   const pos = geo.attributes.position as THREE.BufferAttribute | undefined;
   if (!pos) return null;
   const idx = geo.index;
   const triCount = idx ? idx.count / 3 : pos.count / 3;
   if (triCount <= GROUP_MIN_TRIANGLES) return null;
   const groups = Math.ceil(triCount / GROUP_TRIANGLES);
-  const out = new Float32Array(groups * 6);
+  const out = reuse !== null && reuse.length === groups * 6 ? reuse : new Float32Array(groups * 6);
   const pad = 1e-3;
   for (let g = 0; g < groups; g++) {
     let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
@@ -125,15 +125,16 @@ function buildGroupBoxes(geo: THREE.BufferGeometry): Float32Array | null {
   return out;
 }
 
-/** Slab test of a ray (t >= 0) against one packed box; true when it may touch. */
+/** Slab test of a ray (0 <= t <= tLimit) against one packed box; true when it may touch. */
 export function rayTouchesPackedBox(
   boxes: Float32Array,
   o: number,
   ox: number, oy: number, oz: number,
-  ix: number, iy: number, iz: number
+  ix: number, iy: number, iz: number,
+  tLimit = Infinity
 ): boolean {
   let tmin = 0;
-  let tmax = Infinity;
+  let tmax = tLimit;
   let a = (boxes[o] - ox) * ix;
   let b = (boxes[o + 3] - ox) * ix;
   if (a > b) { const t = a; a = b; b = t; }
@@ -196,6 +197,10 @@ export class WorldObstacleIndex {
   private readonly tmpLocalEnd = new THREE.Vector3();
   private readonly tmpLosDir = new THREE.Vector3();
   private readonly meshRaycaster = new THREE.Raycaster();
+  private readonly meshHits: THREE.Intersection[] = [];
+  private hitDistance = 0;
+  private readonly hitPoint = new THREE.Vector3();
+  private readonly hitNormal = new THREE.Vector3();
 
   constructor(
     terrainData: TerrainChunkColliderData[],
@@ -366,19 +371,15 @@ export class WorldObstacleIndex {
     return hit !== null && hit.distanceToSquared(origin) < maxDistSq;
   }
 
-  /**
-   * Casts a ray from `origin` along unit vector `dir` up to `maxDist`, returning the closest
-   * solid canyon obstacle hit in `[minDist, maxDist]`, or `null` if unobstructed.
-   */
-  castRay(
+  private castCore(
     origin: THREE.Vector3,
     dir: THREE.Vector3,
     maxDist: number,
     refS: number,
-    minDist = 0.05,
-    anyHitOnly = false
-  ): ObstacleHit | null {
-    if (maxDist <= minDist) return null;
+    minDist: number,
+    anyHitOnly: boolean
+  ): boolean {
+    if (maxDist <= minDist) return false;
 
     this.tmpRay.origin.copy(origin);
     this.tmpRay.direction.copy(dir);
@@ -438,11 +439,7 @@ export class WorldObstacleIndex {
                 normY = this.tmpNorm.y;
                 normZ = this.tmpNorm.z;
                 if (anyHitOnly) {
-                  return {
-                    distance: bestDist,
-                    point: new THREE.Vector3(hitX, hitY, hitZ),
-                    normal: new THREE.Vector3(normX, normY, normZ),
-                  };
+                  return this.storeHit(bestDist, hitX, hitY, hitZ, normX, normY, normZ);
                 }
               }
             }
@@ -465,11 +462,7 @@ export class WorldObstacleIndex {
                 normY = this.tmpNorm.y;
                 normZ = this.tmpNorm.z;
                 if (anyHitOnly) {
-                  return {
-                    distance: bestDist,
-                    point: new THREE.Vector3(hitX, hitY, hitZ),
-                    normal: new THREE.Vector3(normX, normY, normZ),
-                  };
+                  return this.storeHit(bestDist, hitX, hitY, hitZ, normX, normY, normZ);
                 }
               }
             }
@@ -541,11 +534,7 @@ export class WorldObstacleIndex {
               normY = this.tmpNorm.y;
               normZ = this.tmpNorm.z;
               if (anyHitOnly) {
-                return {
-                  distance: bestDist,
-                  point: new THREE.Vector3(hitX, hitY, hitZ),
-                  normal: new THREE.Vector3(normX, normY, normZ),
-                };
+                return this.storeHit(bestDist, hitX, hitY, hitZ, normX, normY, normZ);
               }
             }
           }
@@ -574,7 +563,9 @@ export class WorldObstacleIndex {
 
         if (st.isInstanced) {
           this.meshRaycaster.far = bestDist;
-          const hits = this.meshRaycaster.intersectObject(st.mesh, false);
+          const hits = this.meshHits;
+          hits.length = 0;
+          this.meshRaycaster.intersectObject(st.mesh, false, hits);
           if (hits.length > 0) {
             const h0 = hits[0];
             if (h0.distance >= minDist && h0.distance < bestDist) {
@@ -595,11 +586,7 @@ export class WorldObstacleIndex {
                 normZ = -dz;
               }
               if (anyHitOnly) {
-                return {
-                  distance: bestDist,
-                  point: new THREE.Vector3(hitX, hitY, hitZ),
-                  normal: new THREE.Vector3(normX, normY, normZ),
-                };
+                return this.storeHit(bestDist, hitX, hitY, hitZ, normX, normY, normZ);
               }
             }
           }
@@ -615,9 +602,17 @@ export class WorldObstacleIndex {
         this.tmpLocalOrigin.copy(origin).applyMatrix4(st.invMatrix);
         this.tmpLocalEnd.copy(origin).addScaledVector(dir, bestDist).applyMatrix4(st.invMatrix);
         this.tmpLocalRay.origin.copy(this.tmpLocalOrigin);
-        this.tmpLocalRay.direction.subVectors(this.tmpLocalEnd, this.tmpLocalOrigin).normalize();
+        this.tmpLocalRay.direction.subVectors(this.tmpLocalEnd, this.tmpLocalOrigin);
+        // Groups past the segment's end cannot hold a closer hit: short camera rays skip most of a big mesh.
+        const localLen = this.tmpLocalRay.direction.length() * 1.001 + 1e-4;
+        this.tmpLocalRay.direction.normalize();
 
-        const boxes = st.groupBoxes !== null && posAttr.version === st.groupVersion ? st.groupBoxes : null;
+        if (st.groupBoxes !== null && posAttr.version !== st.groupVersion) {
+          // Falling planks: one O(n) refresh per changed version is far cheaper than walking every triangle per ray.
+          st.groupBoxes = buildGroupBoxes(geo, st.groupBoxes);
+          st.groupVersion = posAttr.version;
+        }
+        const boxes = st.groupBoxes;
         const lo = this.tmpLocalRay.origin;
         const ld = this.tmpLocalRay.direction;
         const ix = 1 / ld.x;
@@ -627,7 +622,7 @@ export class WorldObstacleIndex {
         for (let t = 0; t < triCount; t++) {
           if (boxes !== null && t % GROUP_TRIANGLES === 0) {
             const g = t / GROUP_TRIANGLES;
-            if (!rayTouchesPackedBox(boxes, g * 6, lo.x, lo.y, lo.z, ix, iy, iz)) {
+            if (!rayTouchesPackedBox(boxes, g * 6, lo.x, lo.y, lo.z, ix, iy, iz, localLen)) {
               t += GROUP_TRIANGLES - 1;
               continue;
             }
@@ -660,11 +655,7 @@ export class WorldObstacleIndex {
               normY = this.tmpNorm.y;
               normZ = this.tmpNorm.z;
               if (anyHitOnly) {
-                return {
-                  distance: bestDist,
-                  point: new THREE.Vector3(hitX, hitY, hitZ),
-                  normal: new THREE.Vector3(normX, normY, normZ),
-                };
+                return this.storeHit(bestDist, hitX, hitY, hitZ, normX, normY, normZ);
               }
             }
           }
@@ -672,12 +663,36 @@ export class WorldObstacleIndex {
       }
     }
 
-    if (!found) return null;
-    return {
-      distance: bestDist,
-      point: new THREE.Vector3(hitX, hitY, hitZ),
-      normal: new THREE.Vector3(normX, normY, normZ),
-    };
+    if (!found) return false;
+    return this.storeHit(bestDist, hitX, hitY, hitZ, normX, normY, normZ);
+  }
+
+  private storeHit(dist: number, x: number, y: number, z: number, nx: number, ny: number, nz: number): true {
+    this.hitDistance = dist;
+    this.hitPoint.set(x, y, z);
+    this.hitNormal.set(nx, ny, nz);
+    return true;
+  }
+
+  /**
+   * Casts a ray from `origin` along unit vector `dir` up to `maxDist`, returning the closest
+   * solid canyon obstacle hit in `[minDist, maxDist]`, or `null` if unobstructed.
+   */
+  castRay(
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number,
+    refS: number,
+    minDist = 0.05,
+    anyHitOnly = false
+  ): ObstacleHit | null {
+    if (!this.castCore(origin, dir, maxDist, refS, minDist, anyHitOnly)) return null;
+    return { distance: this.hitDistance, point: this.hitPoint.clone(), normal: this.hitNormal.clone() };
+  }
+
+  /** Allocation-free `castRay` for per-frame callers: distance to the closest hit, or `Infinity`. */
+  rayDistance(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number, refS: number, minDist = 0.05): number {
+    return this.castCore(origin, dir, maxDist, refS, minDist, false) ? this.hitDistance : Infinity;
   }
 
   /**
@@ -696,6 +711,6 @@ export class WorldObstacleIndex {
     const maxDist = totalDist - marginEnd;
     if (maxDist <= marginStart) return true;
     this.tmpLosDir.multiplyScalar(1 / totalDist);
-    return this.castRay(from, this.tmpLosDir, maxDist, refS, marginStart, true) === null;
+    return !this.castCore(from, this.tmpLosDir, maxDist, refS, marginStart, true);
   }
 }

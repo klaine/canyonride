@@ -7,6 +7,19 @@ import type { HangGlider } from '../entities/HangGlider';
 
 export type CameraMode = 'third' | 'side' | 'top' | 'first';
 
+export interface ChaseOccluder {
+  rayDistance(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number, refS: number, minDist?: number): number;
+}
+
+/** Chase occlusion ray starts at the rider's chest, so the bike's own trail bed never counts. */
+const CHASE_PIVOT_HEIGHT = 1.2;
+/** Lens stays this far in front of whatever blocks the ray (near plane 0.25 plus margin). */
+const CHASE_LENS_PAD = 0.35;
+const CHASE_MIN_DIST = 0.9;
+/** Pull in fast so the lens is out of a deck within a few frames; ease back out slowly so passing posts never pop. */
+const CHASE_PULL_IN_RATE = 22;
+const CHASE_EASE_OUT_RATE = 1.8;
+
 function smootherstep(e0: number, e1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
   return t * t * t * (t * (t * 6 - 15) + 10);
@@ -64,6 +77,14 @@ export class CameraRig {
   private readonly tmpTargetFwd = new THREE.Vector3();
   private readonly tmpVec = new THREE.Vector3();
   private gliderRollAssist = 0;
+  private readonly tmpPivot = new THREE.Vector3();
+  private readonly tmpRayDir = new THREE.Vector3();
+  /** Metres the chase lens is currently pulled in towards the rider by an obstacle between them. */
+  private occludePull = 0;
+  private occludeSnap = true;
+
+  /** World ray query (the world's `WorldObstacleIndex`) that keeps the chase lens out of solid props; null = off. */
+  occluder: ChaseOccluder | null = null;
 
   constructor(aspect: number) {
     this.camera = new THREE.PerspectiveCamera(64, aspect, 0.25, 11000);
@@ -171,6 +192,10 @@ export class CameraRig {
     this.stuntBlend = 0;
     this.stuntFocus = null;
     this.boreBlend = 0;
+    this.occludePull = 0;
+    // The caller sets the new world's index before the next frame; that frame snaps instead of easing.
+    this.occluder = null;
+    this.occludeSnap = true;
     const ps = path.samplePath(physics.renderS, physics.branch);
     this.smoothShoulder = ps.wallSide === 1 ? -0.62 : 0.62;
     this.sideTheta = ps.wallSide === 1 ? Math.PI - 0.24 : 0.24;
@@ -620,6 +645,7 @@ export class CameraRig {
       }
     }
 
+    const snapOcclusion = !this.initialized;
     if (!this.initialized) {
       this.smoothRelPos.subVectors(desiredPos, bikePos);
       this.smoothRelLook.subVectors(desiredLook, bikePos);
@@ -640,6 +666,10 @@ export class CameraRig {
     this.smoothLook.addVectors(bikePos, this.smoothRelLook);
 
     this.camera.position.copy(this.smoothPos);
+    // Roofed sections keep the analytic bore clamp above (their rock shell would pull the lens in) and the
+    // stunt showcase frames loops from outside their trusses on purpose.
+    const skipOcclusion = roofNow !== null || roofBehind !== null || (stuntFocus !== null && sb > 0.001);
+    this.occludeChase(dt, bikePos, sNow, skipOcclusion, snapOcclusion);
     if (shakeAmp > 0.001) {
       this.applyShake(shakeAmp * 0.21);
     }
@@ -662,6 +692,32 @@ export class CameraRig {
     const wideFov = Math.max(targetFov, this.portraitFloor() + speedNorm * 4);
     const nextFov = this.camera.fov + (wideFov - this.camera.fov) * (1 - Math.exp(-5.5 * dt));
     this.setCameraLens(0.25, nextFov);
+  }
+
+  /** Moves the chase lens along the chest-to-lens line until it sits in front of the first solid obstacle. */
+  private occludeChase(dt: number, bikePos: THREE.Vector3, refS: number, skip: boolean, snap: boolean): void {
+    const pivot = this.tmpPivot.copy(bikePos);
+    pivot.y += CHASE_PIVOT_HEIGHT;
+    const dir = this.tmpRayDir.subVectors(this.camera.position, pivot);
+    const len = dir.length();
+    if (len < CHASE_MIN_DIST) return;
+    dir.multiplyScalar(1 / len);
+    let targetPull = 0;
+    if (this.occluder !== null && !skip) {
+      const hit = this.occluder.rayDistance(pivot, dir, len + CHASE_LENS_PAD, refS, 0.1);
+      if (hit < Infinity) targetPull = Math.max(0, len - Math.max(CHASE_MIN_DIST, hit - CHASE_LENS_PAD));
+    }
+    if (snap || (this.occludeSnap && this.occluder !== null)) {
+      if (this.occluder !== null) this.occludeSnap = false;
+      this.occludePull = targetPull;
+    } else {
+      const rate = targetPull > this.occludePull ? CHASE_PULL_IN_RATE : CHASE_EASE_OUT_RATE;
+      this.occludePull += (targetPull - this.occludePull) * (1 - Math.exp(-rate * dt));
+      if (targetPull === 0 && this.occludePull < 0.005) this.occludePull = 0;
+    }
+    if (this.occludePull > 0) {
+      this.camera.position.copy(pivot).addScaledVector(dir, Math.max(CHASE_MIN_DIST, len - this.occludePull));
+    }
   }
 
   /**
