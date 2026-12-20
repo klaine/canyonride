@@ -41,6 +41,8 @@ export class TiltSteering {
   private lastEventMs = -Infinity;
   private rawRoll = 0;
   private smoothRoll = 0;
+  /** Roll (rad) the player calls level: a phone held on a lap or lying down is not at true level. */
+  private levelRoll = 0;
   private readonly onOrientationBound: (e: DeviceOrientationEvent) => void;
 
   constructor() {
@@ -88,7 +90,13 @@ export class TiltSteering {
     }
     this.axis = 0;
     this.smoothRoll = 0;
+    this.levelRoll = 0;
     this.lastEventMs = -Infinity;
+  }
+
+  /** Takes the way the phone is held right now as "straight ahead". */
+  recenter(): void {
+    this.levelRoll = this.active ? this.smoothRoll : 0;
   }
 
   private onOrientation(e: DeviceOrientationEvent): void {
@@ -107,7 +115,7 @@ export class TiltSteering {
       return;
     }
     this.smoothRoll += (this.rawRoll - this.smoothRoll) * (1 - Math.exp(-dt / SMOOTHING));
-    const deg = this.smoothRoll / DEG;
+    const deg = (this.smoothRoll - this.levelRoll) / DEG;
     const lock = FULL_LOCK_DEG / Math.min(2, Math.max(0.4, sensitivity));
     const beyond = Math.max(0, Math.abs(deg) - DEADZONE_DEG) / (lock - DEADZONE_DEG);
     this.axis = Math.sign(deg) * Math.pow(Math.min(1, beyond), 1.15);

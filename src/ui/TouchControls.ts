@@ -72,6 +72,7 @@ export class TouchControls {
   private readonly steerKnob = document.getElementById('touch-steer-knob')!;
   private readonly arrowLeft = document.getElementById('touch-arrow-left')!;
   private readonly arrowRight = document.getElementById('touch-arrow-right')!;
+  private readonly camChip = document.getElementById('touch-cam-chip') as HTMLButtonElement;
   private readonly tiltDot = document.getElementById('touch-tilt-dot')!;
 
   private readonly gasBtn = document.getElementById('touch-gas-btn')!;
@@ -104,6 +105,7 @@ export class TouchControls {
   /** The style in use right now: tilt falls back to the drag pad while the sensor is silent or in the glider. */
   private liveStyle: TouchSteerStyle = 'drag';
   private onTiltUnavailable?: () => void;
+  private onCameraCycle?: () => void;
 
   // Steering thumb
   private steerPointerId: number | null = null;
@@ -205,6 +207,15 @@ export class TouchControls {
     void this.tilt.enable().then((ok) => {
       if (!ok) this.onTiltUnavailable?.();
     });
+  }
+
+  /** The chip that cycles the camera mid-ride; main hides it where the cycle makes no sense (split-screen). */
+  setCameraCycleListener(cb: () => void): void {
+    this.onCameraCycle = cb;
+  }
+
+  setCameraChipAllowed(allowed: boolean): void {
+    this.root.classList.toggle('no-cam-chip', !allowed);
   }
 
   setGliderMode(isGlider: boolean): void {
@@ -360,10 +371,22 @@ export class TouchControls {
     // iOS hands out the motion sensor only from inside a click, once per visit: START and RESUME are clicks
     document.addEventListener('click', () => this.armTilt(), { capture: true });
 
+    this.camChip.addEventListener('pointerdown', (e) => {
+      if (!this.claim(e)) return;
+      this.vibrate(5);
+      this.onCameraCycle?.();
+    });
+
     // 1. Steering thumb
     this.steerZone.addEventListener('pointerdown', (e) => {
       if (!this.claim(e)) return;
-      if (this.steerPointerId !== null || this.liveStyle === 'tilt') return;
+      if (this.liveStyle === 'tilt') {
+        // A tap on the steering side takes the way the phone is held as straight ahead
+        this.tilt.recenter();
+        this.vibrate(8);
+        return;
+      }
+      if (this.steerPointerId !== null) return;
       this.steerPointerId = e.pointerId;
       this.steerZone.classList.add('active');
       this.vibrate(5);
@@ -736,6 +759,8 @@ export class TouchControls {
   }
 
   private beginCoach(): void {
+    // A ride starts with the phone as held: that is the level
+    this.tilt.recenter();
     this.coachActive = this.input.isTouchActive && this.coachRides < COACH_RIDES;
     this.coachSteerDone = false;
     this.coachActDone = false;

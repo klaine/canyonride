@@ -677,6 +677,9 @@ class CanyonRideApp {
     this.touchControls = new TouchControls(this.input, this.canvas);
     this.touchControls.setGliderMode(this.isGliderMode);
     this.touchControls.setAutoTricks(this.autoTricks);
+    this.touchControls.setCameraCycleListener(() => {
+      if (this.phase === 'playing' && !this.isSplitScreen) this.toggleCameraMode();
+    });
     this.touchControls.setTiltUnavailableListener(() => {
       this.setTouchSteerStyle('drag');
       this.hud.showToast('TILT NOT AVAILABLE · DRAG STEERING');
@@ -3374,6 +3377,7 @@ class CanyonRideApp {
     }
     if (phase === 'title' && this.worldReady) this.refreshChallenge();
     if (phase === 'playing') this.enterTouchRide();
+    this.touchControls.setCameraChipAllowed(!this.isSplitScreen);
     this.touchControls.setPhase(phase);
     if (phase !== 'playing') {
       this.audio.updateContinuous(false, 0, false, true, 0);

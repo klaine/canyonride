@@ -42,7 +42,7 @@ Works the same upright or sideways. Aiming, firing and reloading are automatic b
 | `BRAKE` | Hold before tight turns · brake while steering to slide |
 | Tap the open view | Aim and fire at that spot |
 
-Under **Customize** (and in the pause menu): steer with left/right **arrows** or by **tilting** the phone instead of dragging, swap the buttons to the left thumb, turn **Auto Throttle** on to drop the `GAS` button, turn **Line Hold** on so the bike follows the trail whenever you let go, or turn **Auto Fire** off for a `FIRE` button.
+Under **Customize** (and in the pause menu): steer with left/right **arrows** or by **tilting** the phone instead of dragging, swap the buttons to the left thumb, turn **Auto Throttle** on to drop the `GAS` button, turn **Line Hold** on so the bike follows the trail whenever you let go, or turn **Auto Fire** off for a `FIRE` button. While riding, the small `CAM` chip under the pause button cycles the camera, and in tilt mode a tap on the steering side takes the way you hold the phone as level (a ride also starts with it level).
 
 ### Auto-aim and the dice
 

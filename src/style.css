@@ -2278,6 +2278,32 @@ body.touch-active .mobile-hud-bar {
   border-color: var(--sun-gold);
 }
 
+/* Camera cycle: a small chip under the pause button */
+.touch-cam-chip {
+  position: absolute;
+  inset-inline-end: max(14px, env(safe-area-inset-right, 0px));
+  top: calc(max(10px, env(safe-area-inset-top, 0px)) + 52px);
+  min-width: 44px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 16px;
+  border: 1px solid rgba(245, 239, 230, 0.3);
+  background: rgba(16, 10, 8, 0.5);
+  color: rgba(245, 239, 230, 0.8);
+  font-family: var(--font-hud);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  pointer-events: auto;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.touch-controls.is-glider .touch-cam-chip,
+.touch-controls.no-cam-chip .touch-cam-chip {
+  display: none;
+}
+
 /* Alternative: roll the phone to steer. The meter shows where level is */
 .touch-tilt-meter {
   position: absolute;
@@ -2608,6 +2634,8 @@ body.touch-active .mobile-hud-bar {
 @media (orientation: landscape) {
   .touch-controls.manual-gas .touch-coach-act {
     max-width: min(36vw, 250px);
+    /* Clears the camera chip under the pause button */
+    bottom: calc(var(--edge-b) + 2 * var(--jump) + 14 * var(--u));
   }
 }
 

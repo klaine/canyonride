@@ -8,6 +8,7 @@ import { TrickSystem } from '../src/entities/TrickSystem';
 import { CanyonPath } from '../src/world/CanyonPath';
 import { createCanyonTheme } from '../src/world/CanyonTheme';
 import type { PlayerInput } from '../src/core/InputManager';
+import { TiltSteering } from '../src/core/TiltSteering';
 import { compareSplitStanding, type SplitStanding } from '../src/core/SplitStandings';
 
 test('BigMoments clears shove and flooded on a rider it stops following', () => {
@@ -111,4 +112,20 @@ test('Split-screen results follow the live standings and Hot Lap is decided by t
     rider({ score: 10 }),
   ];
   assert.deepEqual(order(hot, true, true), [2, 0, 1, 3]);
+});
+
+test('TiltSteering.recenter takes the held angle as level', () => {
+  const tilt = new TiltSteering();
+  const inner = tilt as unknown as { listening: boolean; lastEventMs: number; rawRoll: number };
+  inner.listening = true;
+  inner.lastEventMs = performance.now();
+  inner.rawRoll = (20 * Math.PI) / 180;
+  for (let i = 0; i < 60; i++) tilt.update(1 / 60, 1);
+  assert.ok(tilt.axis > 0.5, 'a tilted phone steers before it is levelled');
+  tilt.recenter();
+  tilt.update(1 / 60, 1);
+  assert.equal(tilt.axis, 0);
+  inner.rawRoll = (-20 * Math.PI) / 180;
+  for (let i = 0; i < 60; i++) tilt.update(1 / 60, 1);
+  assert.ok(tilt.axis < -0.5, 'leaning past the new level steers the other way');
 });
