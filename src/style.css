@@ -2659,8 +2659,8 @@ body.touch-active .mobile-hud-bar {
   font-size: 0.78rem;
 }
 
-/* --- Phone menus: the button that gets you riding never scrolls out of reach --- */
-body.touch-active #start-run-btn,
+/* --- Menus: the button that gets you riding never scrolls out of reach --- */
+#start-run-btn,
 body.touch-active #pause-overlay .modal-buttons,
 body.touch-active #finish-overlay .modal-buttons {
   position: sticky;
@@ -2668,11 +2668,18 @@ body.touch-active #finish-overlay .modal-buttons {
   z-index: 4;
 }
 
+#start-run-btn {
+  /* Settings scroll underneath: a solid skirt keeps the label readable */
+  box-shadow: 0 0 0 9px rgba(14, 9, 7, 0.96), 0 -16px 18px 9px rgba(14, 9, 7, 0.7);
+}
+
+#start-run-btn.launch-queued {
+  box-shadow: 0 0 0 9px rgba(14, 9, 7, 0.96), 0 -16px 18px 9px rgba(14, 9, 7, 0.7), 0 0 18px rgba(244, 185, 66, 0.28);
+}
+
 body.touch-active #start-run-btn {
   min-height: 52px;
   font-size: 1rem;
-  /* Settings scroll underneath: a solid skirt keeps the label readable */
-  box-shadow: 0 0 0 9px rgba(14, 9, 7, 0.96), 0 -16px 18px 9px rgba(14, 9, 7, 0.7);
 }
 
 body.touch-active #pause-overlay .modal-buttons,
