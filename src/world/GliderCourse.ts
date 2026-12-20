@@ -164,19 +164,14 @@ export function buildGliderCourse(
   deckPlank.userData.nonBlocking = true;
   deckGroup.add(deckPlank);
 
-  // Timber trestle under the deck: legs stand on the gorge side, braced in two tiers, with a short back span and rails
-  // toward the nearer wall so the overlook reads as a built structure rather than a floating plank.
-  const LEG_DROP = 70;
+  // The deck hangs in mid-gorge, 85-460 m from either bench and 500 m above the river, so no trestle can stand under it
+  // (legs ended in thin air). It is reached by a railed catwalk from the nearer bench, with cross-braces under the deck.
   const beamOf = (len: number, w: number, h: number) => track(new THREE.BoxGeometry(w, h, len));
   const nearLeft =
     dwStart.leftPos.distanceToSquared(launchOrigin) < dwStart.rightPos.distanceToSquared(launchOrigin);
-  const wallDir = new THREE.Vector3(
-    (nearLeft ? dwStart.leftPos.x : dwStart.rightPos.x) - launchOrigin.x,
-    0,
-    (nearLeft ? dwStart.leftPos.z : dwStart.rightPos.z) - launchOrigin.z
-  ).normalize();
-  const wallLocal = wallDir.clone().applyQuaternion(deckGroup.quaternion.clone().invert());
-  const legGeo = beamOf(LEG_DROP, 0.5, 0.5);
+  const deckInv = deckGroup.quaternion.clone().invert();
+  const toDeckLocal = (x: number, y: number, z: number) =>
+    new THREE.Vector3(x, y, z).sub(deckGroup.position).applyQuaternion(deckInv);
   const addBeam = (geo: THREE.BufferGeometry, from: THREE.Vector3, to: THREE.Vector3) => {
     const m = new THREE.Mesh(geo, woodMat);
     m.position.copy(from).add(to).multiplyScalar(0.5);
@@ -184,48 +179,42 @@ export function buildGliderCourse(
     m.userData.nonBlocking = true;
     m.castShadow = true;
     deckGroup.add(m);
+    return m;
   };
-  for (const x of [-3.2, 3.2]) {
-    for (const z of [-5.6, 5.6]) {
-      const leg = new THREE.Mesh(legGeo, woodMat);
-      leg.rotation.x = Math.PI * 0.5;
-      leg.position.set(x, -0.2 - LEG_DROP * 0.5, z);
-      leg.userData.nonBlocking = true;
-      leg.castShadow = true;
-      deckGroup.add(leg);
-    }
-  }
-  for (const drop of [14, 38]) {
-    const ring = [
-      new THREE.Vector3(-3.2, -drop, -5.6),
-      new THREE.Vector3(3.2, -drop, -5.6),
-      new THREE.Vector3(3.2, -drop, 5.6),
-      new THREE.Vector3(-3.2, -drop, 5.6),
-    ];
-    for (let i = 0; i < 4; i++) {
-      const a = ring[i];
-      const b = ring[(i + 1) % 4];
-      addBeam(beamOf(a.distanceTo(b), 0.3, 0.3), a, b);
-      const up = i < 2 ? drop - 24 : drop + 24;
-      const c = new THREE.Vector3(b.x, -Math.max(0.4, up), b.z);
-      addBeam(beamOf(a.distanceTo(c), 0.22, 0.22), a, c);
-    }
-  }
-  // Back span toward the rock with rails
-  const spanLen = 13;
-  const spanC = new THREE.Vector3(wallLocal.x * (spanLen * 0.5 + 3.6), -0.05, wallLocal.z * (spanLen * 0.5 + 3.6));
-  const span = new THREE.Mesh(beamOf(spanLen, 3.4, 0.34), woodMat);
-  span.position.copy(spanC);
-  span.rotation.y = Math.atan2(wallLocal.x, wallLocal.z);
-  span.userData.nonBlocking = true;
-  span.receiveShadow = true;
-  deckGroup.add(span);
+  const anchor = toDeckLocal(
+    nearLeft ? dwStart.leftPos.x : dwStart.rightPos.x,
+    (nearLeft ? dwStart.leftY : dwStart.rightY) + 0.2,
+    nearLeft ? dwStart.leftPos.z : dwStart.rightPos.z
+  );
+  const wallLocal = new THREE.Vector3(anchor.x, 0, anchor.z).normalize();
+  const walkStart = wallLocal.clone().multiplyScalar(3.4).setY(-0.05);
+  const walkLen = walkStart.distanceTo(anchor);
+  addBeam(beamOf(walkLen, 2.4, 0.3), walkStart, anchor).receiveShadow = true;
+  const walkSide = new THREE.Vector3(-wallLocal.z, 0, wallLocal.x);
+  const postGeo = beamOf(1.1, 0.12, 0.12);
+  const posts = track(new THREE.InstancedMesh(postGeo, woodMat, 2 * (Math.floor(walkLen / 6) + 1)));
+  const postM = new THREE.Matrix4();
+  const postQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI * 0.5);
+  const postP = new THREE.Vector3();
+  const one = new THREE.Vector3(1, 1, 1);
+  let postCount = 0;
   for (const side of [-1, 1]) {
-    const rail = new THREE.Mesh(beamOf(spanLen, 0.12, 0.12), woodMat);
-    rail.rotation.y = span.rotation.y;
-    rail.position.copy(spanC).add(new THREE.Vector3(Math.cos(span.rotation.y) * side * 1.65, 1.0, -Math.sin(span.rotation.y) * side * 1.65));
-    rail.userData.nonBlocking = true;
-    deckGroup.add(rail);
+    const off = walkSide.clone().multiplyScalar(side * 1.15);
+    addBeam(beamOf(walkLen, 0.1, 0.1), walkStart.clone().add(off).setY(walkStart.y + 1.05), anchor.clone().add(off).setY(anchor.y + 1.05));
+    for (let d = 0; d <= walkLen; d += 6) {
+      postP.lerpVectors(walkStart, anchor, d / walkLen).add(off);
+      postP.y += 0.55;
+      posts.setMatrixAt(postCount++, postM.compose(postP, postQ, one));
+    }
+  }
+  posts.count = postCount;
+  posts.userData.nonBlocking = true;
+  deckGroup.add(posts);
+  // Cross-bracing under the deck
+  for (const z of [-5.6, 0, 5.6]) addBeam(beamOf(7.4, 0.3, 0.3), new THREE.Vector3(-3.6, -0.5, z), new THREE.Vector3(3.6, -0.5, z));
+  for (const x of [-3.2, 3.2]) {
+    addBeam(beamOf(12.8, 0.3, 0.3), new THREE.Vector3(x, -0.5, -6.2), new THREE.Vector3(x, -0.5, 6.2));
+    addBeam(beamOf(13.2, 0.2, 0.2), new THREE.Vector3(x, -0.5, -5.6), new THREE.Vector3(-x, -0.5, 5.6));
   }
 
   const pennantMat = track(
