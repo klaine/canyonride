@@ -24,6 +24,16 @@ test('bandit variants are weighted per biome and weather', () => {
   assert.ok(banditWeights('kaibab', 'clear').every((w) => w > 0));
   assert.ok(BANDIT_VARIANTS.sniper.range > BANDIT_VARIANTS.rifle.range);
   assert.ok(BANDIT_VARIANTS.shotgun.range < BANDIT_VARIANTS.rifle.range);
+  assert.ok(count('marble', 'clear', 'lobber') > count('kaibab', 'clear', 'lobber'));
+  assert.ok(count('marble', 'clear', 'lobber') > count('marble', 'monsoon', 'lobber'));
+  assert.ok(count('kaibab', 'clear', 'lobber') > 0);
+});
+
+test('only the lobber throws, and its fuse outlasts its telegraph warning window', () => {
+  for (const [kind, cfg] of Object.entries(BANDIT_VARIANTS)) {
+    assert.equal(cfg.fuse > 0, kind === 'lobber', kind);
+  }
+  assert.ok(BANDIT_VARIANTS.lobber.fuse >= 1.2);
 });
 
 test('mixedHash spreads sequential keys', () => {

@@ -98,6 +98,23 @@ interface EnemyBullet {
   damage: number;
 }
 
+/** A lobber's stick of dynamite: arcs onto the rider's line, sits, then goes off unless shot first. */
+interface LobbedStick {
+  mesh: THREE.Group;
+  spark: THREE.Object3D;
+  target: ShootableTarget;
+  from: THREE.Vector3;
+  to: THREE.Vector3;
+  age: number;
+  flight: number;
+  fuse: number;
+  arc: number;
+  damage: number;
+}
+
+/** How far a lobbed stick's blast reaches (m). */
+const LOB_BLAST_RADIUS = 3.6;
+
 interface ParticleBurst {
   mesh: THREE.Mesh;
   vel: THREE.Vector3;
@@ -393,6 +410,9 @@ export class EncounterManager {
   private readonly enemyBullets: EnemyBullet[] = [];
   /** Spent rounds, meshes hidden but still in `group`, for `fireAtRider` to reuse. */
   private readonly bulletPool: EnemyBullet[] = [];
+  private readonly sticks: LobbedStick[] = [];
+  private readonly stickPool: LobbedStick[] = [];
+  private nextStickId = -2000;
   private readonly particles: ParticleBurst[] = [];
 
   // Soft billowing desert dust particle system (THREE.Points, no depth write)
@@ -489,6 +509,10 @@ export class EncounterManager {
   private readonly postMat: THREE.MeshStandardMaterial;
   private readonly ropeMat: THREE.MeshStandardMaterial;
   private readonly bulletMat = new THREE.MeshBasicMaterial({ color: 0xff9238 });
+  private readonly stickGeo = new THREE.CylinderGeometry(0.075, 0.075, 0.5, 8);
+  private readonly stickMat = new THREE.MeshStandardMaterial({ color: 0xb3261a, roughness: 0.7 });
+  private readonly sparkGeo = new THREE.SphereGeometry(0.09, 8, 6);
+  private readonly sparkMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(6, 3.4, 1) });
   private readonly aimLineAmberMat = new THREE.LineBasicMaterial({
     color: 0xffb84d,
     transparent: true,
@@ -1600,6 +1624,7 @@ export class EncounterManager {
   resetForNextLap(): void {
     this.pendingChainBlasts.length = 0;
     while (this.enemyBullets.length > 0) this.retireBullet(this.enemyBullets.length - 1);
+    while (this.sticks.length > 0) this.retireStick(this.sticks.length - 1);
 
     for (const b of this.bullseyes) {
       b.alive = true;
@@ -1701,6 +1726,84 @@ export class EncounterManager {
       eb.damage = cfg.damage;
       this.enemyBullets.push(eb);
     }
+  }
+
+  /** A lobber's throw: the stick lands where the rider will be when the fuse runs out. */
+  private lobDynamite(
+    hand: THREE.Vector3,
+    riderChest: THREE.Vector3,
+    riderVel: THREE.Vector3,
+    assisted: boolean,
+    cfg: BanditVariantConfig
+  ): void {
+    const dist = hand.distanceTo(riderChest);
+    const flight = THREE.MathUtils.clamp(dist / 30, 0.55, 1.25);
+    const fuse = Math.max(cfg.fuse, flight + 0.4);
+    let st = this.stickPool.pop();
+    if (!st) {
+      const mesh = new THREE.Group();
+      const body = new THREE.Mesh(this.stickGeo, this.stickMat);
+      body.rotation.z = Math.PI / 2;
+      body.castShadow = true;
+      const spark = new THREE.Mesh(this.sparkGeo, this.sparkMat);
+      spark.position.x = 0.3;
+      mesh.add(body, spark);
+      this.group.add(mesh);
+      // Auto-aim takes a stick in flight over the bandits (0.5), same as the Outlaw Riders' dynamite
+      const target: ShootableTarget = { id: this.nextStickId--, kind: 'bullseye', priority: 0.9, worldPos: new THREE.Vector3(), radius: 0.68, active: false };
+      st = { mesh, spark, target, from: new THREE.Vector3(), to: new THREE.Vector3(), age: 0, flight: 0, fuse: 0, arc: 0, damage: 0 };
+      const stick = st;
+      this.externalTargets.set(target, (_headshot, airborne) => this.shootStick(stick, airborne));
+    }
+    const to = st.to.copy(riderChest).addScaledVector(riderVel, fuse);
+    to.y -= 1.15 - 0.12;
+    to.x += (Math.random() - 0.5) * cfg.jitterX;
+    to.z += (Math.random() - 0.5) * cfg.jitterX;
+    if (assisted) {
+      // Auto Steering cannot swerve, so the stick lands 4-5.5 m off its line
+      const sp = Math.hypot(riderVel.x, riderVel.z) || 1;
+      const k = (this.shotRng.chance(0.5) ? 1 : -1) * this.shotRng.range(4, 5.5) / sp;
+      to.x += -riderVel.z * k;
+      to.z += riderVel.x * k;
+    }
+    st.from.copy(hand);
+    st.age = 0;
+    st.flight = flight;
+    st.fuse = fuse;
+    st.arc = 2.2 + dist * 0.12;
+    st.damage = cfg.damage;
+    st.mesh.position.copy(hand);
+    st.mesh.visible = true;
+    st.target.worldPos.copy(hand);
+    st.target.active = true;
+    this.activeTargets.push(st.target);
+    this.sticks.push(st);
+  }
+
+  /** Shot before it went off: it blows up in the air, harmlessly. */
+  private shootStick(st: LobbedStick, airborne: boolean): void {
+    const i = this.sticks.indexOf(st);
+    if (i < 0) return;
+    this.explodeAt(st.mesh.position, st.to.y - 0.12);
+    this.tricks.bumpMultiplier(1);
+    this.tricks.pushCallout(airborne ? 'AIRBORNE DYNAMITE SHOT' : 'MID-AIR DYNAMITE', airborne ? 650 : 500, 'bonus', true);
+    // handlePlayerShotHit hands this result back to the caller, which plays the bang
+    const res = this.shotResult;
+    res.barrelExploded = true;
+    res.explosionShake = 0.5;
+    res.explosionPos = st.mesh.position;
+    this.retireStick(i);
+  }
+
+  private retireStick(i: number): void {
+    const st = this.sticks[i];
+    st.mesh.visible = false;
+    st.target.active = false;
+    const ti = this.activeTargets.indexOf(st.target);
+    if (ti >= 0) this.activeTargets.splice(ti, 1);
+    this.stickPool.push(st);
+    const last = this.sticks.pop()!;
+    if (i < this.sticks.length) this.sticks[i] = last;
   }
 
   /** Takes live round `i` out of flight (swap-remove, so callers walk the list backwards). */
@@ -2314,8 +2417,13 @@ export class EncounterManager {
             bandit.muzzleFlashTimer = 0.075;
             bandit.muzzleFlash.visible = true;
 
-            this.fireAtRider(bandit.gunMuzzle, targetChest, targetVel, bandit.s, targetAssist, vc);
-            res.enemyFired = true;
+            if (vc.fuse > 0) {
+              bandit.muzzleFlash.visible = false;
+              this.lobDynamite(bandit.gunMuzzle, targetChest, targetVel, targetAssist, vc);
+            } else {
+              this.fireAtRider(bandit.gunMuzzle, targetChest, targetVel, bandit.s, targetAssist, vc);
+              res.enemyFired = true;
+            }
           }
         }
       } else {
@@ -2323,6 +2431,30 @@ export class EncounterManager {
         bandit.aimLine.visible = false;
         bandit.aimTimer = Math.max(0, bandit.aimTimer - dt * 1.6);
       }
+    }
+
+    // Lobbed dynamite: arcs in, fizzes, then blasts whoever is within reach
+    for (let i = this.sticks.length - 1; i >= 0; i--) {
+      const st = this.sticks[i];
+      st.age += dt;
+      const t = Math.min(1, st.age / st.flight);
+      st.mesh.position.lerpVectors(st.from, st.to, t);
+      st.mesh.position.y += Math.sin(t * Math.PI) * st.arc;
+      st.target.worldPos.copy(st.mesh.position);
+      st.mesh.rotation.y = st.age * 11 * (1 - t * 0.9);
+      st.spark.scale.setScalar(0.7 + 0.9 * Math.abs(Math.sin(st.age * 38)));
+      if (st.age < st.fuse) continue;
+      this.explodeAt(st.to, st.to.y - 0.12);
+      res.barrelExploded = true;
+      res.explosionShake = Math.max(res.explosionShake, 0.6);
+      res.explosionPos = st.to;
+      // Riders on Auto Steering were aimed beside, so a blast never catches them
+      if (!assist) res.playerHitDamage += this.lobBlastDamage(st, riderChest);
+      for (let e = 0; e < extraCount; e++) {
+        const er = extraRiders![e];
+        if (er.active && !er.assist && extraHitDamages) extraHitDamages[e] += this.lobBlastDamage(st, this.tmpExtraChests[e]);
+      }
+      this.retireStick(i);
     }
 
     // Update Enemy Projectiles (swept obstacle + rider checks using pre-allocated scratch vectors!)
@@ -2664,7 +2796,28 @@ export class EncounterManager {
     return res;
   }
 
+  /** Telemetry only (allocates): each bandit's post and state, plus lobbed sticks in the air. */
+  banditTelemetry(): { list: Array<{ s: number; branch: PathBranch; variant: BanditVariant; alive: boolean; aiming: boolean }>; sticks: number; bullets: number } {
+    return {
+      list: this.bandits.map((b) => ({ s: Math.round(b.s), branch: b.branch, variant: b.variant, alive: b.alive, aiming: b.aimLine.visible })),
+      sticks: this.sticks.length,
+      bullets: this.enemyBullets.length,
+    };
+  }
+
+  /** Full damage at the stick, half at the edge of the blast, none beyond it or well above it (jumped clear). */
+  private lobBlastDamage(st: LobbedStick, chest: THREE.Vector3): number {
+    const dy = chest.y - 1.15 - st.to.y;
+    const r = Math.hypot(chest.x - st.to.x, chest.z - st.to.z);
+    if (r >= LOB_BLAST_RADIUS || dy > 2.5 || dy < -2.5) return 0;
+    return Math.round(st.damage * (1 - 0.5 * (r / LOB_BLAST_RADIUS)));
+  }
+
   dispose(): void {
+    this.stickGeo.dispose();
+    this.stickMat.dispose();
+    this.sparkGeo.dispose();
+    this.sparkMat.dispose();
     this.bullseyeGeo.dispose();
     this.bullseyeRimGeo.dispose();
     this.postGeo.dispose();

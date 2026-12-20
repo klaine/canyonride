@@ -6237,6 +6237,7 @@ class CanyonRideApp {
             }
           : null,
         banditsEliminated: this.worldReady ? this.world.encounters.banditsEliminated : 0,
+        bandits: this.worldReady ? this.world.encounters.banditTelemetry() : null,
         targetsHit: this.worldReady ? this.world.encounters.targetsHit : 0,
         cameraMode: this.cameraRig.mode,
         topCameraDistance: Math.round(this.cameraRig.topDistance * 10) / 10,
