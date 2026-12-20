@@ -3218,6 +3218,8 @@ class CanyonRideApp {
     }
     this.hud.setSplitScreenUI(this.playerCount, this.pvpCollide, this.pvpShoot, this.splitLayout);
     if (count === 1) this.releaseSplitRenderer();
+    // Split-screen P1 rides the fixed orange; back in solo the chosen livery returns
+    this.applyBikeLivery();
 
     if (this.worldReady && this.engineReady && !this.isGliderMode) {
       if (count > 1) {
