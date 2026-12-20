@@ -246,7 +246,31 @@ test('Circuits get seeded loops and corkscrews on open shelf, each fed boost rai
     }
   }
   assert.deepEqual([...kinds].sort(), ['corkscrew', 'death_loop']);
-  assert.ok(withStunts.size === CIRCUITS.length, `only ${[...withStunts].join(', ')} get stunts`);
+  for (const archetype of ['stacked_gorge', 'mesa_ring'] as const) assert.ok(withStunts.has(archetype), `${archetype} gets no stunt`);
+});
+
+test('Circuit stunts never take the Lap 2 rockfall or the Big Moment', () => {
+  const MOMENTS = new Set(['chase', 'rockslide', 'flood', 'storm']);
+  // Each of these had both Lap 2 features before circuits got stunts, and the stunt cost one of them
+  const fixtures = [
+    ['figure_eight', 'RIM-77'],
+    ['figure_eight', 'LOOP-3'],
+    ['corkscrew_mine', 'RIM-77'],
+    ['corkscrew_mine', 'ZION-9'],
+    ['stunt_bowl', 'DUST-12'],
+    ['stunt_bowl', 'RIM-77'],
+  ] as const;
+  for (const [archetype, seed] of fixtures) {
+    for (const forgivingGaps of [false, true]) {
+      const path = new CanyonPath(seed, createCanyonTheme(seed, { archetype }), 'circuit', { archetype, forgivingGaps });
+      const where = `${seed} ${archetype} ${forgivingGaps ? 'Forgiving' : 'Strict'}`;
+      const rockfall = path.layout.hazards.some((h) => (h.minLap ?? 1) >= 2);
+      const moment = path.layout.sections.some((sec) => MOMENTS.has(sec.type));
+      // The Stunt Bowl has one open span: the Big Moment's, or the rockfall's when it is too short for a moment
+      if (archetype === 'stunt_bowl') assert.ok(moment, `${where} lost its Big Moment`);
+      else assert.ok(rockfall && moment, `${where}: rockfall ${rockfall}, Big Moment ${moment}`);
+    }
+  }
 });
 
 test('Props keep clear of circuit loops and corkscrews, not just of the trail under them', () => {
@@ -287,7 +311,7 @@ test('Assisted hands-off riders get through every circuit loop and corkscrew wit
       }
     }
   }
-  assert.ok(ridden >= 25, `only ${ridden} circuit stunts ridden`);
+  assert.ok(ridden >= 20, `only ${ridden} circuit stunts ridden`);
 });
 
 const TIER_SEEDS = ['LOOP-3', 'RIM-77', 'DUST-12'];

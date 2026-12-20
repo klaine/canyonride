@@ -1748,9 +1748,10 @@ function circuitStuntFits(
 
 /**
  * Seeds Death Loops and Corkscrews (each fed by boost rails) onto straight open stretches of a circuit and takes
- * their spans out of `freeSpans`, so no section, hazard or Lap 2 rockfall lands on them. A stretch that leaves
- * room for both Lap 2 features is preferred; failing that one that costs the rockfall (the Lap 3 bridge collapse
- * still mutates the lap); the Big Moment's room is given up only on the Stunt Bowl.
+ * their spans out of `freeSpans`, so no section, hazard or Lap 2 rockfall lands on them. Only a stretch that
+ * leaves room for both the Big Moment and the Lap 2 rockfall is used: where none does (most Corkscrew Mines,
+ * Figure Eights and Stunt Bowls, whose open shelf is just those two spans) the lap keeps its mutations and gets
+ * no stunt.
  */
 function placeCircuitStunts(
   archetype: CircuitArchetype,
@@ -1789,9 +1790,7 @@ function placeCircuitStunts(
     // The seed's favourite first, the other kind where that one does not fit
     for (const kind of preferLoop ? (['death_loop', 'corkscrew'] as const) : (['corkscrew', 'death_loop'] as const)) {
       const span = kind === 'death_loop' ? 52 : 68;
-      const keepsLapTwo: { spanIdx: number; s0: number }[] = [];
-      const costsRockfall: { spanIdx: number; s0: number }[] = [];
-      const lastResort: { spanIdx: number; s0: number }[] = [];
+      const pool: { spanIdx: number; s0: number }[] = [];
       freeSpans.forEach(([a, b], spanIdx) => {
         // The opening span starts at the start gantry's keep-out, so its run-in may use that stretch
         const first = a <= 56 ? 64 : Math.ceil(a) + CIRCUIT_STUNT_RUN_IN + 6;
@@ -1801,16 +1800,11 @@ function placeCircuitStunts(
           rest.push([a, s0 - CIRCUIT_STUNT_RUN_IN - 6], [s0 + span + CIRCUIT_STUNT_EXIT + 4, b]);
           rest.sort((x, y) => x[0] - y[0]);
           const left = lapTwoRoom(rest.filter(([x, y]) => y - x > 75));
-          if (room.moment && !left.moment) {
-            if (archetype === 'stunt_bowl') lastResort.push({ spanIdx, s0 });
-          } else if (room.rockfall && !left.rockfall) {
-            costsRockfall.push({ spanIdx, s0 });
-          } else {
-            keepsLapTwo.push({ spanIdx, s0 });
-          }
+          // Never at the cost of the Big Moment or the Lap 2 rockfall
+          if ((room.moment && !left.moment) || (room.rockfall && !left.rockfall)) continue;
+          pool.push({ spanIdx, s0 });
         }
       });
-      const pool = [keepsLapTwo, costsRockfall, lastResort].find((p) => p.length > 0) ?? [];
       if (pool.length === 0) continue;
       chosen = { kind, ...pool[Math.min(pool.length - 1, Math.floor(pick * pool.length))] };
       break;

@@ -158,9 +158,9 @@ test('Landing impact grows with closing speed instead of saturating on ordinary 
 
 test('Assisted riders steer round the Lap 2 rockfall instead of crashing into it', () => {
   const opts = { archetype: 'figure_eight', forgivingGaps: true } as const;
-  const path = new CanyonPath('ZION-9', createCanyonTheme('ZION-9', opts), 'circuit', opts);
+  const path = new CanyonPath('RIM-77', createCanyonTheme('RIM-77', opts), 'circuit', opts);
   const rocks = path.layout.hazards.filter((h) => (h.minLap ?? 1) >= 2);
-  assert.ok(rocks.length > 0, 'ZION-9 figure_eight should have Lap 2 rockfall');
+  assert.ok(rocks.length > 0, 'RIM-77 figure_eight should have Lap 2 rockfall');
   const bike = new BikePhysics(path, new TrickSystem());
   bike.assist = true;
   bike.autoThrottle = true;
