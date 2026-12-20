@@ -3491,6 +3491,8 @@ class CanyonRideApp {
     this.world.moments.reset();
     this.scene.remove(this.world.encounters.group);
     this.world.encounters.dispose();
+    // Split-screen and route changes switch Pacifist on or off without a world load
+    this.refreshPacifist();
     const encounters = new EncounterManager(
       this.world.path,
       this.shaderUniforms,
