@@ -34,6 +34,14 @@ interface TracerSlot {
 
 const TRACER_POOL_SIZE = 6;
 
+interface ConeCandidate {
+  target: ShootableTarget;
+  along: number;
+  perp: number;
+  directHit: boolean;
+  score: number;
+}
+
 export class PistolCombat {
   readonly maxAmmo = 8;
   ammo = 8;
@@ -70,6 +78,7 @@ export class PistolCombat {
   private readonly tmpRawTarget = new THREE.Vector3();
   private readonly tmpMuzzleDir = new THREE.Vector3();
   private readonly tmpToTarget = new THREE.Vector3();
+  private readonly candidateScratch: ConeCandidate[] = [];
   private readonly tmpSegVec = new THREE.Vector3();
   private readonly tmpSegDir = new THREE.Vector3();
   private readonly tmpToOther = new THREE.Vector3();
@@ -412,15 +421,8 @@ export class PistolCombat {
     const coneSin = Math.sin(THREE.MathUtils.degToRad(coneDeg));
     const toTarget = this.tmpToTarget;
 
-    interface Candidate {
-      target: ShootableTarget;
-      along: number;
-      perp: number;
-      directHit: boolean;
-      score: number;
-    }
-
-    const candidates: Candidate[] = [];
+    const candidates = this.candidateScratch;
+    candidates.length = 0;
 
     for (const t of targets) {
       if (!t.active) continue;

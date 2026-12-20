@@ -421,6 +421,13 @@ export class EncounterManager {
   private readonly tmpRiderChest = new THREE.Vector3();
   private readonly tmpToPlayer = new THREE.Vector3();
   private readonly tmpAimSpot = new THREE.Vector3();
+  private readonly updateResult: EncounterUpdateResult = {
+    playerHitDamage: 0,
+    explosionShake: 0,
+    targetHitCombo: false,
+    barrelExploded: false,
+  };
+  private readonly updateExtraDamages: number[] = [0, 0, 0];
   private readonly tmpPrevPos = new THREE.Vector3();
   private readonly tmpStepDir = new THREE.Vector3();
   private readonly tmpToRider = new THREE.Vector3();
@@ -2013,14 +2020,22 @@ export class EncounterManager {
     extraRiders?: readonly ExtraRiderInfo[]
   ): EncounterUpdateResult {
     const extraCount = extraRiders ? Math.min(extraRiders.length, this.tmpExtraChests.length) : 0;
-    const extraHitDamages = extraCount > 0 ? new Array<number>(extraCount).fill(0) : undefined;
-    const res: EncounterUpdateResult = {
-      playerHitDamage: 0,
-      extraHitDamages,
-      explosionShake: 0,
-      targetHitCombo: false,
-      barrelExploded: false,
-    };
+    let extraHitDamages: number[] | undefined;
+    if (extraCount > 0) {
+      extraHitDamages = this.updateExtraDamages;
+      for (let e = 0; e < extraCount; e++) extraHitDamages[e] = 0;
+    }
+    // Reused every frame: callers must consume the result before the next update()
+    const res = this.updateResult;
+    res.playerHitDamage = 0;
+    res.extraHitDamages = extraHitDamages;
+    res.explosionShake = 0;
+    res.targetHitCombo = false;
+    res.barrelExploded = false;
+    res.explosionPos = undefined;
+    res.chainExplosions = undefined;
+    res.enemyFired = false;
+    res.bulletWhiz = false;
 
     const riderChest = this.tmpRiderChest.set(playerPos.x, playerPos.y + 1.15, playerPos.z);
     for (let e = 0; e < extraCount; e++) {
