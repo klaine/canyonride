@@ -328,6 +328,10 @@ class CanyonRideApp {
   private loadedWorldKey = '';
   private terrainWorker: Worker | null = null;
   private terrainReqCounter = 0;
+  /** World key of the last sculpt posted to the worker */
+  private terrainReqKey = '';
+  /** A sculpt that finished before the engine was up, kept for bootEngineAsync to assemble */
+  private bootTerrainPayload: CanyonTerrainPayload | null = null;
   private activeTerrainReqId = 0;
   private pendingTerrainDoneCb: (() => void) | null = null;
   private readonly tmpTitleAim = new THREE.Vector3();
@@ -818,6 +822,9 @@ class CanyonRideApp {
       // heavy 512x512 procedural rock textures, sky cubemaps, and canyon terrain!
       this.beginLoadingSession(true, this.seed, this.currentTheme, false);
       this.reportLoadingProgress(3, 'INITIALIZING ENGINE');
+      // The sculpt needs only the seed and options, so it runs while the engine is set up
+      this.initTerrainWorker();
+      if (this.terrainWorker) this.postTerrainRequest(this.seed);
       requestAnimationFrame(() => {
         void this.bootEngineAsync();
       });
@@ -1053,8 +1060,16 @@ class CanyonRideApp {
 
     this.reportLoadingProgress(24, 'SCULPTING CANYON TERRAIN');
     await yieldToPaint();
-    if (!this.worldReady && this.activeTerrainReqId === 0) {
-      this.requestSeedWorldAsync(this.seed, this.pendingTerrainDoneCb ?? undefined, true);
+    const payload = this.bootTerrainPayload;
+    this.bootTerrainPayload = null;
+    if (!this.worldReady) {
+      const sculptIsCurrent = this.terrainReqKey === this.computeWorldKey(this.seed);
+      if (payload && sculptIsCurrent) {
+        const gen = ++this.loadGeneration;
+        void this.loadSeedWorldAsync(payload.seed, payload, gen, this.loadingIsBoot);
+      } else if (this.activeTerrainReqId === 0 || !sculptIsCurrent) {
+        this.requestSeedWorldAsync(this.seed, this.pendingTerrainDoneCb ?? undefined, true);
+      }
     }
   }
 
@@ -1145,6 +1160,13 @@ class CanyonRideApp {
       this.terrainWorker.onmessage = (ev: MessageEvent<TerrainWorkerResponse>) => {
         const msg = ev.data;
         if (msg.reqId !== this.activeTerrainReqId) return;
+        if (!this.engineReady) {
+          // The engine-init stages own the loading bar until bootEngineAsync takes over the sculpt
+          if (msg.kind === 'progress') return;
+          this.activeTerrainReqId = 0;
+          if (msg.kind === 'done') this.bootTerrainPayload = msg.payload;
+          return;
+        }
         if (msg.kind === 'progress') {
           const base = this.loadingIsBoot ? 24 : 2;
           const span = this.loadingIsBoot ? 38 : 46;
@@ -1167,6 +1189,8 @@ class CanyonRideApp {
         this.terrainWorker = null;
         if (this.activeTerrainReqId !== 0) {
           this.activeTerrainReqId = 0;
+          // During boot, bootEngineAsync finds no sculpt and no worker and builds on the main thread
+          if (!this.engineReady) return;
           const gen = this.loadGeneration;
           const isBoot = this.loadingIsBoot;
           void this.loadSeedWorldAsync(this.seed, undefined, gen, isBoot);
@@ -1245,6 +1269,13 @@ class CanyonRideApp {
       this.loadingEyebrow = `${cleanSeed} · ${preview.displayName.toUpperCase()}`;
       this.loadingHeading = this.getLoadingHeading();
       this.reportLoadingProgress(this.loadingPct, this.loadingStage, this.loadingDetail);
+      const sculptMatches =
+        this.terrainReqKey === expectedKey && (this.activeTerrainReqId !== 0 || this.bootTerrainPayload !== null);
+      if (!sculptMatches && this.terrainWorker) {
+        this.bootTerrainPayload = null;
+        this.cancelTerrainSculpt();
+        this.postTerrainRequest(cleanSeed);
+      }
       return;
     }
 
@@ -1295,8 +1326,14 @@ class CanyonRideApp {
       return;
     }
 
+    this.postTerrainRequest(cleanSeed);
+  }
+
+  private postTerrainRequest(cleanSeed: string): void {
+    if (!this.terrainWorker) return;
     const reqId = ++this.terrainReqCounter;
     this.activeTerrainReqId = reqId;
+    this.terrainReqKey = this.computeWorldKey(cleanSeed);
     const msg: TerrainWorkerRequest = {
       reqId,
       seed: cleanSeed,
