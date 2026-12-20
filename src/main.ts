@@ -3729,6 +3729,8 @@ class CanyonRideApp {
             );
             this.world.props.updateVisibility(slot.physics.s, slot.physics.renderPos);
             this.skyRig.update(slot.physics.renderPos, slot.physics.renderForwardDir, this.elapsed);
+            // Each pane sits under its own rider's cloud; the sun light is shared, so set it per pane.
+            this.updateCloudLighting(slot.physics.renderPos);
           },
         };
       });
@@ -5340,9 +5342,9 @@ class CanyonRideApp {
    * Dims the real sun light by the cloud shadow at the rider so bike/rider/enemies fall into the same
    * drifting cloud shadow as the terrain (terrain shaders compensate via uCloudSunScale).
    */
-  private updateCloudLighting(): void {
+  private updateCloudLighting(at?: THREE.Vector3): void {
     const shadowStrength = this.currentTheme?.cloudShadowStrength ?? 0.62;
-    const pos = this.gliderPhysics ? this.gliderPhysics.worldPos : this.physics.worldPos;
+    const pos = at ?? (this.gliderPhysics ? this.gliderPhysics.worldPos : this.physics.worldPos);
     const scale = sunScaleAt(
       pos,
       this.shaderUniforms.uSunDir.value,
