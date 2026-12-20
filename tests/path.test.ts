@@ -289,3 +289,55 @@ test('Assisted hands-off riders get through every circuit loop and corkscrew wit
   }
   assert.ok(ridden >= 25, `only ${ridden} circuit stunts ridden`);
 });
+
+const TIER_SEEDS = ['LOOP-3', 'RIM-77', 'DUST-12'];
+
+test('Multi-tier circuits keep upper shelves 44 m higher and 34 m further back, and every lap seam is continuous', () => {
+  for (const archetype of CIRCUITS) {
+    for (const seed of TIER_SEEDS) {
+      const opts = { archetype, forgivingGaps: false } as const;
+      const path = new CanyonPath(seed, createCanyonTheme(seed, opts), 'circuit', opts);
+      const where = `${seed} ${archetype}`;
+      let upperRows = 0;
+      for (const row of path.dualWallRows) {
+        const sides = [
+          [row.leftPos, row.leftY, row.leftHighPos, row.leftHighY],
+          [row.rightPos, row.rightY, row.rightHighPos, row.rightHighY],
+        ] as const;
+        for (const [low, lowY, high, highY] of sides) {
+          if (!high || highY === undefined) continue;
+          upperRows++;
+          const out = (p: THREE.Vector3) => Math.hypot(p.x - row.riverCenter.x, p.z - row.riverCenter.z);
+          assert.ok(highY - lowY >= 44 - 1e-6, `${where} row ${row.s}: upper shelf only ${(highY - lowY).toFixed(1)} m higher`);
+          assert.ok(out(high) - out(low) >= 34 - 1e-6, `${where} row ${row.s}: upper shelf only ${(out(high) - out(low)).toFixed(1)} m back`);
+        }
+      }
+      assert.equal(upperRows > 0, path.hasUpperTiers, `${where}: hasUpperTiers ${path.hasUpperTiers} with ${upperRows} upper rows`);
+
+      const L = path.totalLength;
+      for (const branch of ['main', 'alt'] as const) {
+        const a = path.samplePath(L - 0.5, branch);
+        const b = path.samplePath(0.5, branch);
+        assert.ok(a.trailPos.distanceTo(b.trailPos) < 3, `${where} ${branch}: trail jumps ${a.trailPos.distanceTo(b.trailPos).toFixed(2)} m at the seam`);
+        assert.ok(a.tangent2D.dot(b.tangent2D) > 0.95, `${where} ${branch}: heading turns at the seam`);
+        assert.ok(Math.abs(a.ledgeY - b.ledgeY) < 1, `${where} ${branch}: ledge steps ${(a.ledgeY - b.ledgeY).toFixed(2)} m at the seam`);
+        const ga = path.getSurfaceInfo(L - 0.5, 0, undefined, branch).groundY;
+        const gb = path.getSurfaceInfo(0.5, 0, undefined, branch).groundY;
+        assert.ok(Math.abs(ga - gb) < 1, `${where} ${branch}: ground steps ${(ga - gb).toFixed(2)} m at the seam`);
+      }
+      for (const s of [0, 1, L * 0.5, L - 1]) {
+        for (const ds of [-7, 3, L * 0.25]) {
+          const t = path.advanceS(s, ds);
+          assert.ok(t >= 0 && t < L, `${where}: advanceS(${s}, ${ds}) = ${t}`);
+          const wrapped = (((ds % L) + L * 1.5) % L) - L * 0.5;
+          assert.ok(Math.abs(path.wrapDelta(t, s) - wrapped) < 1e-6, `${where}: wrapDelta(${t}, ${s}) is not ${wrapped}`);
+        }
+      }
+
+      for (const jc of path.jumpCrossings) {
+        const need = path.jumpClearSpeedOf(jc);
+        assert.ok(need <= jc.minClearSpeed, `${where} ${jc.kind} at ${jc.sTakeoff.toFixed(0)} states ${jc.minClearSpeed} but needs ${need.toFixed(1)}`);
+      }
+    }
+  }
+});
