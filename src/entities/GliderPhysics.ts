@@ -1005,6 +1005,15 @@ export class GliderPhysics {
   }
 
   /** Helpful contextual flight cue for HUD alert banner (upcoming ring, bridge dive, thermal, stall, or OOB). */
+  /** The first ring still to be threaded (rings are sorted along the canyon). */
+  nextRing(): GliderRingDef | null {
+    for (let i = 0; i < this.course.rings.length; i++) {
+      const r = this.course.rings[i];
+      if (!r.passed && !r.missed) return r;
+    }
+    return null;
+  }
+
   getFlightCue(): { text: string; warning: boolean } | null {
     if (this.outOfBounds) {
       return { text: 'RETURN TO CANYON CORRIDOR', warning: true };

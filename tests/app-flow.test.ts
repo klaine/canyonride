@@ -188,3 +188,17 @@ test('Adaptive fast mode waits out passing stalls and lets dynamic resolution tr
   assert.equal(gated.sample(2100, 125, false, false), false);
   assert.equal(run(gated, 2100, 125, 2000), -1);
 });
+
+test('glider ring arrow: hidden when the ring is in view and near, edge-clamped when off screen or behind', async () => {
+  const { ringArrow } = await import('../src/ui/RingBearing');
+  const out = { show: false, fx: 0.5, fy: 0.5, angle: 0, dist: 0 };
+  assert.equal(ringArrow(0.1, 0.1, 0.9, 120, out).show, false);
+  assert.equal(ringArrow(0.1, 0.1, 0.9, 400, out).show, true, 'far rings get a marker');
+  ringArrow(2, 0, 0.9, 120, out);
+  assert.ok(out.show && out.fx > 0.9 && out.fx <= 0.96 && Math.abs(out.fy - 0.5) < 0.01);
+  assert.ok(Math.abs(out.angle - 90) < 1);
+  ringArrow(0.3, 0.1, 1.2, 80, out); // behind: mirrored, so the arrow points the other way
+  assert.ok(out.show && out.fx < 0.5 && out.angle < -90);
+  ringArrow(0, 0, 1.5, 80, out); // dead behind: point down
+  assert.ok(out.show && out.fy > 0.5);
+});

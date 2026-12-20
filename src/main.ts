@@ -83,6 +83,7 @@ import { PistolCombat, type ShootableTarget } from './entities/PistolCombat';
 import { EncounterManager, type ExtraRiderInfo, type RidingState } from './entities/EncounterManager';
 import { CameraMode, CameraRig } from './camera/CameraRig';
 import { FreeFlyCamera } from './camera/FreeFlyCamera';
+import { ringArrow, type RingArrow } from './ui/RingBearing';
 import { formatTime, HUDController, GamePhase, type SplitPlayerHudSnap } from './ui/HUDController';
 import { TOUCH_STEER_STYLES, TouchControls, type TouchSteerStyle } from './ui/TouchControls';
 import { DebugModal } from './ui/DebugModal';
@@ -5513,6 +5514,20 @@ class CanyonRideApp {
     });
   }
 
+  private readonly ringArrowScratch: RingArrow = { show: false, fx: 0.5, fy: 0.5, angle: 0, dist: 0 };
+  private readonly ringArrowVec = new THREE.Vector3();
+
+  /** Bearing arrow to the next ring for the glider HUD; shown when it is off screen or far away. */
+  private gliderRingArrow(gp: GliderPhysics): RingArrow | null {
+    const ring = gp.nextRing();
+    if (!ring) return null;
+    const cam = this.cameraRig.camera;
+    const v = this.ringArrowVec.copy(ring.position);
+    const dist = v.distanceTo(cam.position);
+    v.project(cam);
+    return ringArrow(v.x, v.y, v.z, dist, this.ringArrowScratch);
+  }
+
   private stepGliderPlaying(dt: number, gp: GliderPhysics): void {
     this.runTime += dt;
     this.damageFlash = Math.max(0, this.damageFlash - dt * 2.6);
@@ -5779,6 +5794,7 @@ class CanyonRideApp {
       climbRate: gp.climbRate,
       agl: gp.heightAboveRiver,
       pitch: gp.pitch,
+      ringArrow: this.gliderRingArrow(gp),
       inThermal: gp.inThermal,
       flaring: gp.flaring,
       tucking: gp.tucking,

@@ -1,6 +1,7 @@
 import { CalloutItem } from '../entities/TrickSystem';
 import { CameraMode } from '../camera/CameraRig';
 import type { GoalState, Medal } from '../core/Goals';
+import type { RingArrow } from './RingBearing';
 import { matchGraphicsPreset, type GraphicsSettings } from '../core/GraphicsSettings';
 import type { CanyonPath } from '../world/CanyonPath';
 import type { SplitLayout } from '../shaders/SplitScreenRenderer';
@@ -167,6 +168,8 @@ export interface HudSnapshot {
   /** Glider: metres above the river and nose pitch in radians. */
   agl?: number;
   pitch?: number;
+  /** Glider: arrow toward the next ring; absent or `show` false hides it. */
+  ringArrow?: RingArrow | null;
   inThermal?: boolean;
   flaring?: boolean;
   tucking?: boolean;
@@ -290,6 +293,10 @@ export class HUDController {
   private readonly hudMuteLabel = document.getElementById('hud-mute-label')!;
 
   private readonly dropAlert = document.getElementById('drop-alert')!;
+  private readonly ringArrowEl = document.getElementById('ring-arrow')!;
+  private readonly ringArrowChev = document.getElementById('ring-arrow-chev')!;
+  private readonly ringArrowDist = document.getElementById('ring-arrow-dist')!;
+  private prevRingArrow = '';
   private readonly goalLists = Array.from(document.querySelectorAll<HTMLElement>('.goal-list'));
   private readonly titleRecord = document.getElementById('title-record')!;
   private readonly titleLiverySwatches = document.getElementById('title-livery-swatches');
@@ -1433,6 +1440,10 @@ export class HUDController {
     this.hudTop.classList.toggle('hidden', !show1pHud);
     this.hudBottom.classList.toggle('hidden', !show1pHud);
     this.reticle.classList.toggle('hidden', isSplit || !isPlaying);
+    if (!isPlaying) {
+      this.prevRingArrow = '';
+      this.ringArrowEl.classList.add('hidden');
+    }
     this.splitHud?.classList.toggle('hidden', !showSplitHud);
     this.freeCamHud?.classList.toggle('hidden', phase !== 'freecam');
     for (let idx = 0; idx < this.splitPanes.length; idx++) {
@@ -2226,6 +2237,20 @@ export class HUDController {
       if (note) {
         this.dropAlert.textContent = note.warning ? `BRAKE · ${note.text}` : note.text;
         this.dropAlert.classList.toggle('warning', note.warning);
+      }
+    }
+
+    const arrow = snap.isGlider && !snap.isRespawning ? snap.ringArrow : null;
+    const arrowKey = arrow?.show
+      ? `${Math.round(arrow.fx * 100 / 1.5)}|${Math.round(arrow.fy * 100 / 1.5)}|${Math.round(arrow.angle / 6)}|${Math.round(arrow.dist / 10)}`
+      : '';
+    if (arrowKey !== this.prevRingArrow) {
+      this.prevRingArrow = arrowKey;
+      this.ringArrowEl.classList.toggle('hidden', !arrow?.show);
+      if (arrow?.show) {
+        this.ringArrowEl.style.transform = `translate(${(arrow.fx * window.innerWidth).toFixed(0)}px, ${(arrow.fy * window.innerHeight).toFixed(0)}px)`;
+        this.ringArrowChev.style.transform = `rotate(${Math.round(arrow.angle / 6) * 6}deg)`;
+        this.ringArrowDist.textContent = `${Math.round(arrow.dist / 10) * 10}M`;
       }
     }
 
