@@ -11,6 +11,8 @@ export interface GliderRingDef {
   radius: number;
   kind: 'sky' | 'river' | 'under_bridge' | 'finish';
   passed: boolean;
+  /** Set by the flight model once the glider has flown past without threading it. */
+  missed?: boolean;
   /** World-space distance from bridge deck if kind === 'under_bridge'. */
   bridgeStyle?: 'rope_suspension' | 'rock_arch';
 }
@@ -475,6 +477,7 @@ export function buildGliderCourse(
     reset() {
       for (const rv of ringVisuals) {
         rv.def.passed = false;
+        rv.def.missed = false;
         rv.haloMat.color.copy(rv.baseColor);
         rv.haloMat.opacity = rv.def.kind === 'finish' ? 0.56 : 0.44;
         rv.group.scale.setScalar(1);

@@ -225,6 +225,8 @@ export class GliderPhysics {
     this.skimAccum = 0;
     this.lastCliffClearance = 40;
     this.ringsPassed = 0;
+    this.ringStreak = 0;
+    this.lastRingMiss = 0;
     this.thermalsCaught = 0;
     this.bridgesUnder = 0;
     this.barrelRollsDone = 0;
@@ -586,6 +588,7 @@ export class GliderPhysics {
         return events;
       }
       this.ringsPassed++;
+      this.ringStreak++;
       this.rollChain = 0;
       this.proxRollChain = 0;
       this.hp = Math.min(this.maxHp, this.hp + 8);
@@ -602,6 +605,14 @@ export class GliderPhysics {
       } else {
         this.tricks.pushCallout('SKY RING', 400, 'bonus', true);
         this.grantOverdrive(2.2, 6.0);
+      }
+      if (this.lastRingMiss < 0.35) {
+        this.tricks.pushCallout('PERFECT', 150, 'bonus', true);
+        this.hp = Math.min(this.maxHp, this.hp + 4);
+      }
+      if (this.ringStreak === 3 || (this.ringStreak > 3 && this.ringStreak % 5 === 0)) {
+        this.tricks.bumpMultiplier(1);
+        this.tricks.pushCallout(`RING STREAK x${this.ringStreak}`, 0, 'bonus', false);
       }
     }
 
@@ -744,28 +755,44 @@ export class GliderPhysics {
     );
   }
 
+  /** In-plane miss distance (fraction of ring radius) of the ring that last passed. */
+  lastRingMiss = 0;
+  /** Rings threaded in a row without letting one slip behind. */
+  ringStreak = 0;
+
   private checkRings(prevPos: THREE.Vector3, curPos: THREE.Vector3): GliderRingDef | null {
     this.tmpSeg.subVectors(curPos, prevPos);
-    const segLenSq = this.tmpSeg.lengthSq();
 
     for (let i = 0; i < this.course.rings.length; i++) {
       const r = this.course.rings[i];
       if (r.passed) continue;
+      if (!r.missed && r.kind !== 'finish' && r.s < this.s - 12) {
+        r.missed = true;
+        if (this.ringStreak > 0) this.tricks.pushCallout('RING MISSED', 0, 'bonus', false);
+        this.ringStreak = 0;
+      }
       if (Math.abs(r.s - this.s) > 36) continue;
 
-      // Closest point on flight segment [prevPos, curPos] to ring center
-      this.tmpToRing.subVectors(r.position, prevPos);
-      const t = segLenSq > 1e-6 ? THREE.MathUtils.clamp(this.tmpToRing.dot(this.tmpSeg) / segLenSq, 0, 1) : 0;
-      const cx = prevPos.x + this.tmpSeg.x * t;
-      const cy = prevPos.y + this.tmpSeg.y * t;
-      const cz = prevPos.z + this.tmpSeg.z * t;
-
-      const dx = cx - r.position.x;
-      const dy = cy - r.position.y;
-      const dz = cz - r.position.z;
-      const dist = Math.hypot(dx, dy, dz);
-      // Generous forgiving ring capture radius (+2.2m beyond visible hoop) so soaring feels awesome!
-      if (dist <= r.radius + 2.2) {
+      // The hoop is a disc: count the pass only when the flight segment crosses its plane travelling downstream
+      // (r.forward) and the crossing point lies inside the hoop, so skimming past its side no longer scores.
+      const sp =
+        (prevPos.x - r.position.x) * r.forward.x +
+        (prevPos.y - r.position.y) * r.forward.y +
+        (prevPos.z - r.position.z) * r.forward.z;
+      const sc =
+        (curPos.x - r.position.x) * r.forward.x +
+        (curPos.y - r.position.y) * r.forward.y +
+        (curPos.z - r.position.z) * r.forward.z;
+      if (!(sp < 0 && sc >= 0)) continue;
+      const t = sp / (sp - sc);
+      const dx = prevPos.x + this.tmpSeg.x * t - r.position.x;
+      const dy = prevPos.y + this.tmpSeg.y * t - r.position.y;
+      const dz = prevPos.z + this.tmpSeg.z * t - r.position.z;
+      const along = dx * r.forward.x + dy * r.forward.y + dz * r.forward.z;
+      const miss = Math.sqrt(Math.max(0, dx * dx + dy * dy + dz * dz - along * along));
+      // A little forgiveness beyond the visible hoop
+      if (miss <= r.radius + 1.5) {
+        this.lastRingMiss = miss / r.radius;
         this.course.markRingPassed(r.id);
         return r;
       }

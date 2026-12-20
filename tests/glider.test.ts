@@ -46,3 +46,36 @@ test('glider crash respawn restarts near the altitude lost, not at the rim', () 
     assert.ok(glider.worldPos.y >= resumeDw.riverY + 38 - 1e-6);
   }
 });
+
+test('ring pass needs a downstream crossing of the hoop disc, not a fly-by', () => {
+  const { glider } = makeGlider('GL-1');
+  const ring = {
+    id: 1,
+    s: 0,
+    position: new THREE.Vector3(0, 100, 0),
+    forward: new THREE.Vector3(0, 0, -1),
+    radius: 11.8,
+    kind: 'sky' as const,
+    passed: false,
+  };
+  const g = glider as unknown as {
+    course: GliderCourseRig;
+    s: number;
+    lastRingMiss: number;
+    checkRings(a: THREE.Vector3, b: THREE.Vector3): unknown;
+  };
+  g.course.rings.push(ring);
+  g.course.markRingPassed = () => {
+    ring.passed = true;
+  };
+  g.s = 0;
+  // Skimming past the hoop well outside it
+  assert.equal(g.checkRings(new THREE.Vector3(16, 100, 20), new THREE.Vector3(16, 100, -20)), null);
+  // Crossing the plane outside the hoop
+  assert.equal(g.checkRings(new THREE.Vector3(20, 100, 2), new THREE.Vector3(20, 100, -2)), null);
+  // Upstream-to-downstream wrong way round (flying backwards)
+  assert.equal(g.checkRings(new THREE.Vector3(0, 100, -2), new THREE.Vector3(0, 100, 2)), null);
+  // Dead centre from upstream
+  assert.equal(g.checkRings(new THREE.Vector3(0, 100, 2), new THREE.Vector3(0, 100, -2)), ring);
+  assert.ok(g.lastRingMiss < 0.01);
+});
