@@ -1711,9 +1711,15 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
               if (RDBG(16)) bioFade = 0.0;
             #endif`)}
             if (bioFade > 0.01) {
-              // ~60 m patches (a lattice of its own, rising with height so vertical walls vary too): the detail is
-              // strong in some patches and faint between them instead of covering every wall like wallpaper
-              float bioPatch = smoothstep(0.42, 0.66, canyonNoise2(wPos.xz * 0.0165 + wPos.y * vec2(0.0125, -0.0105) + vec2(5.3, 1.7)));
+              // ~60 m patches (a lattice of its own, rising with height so vertical walls vary too) inside ~220 m
+              // zones, so whole walls can fall outside: the detail is strong in about a third of the rock and nearly
+              // gone between patches, instead of a crack net or flute lines over every wall like wallpaper
+              float bioPatch = smoothstep(0.50, 0.70,
+                canyonNoise2(wPos.xz * 0.0165 + wPos.y * vec2(0.0125, -0.0105) + vec2(5.3, 1.7)) * 0.6 +
+                canyonNoise2(wPos.xz * 0.0045 + vec2(2.1, 9.4)) * 0.4);
+              // Where the X and Z projections hand over, oriented features (flutes, joints) kink along the seam:
+              // fade them out there
+              bioPatch *= 1.0 - smoothstep(0.18, 0.30, min(triW.x, triW.z));
               vec3 bActW = topTwoTriWeights(triW);
               float bHeight = 0.0;
               float bFeat = 0.0;
@@ -1723,7 +1729,7 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
               float bHy = 0.5;
               float bHz = 0.5;
               vec3 bWorldOff = vec3(0.0);
-              float bNorScale = uBiomeParams.w * bioFade * mix(0.3, 1.0, bioPatch);
+              float bNorScale = uBiomeParams.w * bioFade * mix(0.06, 1.0, bioPatch);
 
               if (bActW.x > 0.0) {
                 vec4 sx = sampleBioHex(uBiomeRockDetail, bUvX, bDxX, bDyX, bDomUvX, bDomFx, bHx);
@@ -1747,14 +1753,14 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
                 bFeat += sz.a * bActW.z;
               }
 
-              float bioPatchFade = bioFade * mix(0.1, 1.0, bioPatch);
+              float bioPatchFade = bioFade * mix(0.02, 1.0, bioPatch);
               biomeFeatureMask = bFeat * bioPatchFade;
               biomeDetailAO = mix(1.0, clamp(0.54 + bHeight * 0.56, 0.42, 1.05), bioPatchFade * 0.72);
               microOffW += bWorldOff * 0.78;
 
               // World-locked sun horizon self-shadowing across biome rock joints, flutes & mud-cracks (zero view-angle
               // swimming), traced in the dominant axis's dominant hex cell so it matches the relief drawn there
-              float bioShadowFade = (1.0 - smoothstep(25.0, 60.0, camDist)) * mix(0.3, 1.0, bioPatch);
+              float bioShadowFade = (1.0 - smoothstep(25.0, 60.0, camDist)) * mix(0.06, 1.0, bioPatch);
               if (bioShadowFade > 0.02) {
                 vec3 sdB = normalize(uSunDir);
                 vec2 sUv;
