@@ -184,6 +184,38 @@ test('a thin spire inside a hoop between coarse probe rays still moves the ring'
   course.dispose();
 });
 
+test('a blocked slalom gate only slides back toward its ribbon line, never further out', async () => {
+  const { buildGliderCourse } = await import('../src/world/GliderCourse');
+  const seed = 'GL-2';
+  const path = new CanyonPath(seed, createCanyonTheme(seed, { route: 'glider' }), 'glider', {});
+  const plain = buildGliderCourse(path, {} as never);
+  const first = plain.rings.find((r) => r.kind === 'slalom')!;
+  // Two neighbouring gates, so one sits on each side of the line
+  const gates = plain.rings.filter((r) => r.ribbonId === first.ribbonId).slice(1, 3);
+  const offset = (r: { s: number; position: THREE.Vector3; forward: THREE.Vector3 }) => {
+    const dw = path.sampleDualWall(r.s);
+    const mx = (dw.leftPos.x + dw.rightPos.x) * 0.5;
+    const mz = (dw.leftPos.z + dw.rightPos.z) * 0.5;
+    const n = Math.hypot(r.forward.x, r.forward.z);
+    return ((r.position.x - mx) * -r.forward.z + (r.position.z - mz) * r.forward.x) / n;
+  };
+  const rocks = gates.map((g) => g.position.clone());
+  const blocked = (o: THREE.Vector3, d: THREE.Vector3, max: number) => {
+    for (let t = 0; t <= max; t += 0.25) {
+      for (const p of rocks) if (Math.hypot(o.x + d.x * t - p.x, o.y + d.y * t - p.y, o.z + d.z * t - p.z) < 1) return true;
+    }
+    return false;
+  };
+  const course = buildGliderCourse(path, {} as never, blocked);
+  for (const g of gates) {
+    const moved = course.rings.find((r) => r.id === g.id)!;
+    assert.ok(moved, 'ribbon dropped though a gate could slide inward');
+    assert.ok(Math.abs(offset(moved)) <= Math.abs(offset(g)) + 0.01, `gate ${g.id} slid outward: ${offset(g).toFixed(1)} -> ${offset(moved).toFixed(1)}`);
+  }
+  plain.dispose();
+  course.dispose();
+});
+
 test('a finish gate with rock in its hoop is moved clear, never dropped', async () => {
   const { buildGliderCourse } = await import('../src/world/GliderCourse');
   const seed = 'GL-10';

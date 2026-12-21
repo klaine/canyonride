@@ -430,8 +430,13 @@ export function buildGliderCourse(
     for (const r of rings) {
       if (hoopClear(r, r.position)) continue;
       side.set(-r.forward.z, 0, r.forward.x).normalize();
+      // A slalom gate already sits off to one side of its ribbon's line. Sliding it further out (GL-2) left 44 m swings
+      // between gates 40 m apart, which turned into head-on wall strikes, so a gate only slides back toward the line.
+      const gm = r.kind === 'slalom' ? gorgeAt(r.s).mid : null;
+      const out = gm ? (r.position.x - gm.x) * side.x + (r.position.z - gm.z) * side.z : 0;
       let moved = false;
       for (const [lat, lift] of RING_NUDGES) {
+        if (lat * out > 0) continue;
         probe.copy(r.position).addScaledVector(side, lat);
         probe.y += lift;
         if (probe.y < path.sampleDualWall(r.s).riverY + r.radius + 2) continue;
