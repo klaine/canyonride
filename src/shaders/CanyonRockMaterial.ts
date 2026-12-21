@@ -1594,7 +1594,7 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
             // Bedding relief from the bed data, on the colour's own beds. At each contact: a step where the hardness
             // changes (a lip, the normal tilting up, where a hard bed lies under a softer one; an undercut, tilting down
             // with a shadow under it, where a hard bed lies over a softer one) and a groove at every parting. Bands are
-            // crisp (a lip ~0.14 x its bed, a groove ~0.06 x) and sharp on the hard side; each is widened to at least
+            // crisp (a lip ~0.14 x its bed, a groove ~0.03 x) and sharp on the hard side; each is widened to at least
             // 1.5 px with its strength scaled down by as much (a prefilter: far lips become soft lines, not shimmer),
             // and fades once it would spread over ~40% of its bed, so thin beds go first. Lip strength wanders along
             // the wall, so lips are not ruled lines.
@@ -1610,9 +1610,13 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
             float shadeW0 = clamp(bedThick * 0.20, 0.25, 1.2);
             float shadeW = max(shadeW0, bedPxW);
             float shadeFp = (shadeW0 / shadeW) * (1.0 - smoothstep(0.30, 0.48, shadeW / bedThick));
-            float grooveW0 = clamp(bedThick * 0.06, 0.08, 0.60);
+            // Partings are slots a few cm to 0.3 m wide, so far away they thin out with the footprint instead of drawing
+            // a 0.6 m ink line, and each one pinches and swells along the wall (phase from the slow xz noises plus the
+            // height, so neighbouring partings do not swell together): no ruled lines at 150 m
+            float grooveW0 = clamp(bedThick * 0.03, 0.06, 0.30);
             float grooveW = max(grooveW0, bedPxW);
-            float grooveFp = (grooveW0 / grooveW) * (1.0 - smoothstep(0.25, 0.42, grooveW / bedThick));
+            float groovePinch = smoothstep(-0.35, 0.6, sin(6.2832 * (midNoise * 1.1 + macroNoise * 0.8) + hStrat * 0.7));
+            float grooveFp = (grooveW0 / grooveW) * (1.0 - smoothstep(0.25, 0.42, grooveW / bedThick)) * mix(0.25, 1.0, groovePinch);
             float stepX = clamp(bedData.r / (lipW * mix(0.6, 2.2, softSide * 0.5 + 0.5)), 0.0, 1.0);
             float stepBump = (1.0 - stepX) * (1.0 - stepX) * lipFp;
             float shadeX = clamp(bedData.r / shadeW, 0.0, 1.0);
