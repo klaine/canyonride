@@ -4,6 +4,9 @@ import { SeededRandom } from '../core/SeededRandom';
 import type { CanyonBiomeId, CanyonTheme } from './CanyonTheme';
 import type { CanyonPath } from './CanyonPath';
 import type { CanyonWorldGeometry } from './CanyonGenerator';
+import { computeStrataDipOffset } from './StrataProfile';
+import { bedThicknessAt, createBedTable } from './StrataBeds';
+import { findTalusContacts } from './TalusAprons';
 import {
   applyCanyonAerialHaze,
   CanyonShaderUniforms,
@@ -31,7 +34,8 @@ type FormationArchetype =
   | 'alpine_crag'
   | 'glacial_slab'
   | 'himalaya_serac'
-  | 'himalaya_thrust_slab';
+  | 'himalaya_thrust_slab'
+  | 'fallen_blocks';
 
 interface FormationEntry {
   matrix: THREE.Matrix4;
@@ -737,6 +741,66 @@ function buildHimalayaThrustSlabGeo(seed: number, highDetail: boolean): THREE.Bu
   return geo;
 }
 
+/**
+ * A cluster of fallen cliff blocks: one main block (edge 1.0) and smaller split-off pieces around it, each a
+ * jittered, chamfered box lying at a random yaw and tilt, partly buried (y < 0 is underground) so the cluster
+ * seats on a sloping bench. Instances are scaled by the main block's edge, which comes from the thickness of the
+ * bed it fell from.
+ */
+function buildFallenBlocksGeo(seed: number, highDetail: boolean): THREE.BufferGeometry {
+  const rng = new SeededRandom(`fallen-blocks-${seed}`);
+  const segs = highDetail ? 2 : 1;
+  const parts: THREE.BufferGeometry[] = [];
+  // Same pieces at both LODs (only the face subdivision differs), so the switch does not pop
+  const count = 7;
+  const m = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const e = new THREE.Euler();
+  const p = new THREE.Vector3();
+  const sc = new THREE.Vector3(1, 1, 1);
+  for (let b = 0; b < count; b++) {
+    const main = b === 0;
+    const edge = main ? 1.0 : rng.range(0.22, 0.55);
+    // Joint-bounded blocks: two long edges and a shorter bed-thickness edge
+    const w = edge * rng.range(0.9, 1.25);
+    const d = edge * rng.range(0.7, 1.05);
+    const h = edge * rng.range(0.55, 0.85);
+    const geo = new THREE.BoxGeometry(w, h, d, segs, segs, segs);
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    const ao = new Float32Array(pos.count);
+    const salt = seed * 13 + b * 7;
+    for (let i = 0; i < pos.count; i++) {
+      let x = pos.getX(i);
+      let y = pos.getY(i);
+      let z = pos.getZ(i);
+      // Chamfer: pull corners in (weathered edges), keyed on position so shared corners stay welded
+      const cx = Math.abs(x) / (w * 0.5);
+      const cy = Math.abs(y) / (h * 0.5);
+      const cz = Math.abs(z) / (d * 0.5);
+      const corner = Math.max(0, cx + cy + cz - 2.2);
+      const pull = 1.0 - corner * 0.16;
+      const n = fNoise3(x * 3.1 + b, y * 3.1, z * 3.1, salt) - 0.5;
+      x *= pull * (1.0 + n * 0.16);
+      y *= pull * (1.0 + n * 0.12);
+      z *= pull * (1.0 + n * 0.16);
+      ao[i] = clamp(0.62 + (y / h) * 0.5 + n * 0.2, 0.4, 1.0);
+      pos.setXYZ(i, x, y, z);
+    }
+    geo.setAttribute('aVertexAO', new THREE.BufferAttribute(ao, 1));
+    geo.computeVertexNormals();
+    const ang = rng.range(0, Math.PI * 2);
+    const rad = main ? 0 : rng.range(0.55, 1.35);
+    e.set(rng.range(-0.35, 0.35), rng.range(0, Math.PI * 2), rng.range(-0.35, 0.35), 'YXZ');
+    q.setFromEuler(e);
+    // Sunk by a third of its height (deeper for the small pieces that have rolled furthest)
+    p.set(Math.cos(ang) * rad, h * (main ? 0.18 : 0.12), Math.sin(ang) * rad);
+    m.compose(p, q, sc);
+    geo.applyMatrix4(m);
+    parts.push(geo);
+  }
+  return finalizeMergedFormation(parts);
+}
+
 interface CachedFormationGeos {
   near: Record<FormationArchetype, THREE.BufferGeometry>;
   far: Record<FormationArchetype, THREE.BufferGeometry>;
@@ -757,6 +821,7 @@ function getCachedFormationGeos(): CachedFormationGeos {
     glacial_slab: buildGlacialSlabGeo(808, true),
     himalaya_serac: buildHimalayaSeracGeo(909, true),
     himalaya_thrust_slab: buildHimalayaThrustSlabGeo(1010, true),
+    fallen_blocks: buildFallenBlocksGeo(1111, true),
   };
   const far: Record<FormationArchetype, THREE.BufferGeometry> = {
     cliff_buttress: buildCliffButtressGeo(101, false),
@@ -769,6 +834,7 @@ function getCachedFormationGeos(): CachedFormationGeos {
     glacial_slab: buildGlacialSlabGeo(808, false),
     himalaya_serac: buildHimalayaSeracGeo(909, false),
     himalaya_thrust_slab: buildHimalayaThrustSlabGeo(1010, false),
+    fallen_blocks: buildFallenBlocksGeo(1111, false),
   };
   const bounds: Record<FormationArchetype, GeoLocalBounds> = {
     cliff_buttress: computeGeoLocalBounds(near.cliff_buttress),
@@ -781,6 +847,7 @@ function getCachedFormationGeos(): CachedFormationGeos {
     glacial_slab: computeGeoLocalBounds(near.glacial_slab),
     himalaya_serac: computeGeoLocalBounds(near.himalaya_serac),
     himalaya_thrust_slab: computeGeoLocalBounds(near.himalaya_thrust_slab),
+    fallen_blocks: computeGeoLocalBounds(near.fallen_blocks),
   };
   cachedFormationGeos = { near, far, bounds };
   return cachedFormationGeos;
@@ -882,6 +949,7 @@ const ALL_ARCHETYPES: readonly FormationArchetype[] = [
   'glacial_slab',
   'himalaya_serac',
   'himalaya_thrust_slab',
+  'fallen_blocks',
 ];
 
 /**
@@ -1083,6 +1151,183 @@ function buildAlpineChaletGeo(): {
  * Builds instanced biome-specific cliff kitbash buttresses, hoodoo clusters, hexagonal basalt stacks,
  * Navajo fins, badland mounds, marble slot ribs, grand chasm arches, and hero sightline landmarks.
  */
+interface FallenBlock {
+  x: number;
+  y: number;
+  z: number;
+  size: number;
+  yaw: number;
+  tiltX: number;
+  tiltZ: number;
+  waterY: number;
+  groundY: number;
+}
+
+/** Strata metres between sampled terrain rows (doubled on mobile lite: half the clusters). */
+const FALLEN_ROW_STEP = 5.0;
+const FALLEN_CHANCE = 0.8;
+const FALLEN_MAX = 480;
+
+/**
+ * Fallen block clusters on the benches at the foot of hard cliffs: wherever a wall column of the rendered terrain
+ * crosses a hard-over-soft contact (`findTalusContacts`, the same contacts the kernel's talus aprons use), a
+ * cluster may sit on the slope just below it. The main block's edge is 0.3-0.8 x the thickness of the cliff's
+ * lowest bed (`StrataBeds`), capped at 12 m. Spots must be gentle (ny > 0.62), must not hang over a drop, and
+ * must keep clear of every rideable lane, bridge and jump arc (`TrackClearanceIndex`). Own salted rng, so the
+ * other formations keep their places. Returns the clusters per formation chunk.
+ */
+function placeFallenBlocks(
+  path: CanyonPath,
+  theme: CanyonTheme,
+  worldGeo: CanyonWorldGeometry,
+  clearance: TrackClearanceIndex,
+  bounds: GeoLocalBounds,
+  isMobileLite: boolean,
+  chunkCount: number,
+  chunkSpan: number
+): FallenBlock[][] {
+  const out: FallenBlock[][] = Array.from({ length: chunkCount }, () => []);
+  if (theme.terrainProfile !== 'canyon') return out;
+  const spanM = Math.max(180, path.strataMaxY);
+  const contacts = findTalusContacts(theme.formations, spanM);
+  if (contacts.length === 0) return out;
+  const beds = createBedTable({ formations: theme.formations }, path.seed, path.strataMaxY);
+  const rng = new SeededRandom(`${path.seed}-fallen-blocks-v1`);
+  const rowStep = FALLEN_ROW_STEP * (isMobileLite ? 2 : 1);
+  const maxCount = isMobileLite ? FALLEN_MAX / 2 : FALLEN_MAX;
+  const maxS = path.isCircuit ? path.totalLength : path.totalLength + 340;
+
+  // Formation chunk centres, as buildBiomeFormations computes them (circuits cull chunks by distance)
+  const centres: { x: number; z: number }[] = [];
+  if (path.isCircuit) {
+    for (let ci = 0; ci < chunkCount; ci++) {
+      const a = path.samplePath(Math.min(path.totalLength, ci * chunkSpan), 'main').trailPos;
+      const m = path.samplePath(Math.min(path.totalLength, (ci + 0.5) * chunkSpan), 'main').trailPos;
+      const b = path.samplePath(Math.min(path.totalLength, (ci + 1) * chunkSpan), 'main').trailPos;
+      centres.push({ x: (a.x + m.x + b.x) / 3, z: (a.z + m.z + b.z) / 3 });
+    }
+  }
+  const chunkFor = (rowS: number, x: number, z: number): number => {
+    if (!path.isCircuit) return rowS < 0 || rowS >= maxS ? -1 : Math.min(chunkCount - 1, Math.floor(rowS / chunkSpan));
+    let best = -1;
+    let bestD = 150 * 150;
+    for (let ci = 0; ci < centres.length; ci++) {
+      const d = (centres[ci].x - x) ** 2 + (centres[ci].z - z) ** 2;
+      if (d < bestD) {
+        bestD = d;
+        best = ci;
+      }
+    }
+    return best;
+  };
+  const nearBridge = (rowS: number): boolean =>
+    !path.isCircuit && path.bridges.some((br) => rowS > br.sStart - 16 && rowS < br.sEnd + 16);
+
+  const placed: { x: number; z: number; r: number }[] = [];
+  let count = 0;
+  const unitR = bounds.radiusXZ;
+  for (const tc of worldGeo.terrainColliders) {
+    const geo = worldGeo.chunks.find((c) => c.sStart === tc.sStart && c.sEnd === tc.sEnd)?.mesh.geometry;
+    const trailAttr = geo?.getAttribute('aTrailInfo');
+    const normalAttr = geo?.getAttribute('normal');
+    if (!trailAttr || !normalAttr) continue;
+    const T = trailAttr.array as Float32Array;
+    const N = normalAttr.array as Float32Array;
+    const P = tc.positions;
+    const cols = tc.totalCols;
+    const rows = tc.numRows;
+    const isWall = (v: number) => Math.abs(Math.abs(T[v * 4]) - 1.2) < 0.01;
+    const rowLen = (tc.sEnd - tc.sStart) / Math.max(1, rows - 1);
+    const stride = Math.max(1, Math.round(rowStep / Math.max(0.5, rowLen)));
+    for (let r = rng.int(0, stride - 1); r < rows; r += stride) {
+      const rowS = tc.sStart + r * rowLen;
+      if (nearBridge(rowS)) continue;
+      for (let c = 0; c + 1 < cols; c++) {
+        const va = r * cols + c;
+        const vb = va + 1;
+        if (!isWall(va) || !isWall(vb)) continue;
+        const ha = P[va * 3 + 1] + computeStrataDipOffset(P[va * 3], P[va * 3 + 2]);
+        const hb = P[vb * 3 + 1] + computeStrataDipOffset(P[vb * 3], P[vb * 3 + 2]);
+        const hLo = Math.min(ha, hb);
+        const hHi = Math.max(ha, hb);
+        for (const ct of contacts) {
+          if (!(hLo < ct.hM && hHi >= ct.hM)) continue;
+          if (!rng.chance(FALLEN_CHANCE) || count >= maxCount) continue;
+          // Walk down the column from the vertex below the contact (two wall segments at most) to the first
+          // gentle vertex: the bench or apron at the cliff foot (rendered mesh normals, no raycasts)
+          const lo = ha < hb ? va : vb;
+          const dir = lo === va ? -1 : 1;
+          let seat = -1;
+          for (let k = 0, v = lo; k < 3; k++, v += dir) {
+            if (v < r * cols || v >= (r + 1) * cols || !isWall(v)) break;
+            if (N[v * 3 + 1] >= 0.62) {
+              seat = v;
+              break;
+            }
+          }
+          if (seat < 0) continue;
+          // Part way toward the next vertex down when that one is gentle too (still on the mesh edge)
+          const next = seat + dir;
+          const f = next >= r * cols && next < (r + 1) * cols && isWall(next) && N[next * 3 + 1] >= 0.62 ? rng.range(0, 0.6) : 0;
+          const nx2 = next >= r * cols && next < (r + 1) * cols ? next : seat;
+          const px = P[seat * 3] + (P[nx2 * 3] - P[seat * 3]) * f;
+          const py = P[seat * 3 + 1] + (P[nx2 * 3 + 1] - P[seat * 3 + 1]) * f;
+          const pz = P[seat * 3 + 2] + (P[nx2 * 3 + 2] - P[seat * 3 + 2]) * f;
+          const nx = N[seat * 3] + (N[nx2 * 3] - N[seat * 3]) * f;
+          const ny = N[seat * 3 + 1] + (N[nx2 * 3 + 1] - N[seat * 3 + 1]) * f;
+          const nz = N[seat * 3 + 2] + (N[nx2 * 3 + 2] - N[seat * 3 + 2]) * f;
+          const bedT = bedThicknessAt(beds, ct.hM + 0.5);
+          const size = Math.max(1.2, Math.min(12, bedT * rng.range(0.3, 0.8)));
+          const yaw = rng.range(0, Math.PI * 2);
+          const tiltX = rng.range(-0.06, 0.06);
+          const tiltZ = rng.range(-0.06, 0.06);
+          const fpR = unitR * size;
+          if (placed.some((q) => (q.x - px) ** 2 + (q.z - pz) ** 2 < (q.r + fpR) ** 2)) continue;
+          // The footprint against the neighbouring mesh vertices: skip spots on a drop edge (ground falling away
+          // below the seat's own slope plane) and sink into the slope like the flank formations do
+          const slopeX = -nx / Math.max(0.3, ny);
+          const slopeZ = -nz / Math.max(0.3, ny);
+          const dropTol = Math.max(1.5, size * 0.45);
+          const rowReach = Math.ceil(fpR / Math.max(0.5, rowLen));
+          let lowY = py;
+          let bad = false;
+          for (let rr = Math.max(0, r - rowReach); rr <= Math.min(rows - 1, r + rowReach) && !bad; rr++) {
+            const cSeat = seat - r * cols;
+            for (let cc = Math.max(0, cSeat - 3); cc <= Math.min(cols - 1, cSeat + 3); cc++) {
+              const v = rr * cols + cc;
+              const ox = P[v * 3] - px;
+              const oz = P[v * 3 + 2] - pz;
+              const d2 = ox * ox + oz * oz;
+              if (d2 > fpR * fpR * 0.72) continue;
+              const planeY = py + slopeX * ox + slopeZ * oz;
+              const vy = P[v * 3 + 1];
+              if (vy < planeY - dropTol) {
+                bad = true;
+                break;
+              }
+              if (d2 < fpR * fpR * 0.36 && vy < lowY) lowY = vy;
+            }
+          }
+          if (bad || py - lowY > size * 1.1) continue;
+          const baseY = lowY - size * 0.08;
+          if (clearance.overlapsTrack(px, pz, fpR, baseY + bounds.minY * size, baseY + bounds.maxY * size, 3.0)) continue;
+          const ci = chunkFor(rowS, px, pz);
+          if (ci < 0) continue;
+          let waterY = -999;
+          if (!path.isCircuit) {
+            const dw = path.sampleExtendedDualWall(rowS);
+            if (py < dw.riverY + 9) waterY = dw.riverY;
+          }
+          out[ci].push({ x: px, y: baseY, z: pz, size, yaw, tiltX, tiltZ, waterY, groundY: py });
+          placed.push({ x: px, z: pz, r: fpR });
+          count++;
+        }
+      }
+    }
+  }
+  return out;
+}
+
 export function buildBiomeFormations(
   path: CanyonPath,
   uniforms: CanyonShaderUniforms,
@@ -1172,6 +1417,10 @@ export function buildBiomeFormations(
     return false;
   };
 
+  const fallenBlocks = worldGeo
+    ? placeFallenBlocks(path, theme, worldGeo, clearance, geos.bounds.fallen_blocks, isMobileLite, chunkCount, chunkSpan)
+    : null;
+
   for (let ci = 0; ci < chunkCount; ci++) {
     const sStart = ci * chunkSpan;
     const sEnd = (ci + 1) * chunkSpan;
@@ -1205,6 +1454,7 @@ export function buildBiomeFormations(
       glacial_slab: [],
       himalaya_serac: [],
       himalaya_thrust_slab: [],
+      fallen_blocks: [],
     };
 
     const pushFormation = (
@@ -1379,6 +1629,13 @@ export function buildBiomeFormations(
       }
     }
 
+    // 2b. Fallen block clusters at the foot of hard cliffs (placed up front: see placeFallenBlocks)
+    if (fallenBlocks) {
+      for (const fb of fallenBlocks[ci]) {
+        pushFormation('fallen_blocks', fb.x, fb.y, fb.z, fb.size, fb.size, fb.size, fb.yaw, fb.tiltX, fb.tiltZ, fb.waterY, fb.groundY);
+      }
+    }
+
     // 3. Riverbank Signature Formations (basalt palisades, marble ribs, hoodoo bases, alpine granite & Himalayan glacial seracs)
     if (
       !isMobileLite &&
@@ -1458,6 +1715,7 @@ export function buildBiomeFormations(
         inst.instanceMatrix.needsUpdate = true;
         inst.computeBoundingSphere();
         if (!isNear) inst.visible = false;
+        inst.userData.formationArch = arch;
         return inst;
       };
 
