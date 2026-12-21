@@ -154,6 +154,37 @@ export interface HeroBedRow {
   readonly blockMean: Float32Array;
   /** How strongly a bed shows its joints: 0 for beds the 2 m vertex grid cannot resolve, 1 from 4 m up. */
   readonly jointAmp: Float32Array;
+  /** Memo of `heroBlock` (see `HeroBlockMemo`); it never changes a result. */
+  readonly blockMemo: HeroBlockMemo;
+}
+
+/**
+ * Last `heroBlock` result per (bed, wall side) of one row. A terrain row reads the same few beds at one s for
+ * every hero vertex of a wall, so most calls repeat the previous one; the key holds every input, so a hit
+ * returns exactly what the computation would.
+ */
+interface HeroBlockMemo {
+  path: CanyonPath | null;
+  readonly s: Float64Array;
+  readonly sOff: Float64Array;
+  readonly side: Float64Array;
+  readonly factor: Float64Array;
+  readonly tone: Float64Array;
+}
+
+/** Wall sides kept apart in `HeroBlockMemo` (callers pass sideSeed 0-3). */
+const HERO_MEMO_SIDES = 4;
+
+function createHeroBlockMemo(beds: number): HeroBlockMemo {
+  const n = beds * HERO_MEMO_SIDES;
+  return {
+    path: null,
+    s: new Float64Array(n).fill(NaN),
+    sOff: new Float64Array(n),
+    side: new Float64Array(n),
+    factor: new Float64Array(n),
+    tone: new Float64Array(n),
+  };
 }
 
 /**
@@ -244,7 +275,7 @@ function createHeroBedRow(table: BedTable): HeroBedRow {
     blockMean[i] = Math.max(3, Math.min(18, 1.3 * t));
     jointAmp[i] = smoothstep(1.5, 4.0, t);
   }
-  return { table, profile, blockMean, jointAmp };
+  return { table, profile, blockMean, jointAmp, blockMemo: createHeroBlockMemo(table.count) };
 }
 
 function heroProfileAt(row: HeroBedRow, hM: number): number {
@@ -346,7 +377,36 @@ function dipJitter(sOff: number, salt: number): number {
 }
 
 const blockOut = { factor: 1, tone: 0.5 };
+/** Joint block factor and tone of bed `bed` at s (memoised in `beds.blockMemo`). */
 function heroBlock(
+  beds: HeroBedRow,
+  bed: number,
+  s: number,
+  sOff: number,
+  path: CanyonPath,
+  sideSeed: number
+): typeof blockOut {
+  const memo = beds.blockMemo;
+  if (memo.path !== path) {
+    memo.path = path;
+    memo.s.fill(NaN);
+  }
+  const slot = bed * HERO_MEMO_SIDES + (sideSeed & (HERO_MEMO_SIDES - 1));
+  if (memo.s[slot] === s && memo.sOff[slot] === sOff && memo.side[slot] === sideSeed) {
+    blockOut.factor = memo.factor[slot];
+    blockOut.tone = memo.tone[slot];
+    return blockOut;
+  }
+  computeHeroBlock(beds, bed, s, sOff, path, sideSeed);
+  memo.s[slot] = s;
+  memo.sOff[slot] = sOff;
+  memo.side[slot] = sideSeed;
+  memo.factor[slot] = blockOut.factor;
+  memo.tone[slot] = blockOut.tone;
+  return blockOut;
+}
+
+function computeHeroBlock(
   beds: HeroBedRow,
   bed: number,
   s: number,
