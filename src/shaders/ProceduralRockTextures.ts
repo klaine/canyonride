@@ -513,6 +513,8 @@ function createProceduralRockTexturesFromBuffers(
   const fbCliffH = new Float32Array(pTotal);
   const fbCliffArmData = new Uint8Array(pTotal * 4);
   const fbOnes = new Float32Array(pTotal).fill(1);
+  // Mean of the bed ramp below (1 - 0.08 - 0.18 / 2), kept as the softened beds' midpoint
+  const FB_BED_MEAN = 0.83;
 
   for (let y = 0; y < pSize; y++) {
     const v = y / pSize;
@@ -522,17 +524,21 @@ function createProceduralRockTexturesFromBuffers(
       const n1 = periodicFbm2(u, v, 6, 3, 101);
       const n2 = periodicFbm2(u, v, 18, 3, 211);
       const bed = smoothstep(0.08, 0.26, (v * 6 + (n1 - 0.5) * 0.35 + 10) % 1);
-      const h = bed * 0.5 + n2 * 0.35 + n1 * 0.15;
-      fbCliffH[idx] = h;
-      const ao = clamp01(0.55 + 0.45 * bed);
-      const lum = clamp01(0.45 + 0.35 * h);
+      // Beds soften like the photo's (scripts/deband_cliff_photo.py): albedo and AO keep 15% of the banding,
+      // relief 40%, so offline play does not paint 2.25 m stripes on every wall.
+      const bedTone = FB_BED_MEAN + (bed - FB_BED_MEAN) * 0.15;
+      const bedRelief = FB_BED_MEAN + (bed - FB_BED_MEAN) * 0.4;
+      const grain = n2 * 0.35 + n1 * 0.15;
+      fbCliffH[idx] = bedRelief * 0.5 + grain;
+      const ao = clamp01(0.55 + 0.45 * bedTone);
+      const lum = clamp01(0.45 + 0.35 * (bedTone * 0.5 + grain));
       const p4 = idx * 4;
       fbCliffDiffData[p4] = Math.round(lum * 165);
       fbCliffDiffData[p4 + 1] = Math.round(lum * 124);
       fbCliffDiffData[p4 + 2] = Math.round(lum * 88);
       fbCliffDiffData[p4 + 3] = 255;
       fbCliffArmData[p4] = Math.round(ao * 255);
-      fbCliffArmData[p4 + 1] = Math.round((0.88 - bed * 0.12) * 255);
+      fbCliffArmData[p4 + 1] = Math.round((0.88 - bedTone * 0.12) * 255);
       fbCliffArmData[p4 + 2] = 0;
       fbCliffArmData[p4 + 3] = 255;
     }

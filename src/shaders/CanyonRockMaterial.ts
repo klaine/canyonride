@@ -1202,6 +1202,9 @@ export function createCanyonRockMaterial(
         uniform sampler2D uCaprockDiff;
         uniform sampler2D uCaprockNor;
         uniform sampler2D uCaprockArm;
+        // Mean linear colour of cliff_side_diff_1k.jpg over that of rock_boulder_dry_diff_1k.jpg: tints the caprock
+        // grain of the micro layer to the bedded photo's mean on desert side walls (no hue or brightness shift)
+        #define CANYON_CAPROCK_TO_CLIFF vec3(0.533, 0.270, 0.127)
         uniform sampler2D uGravelDiff;
         uniform sampler2D uGravelNor;
         uniform sampler2D uBiomeRockDetail;
@@ -1407,6 +1410,12 @@ export function createCanyonRockMaterial(
 
           #ifdef CANYON_MOBILE_LITE
             // Fast-compiling mobile triplanar rock path (~10x fewer texture instructions for instant iOS Metal PSO compile!)
+            // No hex tiling here: an ALU-only wobble (about +-1.5 m, from the 19 m and 83 m noise already computed)
+            // keeps the 13.5 m photo tile off an exact world grid. The vertical part follows the 19 m noise, so the
+            // tile's top and bottom rows wave along the wall; the sideways part also waves with height (~27 m), so
+            // the photo's vertical joints are not plumb lines every tile.
+            float mWob = sin(wPos.y * 0.23 + midNoise * 6.2832) * 0.9;
+            rockSamplePos += vec3((macroNoise - 0.5) * 3.2 + mWob, (midNoise - 0.5) * 3.2, (0.5 - macroNoise) * 3.2 - mWob);
             if (isMountainBiome > 0.5) {
               rockPhotoCol = sampleTriplanarAlbedo(uCaprockDiff, uCaprockDiff, rockSamplePos, triW, scA * 1.15);
               rockArm = sampleTriplanarAoRough(uCaprockArm, uCaprockArm, rockSamplePos, triW, scA * 1.15);
@@ -1417,11 +1426,14 @@ export function createCanyonRockMaterial(
               macroOffW = sampleTriplanarWorldNormalOffset(uCliffNor, uCaprockNor, rockSamplePos, triW, scA);
             }
             #ifndef CANYON_FAR_MESA
-              if (camDist < 135.0) {
-                float microFade = 1.0 - smoothstep(65.0, 135.0, camDist);
+              if (camDist < 120.0) {
+                float microFade = 1.0 - smoothstep(60.0, 110.0, camDist);
                 vec3 mPos = rockSamplePos + vec3(19.3, 7.1, -13.7);
-                vec3 mCol = sampleTriplanarAlbedo(uCliffDiff, uCaprockDiff, mPos, triW, 0.235);
-                vec3 mOff = sampleTriplanarWorldNormalOffset(uCliffNor, uCaprockNor, mPos, triW, 0.235);
+                // Isotropic caprock grain (the bedded cliff photo is used at the macro scale only), tinted to the
+                // cliff photo's mean on desert side walls.
+                vec3 mCol = sampleTriplanarAlbedo(uCaprockDiff, uCaprockDiff, mPos, triW, 0.235);
+                vec3 mOff = sampleTriplanarWorldNormalOffset(uCaprockNor, uCaprockNor, mPos, triW, 0.235);
+                mCol *= mix(CANYON_CAPROCK_TO_CLIFF, vec3(1.0), max(triW.y, step(0.5, isMountainBiome)));
                 rockPhotoCol = mix(rockPhotoCol, rockPhotoCol * 0.54 + mCol * 0.46, microFade * 0.70);
                 microOffW = mOff * microFade;
                 // Single dominant-axis biome geological tap on mobile so basalt/marble/bryce/painted stay distinct.
@@ -1466,29 +1478,23 @@ export function createCanyonRockMaterial(
           }
 
           #ifndef CANYON_FAR_MESA
-            // Crisp stochastic ~4.2m fracture & block detail out to 155m (unified single-pass hex Albedo+Normal!)
-            if (camDist < 155.0) {
-              float microFade = 1.0 - smoothstep(82.0, 155.0, camDist);
+            // Crisp stochastic ~4.2m fracture & block detail out to 110m (unified single-pass hex Albedo+Normal).
+            // Isotropic caprock scan on every axis: the bedded cliff photo is used at the macro scale only, so its
+            // ledges do not repeat as 0.4 m stripes. Tinted to the cliff photo's mean on desert side walls (no hue
+            // or brightness shift), and gone by 110 m before the scan's blotches could read as a pattern.
+            if (camDist < 110.0) {
+              float microFade = 1.0 - smoothstep(70.0, 110.0, camDist);
               float scMicro = 0.235;
               vec3 mPos = rockSamplePos + vec3(19.3, 7.1, -13.7);
               vec3 mCol;
               vec3 mOff;
-              if (isMountainBiome > 0.5) {
-                sampleTriplanarHexAlbedoNormal(
-                  uCaprockDiff, uCaprockDiff,
-                  uCaprockNor, uCaprockNor,
-                  mPos, triW, scMicro,
-                  mCol, mOff
-                );
-              } else {
-                sampleTriplanarHexAlbedoNormal(
-                  uCliffDiff, uCaprockDiff,
-                  uCliffNor, uCaprockNor,
-                  mPos, triW, scMicro,
-                  mCol, mOff
-                );
-              }
-
+              sampleTriplanarHexAlbedoNormal(
+                uCaprockDiff, uCaprockDiff,
+                uCaprockNor, uCaprockNor,
+                mPos, triW, scMicro,
+                mCol, mOff
+              );
+              mCol *= mix(CANYON_CAPROCK_TO_CLIFF, vec3(1.0), max(triW.y, step(0.5, isMountainBiome)));
               rockPhotoCol = mix(rockPhotoCol, rockPhotoCol * 0.54 + mCol * 0.46, microFade * 0.72);
               microOffW = mOff * microFade;
             }
@@ -1498,12 +1504,7 @@ export function createCanyonRockMaterial(
                 float ultraNearFade = (1.0 - smoothstep(14.0, 36.0, camDist)) * smoothstep(0.75, 1.0, uTexSharpness);
                 vec3 uPos = rockSamplePos + vec3(-7.3, 11.1, 4.9);
                 vec3 uCol = sampleTriplanarAlbedo(uCaprockDiff, uCaprockDiff, uPos, triW, 0.96);
-                vec3 uOff;
-                if (isMountainBiome > 0.5) {
-                  uOff = sampleTriplanarWorldNormalOffset(uCaprockNor, uCaprockNor, uPos, triW, 0.96);
-                } else {
-                  uOff = sampleTriplanarWorldNormalOffset(uCliffNor, uCaprockNor, uPos, triW, 0.96);
-                }
+                vec3 uOff = sampleTriplanarWorldNormalOffset(uCaprockNor, uCaprockNor, uPos, triW, 0.96);
                 float uLum = clamp(dot(uCol, vec3(0.299, 0.587, 0.114)) / 0.262, 0.58, 1.44);
                 rockPhotoCol *= mix(1.0, uLum, ultraNearFade * 0.44);
                 microOffW += uOff * (0.58 * ultraNearFade);
@@ -1795,7 +1796,7 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
           #ifndef CANYON_FAR_MESA
             if (camDist < 145.0) {
               float slabW = 1.0 - smoothstep(90.0, 145.0, camDist);
-              vec3 slabTalusOff = sampleTriplanarWorldNormalOffset(uCliffNor, uCaprockNor, (wPos + vec3(4.1, 1.9, -6.3)) * 1.04, triW, 0.125);
+              vec3 slabTalusOff = sampleTriplanarWorldNormalOffset(uCaprockNor, uCaprockNor, (wPos + vec3(4.1, 1.9, -6.3)) * 1.04, triW, 0.125);
               rubbleOffW += slabTalusOff * (0.58 * slabW);
             }
             if (closePebbleW > 0.02) {
