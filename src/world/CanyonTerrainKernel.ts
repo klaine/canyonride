@@ -591,6 +591,56 @@ export function heroCliffSlabDisplacement(
   return { protrusion: rawProtrusion, yJitter };
 }
 
+/**
+ * Area-weighted vertex normals of an indexed triangle list, the same arithmetic in the same order as
+ * `BufferGeometry.computeVertexNormals` + `normalizeNormals` (three.js r187): per triangle cb = (C - B) x (A - B),
+ * added to each corner's float32 sum, then every sum scaled by 1 / (length || 1). So the result is bit-identical,
+ * without a geometry, Vector3 scratch or attribute accessors per corner.
+ */
+function computeIndexedVertexNormals(pos: Float32Array, index: Uint32Array): Float32Array {
+  const nrm = new Float32Array(pos.length);
+  for (let i = 0; i < index.length; i += 3) {
+    const a = index[i] * 3;
+    const b = index[i + 1] * 3;
+    const c = index[i + 2] * 3;
+    const bx = pos[b];
+    const by = pos[b + 1];
+    const bz = pos[b + 2];
+    const cbx = pos[c] - bx;
+    const cby = pos[c + 1] - by;
+    const cbz = pos[c + 2] - bz;
+    const abx = pos[a] - bx;
+    const aby = pos[a + 1] - by;
+    const abz = pos[a + 2] - bz;
+    const nx = cby * abz - cbz * aby;
+    const ny = cbz * abx - cbx * abz;
+    const nz = cbx * aby - cby * abx;
+    // Read all three corners before writing any, as three.js does (equal corners then add once)
+    const ax0 = nrm[a], ay0 = nrm[a + 1], az0 = nrm[a + 2];
+    const bx0 = nrm[b], by0 = nrm[b + 1], bz0 = nrm[b + 2];
+    const cx0 = nrm[c], cy0 = nrm[c + 1], cz0 = nrm[c + 2];
+    nrm[a] = ax0 + nx;
+    nrm[a + 1] = ay0 + ny;
+    nrm[a + 2] = az0 + nz;
+    nrm[b] = bx0 + nx;
+    nrm[b + 1] = by0 + ny;
+    nrm[b + 2] = bz0 + nz;
+    nrm[c] = cx0 + nx;
+    nrm[c + 1] = cy0 + ny;
+    nrm[c + 2] = cz0 + nz;
+  }
+  for (let i = 0; i < nrm.length; i += 3) {
+    const x = nrm[i];
+    const y = nrm[i + 1];
+    const z = nrm[i + 2];
+    const k = 1 / (Math.sqrt(x * x + y * y + z * z) || 1);
+    nrm[i] = x * k;
+    nrm[i + 1] = y * k;
+    nrm[i + 2] = z * k;
+  }
+  return nrm;
+}
+
 const MARCH_DISTS = [
   10, 18, 28, 40, 54, 70, 88, 108, 130, 155, 182, 212, 245, 280, 318, 360, 405, 455,
 ];
@@ -2916,12 +2966,7 @@ export function computeCanyonTerrainPayload(
   const chunks: SerializedChunkPayload[] = [];
   for (let pcIdx = 0; pcIdx < pendingChunks.length; pcIdx++) {
     const pc = pendingChunks[pcIdx];
-    const extGeo = new THREE.BufferGeometry();
-    extGeo.setAttribute('position', new THREE.BufferAttribute(pc.positions, 3));
-    extGeo.setIndex(new THREE.BufferAttribute(pc.indices, 1));
-    extGeo.computeVertexNormals();
-    const extNormals = extGeo.getAttribute('normal').array as Float32Array;
-    extGeo.dispose();
+    const extNormals = computeIndexedVertexNormals(pc.positions, pc.indices);
 
     const trim = (arr: Float32Array, itemSize: number) =>
       arr.slice(totalCols * itemSize, (pc.numRows + 1) * totalCols * itemSize);
