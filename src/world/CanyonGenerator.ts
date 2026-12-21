@@ -263,6 +263,7 @@ function createCanyonWorldAssembler(
     geo.setAttribute('aTrailInfo', new THREE.BufferAttribute(ch.trailInfos, 4));
     geo.setAttribute('aGeoMeta', new THREE.BufferAttribute(ch.geoMetas, 3));
     geo.setAttribute('aBounce', new THREE.BufferAttribute(ch.bounce, 4, true));
+    geo.setAttribute('aWallMeta', new THREE.BufferAttribute(ch.wallMetas, 4, true));
     geo.setIndex(new THREE.BufferAttribute(ch.indices, 1));
     geo.computeBoundingBox();
     geo.computeBoundingSphere();
@@ -410,6 +411,9 @@ function createCanyonWorldAssembler(
   };
 
   const finalize = (): CanyonWorldGeometry => {
+  // The worker bakes aWallMeta for terrain chunks only; every other mesh drawn with the terrain material (ramps,
+  // decks, arches, tunnels, the Moria hall, monoliths...) gets the neutral value, never WebGL's (0, 0, 0, 1) default.
+  fillNeutralWallMeta(group, rockMaterial);
 
   const sampleBedYFromProfile = (pts: { d: number; y: number }[], signedD: number): number => {
     if (signedD <= pts[0].d) return pts[0].y;
@@ -863,6 +867,24 @@ export async function assembleCanyonWorldFromPayloadAsync(
 
   onProgress?.(1.0, 'CANYON GEOMETRY READY');
   return assembler.finalize();
+}
+
+/** Neutral `aWallMeta` (no drip source, centre tone, no seep, sheltered from the rim) on every mesh under `root`
+ * drawn with `material` that has none yet. */
+function fillNeutralWallMeta(root: THREE.Object3D, material: THREE.Material): void {
+  root.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh || mesh.material !== material) return;
+    const geo = mesh.geometry;
+    if (geo.getAttribute('aWallMeta')) return;
+    const n = geo.getAttribute('position').count;
+    const data = new Uint8Array(n * 4);
+    for (let i = 0; i < n; i++) {
+      data[i * 4 + 1] = 128;
+      data[i * 4 + 3] = 255;
+    }
+    geo.setAttribute('aWallMeta', new THREE.BufferAttribute(data, 4, true));
+  });
 }
 
 function buildKickerMeshes(

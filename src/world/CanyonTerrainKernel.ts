@@ -35,6 +35,11 @@ export interface SerializedChunkPayload {
   normals: Float32Array;
   trailInfos: Float32Array;
   geoMetas: Float32Array;
+  /**
+   * Wall-scale weathering data, 4 normalized bytes per vertex (`aWallMeta`, baked per row in `computeCanyonTerrainPayload`): drip-source
+   * strength, weathering tone, seep propensity, rim shelter (1 - rim exposure). Neutral is (0, 128, 0, 255).
+   */
+  wallMetas: Uint8Array;
   /** Baked one-bounce wall light (see BounceLight.ts), 4 signed bytes per vertex. */
   bounce: Int8Array;
   uvs: Float32Array;
@@ -833,6 +838,8 @@ export function computeCanyonTerrainPayload(
   const leftLowTrailStartCol = leftHighTrailStartCol + leftHighTrailCols + leftMidCliffCols + leftHeroCols;
   const rightLowTrailStartCol = leftLowTrailStartCol + leftTrailCols + leftDropCols + riverCols + rightDropCols;
   const rightHighTrailStartCol = rightLowTrailStartCol + rightTrailCols + rightHeroCols + rightMidCliffCols;
+  // First column of the right canyon side for the aWallMeta bake (the middle river column)
+  const wallMetaMidCol = leftLowTrailStartCol + leftTrailCols + leftDropCols + 1;
 
   // Spatial 2D hash grid of 3D riding corridor envelopes on circuits:
   // 1) openCorridorSlices: bridges (including abutments & 180-deg hairpins!) + multi-level jump crossings
@@ -994,6 +1001,7 @@ export function computeCanyonTerrainPayload(
     positions: Float32Array;
     trailInfos: Float32Array;
     geoMetas: Float32Array;
+    wallMetas: Uint8Array;
     uvs: Float32Array;
     indices: number[];
     /** Per row: how roofed-over a trail tier is, and the columns that lie under that roof. */
@@ -1083,6 +1091,7 @@ export function computeCanyonTerrainPayload(
       : chunkRowPositions(path, sStart, actualStep, numRowsExt);
     const rowCover: PendingChunkData['rowCover'] = [];
     const geoMetas = new Float32Array(numRowsExt * totalCols * 3);
+    const wallMetas = new Uint8Array(numRowsExt * totalCols * 4);
     const uvs = new Float32Array(numRowsExt * totalCols * 2);
     const indices: number[] = [];
 
@@ -2491,6 +2500,59 @@ export function computeCanyonTerrainPayload(
         writeVert(wx, wy, wz, 1.2, 0.0, 0.0);
       }
 
+      // Wall-scale weathering per vertex (aWallMeta), from this row's finished positions. Along-wall keys use the
+      // row's s through sNoise2D (periodic on the ring canyon); the tone is keyed on world position.
+      for (let side = 0; side < 2; side++) {
+        const left = side === 0;
+        const salt = left ? 0 : 47.3;
+        const rimY = left ? leftRimY : rightRimY;
+        // Pour-off sources: ~46 m and ~17 m peaks along the rim, stronger under rim low points and side drainages
+        const peak = Math.max(0, sNoise2D(1 / 46, 131.7 + salt) * 0.7 + sNoise2D(1 / 17, 157.1 + salt) * 0.45 - 0.06);
+        const rimN = isMountain
+          ? 0
+          : left
+            ? path.isRingCanyon
+              ? path.noise.noise2D(nCoordA * 1.6, nCoordB * 1.6)
+              : path.noise.noise2D(nCoordA, nCoordB)
+            : path.noise.noise2D(path.isRingCanyon ? nCoordA + 19 : s * 0.0032, path.isRingCanyon ? nCoordB + 19 : 44.2);
+        const drain = left ? leftSideDrain : rightSideDrain;
+        const pour = Math.min(
+          1,
+          smoothstep(0.0, 0.4, peak) * (0.55 + 0.45 * smoothstep(0.5, -0.5, rimN)) * (1 + 0.7 * smoothstep(0.1, 0.5, drain))
+        );
+        // How far down the wall a rim curtain stays strong (70-220 m)
+        const reach = 145 + 75 * sNoise2D(1 / 120, 171.9 + salt);
+        // Seep-prone stretches (~30 m patches with ~9 m breakup): the shader puts them at hard-over-soft contacts
+        const seep = smoothstep(
+          0.05,
+          0.5,
+          sNoise2D(1 / 29, 191.3 + salt) * 0.75 + sNoise2D(1 / 9, 203.7 + salt) * 0.35 + 0.02
+        );
+        const c0 = left ? 0 : wallMetaMidCol;
+        const c1 = left ? wallMetaMidCol : totalCols;
+        for (let c = c0; c < c1; c++) {
+          const v = r * totalCols + c;
+          const vx = positions[v * 3];
+          const vy = positions[v * 3 + 1];
+          const vz = positions[v * 3 + 2];
+          const depth = rimY - vy;
+          const belowRim = smoothstep(-3, 6, depth);
+          const drip = pour * belowRim * (0.6 + 0.4 * Math.exp(-Math.max(0, depth) / reach));
+          // Broad weathering panels (iron-stained vs bleached), the baked twin of the shader's old macroWeather fbm:
+          // same ~100 m + ~300 m scales and height skew, scaled to its spread (sd 0.164 around 0.5)
+          const tone =
+            0.5 +
+            (path.noise.fbm2D(vx * 0.010 + vy * 0.008, vz * 0.010 + 3.4, 2) * 0.64 +
+              path.noise.noise2D(vx * 0.0033 + vy * 0.0026, vz * 0.0033 + 8.1) * 0.36) *
+              0.629;
+          const rimExposure = belowRim * (1 - smoothstep(4, 34, depth));
+          wallMetas[v * 4] = Math.round(Math.max(0, Math.min(1, drip)) * 255);
+          wallMetas[v * 4 + 1] = Math.round(Math.max(0, Math.min(1, tone)) * 255);
+          wallMetas[v * 4 + 2] = Math.round(Math.max(0, Math.min(1, seep * belowRim)) * 255);
+          wallMetas[v * 4 + 3] = Math.round((1 - Math.max(0, Math.min(1, rimExposure))) * 255);
+        }
+      }
+
       if (r >= 1 && r <= numRows) {
         const prevS = riverProfiles.length > 0 ? riverProfiles[riverProfiles.length - 1].s : -1e9;
         if (s > prevS + 0.25) {
@@ -2521,7 +2583,7 @@ export function computeCanyonTerrainPayload(
       }
     }
 
-    pendingChunks.push({ sStart, sEnd, numRows, positions, trailInfos, geoMetas, uvs, indices, rowCover });
+    pendingChunks.push({ sStart, sEnd, numRows, positions, trailInfos, geoMetas, wallMetas, uvs, indices, rowCover });
     onProgress?.(
       0.08 + ((ci + 1) / Math.max(1, chunkSpecs.length)) * 0.40,
       'SCULPTING CANYON TERRAIN',
@@ -2641,10 +2703,16 @@ export function computeCanyonTerrainPayload(
       meta[v * 3 + 1] = lit.shadowDeficit;
       meta[v * 3 + 2] = lit.skyDeficit;
     }
+    const wm = ch.wallMetas;
     for (const { cover, from, to } of ch.rowCover) {
       for (let v = Math.max(vStart, from); v < Math.min(vEnd, to); v++) {
         meta[v * 3 + 1] = Math.max(meta[v * 3 + 1], cover * 0.86);
         meta[v * 3 + 2] = Math.max(meta[v * 3 + 2], cover * TUNNEL_DARKNESS);
+        // No varnish, seeps or rim bleaching under a roof
+        const keep = 1 - cover;
+        wm[v * 4] = Math.round(wm[v * 4] * keep);
+        wm[v * 4 + 2] = Math.round(wm[v * 4 + 2] * keep);
+        wm[v * 4 + 3] = Math.round(255 - (255 - wm[v * 4 + 3]) * keep);
       }
     }
     onProgress?.(
@@ -2825,6 +2893,7 @@ export function computeCanyonTerrainPayload(
       normals: trim(extNormals, 3),
       trailInfos: trim(pc.trailInfos, 4),
       geoMetas: trim(pc.geoMetas, 3),
+      wallMetas: pc.wallMetas.slice(totalCols * 4, (pc.numRows + 1) * totalCols * 4),
       bounce,
       uvs: trim(pc.uvs, 2),
       indices: idxArr,

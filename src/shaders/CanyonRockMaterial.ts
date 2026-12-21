@@ -1129,7 +1129,11 @@ export function createCanyonRockMaterial(
            attribute vec4 aTrailInfo;
            attribute vec3 aGeoMeta;
            attribute vec4 aBounce;
+           // Baked wall weathering (worker, normalized bytes): drip source, weathering tone, seep, rim shelter.
+           // Every mesh drawn with this material carries it (CanyonGenerator fills neutral (0, 0.5, 0, 1) where none is baked)
+           attribute vec4 aWallMeta;
            varying vec4 vBounce;
+           varying vec4 vWallMeta;
            varying float vRut;
            varying float vSurface;
            varying vec2 vTrailInfo;
@@ -1157,6 +1161,7 @@ export function createCanyonRockMaterial(
            vRut = aTrailInfo.z;
            vSurface = aTrailInfo.w - 1.0;
            vBounce = aBounce;
+           vWallMeta = aWallMeta;
            vGeoMeta = aGeoMeta;
            vRockExtra = vec4(1.0, -999.0, -999.0, 0.0);
            vInstSeed = 0.5;`
@@ -1235,6 +1240,7 @@ export function createCanyonRockMaterial(
           varying float vRut;
           varying float vSurface;
           varying vec4 vBounce;
+          varying vec4 vWallMeta;
         #endif
         uniform float uWetness;
         uniform vec3 uBiomeBounceColor;
@@ -1821,8 +1827,16 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
         // Broad weathering panels (iron-stained pockets vs sun-bleached zones): a ~100 m fbm plus a ~300 m octave,
         // renormalised to the old spread, then scaled to about +-15% on soft units and +-23% on hard cliff formers.
         // Same centre tone as before, (1.0, 0.94, 0.88), so the walls' mean colour does not shift.
-        float macroWeather = 0.5 + ((canyonFbm2(wPos.xz * 0.010 + vec2(wPos.y * 0.008, 3.4)) - 0.5) * 0.64 +
-          (canyonNoise2(wPos.xz * 0.0033 + vec2(wPos.y * 0.0026, 8.1)) - 0.5) * 0.36) * (1.0 / 0.74);
+        // Terrain meshes read it from the worker's baked wall data (aWallMeta.g, the same scales and spread), which
+        // saves the fbm here; formations, prop rocks and far mesas keep the shader noise.
+        #ifdef CANYON_HAS_TRAIL
+          vec4 wallMeta = vWallMeta;
+          float macroWeather = wallMeta.g;
+        #else
+          const vec4 wallMeta = vec4(0.0, 0.5, 0.0, 1.0);
+          float macroWeather = 0.5 + ((canyonFbm2(wPos.xz * 0.010 + vec2(wPos.y * 0.008, 3.4)) - 0.5) * 0.64 +
+            (canyonNoise2(wPos.xz * 0.0033 + vec2(wPos.y * 0.0026, 8.1)) - 0.5) * 0.36) * (1.0 / 0.74);
+        #endif
         vec3 macroTone = max(vec3(1.0, 0.94, 0.88) + (macroWeather - 0.5) * vec3(0.28, 0.24, 0.16) *
           (1.4 * mix(0.75, 1.2, formationHardness)), vec3(0.55));
         rockDetailMult *= macroTone;${rockDbg(`
@@ -1968,12 +1982,38 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
           // along them). Not dot(wPos.xz, wallTan): hundreds of metres from the origin that jumps with every facet's
           // normal. Height enters only through a slow warp (a gentle meander) and the curtains' reach.
           float warpV = canyonNoise2(wPos.xz * 0.022 + vec2(wPos.y * 0.005, 1.3));
-          float broadCurtain = canyonFbm2(wPos.xz * 0.028 + warpV * vec2(0.9, -0.7));
           // ~6 m streaks inside each curtain, softened past 400 m so they never alias
           float fineStreak = canyonFbm2(wPos.xz * 0.16 + vec2(warpV * 1.4, 4.7));
           float streakFloor = mix(0.15, 0.60, smoothstep(400.0, 900.0, camDist));
-          // Where curtains run and where they stop (~130 m tall cells up the strata), so they do not span every wall
-          float curtainReach = canyonNoise2(wPos.xz * 0.012 + vec2(hStrat * 0.0075, 2.9));
+          #ifdef CANYON_HAS_TRAIL
+            // Terrain: curtains hang under the worker's pour-off sources (rim low points, side drainages, seeded
+            // ~46 m / ~17 m peaks along each wall, aWallMeta.r), so they run down the fall line of every row
+            float curtainGate = smoothstep(0.02, 0.35, wallMeta.r);
+            float scarGate = 1.0 - smoothstep(0.05, 0.35, wallMeta.r);
+            // Each ~6 m streak hangs its own length below the lip (longer under a strong pour-off), so a curtain ends
+            // in ragged drips instead of a straight lower edge
+            float lipReach = mix(14.0, 120.0, wallMeta.r) * mix(0.25, 1.0, smoothstep(0.25, 0.75, fineStreak));
+            // Water from a rim pour-off runs the whole wall, so under one the curtain does not need a lip to hang from
+            // (half strength between lips), and it stains moderately hard rock too
+            float lipFloor = 0.6 * smoothstep(0.05, 0.40, wallMeta.r);
+            float varnishHardLo = 0.30;
+            // Crisper streaks than the shader-only curtains: separate drips rather than one smudge per curtain
+            float streakTerm = mix(mix(0.06, 0.55, smoothstep(300.0, 900.0, camDist)), 1.0, smoothstep(0.42, 0.58, fineStreak));
+            const float bodyFloor = 0.30;
+            const float varnishDark = 0.66;
+          #else
+            float broadCurtain = canyonFbm2(wPos.xz * 0.028 + warpV * vec2(0.9, -0.7));
+            // Where curtains run and where they stop (~130 m tall cells up the strata), so they do not span every wall
+            float curtainReach = canyonNoise2(wPos.xz * 0.012 + vec2(hStrat * 0.0075, 2.9));
+            float curtainGate = smoothstep(0.15, 0.45, curtainReach) * smoothstep(0.42, 0.74, broadCurtain);
+            float scarGate = smoothstep(0.30, 0.60, 1.0 - curtainReach);
+            float lipReach = mix(20.0, 120.0, smoothstep(0.25, 0.75, warpV));
+            const float lipFloor = 0.0;
+            const float varnishHardLo = 0.42;
+            float streakTerm = mix(streakFloor, 1.0, smoothstep(0.36, 0.64, fineStreak));
+            const float bodyFloor = 0.15;
+            const float varnishDark = 0.58;
+          #endif
           // Down its length a curtain thins, breaks and resumes: a value noise over xz (~11 m) blended between layers
           // ~34 m apart up the strata (so nothing slants), instead of one uniform bar with ruler-straight sides
           float cbK = hStrat * (1.0 / 34.0);
@@ -1984,11 +2024,10 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
             canyonNoise2(cbUv + (cbI + 1.0) * vec2(7.31, 3.17)),
             smoothstep(0.0, 1.0, cbK - cbI)
           );
-          float hardCliff = smoothstep(0.42, 0.85, formationHardness);
+          float hardCliff = smoothstep(varnishHardLo, 0.85, formationHardness);
           // Varnish hangs from hard lips: full strength just under a lip, fading over 20-120 m down (per curtain),
           // none above the highest lip. bedData.a is the depth below the nearest lip at or above this pixel.
-          float lipReach = mix(20.0, 120.0, smoothstep(0.25, 0.75, warpV));
-          float lipAnchor = exp(-bedData.a / lipReach);${rockDbg(`
+          float lipAnchor = max(exp(-bedData.a / lipReach), lipFloor);${rockDbg(`
           #ifdef CANYON_ROCK_DEBUG
             if (RDBG(131072)) lipAnchor = 1.0;
           #endif`)}
@@ -1999,18 +2038,17 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
             (1.0 - rubbleMask * 0.75) *
             (1.0 - uBiomeGeoStyle.y) *
             smoothstep(0.14, 0.28, strataCoord) *
-            smoothstep(0.15, 0.45, curtainReach) *
+            curtainGate *
             lipAnchor *
-            smoothstep(0.42, 0.74, broadCurtain) *
-            mix(0.15, 1.0, smoothstep(0.30, 0.70, curtainBody)) *
-            mix(streakFloor, 1.0, smoothstep(0.36, 0.64, fineStreak));
-          rockAlbedo = mix(rockAlbedo, vec3(0.058, 0.040, 0.038) * mix(vec3(1.0), rockDetailMult, 0.78), varnishMask * 0.58);
+            mix(bodyFloor, 1.0, smoothstep(0.30, 0.70, curtainBody)) *
+            streakTerm;
+          rockAlbedo = mix(rockAlbedo, vec3(0.058, 0.040, 0.038) * mix(vec3(1.0), rockDetailMult, 0.78), varnishMask * varnishDark);
           // Varnish is a smooth clay-manganese skin: a little glossier than the bare rock
           varnishGloss = varnishMask;
 
           // Freshly sheared rockfall scars expose brighter unweathered stone between dark varnish drapes; plumb
           // columns too, cut to length where the curtains stop (a fresh scar has not varnished yet)
-          float scarNoise = canyonFbm2(wPos.xz * 0.019 + vec2(11.4, 5.2)) * smoothstep(0.30, 0.60, 1.0 - curtainReach);
+          float scarNoise = canyonFbm2(wPos.xz * 0.019 + vec2(11.4, 5.2)) * scarGate;
           float scarMask =
             cliffVertical *
             (1.0 - varnishMask) *
@@ -2021,6 +2059,49 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
           vec3 freshRockCol = (strataSample.rgb * 1.28 + vec3(0.048, 0.032, 0.020)) * mix(vec3(1.0), rockDetailMult, 0.82);
           rockAlbedo = mix(rockAlbedo, freshRockCol, scarMask * 0.50);
         }
+        #endif
+
+        // --- BAKED WALL WEATHERING (aWallMeta): phone varnish, seeps at hard-over-soft contacts, rim bleaching ---
+        float wetGloss = 0.0;
+        #ifdef CANYON_HAS_TRAIL
+          #ifdef CANYON_MOBILE_LITE
+          // Phones: the same pour-off curtains as desktop, hung under lips by the bed data, with one value noise for
+          // streaks (in place of the desktop's 6 fbm / noise calls); the macroWeather bake above saved four
+          if (wallMeta.r > 0.02 && cliffVertical > 0.5 && uBiomeGeoStyle.y < 0.99 && rubbleMask < 0.98${rockDbg(' && !RDBG(128)')}) {
+            float mStreak = canyonNoise2(wPos.xz * 0.16 + vec2(wPos.y * 0.004, 4.7));
+            float mVarnish =
+              smoothstep(0.55, 0.95, cliffVertical) *
+              smoothstep(0.30, 0.85, formationHardness) *
+              (1.0 - rubbleMask * 0.75) *
+              (1.0 - uBiomeGeoStyle.y) *
+              smoothstep(0.14, 0.28, strataCoord) *
+              max(exp(-bedData.a / (mix(14.0, 120.0, wallMeta.r) * mix(0.25, 1.0, smoothstep(0.25, 0.75, mStreak)))),
+                0.6 * smoothstep(0.05, 0.40, wallMeta.r)) *
+              smoothstep(0.02, 0.35, wallMeta.r) *
+              mix(mix(0.30, 0.70, smoothstep(300.0, 700.0, camDist)), 1.0, smoothstep(0.30, 0.70, mStreak));
+            rockAlbedo = mix(rockAlbedo, vec3(0.058, 0.040, 0.038) * mix(vec3(1.0), rockDetailMult, 0.78), mVarnish * 0.62);
+            varnishGloss = mVarnish;
+          }
+          #endif
+          // Seeps: water stops on the softer bed under a hard one and leaks out along the contact, darkening a band
+          // 1-4 m either side (longer below) on seep-prone stretches (aWallMeta.b). Widened to the pixel footprint with
+          // the strength scaled down, so far walls keep the same mean darkening without a sub-pixel line.
+          if (wallMeta.b > 0.01 && cliffVertical > 0.2${rockDbg(' && !RDBG(524288)')}) {
+            float seepW = (1.0 + 3.0 * wallMeta.b) * mix(1.0, 2.4, step(bedSide, -0.25));
+            float seepWpx = max(seepW, hStratFw * 1.5);
+            float seepMask =
+              wallMeta.b *
+              smoothstep(0.06, 0.25, -bedData.g) *
+              exp(-bedData.r / seepWpx) * (seepW / seepWpx) *
+              smoothstep(0.2, 0.6, cliffVertical) *
+              (1.0 - rubbleMask * 0.6) *
+              (1.0 - uBiomeGeoStyle.y * 0.7);
+            rockAlbedo *= mix(vec3(1.0), vec3(0.60, 0.62, 0.64), seepMask * 0.85);
+            wetGloss = seepMask;
+          }
+          // Rim bleaching: the top ~30 m of a wall below the rim (aWallMeta.a = 1 - exposure) is paler and greyer
+          float rimExposure = (1.0 - wallMeta.a) * smoothstep(0.15, 0.5, cliffVertical)${rockDbg(' * (RDBG(1048576) ? 0.0 : 1.0)')};
+          rockAlbedo = mix(rockAlbedo, vec3(dot(rockAlbedo, vec3(0.30, 0.59, 0.11))) * 1.10 + 0.012, rimExposure * 0.14);
         #endif
 
         // --- ALPINE MEADOW GRASS & MOSS, HIGH-ALTITUDE SNOWPACK & BLUE GLACIAL ICE (WORLD-Y ZONATION) ---
@@ -2478,6 +2559,7 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
           if (RDBG(8192)) finalAlbedo = vec3(0.30);
           if (RDBG(4096)) finalAlbedo = triW * 0.55;
           if (RDBG(262144)) finalAlbedo = vec3(clamp(bedData.r * 0.5, 0.0, 1.0), clamp(bedSide * 0.5 + 0.5, 0.0, 1.0), clamp(bedData.b / 20.0, 0.0, 1.0)) * 0.6;
+          if (RDBG(2097152)) finalAlbedo = vec3(wallMeta.r, wallMeta.b, 1.0 - wallMeta.a) * 0.7;
         #endif`)}
         diffuseColor.rgb *= finalAlbedo;
         `
@@ -2488,7 +2570,7 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
         // Biome-calibrated rock roughness: matte chalk/clay in Bryce/Painted, satin water-worn sheen in Marble/Black Gorge
         float baseRockRough = mix(0.96, 0.84, formationHardness) + uBiomeParams.y;
         float rockRough = clamp(mix(baseRockRough, max(rockArm.y + uBiomeParams.y * 0.55, 0.60), 0.42), 0.60, 0.98);
-        rockRough -= varnishGloss * 0.10;
+        rockRough -= varnishGloss * 0.10 + wetGloss * 0.14;
         rockRough = mix(rockRough, 0.96, rubbleMask * 0.75);
         rockRough = mix(rockRough, clamp(0.84 + uBiomeParams.y * 0.45, 0.64, 0.92), slickrockMask * 0.70);
         rockRough = mix(rockRough, 0.93, propContactSoften * 0.85);

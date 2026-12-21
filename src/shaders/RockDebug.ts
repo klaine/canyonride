@@ -46,6 +46,12 @@ export const ROCK_DEBUG_BITS = {
   lipVarnishOff: 131072,
   /** Albedo shows the bed data: red = metres to the nearest contact / 2, green = side (0 below, 1 above), blue = bed thickness / 20 m */
   bedDataView: 262144,
+  /** Baked seeps at hard-over-soft contacts off (aWallMeta.b) */
+  seepOff: 524288,
+  /** Baked rim bleaching off (aWallMeta.a) */
+  rimBleachOff: 1048576,
+  /** Albedo shows the baked wall data: red = drip source, green = seep, blue = rim exposure */
+  wallMetaView: 2097152,
 } as const;
 
 export const ROCK_DEBUG_UNIFORM: { value: number } = { value: 0 };

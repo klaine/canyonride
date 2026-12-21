@@ -75,7 +75,7 @@ test('terrain payload is a pure function of seed and options: two builds give id
   };
   for (let i = 0; i < a.chunks.length; i++) {
     const x = a.chunks[i], y = b.chunks[i];
-    for (const k of ['positions', 'normals', 'trailInfos', 'geoMetas', 'bounce', 'uvs', 'indices'] as const) {
+    for (const k of ['positions', 'normals', 'trailInfos', 'geoMetas', 'wallMetas', 'bounce', 'uvs', 'indices'] as const) {
       same(x[k], y[k], `chunk ${i} ${k}`);
     }
   }
@@ -203,6 +203,11 @@ test('chunk boundary rows match their neighbours', () => {
             const na = a.normals[(last + col) * 3 + k], nb = b.normals[col * 3 + k];
             assert.ok(Math.abs(na - nb) < 1e-3, `${label(c)}: seam ${i} col ${col} normal ${na} vs ${nb}`);
           }
+        }
+        // Baked wall weathering (aWallMeta) is keyed on s and world position, so it meets too (lap seam included)
+        for (let k = 0; k < 4; k++) {
+          const wa = a.wallMetas[(last + col) * 4 + k], wb = b.wallMetas[col * 4 + k];
+          assert.ok(Math.abs(wa - wb) <= 1, `${label(c)}: seam ${i} col ${col} wall meta ${k}: ${wa} vs ${wb}`);
         }
         if (sameStep) seams++;
       }
