@@ -277,6 +277,14 @@ function heroStrataAt(beds: HeroBedProfile, x: number, z: number, y: number): ty
   return heroStrataOut;
 }
 
+/** Boundary k of `jitteredCell`'s grid (a plain function, so a call allocates no closure). */
+function cellBound(k: number, salt: number, jitter: number, period: number, shiftScale: number, shiftSalt: number): number {
+  const kk = period > 0 ? ((k % period) + period) % period : k;
+  let b = k + jitter * (2 * hash11(kk * 1.618 + salt) - 1);
+  if (shiftScale !== 0) b += shiftScale * (2 * hash11(kk * 2.173 + shiftSalt) - 1);
+  return b;
+}
+
 /** Result of `jitteredCell` (module scratch; read it before the next call). */
 const cellOut = { k: 0, f: 0, width: 1 };
 /**
@@ -286,26 +294,20 @@ const cellOut = { k: 0, f: 0, width: 1 };
  */
 function jitteredCell(x: number, salt: number, jitter: number, period: number, shiftScale = 0, shiftSalt = 0): typeof cellOut {
   const k0 = Math.floor(x);
-  const bound = (k: number): number => {
-    const kk = period > 0 ? ((k % period) + period) % period : k;
-    let b = k + jitter * (2 * hash11(kk * 1.618 + salt) - 1);
-    if (shiftScale !== 0) b += shiftScale * (2 * hash11(kk * 2.173 + shiftSalt) - 1);
-    return b;
-  };
-  const b0 = bound(k0);
+  const b0 = cellBound(k0, salt, jitter, period, shiftScale, shiftSalt);
   let k: number;
   let lo: number;
   let hi: number;
   if (x < b0) {
     k = k0 - 1;
-    lo = bound(k0 - 1);
+    lo = cellBound(k0 - 1, salt, jitter, period, shiftScale, shiftSalt);
     hi = b0;
   } else {
-    const b1 = bound(k0 + 1);
+    const b1 = cellBound(k0 + 1, salt, jitter, period, shiftScale, shiftSalt);
     if (x >= b1) {
       k = k0 + 1;
       lo = b1;
-      hi = bound(k0 + 2);
+      hi = cellBound(k0 + 2, salt, jitter, period, shiftScale, shiftSalt);
     } else {
       k = k0;
       lo = b0;
