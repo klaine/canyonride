@@ -2665,9 +2665,20 @@ export function computeCanyonTerrainPayload(
         );
         const c0 = left ? 0 : wallMetaMidCol;
         const c1 = left ? wallMetaMidCol : totalCols;
+        // From 34 m under the rim down, belowRim is exactly 1 and rimExposure exactly 0, so seep and shelter are
+        // the row's constants and only the drip decay is per vertex (none at all without a pour-off).
+        const deepSeep = Math.round(Math.max(0, Math.min(1, seep)) * 255);
         for (let c = c0; c < c1; c++) {
           const v = r * totalCols + c;
           const depth = rimY - positions[v * 3 + 1];
+          if (depth >= 34) {
+            wallMetas[v * 4] =
+              pour === 0 ? 0 : Math.round(Math.max(0, Math.min(1, pour * (0.6 + 0.4 * Math.exp(-depth / reach)))) * 255);
+            wallMetas[v * 4 + 1] = 128;
+            wallMetas[v * 4 + 2] = deepSeep;
+            wallMetas[v * 4 + 3] = 255;
+            continue;
+          }
           const belowRim = smoothstep(-3, 6, depth);
           const drip = pour * belowRim * (0.6 + 0.4 * Math.exp(-Math.max(0, depth) / reach));
           const rimExposure = belowRim * (1 - smoothstep(4, 34, depth));
