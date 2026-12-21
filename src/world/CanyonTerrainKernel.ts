@@ -1658,8 +1658,16 @@ export function computeCanyonTerrainPayload(
        * under chutes (a per-column noise along the wall).
        */
       /** 0..1 cone swell of a talus apron along the wall: cones some 20-25 units of s wide, a few per 100. */
-      const apronGully = (salt: number): number =>
-        smoothstep(0.2, 0.85, 1.0 - Math.abs(sNoise2D(APRON_GULLY_FREQ, 2.3, salt)) * 2.0);
+      // Depends on the row's s and the salt only, and a wall asks for one salt column after column: keep the last.
+      let gullySalt = NaN;
+      let gullyLast = 0;
+      const apronGully = (salt: number): number => {
+        if (salt !== gullySalt) {
+          gullySalt = salt;
+          gullyLast = smoothstep(0.2, 0.85, 1.0 - Math.abs(sNoise2D(APRON_GULLY_FREQ, 2.3, salt)) * 2.0);
+        }
+        return gullyLast;
+      };
       const upperApron = (
         wy: number,
         dip: number,
