@@ -2027,7 +2027,9 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
           float hardCliff = smoothstep(varnishHardLo, 0.85, formationHardness);
           // Varnish hangs from hard lips: full strength just under a lip, fading over 20-120 m down (per curtain),
           // none above the highest lip. bedData.a is the depth below the nearest lip at or above this pixel.
-          float lipAnchor = max(exp(-bedData.a / lipReach), lipFloor);${rockDbg(`
+          // Kept provably finite (exponent capped, divisor >= 1 m, mask clamped below): on SwiftShader this term came out
+          // non-finite on a few far-wall pixels and drew world-locked pure-black dots; exp(-40) already reads as 0
+          float lipAnchor = max(exp(-min(bedData.a / max(lipReach, 1.0), 40.0)), lipFloor);${rockDbg(`
           #ifdef CANYON_ROCK_DEBUG
             if (RDBG(131072)) lipAnchor = 1.0;
           #endif`)}
@@ -2042,6 +2044,7 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
             lipAnchor *
             mix(bodyFloor, 1.0, smoothstep(0.30, 0.70, curtainBody)) *
             streakTerm;
+          varnishMask = clamp(varnishMask, 0.0, 1.0);
           rockAlbedo = mix(rockAlbedo, vec3(0.058, 0.040, 0.038) * mix(vec3(1.0), rockDetailMult, 0.78), varnishMask * varnishDark);
           // Varnish is a smooth clay-manganese skin: a little glossier than the bare rock
           varnishGloss = varnishMask;
@@ -2075,7 +2078,7 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
               (1.0 - rubbleMask * 0.75) *
               (1.0 - uBiomeGeoStyle.y) *
               smoothstep(0.14, 0.28, strataCoord) *
-              max(exp(-bedData.a / (mix(14.0, 120.0, wallMeta.r) * mix(0.25, 1.0, smoothstep(0.25, 0.75, mStreak)))),
+              max(exp(-min(bedData.a / (mix(14.0, 120.0, wallMeta.r) * mix(0.25, 1.0, smoothstep(0.25, 0.75, mStreak))), 40.0)),
                 0.6 * smoothstep(0.05, 0.40, wallMeta.r)) *
               smoothstep(0.02, 0.35, wallMeta.r) *
               mix(mix(0.30, 0.70, smoothstep(300.0, 700.0, camDist)), 1.0, smoothstep(0.30, 0.70, mStreak));
