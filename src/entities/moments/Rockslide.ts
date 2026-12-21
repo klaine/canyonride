@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { SeededRandom } from '../../core/SeededRandom';
 import type { CanyonPath } from '../../world/CanyonPath';
 import type { Stretch } from '../../world/RunLayout';
-import { computeStrataCoord, sampleFormationColor } from '../../world/StrataProfile';
+import { computeStrataCoord, computeStrataFacies } from '../../world/StrataProfile';
+import { sampleFormationColor, type StrataTexture } from '../../world/StrataTexture';
 import type { BikePhysics } from '../BikePhysics';
 import type { Moment, MomentStage } from './Moment';
 
@@ -55,7 +56,13 @@ export class Rockslide implements Moment {
   private front = 0;
   private swallowCooldown = 0;
 
-  constructor(stretch: Stretch, stage: MomentStage, boulder: THREE.BufferGeometry, material: THREE.Material) {
+  constructor(
+    stretch: Stretch,
+    stage: MomentStage,
+    boulder: THREE.BufferGeometry,
+    material: THREE.Material,
+    private readonly strata: StrataTexture
+  ) {
     this.stretch = stretch;
     this.stage = stage;
     this.rng = new SeededRandom(`${stage.path.seed}-rockslide`);
@@ -149,7 +156,7 @@ export class Rockslide implements Moment {
   }
 
   private colorInstance(index: number, wx: number, wy: number, wz: number, variant: number): void {
-    sampleBiomeRockColor(this.stage.path, wx, wy, wz, variant, this.color);
+    sampleBiomeRockColor(this.stage.path, this.strata, wx, wy, wz, variant, this.color);
     this.mesh.setColorAt(index, this.color);
     if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
   }
@@ -312,6 +319,7 @@ export class Rockslide implements Moment {
  */
 function sampleBiomeRockColor(
   path: CanyonPath,
+  strata: StrataTexture,
   wx: number,
   wy: number,
   wz: number,
@@ -354,8 +362,12 @@ function sampleBiomeRockColor(
   }
 
   // Desert canyon biomes: sample directly from the local cliff's stratigraphic column with natural band scatter
-  const strataT = THREE.MathUtils.clamp(computeStrataCoord(wx, wy, wz) + (variant - 0.5) * 0.075, 0, 1);
-  sampleFormationColor(theme.formations, strataT, out);
+  const strataT = THREE.MathUtils.clamp(
+    computeStrataCoord(wx, wy, wz, path.strataMaxY) + (variant - 0.5) * 0.075,
+    0,
+    1
+  );
+  sampleFormationColor(strata, strataT, computeStrataFacies(wx, wz, strata.faciesOffset), out);
   // Subtle freshly-sheared rock brightness lift & per-rock value variation
   return out.multiplyScalar(0.92 + v2 * 0.22);
 }

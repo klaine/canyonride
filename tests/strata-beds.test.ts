@@ -65,7 +65,7 @@ const columns = new Map<string, StrataColumn>();
 function columnOf(seed: string): StrataColumn {
   let c = columns.get(seed);
   if (!c) {
-    c = createStrataColumn(createCanyonTheme(seed).formations, seed);
+    c = createStrataColumn(createCanyonTheme(seed).formations);
     columns.set(seed, c);
   }
   return c;
@@ -123,7 +123,7 @@ test('hardness and retreat LUTs are unchanged by building bed tables', () => {
     for (let row = 0; row < ROWS; row++) createBedTable(col, seed, maxY, row);
     assert.equal(fnv(col.hardnessLut), hard, `${seed} hardnessLut after createBedTable`);
     assert.equal(fnv(col.retreatLut), retreat, `${seed} retreatLut after createBedTable`);
-    const fresh = createStrataColumn(createCanyonTheme(seed).formations, seed);
+    const fresh = createStrataColumn(createCanyonTheme(seed).formations);
     assert.equal(fnv(fresh.hardnessLut), hard, `${seed} fresh hardnessLut`);
     assert.equal(fnv(fresh.retreatLut), retreat, `${seed} fresh retreatLut`);
   }
@@ -134,7 +134,7 @@ test('same inputs give identical tables; rows and seeds differ', () => {
     const col = columnOf(seed);
     const a0 = tableSignature(createBedTable(col, seed, maxY, 0));
     assert.equal(tableSignature(createBedTable(col, seed, maxY, 0)), a0, seed);
-    const freshCol = createStrataColumn(createCanyonTheme(seed).formations, seed);
+    const freshCol = createStrataColumn(createCanyonTheme(seed).formations);
     assert.equal(tableSignature(createBedTable(freshCol, seed, maxY)), a0, `${seed} default row is 0`);
     const a3 = tableSignature(createBedTable(col, seed, maxY, 3));
     assert.equal(tableSignature(createBedTable(col, seed, maxY, 3)), a3, `${seed} row 3`);

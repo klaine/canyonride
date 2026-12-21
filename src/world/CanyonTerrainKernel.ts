@@ -363,7 +363,7 @@ export function computeCanyonTerrainPayload(
 ): CanyonTerrainPayload {
   onProgress?.(0.02, 'TRACING CANYON PATH');
   const effTheme = existing?.theme ?? createCanyonTheme(seed, customOptions);
-  const strataCol = existing?.strataCol ?? createStrataColumn(effTheme.formations, seed);
+  const strataCol = existing?.strataCol ?? createStrataColumn(effTheme.formations);
   const path =
     existing?.path ??
     new CanyonPath(seed, effTheme, customOptions.route, {

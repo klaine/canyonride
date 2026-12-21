@@ -1,4 +1,3 @@
-import * as THREE from 'three';
 import { hashSeed } from '../core/SeededRandom';
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
@@ -8,33 +7,6 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 
 function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
-}
-
-function hash1i(n: number): number {
-  let x = Math.imul(n ^ 0x9e3779b9, 0x85ebca6b);
-  x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35);
-  return ((x ^ (x >>> 16)) >>> 0) / 4294967296;
-}
-
-function noise1D(x: number, seedHash = 0): number {
-  const i = Math.floor(x);
-  const f = x - i;
-  const u = f * f * (3 - 2 * f);
-  return hash1i(i ^ seedHash) * (1 - u) + hash1i((i + 1) ^ seedHash) * u;
-}
-
-function strataFbm1D(t: number, seedHash = 0): number {
-  let sum = 0;
-  let amp = 0.5;
-  let norm = 0;
-  let freq = 34.0;
-  for (let o = 0; o < 4; o++) {
-    sum += amp * noise1D(t * freq + o * 19.7, seedHash);
-    norm += amp;
-    freq *= 2.13;
-    amp *= 0.5;
-  }
-  return sum / norm;
 }
 
 export const STRATA_MAX_ELEVATION = 595.0;
@@ -72,6 +44,82 @@ float canyonStrataCoord(vec3 wp) {
 }
 `;
 
+/** Lattice frequency of the lateral facies noise: one cell per ~0.9 km of canyon. */
+export const STRATA_FACIES_FREQ = 0.0011;
+/** Contrast stretch on the value noise, so the outer facies rows show up as often as the middle ones. */
+export const STRATA_FACIES_STRETCH = 1.6;
+
+/**
+ * Per-seed lattice offset of the facies noise (`uStrataFacies`), so every seed's units change tone in
+ * different places. Lattice units, always in [256, 512): keeps cells positive for any world position.
+ */
+export function strataFaciesOffset(seed: string): { x: number; z: number } {
+  const h = hashSeed(`${seed}-facies`) >>> 0;
+  return { x: 256 + (h & 0xffff) / 256, z: 256 + (h >>> 16) / 256 };
+}
+
+function faciesHash(cx: number, cz: number): number {
+  let h = (Math.imul(cx, 0x8da6b343) + Math.imul(cz, 0xd8163841)) >>> 0;
+  h ^= h >>> 15;
+  h = Math.imul(h, 0x2c1b3c6d);
+  h ^= h >>> 12;
+  h = Math.imul(h, 0x297a2d39);
+  h ^= h >>> 15;
+  return (h >>> 8) / 16777216;
+}
+
+const FACIES_FREQ_F32 = Math.fround(STRATA_FACIES_FREQ);
+
+/**
+ * Lateral facies coordinate in [0, 1] at world (x, z): which facies row of the strata colour texture a wall
+ * shows (`createStrataTexture`). Integer-hashed value noise, CPU twin of `canyonStrataFacies`
+ * (`CANYON_STRATA_FACIES_GLSL`): the lattice values are bit-identical (uint hash), the blend is float32-rounded
+ * here so the two agree to ~1e-6.
+ */
+export function computeStrataFacies(wx: number, wz: number, offset: { readonly x: number; readonly z: number }): number {
+  const f32 = Math.fround;
+  const px = f32(f32(f32(wx) * FACIES_FREQ_F32) + f32(offset.x));
+  const pz = f32(f32(f32(wz) * FACIES_FREQ_F32) + f32(offset.z));
+  const ix = Math.floor(px);
+  const iz = Math.floor(pz);
+  const fx = px - ix;
+  const fz = pz - iz;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uz = fz * fz * (3 - 2 * fz);
+  const a = faciesHash(ix, iz);
+  const b = faciesHash(ix + 1, iz);
+  const c = faciesHash(ix, iz + 1);
+  const d = faciesHash(ix + 1, iz + 1);
+  const n = (a + (b - a) * ux) * (1 - uz) + (c + (d - c) * ux) * uz;
+  return clamp01((n - 0.5) * STRATA_FACIES_STRETCH + 0.5);
+}
+
+/** GLSL twin of `computeStrataFacies`; needs `uniform vec2 uStrataFacies` (= `strataFaciesOffset(seed)`). */
+export const CANYON_STRATA_FACIES_GLSL = /* glsl */ `
+float canyonFaciesHash(uvec2 c) {
+  uint h = c.x * 0x8da6b343u + c.y * 0xd8163841u;
+  h ^= h >> 15u;
+  h *= 0x2c1b3c6du;
+  h ^= h >> 12u;
+  h *= 0x297a2d39u;
+  h ^= h >> 15u;
+  return float(h >> 8u) * (1.0 / 16777216.0);
+}
+float canyonStrataFacies(vec2 xz) {
+  vec2 p = xz * ${STRATA_FACIES_FREQ.toFixed(4)} + uStrataFacies;
+  vec2 i = floor(p);
+  vec2 f = p - i;
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  uvec2 c = uvec2(i);
+  float n = mix(
+    mix(canyonFaciesHash(c), canyonFaciesHash(c + uvec2(1u, 0u)), u.x),
+    mix(canyonFaciesHash(c + uvec2(0u, 1u)), canyonFaciesHash(c + uvec2(1u, 1u)), u.x),
+    u.y
+  );
+  return clamp((n - 0.5) * ${STRATA_FACIES_STRETCH.toFixed(2)} + 0.5, 0.0, 1.0);
+}
+`;
+
 export interface FormationUnit {
   name: string;
   t0: number;
@@ -90,7 +138,6 @@ export interface StrataColumn {
   formations: readonly FormationUnit[];
   hardnessLut: Float32Array;
   retreatLut: Float32Array;
-  texture: THREE.DataTexture;
   sampleFormationHardness: (strataT: number) => number;
   sampleFormationRetreat: (strataT: number) => number;
   canyonCliffAndTalusProfile: (
@@ -123,7 +170,11 @@ export const DEFAULT_FORMATIONS: readonly FormationUnit[] = [
 
 const LUT_SIZE = 512;
 
-function evalFormationRaw(
+/**
+ * Formation colour (sRGB 0-255, a linear gradient inside each unit) and hardness at strata coordinate `t`,
+ * blended across each contact over 0.7% of the column. Hardness here builds `hardnessLut`; keep it as is.
+ */
+export function evalFormationRaw(
   formations: readonly FormationUnit[],
   t: number
 ): { r: number; g: number; b: number; hardness: number } {
@@ -167,28 +218,11 @@ function evalFormationRaw(
 }
 
 /**
- * Samples the biome's stratigraphic column color at `strataT` in linear working space,
- * matching the sRGB-encoded `uStrataLUT` texture 1:1 for dynamic rocks and props.
+ * Builds the CPU stratigraphic column for a biome: `hardnessLut` & `retreatLut` shape 3D cliff benches,
+ * sheer walls and horizon buttes, in the worker and on the main thread alike. Its colours go to the GPU
+ * through `createStrataTexture` (`StrataTexture.ts`, main thread only, once the path's `strataMaxY` is known).
  */
-export function sampleFormationColor(
-  formations: readonly FormationUnit[],
-  strataT: number,
-  target = new THREE.Color()
-): THREE.Color {
-  const { r, g, b } = evalFormationRaw(formations, strataT);
-  return target.setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace);
-}
-
-/**
- * Builds a complete CPU+GPU coupled stratigraphic column for a biome/seed:
- * - CPU `hardnessLut` & `retreatLut` shape 3D cliff benches, sheer walls, and horizon buttes
- * - GPU 512x1 RGBA `texture` (`uStrataLUT`) supplies matching formation colors & hardness to all terrain/rock shaders
- */
-export function createStrataColumn(
-  formations: readonly FormationUnit[] = DEFAULT_FORMATIONS,
-  seedStr?: string
-): StrataColumn {
-  const seedHash = seedStr && seedStr !== 'KAIBAB-402' ? hashSeed(`${seedStr}-strata`) : 0;
+export function createStrataColumn(formations: readonly FormationUnit[] = DEFAULT_FORMATIONS): StrataColumn {
   const hardnessLut = new Float32Array(LUT_SIZE);
   const retreatLut = new Float32Array(LUT_SIZE);
 
@@ -208,50 +242,6 @@ export function createStrataColumn(
   for (let i = 0; i < LUT_SIZE; i++) {
     retreatLut[i] *= invTotal;
   }
-
-  // Derive natural dark contact seams directly from this biome's formation boundaries
-  const seamPositions: number[] = [];
-  for (let i = 1; i < formations.length; i++) {
-    seamPositions.push(formations[i].t0);
-  }
-
-  const data = new Uint8Array(LUT_SIZE * 4);
-  for (let i = 0; i < LUT_SIZE; i++) {
-    const t = i / (LUT_SIZE - 1);
-    const base = evalFormationRaw(formations, t);
-
-    // Subtle sedimentary bed variation (gentler inside massive cliffs, stronger in interbedded units)
-    const bedVarAmp = 0.10 + (1.0 - base.hardness) * 0.12;
-    const fbmMod = 1.0 + (strataFbm1D(t, seedHash) - 0.5) * bedVarAmp * 2.0;
-
-    let seamDarken = 1.0;
-    for (let s = 0; s < seamPositions.length; s++) {
-      const d = Math.abs(t - seamPositions[s]);
-      if (d < 0.0065) {
-        seamDarken *= 0.78 + (d / 0.0065) * 0.22;
-      }
-    }
-
-    const mod = fbmMod * seamDarken;
-    const r = clamp01((base.r / 255) * mod);
-    const g = clamp01((base.g / 255) * (mod * 0.995));
-    const b = clamp01((base.b / 255) * (mod * 0.985));
-    const hardnessOut = clamp01(base.hardness * (0.85 + 0.15 * seamDarken));
-
-    const idx = i * 4;
-    data[idx] = Math.round(r * 255);
-    data[idx + 1] = Math.round(g * 255);
-    data[idx + 2] = Math.round(b * 255);
-    data[idx + 3] = Math.round(hardnessOut * 255);
-  }
-
-  const texture = new THREE.DataTexture(data, LUT_SIZE, 1, THREE.RGBAFormat);
-  texture.minFilter = THREE.LinearFilter;
-  texture.magFilter = THREE.LinearFilter;
-  texture.wrapS = THREE.ClampToEdgeWrapping;
-  texture.wrapT = THREE.ClampToEdgeWrapping;
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.needsUpdate = true;
 
   const sampleFormationHardness = (strataT: number): number => {
     const f = clamp01(strataT) * (LUT_SIZE - 1);
@@ -303,7 +293,6 @@ export function createStrataColumn(
     formations,
     hardnessLut,
     retreatLut,
-    texture,
     sampleFormationHardness,
     sampleFormationRetreat,
     canyonCliffAndTalusProfile,
@@ -333,8 +322,4 @@ export function canyonCliffAndTalusProfile(
 
 export function strataWallProfile(heightNorm: number, warp = 0, strataT?: number): number {
   return DEFAULT_COLUMN.strataWallProfile(heightNorm, warp, strataT);
-}
-
-export function createStrataLUTTexture(): THREE.DataTexture {
-  return createStrataColumn(DEFAULT_FORMATIONS).texture;
 }

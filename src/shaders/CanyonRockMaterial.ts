@@ -3,13 +3,16 @@ import type { CanyonBiomeId } from '../world/CanyonTheme';
 import type { TextureQuality } from '../core/GraphicsSettings';
 import { PlankTextureSet, ProceduralRockTextureSet } from './ProceduralRockTextures';
 import { CLOUD_SHADOW_GLSL } from '../world/CloudShadows';
-import { CANYON_STRATA_COORD_GLSL, STRATA_MAX_ELEVATION } from '../world/StrataProfile';
+import { CANYON_STRATA_COORD_GLSL, CANYON_STRATA_FACIES_GLSL, STRATA_MAX_ELEVATION } from '../world/StrataProfile';
 import { IS_MOBILE_LITE } from '../core/DeviceProfile';
 import { ROCK_DEBUG_UNIFORM, rockDbg, rockDebugEnabled } from './RockDebug';
+import { STRATA_FACIES_ROWS } from '../world/StrataTexture';
 
 export interface CanyonShaderUniforms {
   uStrataLUT: { value: THREE.DataTexture };
   uStrataMaxY?: { value: number };
+  /** Lattice offset of the lateral facies noise (`strataFaciesOffset(seed)`, `StrataTexture.faciesOffset`). */
+  uStrataFacies: { value: THREE.Vector2 };
   uCliffDiff: { value: THREE.Texture };
   uCliffNor: { value: THREE.Texture };
   uCliffArm: { value: THREE.Texture };
@@ -100,6 +103,7 @@ export function createCanyonShaderUniforms(
   return {
     uStrataLUT: { value: strataLUT },
     uStrataMaxY: { value: STRATA_MAX_ELEVATION },
+    uStrataFacies: { value: new THREE.Vector2(256, 256) },
     uCliffDiff: textures.cliffDiff,
     uCliffNor: textures.cliffNor,
     uCliffArm: textures.cliffArm,
@@ -569,6 +573,7 @@ export function applyCanyonFoliageShader(
 
 const GLSL_TRIPLANAR_LIB = /* glsl */ `
 ${CANYON_STRATA_COORD_GLSL}
+${CANYON_STRATA_FACIES_GLSL}
 
 // Weight of the Ultra/High texture sharpening (gradient scale, negative LOD bias). The canyon rock fragment sets it
 // to fade out by 150 m, so a sharpened mip does not keep the photo's fine stripes on distant walls.
@@ -1071,6 +1076,7 @@ export function createCanyonRockMaterial(
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uStrataLUT = uniforms.uStrataLUT;
     shader.uniforms.uStrataMaxY = uniforms.uStrataMaxY ?? { value: STRATA_MAX_ELEVATION };
+    shader.uniforms.uStrataFacies = uniforms.uStrataFacies;
     shader.uniforms.uCliffDiff = uniforms.uCliffDiff;
     shader.uniforms.uCliffNor = uniforms.uCliffNor;
     shader.uniforms.uCliffArm = uniforms.uCliffArm;
@@ -1200,6 +1206,7 @@ export function createCanyonRockMaterial(
         #define RDBG(b) ((uRockDbg & (b)) != 0)`)}
         uniform sampler2D uStrataLUT;
         uniform float uStrataMaxY;
+        uniform vec2 uStrataFacies;
         uniform sampler2D uCliffDiff;
         uniform sampler2D uCliffNor;
         uniform sampler2D uCliffArm; // .rg = AO + Roughness, .b = packed Cliff Displacement Height!
@@ -1280,12 +1287,29 @@ export function createCanyonRockMaterial(
         // Break concentric topographic contour rings on rounded/horizontal cliff crests (skip on sheer vertical walls)
         float crestWarp = triW.y > 0.02 ? triW.y * (canyonFbm2(wPos.xz * 0.032 + vec2(3.1, 7.4)) - 0.5) * 0.058 : 0.0;
         float strataCoord = clamp(canyonStrataCoord(wPos) + crestWarp, 0.0, 1.0);
-        vec4 strataSample = texture2D(uStrataLUT, vec2(strataCoord, 0.5));${rockDbg(`
+        // Lateral facies: which of the texture's facies rows (own bed draw, thickness and tone per unit) this
+        // wall shows, from a ~0.9 km noise; filtering blends neighbouring rows (StrataTexture.ts)
+        float strataFaciesV = canyonStrataFacies(wPos.xz) * ${((STRATA_FACIES_ROWS - 1) / STRATA_FACIES_ROWS).toFixed(4)} + ${(0.5 / STRATA_FACIES_ROWS).toFixed(4)};${rockDbg(`
+        #ifdef CANYON_ROCK_DEBUG
+          if (RDBG(2048)) strataFaciesV = ${(0.5 / STRATA_FACIES_ROWS).toFixed(4)};
+        #endif`)}
+        vec4 strataSample = texture2D(uStrataLUT, vec2(strataCoord, strataFaciesV));
+        #if !defined(CANYON_MOBILE_LITE) && !defined(CANYON_FAR_MESA)
+          // Colour-only bed warp, +-2.5 m over ~90 m, so beds are not ruled lines. Hardness (alpha) stays on the
+          // unwarped sample, and where the warped one lands in a formation contact (its alpha differs: contact
+          // blend or seam) the colour stays unwarped too, so colour contacts keep to the geometric slope breaks.
+          float bedWarpT = (canyonNoise2(wPos.xz * 0.011 + vec2(17.3, 4.1)) - 0.5) * 5.0 / max(180.0, uStrataMaxY);${rockDbg(`
+          #ifdef CANYON_ROCK_DEBUG
+            if (RDBG(2048) || RDBG(32768)) bedWarpT = 0.0;
+          #endif`)}
+          vec4 strataWarped = texture2D(uStrataLUT, vec2(clamp(strataCoord + bedWarpT, 0.0, 1.0), strataFaciesV));
+          strataSample.rgb = mix(strataSample.rgb, strataWarped.rgb, 1.0 - smoothstep(0.6 / 255.0, 5.0 / 255.0, abs(strataWarped.a - strataSample.a)));
+        #endif${rockDbg(`
         #ifdef CANYON_ROCK_DEBUG
           if (RDBG(1024)) {
             float dbgStep = (13.0 / 3.0) / max(180.0, uStrataMaxY);
             vec3 dbgSum = vec3(0.0);
-            for (int k = -3; k <= 3; k++) dbgSum += texture2D(uStrataLUT, vec2(clamp(strataCoord + float(k) * dbgStep, 0.0, 1.0), 0.5)).rgb;
+            for (int k = -3; k <= 3; k++) dbgSum += texture2D(uStrataLUT, vec2(clamp(strataCoord + float(k) * dbgStep, 0.0, 1.0), strataFaciesV)).rgb;
             strataSample.rgb = dbgSum / 7.0;
           }
           if (RDBG(1)) strataSample.rgb = vec3(0.36, 0.25, 0.17);

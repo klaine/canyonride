@@ -170,7 +170,7 @@ export function buildCanyonWorld(
   mobileLite = IS_MOBILE_LITE
 ): CanyonWorldGeometry {
   const effTheme = theme ?? path.theme;
-  const strataCol = strataColumn ?? createStrataColumn(effTheme.formations, path.seed);
+  const strataCol = strataColumn ?? createStrataColumn(effTheme.formations);
   const payload = computeCanyonTerrainPayload(
     path.seed,
     {},

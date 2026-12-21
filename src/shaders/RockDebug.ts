@@ -30,12 +30,16 @@ export const ROCK_DEBUG_BITS = {
   macroWeatherOff: 512,
   /** Strata LUT smoothed over about +-13 m (7 taps) */
   lutSmooth: 1024,
+  /** Strata facies rows off: every wall shows key row 0, and no bed warp */
+  faciesOff: 2048,
   /** Albedo shows the triplanar weights (red = X, green = Y/top, blue = Z) */
   triplanarView: 4096,
   /** Albedo replaced by flat grey (lighting only) */
   greyAlbedo: 8192,
   /** Shading normal = smooth vertex normal (no maps, chisel or rubble relief) */
   flatNormal: 16384,
+  /** Colour-only bed warp of the strata texture off (facies rows kept) */
+  bedWarpOff: 32768,
 } as const;
 
 export const ROCK_DEBUG_UNIFORM: { value: number } = { value: 0 };

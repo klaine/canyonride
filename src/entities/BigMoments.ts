@@ -3,6 +3,7 @@ import { createDynamicRockMaterial, CanyonShaderUniforms } from '../shaders/Cany
 import type { BridgeDeck } from '../world/BridgeBuilder';
 import type { CanyonPath } from '../world/CanyonPath';
 import type { CliffProbe } from '../world/CliffProbe';
+import type { StrataTexture } from '../world/StrataTexture';
 import type { BikePhysics } from './BikePhysics';
 import type { DirtBike } from './DirtBike';
 import type { EncounterManager } from './EncounterManager';
@@ -22,6 +23,8 @@ export interface BigMomentsInput {
   /** Shape for the rockslide's boulders. */
   boulder: THREE.BufferGeometry;
   cliffAt: CliffProbe;
+  /** The seed's strata colours, so rockslide boulders match the wall they fall from. */
+  strata: StrataTexture;
   encounters: () => EncounterManager;
   enemiesEnabled: () => boolean;
 }
@@ -37,7 +40,7 @@ export class BigMoments {
   /** Moments write shove/flooded only on the rider they are handed; split-screen hands over on a lead change. */
   private lastRider: BikePhysics | null = null;
 
-  constructor({ path, uniforms, hooks, bike, decks, boulder, cliffAt, encounters, enemiesEnabled }: BigMomentsInput) {
+  constructor({ path, uniforms, hooks, bike, decks, boulder, cliffAt, strata, encounters, enemiesEnabled }: BigMomentsInput) {
     this.path = path;
     this.hooks = hooks;
     const stage: MomentStage = { path, hooks };
@@ -46,7 +49,7 @@ export class BigMoments {
     for (const section of path.layout.sections) {
       switch (section.type) {
         case 'rockslide':
-          this.moments.push(new Rockslide(section, stage, boulder, this.rockMat));
+          this.moments.push(new Rockslide(section, stage, boulder, this.rockMat, strata));
           break;
         case 'storm':
           this.moments.push(new DustWall(section, stage));
