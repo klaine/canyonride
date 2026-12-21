@@ -1066,7 +1066,7 @@ export function createCanyonRockMaterial(
   });
 
   mat.customProgramCacheKey = () =>
-    `canyon-geology-v13-${suffix}-${isFarHorizon ? 'far' : 'near'}-${mobileLite ? 'mob' : 'dsk'}${rockDbg('-dbg')}`;
+    `canyon-geology-v14-${suffix}-${isFarHorizon ? 'far' : 'near'}-${mobileLite ? 'mob' : 'dsk'}${rockDbg('-dbg')}`;
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uStrataLUT = uniforms.uStrataLUT;
@@ -1746,11 +1746,16 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
           (1.0 + uTexSharpness * 0.14 * canyonNearSharp);
         rockDetailMult = clamp(mix(vec3(1.0), rockDetailMult, photoContrast), vec3(0.32), vec3(1.68));
 
-        // Broad 40..110m natural geological weathering patches (mineral iron-rich pockets vs sun-bleached dusty zones)
-        float macroWeather = canyonFbm2(wPos.xz * 0.010 + vec2(wPos.y * 0.008, 3.4));
-        rockDetailMult *= mix(vec3(0.86, 0.82, 0.80), vec3(1.14, 1.06, 0.96), macroWeather);${rockDbg(`
+        // Broad weathering panels (iron-stained pockets vs sun-bleached zones): a ~100 m fbm plus a ~300 m octave,
+        // renormalised to the old spread, then scaled to about +-15% on soft units and +-23% on hard cliff formers.
+        // Same centre tone as before, (1.0, 0.94, 0.88), so the walls' mean colour does not shift.
+        float macroWeather = 0.5 + ((canyonFbm2(wPos.xz * 0.010 + vec2(wPos.y * 0.008, 3.4)) - 0.5) * 0.64 +
+          (canyonNoise2(wPos.xz * 0.0033 + vec2(wPos.y * 0.0026, 8.1)) - 0.5) * 0.36) * (1.0 / 0.74);
+        vec3 macroTone = max(vec3(1.0, 0.94, 0.88) + (macroWeather - 0.5) * vec3(0.28, 0.24, 0.16) *
+          (1.4 * mix(0.75, 1.2, formationHardness)), vec3(0.55));
+        rockDetailMult *= macroTone;${rockDbg(`
         #ifdef CANYON_ROCK_DEBUG
-          if (RDBG(512)) rockDetailMult /= mix(vec3(0.86, 0.82, 0.80), vec3(1.14, 1.06, 0.96), macroWeather);
+          if (RDBG(512)) rockDetailMult /= macroTone;
         #endif`)}
 
         // Cross-bed sets in the Coconino / Wingate dune units. Set boundaries are a 1D jittered-cell lookup on the
@@ -1881,23 +1886,38 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
 
         // --- BROAD VERTICAL DESERT VARNISH TAPESTRIES & FRESH ROCKFALL FRACTURE SCARS ---
         // Guarded to vertical non-mountain non-rubble rock faces on desktop so flat trail & far mesas skip ~40 hashes/px
+        float varnishGloss = 0.0;
         #ifndef CANYON_MOBILE_LITE
         if (cliffVertical > 0.01 && uBiomeGeoStyle.y < 0.99 && rubbleMask < 0.98${rockDbg(' && !RDBG(128)')}) {
-          float warpV = canyonNoise2(wPos.xz * 0.022 + wPos.y * 0.009);
-          float broadCurtain = canyonFbm2(vec2((wPos.x - wPos.z) * 0.028 + warpV * 2.6, wPos.y * 0.0042));
-          float fineStreak = canyonFbm2(vec2((wPos.x + wPos.z) * 0.075 + warpV * 1.9, wPos.y * 0.0085));
+          // Curtains and streaks are keyed on world xz alone, so a curtain is the same column at every height and hangs
+          // plumb on a wall of any orientation (the old (x - z) / (x + z) axes stretched them sideways on walls running
+          // along them). Not dot(wPos.xz, wallTan): hundreds of metres from the origin that jumps with every facet's
+          // normal. Height enters only through a slow warp (a gentle meander) and the curtains' reach.
+          float warpV = canyonNoise2(wPos.xz * 0.022 + vec2(wPos.y * 0.005, 1.3));
+          float broadCurtain = canyonFbm2(wPos.xz * 0.028 + warpV * vec2(0.9, -0.7));
+          // ~6 m streaks inside each curtain, softened past 400 m so they never alias
+          float fineStreak = canyonFbm2(wPos.xz * 0.16 + vec2(warpV * 1.4, 4.7));
+          float streakFloor = mix(0.15, 0.60, smoothstep(400.0, 900.0, camDist));
+          // Where curtains run and where they stop (~130 m tall cells up the strata), so they do not span every wall
+          float curtainReach = canyonNoise2(wPos.xz * 0.012 + vec2(hStrat * 0.0075, 2.9));
           float hardCliff = smoothstep(0.42, 0.85, formationHardness);
+          // Steep faces only (past ~70 deg): on sloping risers the plumb columns would read as smudges
           float varnishMask =
-            cliffVertical *
+            smoothstep(0.55, 0.95, cliffVertical) *
             hardCliff *
             (1.0 - rubbleMask * 0.75) *
             (1.0 - uBiomeGeoStyle.y) *
             smoothstep(0.14, 0.28, strataCoord) *
-            smoothstep(0.48, 0.78, broadCurtain * 0.62 + fineStreak * 0.38);
-          rockAlbedo = mix(rockAlbedo, vec3(0.058, 0.040, 0.038) * mix(vec3(1.0), rockDetailMult, 0.78), varnishMask * 0.64);
+            smoothstep(0.15, 0.45, curtainReach) *
+            smoothstep(0.42, 0.74, broadCurtain) *
+            mix(streakFloor, 1.0, smoothstep(0.36, 0.64, fineStreak));
+          rockAlbedo = mix(rockAlbedo, vec3(0.058, 0.040, 0.038) * mix(vec3(1.0), rockDetailMult, 0.78), varnishMask * 0.58);
+          // Varnish is a smooth clay-manganese skin: a little glossier than the bare rock
+          varnishGloss = varnishMask;
 
-          // Freshly sheared rockfall scars expose brighter unweathered stone between dark varnish drapes
-          float scarNoise = canyonFbm2(vec2((wPos.x - wPos.z) * 0.019 + 11.4, wPos.y * 0.008 + 5.2));
+          // Freshly sheared rockfall scars expose brighter unweathered stone between dark varnish drapes; plumb
+          // columns too, cut to length where the curtains stop (a fresh scar has not varnished yet)
+          float scarNoise = canyonFbm2(wPos.xz * 0.019 + vec2(11.4, 5.2)) * smoothstep(0.30, 0.60, 1.0 - curtainReach);
           float scarMask =
             cliffVertical *
             (1.0 - varnishMask) *
@@ -2374,6 +2394,7 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
         // Biome-calibrated rock roughness: matte chalk/clay in Bryce/Painted, satin water-worn sheen in Marble/Black Gorge
         float baseRockRough = mix(0.96, 0.84, formationHardness) + uBiomeParams.y;
         float rockRough = clamp(mix(baseRockRough, max(rockArm.y + uBiomeParams.y * 0.55, 0.60), 0.42), 0.60, 0.98);
+        rockRough -= varnishGloss * 0.10;
         rockRough = mix(rockRough, 0.96, rubbleMask * 0.75);
         rockRough = mix(rockRough, clamp(0.84 + uBiomeParams.y * 0.45, 0.64, 0.92), slickrockMask * 0.70);
         rockRough = mix(rockRough, 0.93, propContactSoften * 0.85);
