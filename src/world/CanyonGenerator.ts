@@ -5,8 +5,10 @@ import type { CanyonTheme } from './CanyonTheme';
 import {
   StrataColumn,
   computeStrataCoord,
+  computeStrataDipOffset,
   createStrataColumn,
 } from './StrataProfile';
+import { buildButteProfile } from './ButteProfile';
 import {
   CanyonShaderUniforms,
   applyCanyonAerialHaze,
@@ -2285,6 +2287,11 @@ function buildHorizonMesas(
     disposables.push(plumeMat);
   }
 
+  const BUTTE_SEGS = 36;
+  const butteSpanM = Math.max(180.0, path.strataMaxY);
+  const butteHardnessAt = (t: number): number => strataCol.sampleFormationHardness(t);
+  // The column's cliff-and-apron stack on a lathe whose rings sit on the major contacts (ButteProfile.ts), with a
+  // debris skirt round the foot. Rings follow the strata dip, so each step lands on its colour band from every side.
   const createSteppedButte = (
     worldX: number,
     worldZ: number,
@@ -2295,8 +2302,22 @@ function buildHorizonMesas(
     yaw: number,
     seedOffset: number
   ): THREE.Mesh => {
-    const geo = new THREE.CylinderGeometry(rTop, rBot, height, 36, 26, false);
-    const pos = geo.attributes.position as THREE.BufferAttribute;
+    const baseY = -10.0;
+    const dipCentre = computeStrataDipOffset(worldX, worldZ);
+    const prof = buildButteProfile({
+      height,
+      rBot,
+      rTop,
+      skirtFrac: 0.1 + hash11(seedOffset + 5.3) * 0.15,
+      baseY,
+      dipCentre,
+      spanM: butteSpanM,
+      formations: strataCol.formations,
+      hardnessAt: butteHardnessAt,
+      seed: seedOffset,
+    });
+    const rings = prof.y.length;
+    const pos = new Float32Array((rings * BUTTE_SEGS + 1) * 3);
 
     const shears = [
       { ax: 1, az: 0.22, cut: 0.78 },
@@ -2306,42 +2327,26 @@ function buildHorizonMesas(
       { ax: 0.76, az: -0.66, cut: 0.81 },
       { ax: -0.72, az: -0.70, cut: 0.77 },
     ];
-
+    const shearLimit = shears.map((sh, k) => sh.cut * 0.92 + hash11(seedOffset + k * 3.1) * 0.14);
     const cosY = Math.cos(yaw);
     const sinY = Math.sin(yaw);
+    const halfH = height * 0.5;
 
-    for (let i = 0; i < pos.count; i++) {
-      const vx = pos.getX(i);
-      const vy = pos.getY(i);
-      const vz = pos.getZ(i);
-      const hNorm = (vy + height * 0.5) / height;
-      const worldY = vy + height * 0.5 - 10.0;
-
-      const rad = Math.hypot(vx, vz);
-      if (rad > 0.01) {
-        const horizAngle = Math.atan2(vz, vx);
-        const warp = path.noise.noise2D(Math.cos(horizAngle) * 2.4 + seedOffset, hNorm * 3.4);
-        const st = computeStrataCoord(worldX + vx, Math.min(path.strataMaxY - 5, worldY), worldZ + vz, path.strataMaxY);
-        const retreat = strataCol.strataWallProfile(hNorm, warp, st);
-
-        // Hold flat caprock mesa summit (no pointy traffic-cone taper!)
-        const targetRad = rBot - retreat * (rBot - rTop);
-        const fluting =
-          0.90 +
-          path.noise.ridgeNoise2D(Math.cos(horizAngle) * 3.6 + seedOffset, Math.sin(horizAngle) * 3.6) *
-            0.34;
-        const scale = (targetRad * fluting) / rad;
-        let nx = vx * scale * elongationX;
-        let nz = vz * scale;
-
-        // Sharp planar vertical cliff joints on upper caprock formations
-        if (hNorm > 0.34) {
-          for (let s = 0; s < shears.length; s++) {
-            const sh = shears[s];
-            const limit =
-              targetRad *
-              (s % 2 === 0 ? elongationX : 1.0) *
-              (sh.cut * 0.92 + hash11(seedOffset + s * 3.1) * 0.14);
+    for (let a = 0; a < BUTTE_SEGS; a++) {
+      const ang = (a / BUTTE_SEGS) * Math.PI * 2;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      // Buttress ribs: one radial factor per direction, so they run the full height like jointed cliff faces.
+      const fluting = 0.9 + path.noise.ridgeNoise2D(ca * 3.6 + seedOffset, sa * 3.6) * 0.34;
+      for (let j = 0; j < rings; j++) {
+        const targetRad = prof.r[j];
+        let nx = ca * targetRad * fluting * elongationX;
+        let nz = sa * targetRad * fluting;
+        if (prof.stack[j] > 0) {
+          // Planar vertical joints cut the cliff stack into faceted faces
+          for (let k = 0; k < shears.length; k++) {
+            const sh = shears[k];
+            const limit = targetRad * (k % 2 === 0 ? elongationX : 1.0) * shearLimit[k];
             const lenA = Math.hypot(sh.ax, sh.az);
             const dot = (nx * sh.ax + nz * sh.az) / lenA;
             if (dot > limit) {
@@ -2351,23 +2356,53 @@ function buildHorizonMesas(
             }
           }
         }
-
         const rx = nx * cosY - nz * sinY;
         const rz = nx * sinY + nz * cosY;
-        pos.setX(i, rx);
-        pos.setZ(i, rz);
-      } else {
-        // Subtle table-top caprock relief on flat mesa summit
-        pos.setY(i, vy + (hash11(seedOffset) - 0.5) * 2.5);
+        const dipShift =
+          prof.follow[j] > 0 ? (dipCentre - computeStrataDipOffset(worldX + rx, worldZ + rz)) * prof.follow[j] : 0;
+        const v = (j * BUTTE_SEGS + a) * 3;
+        pos[v] = rx;
+        pos[v + 1] = prof.y[j] + dipShift - halfH;
+        pos[v + 2] = rz;
       }
     }
+    // Table-top centre with a little caprock relief
+    const c = rings * BUTTE_SEGS;
+    pos[c * 3] = 0;
+    pos[c * 3 + 1] = prof.y[rings - 1] + (hash11(seedOffset) - 0.5) * 2.5 - halfH;
+    pos[c * 3 + 2] = 0;
 
+    const idx = new Uint16Array((rings - 1) * BUTTE_SEGS * 6 + BUTTE_SEGS * 3);
+    let o = 0;
+    for (let j = 0; j + 1 < rings; j++) {
+      for (let a = 0; a < BUTTE_SEGS; a++) {
+        const i0 = j * BUTTE_SEGS + a;
+        const i1 = j * BUTTE_SEGS + ((a + 1) % BUTTE_SEGS);
+        const i2 = i0 + BUTTE_SEGS;
+        const i3 = i1 + BUTTE_SEGS;
+        idx[o++] = i0;
+        idx[o++] = i2;
+        idx[o++] = i1;
+        idx[o++] = i1;
+        idx[o++] = i2;
+        idx[o++] = i3;
+      }
+    }
+    const top = (rings - 1) * BUTTE_SEGS;
+    for (let a = 0; a < BUTTE_SEGS; a++) {
+      idx[o++] = top + a;
+      idx[o++] = c;
+      idx[o++] = top + ((a + 1) % BUTTE_SEGS);
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setIndex(new THREE.BufferAttribute(idx, 1));
     geo.computeVertexNormals();
     geo.computeBoundingBox();
     geo.computeBoundingSphere();
     disposables.push(geo);
-    const m = new THREE.Mesh(geo, mesaMaterial);
-    return m;
+    return new THREE.Mesh(geo, mesaMaterial);
   };
 
   // Stepped canyon buttes, hoodoo spires & table mesas:
