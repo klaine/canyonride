@@ -723,10 +723,16 @@ body.playing-cursor:not(.touch-active) .weapon-panel {
   height: 28px;
   display: grid;
   place-items: center;
-  font-size: 22px;
-  line-height: 1;
-  color: var(--sun-gold);
-  text-shadow: 0 0 6px rgba(24, 13, 8, 0.9), 0 1px 2px rgba(0, 0, 0, 0.8);
+  filter: drop-shadow(0 0 3px rgba(24, 13, 8, 0.95)) drop-shadow(0 1px 1px rgba(0, 0, 0, 0.8));
+}
+
+/* A narrow dart: an equilateral triangle looks the same every 120 deg, so a rotated one seemed to point the wrong way */
+.ring-arrow-chev::before {
+  content: '';
+  width: 16px;
+  height: 22px;
+  background: var(--sun-gold);
+  clip-path: polygon(50% 0, 100% 100%, 50% 74%, 0 100%);
 }
 
 .ring-arrow-dist {
