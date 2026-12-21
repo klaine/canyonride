@@ -1900,6 +1900,16 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
           float streakFloor = mix(0.15, 0.60, smoothstep(400.0, 900.0, camDist));
           // Where curtains run and where they stop (~130 m tall cells up the strata), so they do not span every wall
           float curtainReach = canyonNoise2(wPos.xz * 0.012 + vec2(hStrat * 0.0075, 2.9));
+          // Down its length a curtain thins, breaks and resumes: a value noise over xz (~11 m) blended between layers
+          // ~34 m apart up the strata (so nothing slants), instead of one uniform bar with ruler-straight sides
+          float cbK = hStrat * (1.0 / 34.0);
+          float cbI = floor(cbK);
+          vec2 cbUv = wPos.xz * 0.09 + warpV * vec2(1.1, -0.8);
+          float curtainBody = mix(
+            canyonNoise2(cbUv + cbI * vec2(7.31, 3.17)),
+            canyonNoise2(cbUv + (cbI + 1.0) * vec2(7.31, 3.17)),
+            smoothstep(0.0, 1.0, cbK - cbI)
+          );
           float hardCliff = smoothstep(0.42, 0.85, formationHardness);
           // Steep faces only (past ~70 deg): on sloping risers the plumb columns would read as smudges
           float varnishMask =
@@ -1910,6 +1920,7 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
             smoothstep(0.14, 0.28, strataCoord) *
             smoothstep(0.15, 0.45, curtainReach) *
             smoothstep(0.42, 0.74, broadCurtain) *
+            mix(0.15, 1.0, smoothstep(0.30, 0.70, curtainBody)) *
             mix(streakFloor, 1.0, smoothstep(0.36, 0.64, fineStreak));
           rockAlbedo = mix(rockAlbedo, vec3(0.058, 0.040, 0.038) * mix(vec3(1.0), rockDetailMult, 0.78), varnishMask * 0.58);
           // Varnish is a smooth clay-manganese skin: a little glossier than the bare rock
