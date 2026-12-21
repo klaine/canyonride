@@ -711,7 +711,8 @@ body.playing-cursor:not(.touch-active) .weapon-panel {
   width: 0;
   height: 0;
   pointer-events: none;
-  z-index: 24;
+  /* Above the phone touch controls (30): at the bottom corners the arrow sat behind the steer pad and FLARE button */
+  z-index: 31;
   font-family: var(--font-hud);
 }
 
