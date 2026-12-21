@@ -160,6 +160,30 @@ test('glider rings blocked by a structure slide clear or drop out, a ribbon as a
   course.dispose();
 });
 
+test('a thin spire inside a hoop between coarse probe rays still moves the ring', async () => {
+  const { buildGliderCourse } = await import('../src/world/GliderCourse');
+  const seed = 'GL-2';
+  const path = new CanyonPath(seed, createCanyonTheme(seed, { route: 'glider' }), 'glider', {});
+  const plain = buildGliderCourse(path, {} as never);
+  const sky = plain.rings.find((r) => r.kind === 'sky' && r.s > 600)!;
+  // A 2 m spire 80% of the way out, 11.25 deg round the disc: halfway between two rays of a 16-ray probe
+  const side = new THREE.Vector3(-sky.forward.z, 0, sky.forward.x).normalize();
+  const up = new THREE.Vector3().crossVectors(side, sky.forward).normalize();
+  const a = (11.25 * Math.PI) / 180;
+  const spire = sky.position.clone().addScaledVector(side, Math.cos(a) * sky.radius * 0.8).addScaledVector(up, Math.sin(a) * sky.radius * 0.8);
+  const blocked = (o: THREE.Vector3, d: THREE.Vector3, max: number) => {
+    for (let t = 0; t <= max; t += 0.1) {
+      if (Math.hypot(o.x + d.x * t - spire.x, o.y + d.y * t - spire.y, o.z + d.z * t - spire.z) < 1) return true;
+    }
+    return false;
+  };
+  const course = buildGliderCourse(path, {} as never, blocked);
+  const moved = course.rings.find((r) => r.id === sky.id);
+  assert.ok(!moved || moved.position.distanceTo(spire) >= sky.radius + 1, 'sky ring still has the spire inside its hoop');
+  plain.dispose();
+  course.dispose();
+});
+
 test('a finish gate with rock in its hoop is moved clear, never dropped', async () => {
   const { buildGliderCourse } = await import('../src/world/GliderCourse');
   const seed = 'GL-10';

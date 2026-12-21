@@ -10,6 +10,8 @@ const RIVER_GATE_MAX_GUIDE_HEIGHT = 110;
 const MAX_RING_CLIMB = 22;
 /** Open air a ring needs ahead of and behind its hoop (m). */
 const RING_APPROACH_CLEAR = 20;
+/** Rays across a hoop's disc when probing it: 7.5 deg apart, so a 2 m spire inside a 13 m boost hoop is not missed. */
+const HOOP_PROBE_RAYS = 48;
 /** Where a ring blocked by a structure is tried next: sideways across the gorge first, then a little higher (m). */
 const RING_NUDGES: readonly (readonly [number, number])[] = [
   [-6, 0], [6, 0], [-12, 0], [12, 0], [-18, 0], [18, 0], [0, 6], [-8, 6], [8, 6], [0, 12], [-12, 12], [12, 12],
@@ -415,8 +417,8 @@ export function buildGliderCourse(
     const hoopClear = (r: GliderRingDef, at: THREE.Vector3) => {
       side.set(-r.forward.z, 0, r.forward.x).normalize();
       up.crossVectors(side, r.forward).normalize();
-      for (let k = 0; k < 16; k++) {
-        const a = (k / 16) * Math.PI * 2;
+      for (let k = 0; k < HOOP_PROBE_RAYS; k++) {
+        const a = (k / HOOP_PROBE_RAYS) * Math.PI * 2;
         dir.copy(side).multiplyScalar(Math.cos(a)).addScaledVector(up, Math.sin(a));
         if (rayBlocked(at, dir, r.radius + 2, r.s)) return false;
       }
