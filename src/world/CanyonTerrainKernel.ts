@@ -75,6 +75,8 @@ function hash11(p: number): number {
 const TIER_BLEND = 0.22;
 /** Metres above the upper-wall base (the hero cliff top) below which no talus apron reaches: the join slab's zone. */
 const UPPER_APRON_FLOOR = 14.0;
+/** Frequency along s of the talus cone swell (per unit s). */
+const APRON_GULLY_FREQ = 0.008;
 
 /** Strata-coordinate window of the lower-gorge bench (Tonto platform / shale bench), or null for no bench. */
 export interface SoftBenchWindow {
@@ -1491,6 +1493,9 @@ export function computeCanyonTerrainPayload(
        * there, so the join is not undercut and the join slab stays out of the profile the apron reads. Cones swell
        * under chutes (a per-column noise along the wall).
        */
+      /** 0..1 cone swell of a talus apron along the wall: cones some 20-25 units of s wide, a few per 100. */
+      const apronGully = (salt: number): number =>
+        smoothstep(0.2, 0.85, 1.0 - Math.abs(sNoise2D(APRON_GULLY_FREQ, 2.3, salt)) * 2.0);
       const upperApron = (
         wy: number,
         approxX: number,
@@ -1510,8 +1515,10 @@ export function computeCanyonTerrainPayload(
         apronCtx.dip = computeStrataDipOffset(approxX, approxZ);
         apronCtx.shape = shape;
         // Chutes run down the whole wall: the swell must not change with height inside a column, or the apron
-        // would step against itself (gully, cover and cap stay per column).
-        const gully = smoothstep(0.3, 0.85, 1.0 - Math.abs(sNoise2D(0.031, 2.3, gullySalt)) * 2.0);
+        // would step against itself (gully, cover and cap stay per column). Its noise is slow along s: a cone
+        // must span many rows, or neighbouring rows alternate between swollen and bare and the contact reads
+        // as a comb of pale teeth.
+        const gully = apronGully(gullySalt);
         talusApronFill(
           talusContacts,
           wy + apronCtx.dip,
@@ -1611,8 +1618,9 @@ export function computeCanyonTerrainPayload(
             apronCtx.h = Math.max(1, dropH);
             apronCtx.dip = computeStrataDipOffset(approxX, approxZ);
             apronCtx.shape = lowerShape;
-            // The chimney notch noise at mid-wall: per column, so the swell does not change with height
-            const gully = smoothstep(0.3, 0.85, 1.0 - Math.abs(sNoise2D(0.042, 1.675, seedOff * 3.1)) * 2.0);
+            // Per column, so the swell does not change with height; slow along s like the upper walls' cones
+            // (the chimney notches are only a few rows wide, too narrow for a debris cone)
+            const gully = apronGully(seedOff * 3.1 + 40.0);
             talusApronFill(
               talusContacts,
               wy + apronCtx.dip,
