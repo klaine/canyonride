@@ -1333,7 +1333,29 @@ export function buildBiomeFormations(
         const downX = wx - dw.riverRight2D.x * oppSide * (Math.max(sx, sz) * 0.72);
         const downZ = wz - dw.riverRight2D.z * oppSide * (Math.max(sx, sz) * 0.72);
         const downSurf = worldGeo ? worldGeo.sampleTerrainSurface(s, downX, dw.riverY + 6.0, downZ, 760.0) : null;
-        const anchorY = downSurf ? Math.min(groundY, downSurf.y) : groundY - sy * 0.18;
+        let anchorY = downSurf ? Math.min(groundY, downSurf.y) : groundY - sy * 0.18;
+        if (worldGeo) {
+          // The bench can end in a drop on any side (side gullies, spur noses), not just toward the river: ring the
+          // footprint and skip spots where the ground falls away below the bench's own slope (an edge the base
+          // would hang over); ordinary slopes only sink the block, as the downhill probe does.
+          const ringR = geos.bounds[arch].radiusXZ * Math.max(sx, sz) * 0.85;
+          const slopeX = -surf.nx / surf.ny;
+          const slopeZ = -surf.nz / surf.ny;
+          let lowY = anchorY;
+          let overDrop = false;
+          for (let k = 0; k < 6 && !overDrop; k++) {
+            const a = yaw + (k * Math.PI) / 3;
+            const ox = Math.cos(a) * ringR;
+            const oz = Math.sin(a) * ringR;
+            const ring = worldGeo.sampleTerrainSurface(s, wx + ox, dw.riverY + 6.0, wz + oz, 760.0);
+            const planeY = groundY + slopeX * ox + slopeZ * oz;
+            if (!ring || ring.y < planeY - Math.max(3.0, sy * 0.3)) overDrop = true;
+            else lowY = Math.min(lowY, ring.y);
+          }
+          // Over a drop, or sunk so far the block would show as a stub
+          if (overDrop || groundY - lowY > sy * 0.4) continue;
+          anchorY = lowY;
+        }
         const baseY = anchorY - 1.2;
 
         // Keep strictly clear of EVERY playable track segment (main, alt Y-fork, bends, bridges & circuits!)
