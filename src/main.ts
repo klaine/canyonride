@@ -2872,8 +2872,10 @@ class CanyonRideApp {
   private recordKey(): string {
     const forgivingLinear = this.forgivingGaps && (this.route === 'descent' || this.route === 'climb');
     const layout = forgivingLinear ? `${LAYOUT_VERSION}.f${FORGIVING_LAYOUT_REVISION}` : `${LAYOUT_VERSION}`;
-    // Glider courses gained boost rings and slalom ribbons (v2), so their old records and ghosts do not apply
-    return `${layout}${this.route === 'glider' ? '.g3' : ''}|${this.loadedWorldKey}${this.runAssisted ? '|assist' : ''}${this.enemiesEnabled ? '' : '|peaceful'}${mutatorSuffix(this.runMutators)}`;
+    // Glider courses gained boost rings and slalom ribbons (v2), so their old records and ghosts do not apply.
+    // v4: the walls the glider flies past changed (bed-table hero cliffs, talus aprons, fallen blocks). It skips v3,
+    // which main took for its reachable ring layout, so the two never share a suffix once merged.
+    return `${layout}${this.route === 'glider' ? '.g4' : ''}|${this.loadedWorldKey}${this.runAssisted ? '|assist' : ''}${this.enemiesEnabled ? '' : '|peaceful'}${mutatorSuffix(this.runMutators)}`;
   }
 
   private parTime(): number {
