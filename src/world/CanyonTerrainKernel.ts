@@ -371,10 +371,17 @@ function segmentValue(sOff: number, mean: number, blend: number, salt: number): 
   return v;
 }
 
+/** Last `dipJitter` call: a wall's hero vertices of one row all ask with the same (sOff, salt). */
+const dipJitterMemo = { sOff: NaN, salt: NaN, value: 0 };
 /** Signed 4-6 deg per segment, as a fraction of a radian. */
 function dipJitter(sOff: number, salt: number): number {
+  const m = dipJitterMemo;
+  if (m.sOff === sOff && m.salt === salt) return m.value;
   const v = segmentValue(sOff, 70, 18, salt);
-  return Math.sign(v) * (4 + 2 * Math.abs(v)) * (Math.PI / 180) * Math.min(1, Math.abs(v) * 4);
+  m.sOff = sOff;
+  m.salt = salt;
+  m.value = Math.sign(v) * (4 + 2 * Math.abs(v)) * (Math.PI / 180) * Math.min(1, Math.abs(v) * 4);
+  return m.value;
 }
 
 const blockOut = { factor: 1, tone: 0.5 };
