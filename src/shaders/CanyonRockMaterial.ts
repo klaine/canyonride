@@ -176,8 +176,9 @@ export function setCanyonBiomeMaterial(
       uniforms.uBiomeVeinColor.value.setRGB(0.62, 0.60, 0.58);
       break;
     case 'bryce':
-      // Vertical rain-fluted chalky Claron limestone with extra-matte powdery ivory-coral relief
-      uniforms.uBiomeParams.value.set(3, 0.06, 0.32, 0.76);
+      // Vertical rain-fluted chalky Claron limestone with extra-matte powdery ivory-coral relief. The pale flute
+      // colour is kept faint (0.19): fine bright lines at full strength shimmer in motion
+      uniforms.uBiomeParams.value.set(3, 0.06, 0.19, 0.76);
       uniforms.uBiomeVeinColor.value.setRGB(0.92, 0.84, 0.72);
       break;
     case 'painted':
