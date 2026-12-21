@@ -8,6 +8,9 @@ import { IS_MOBILE_LITE } from '../core/DeviceProfile';
 import { ROCK_DEBUG_UNIFORM, rockDbg, rockDebugEnabled } from './RockDebug';
 import { STRATA_FACIES_ROWS } from '../world/StrataTexture';
 
+/** Texture v of facies row 0 (a plain string, so a rockDbg() snippet using it is dropped whole from production). */
+const FACIES_ROW0_V = (0.5 / STRATA_FACIES_ROWS).toFixed(4);
+
 export interface CanyonShaderUniforms {
   uStrataLUT: { value: THREE.DataTexture };
   /** Bed data from the same bed tables (`StrataTexture.bedData`): contact distance, contrast, thickness, depth below a lip. */
@@ -1302,9 +1305,9 @@ export function createCanyonRockMaterial(
         float strataCoord = clamp(canyonStrataCoord(wPos) + crestWarp, 0.0, 1.0);
         // Lateral facies: which of the texture's facies rows (own bed draw, thickness and tone per unit) this
         // wall shows, from a ~0.9 km noise; filtering blends neighbouring rows (StrataTexture.ts)
-        float strataFaciesV = canyonStrataFacies(wPos.xz) * ${((STRATA_FACIES_ROWS - 1) / STRATA_FACIES_ROWS).toFixed(4)} + ${(0.5 / STRATA_FACIES_ROWS).toFixed(4)};${rockDbg(`
+        float strataFaciesV = canyonStrataFacies(wPos.xz) * ${((STRATA_FACIES_ROWS - 1) / STRATA_FACIES_ROWS).toFixed(4)} + ${FACIES_ROW0_V};${rockDbg(`
         #ifdef CANYON_ROCK_DEBUG
-          if (RDBG(2048)) strataFaciesV = ${(0.5 / STRATA_FACIES_ROWS).toFixed(4)};
+          if (RDBG(2048)) strataFaciesV = ${FACIES_ROW0_V};
         #endif`)}
         vec4 strataSample = texture2D(uStrataLUT, vec2(strataCoord, strataFaciesV));
         // Where the bed data is read: the colour's own coordinate (warp included), so ledges sit on the colour beds
