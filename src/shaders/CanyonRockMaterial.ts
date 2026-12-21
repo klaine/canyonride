@@ -829,6 +829,39 @@ void sampleHexAlbedoNormal(
   }
 }
 
+// Biome detail anti-tiling: hex cells with their own offset and a u-mirror, but no rotation and no scale change,
+// so layered content stays level (beds, laminae) and upright (flutes). The normal's x is un-mirrored; the
+// dominant cell's transformed uv, mirror sign and height are kept for the sun micro-shadow taps.
+void bioHexTap(
+  sampler2D tex, vec2 uv, vec2 dx, vec2 dy, vec2 cell, float wt,
+  inout vec4 res, inout float best, inout vec2 domUv, inout float domF, inout float domH
+) {
+  if (wt <= 0.0) return;
+  vec2 h = canyonHash22(cell + vec2(37.0, 11.0));
+  float f = step(0.5, fract(h.x * 13.7)) * 2.0 - 1.0;
+  vec2 tuv = vec2(uv.x * f, uv.y) + h;
+  vec4 s = textureGrad(tex, tuv, vec2(dx.x * f, dx.y), vec2(dy.x * f, dy.y));
+  if (wt > best) { best = wt; domUv = tuv; domF = f; domH = s.b; }
+  s.r = f > 0.0 ? s.r : 1.0 - s.r;
+  res += s * wt;
+}
+
+vec4 sampleBioHex(sampler2D tex, vec2 uv, vec2 dx, vec2 dy, out vec2 domUv, out float domF, out float domH) {
+  vec2 v1, v2, v3;
+  vec3 w;
+  hexTileCoords(uv, v1, v2, v3, w);
+  vec3 wAct = topTwoHexWeights(w);
+  vec4 res = vec4(0.0);
+  float best = -1.0;
+  domUv = uv;
+  domF = 1.0;
+  domH = 0.5;
+  bioHexTap(tex, uv, dx, dy, v1, wAct.x, res, best, domUv, domF, domH);
+  bioHexTap(tex, uv, dx, dy, v2, wAct.y, res, best, domUv, domF, domH);
+  bioHexTap(tex, uv, dx, dy, v3, wAct.z, res, best, domUv, domF, domH);
+  return res;
+}
+
 // Cap desktop triplanar hex sampling to the top-2 dominant axes (~33% fewer texture fetches on 45-deg cliff bevels)
 vec3 topTwoTriWeights(vec3 triW) {
   vec3 actW = step(vec3(0.045), triW) * triW;
@@ -1391,11 +1424,14 @@ export function createCanyonRockMaterial(
                 vec3 mOff = sampleTriplanarWorldNormalOffset(uCliffNor, uCaprockNor, mPos, triW, 0.235);
                 rockPhotoCol = mix(rockPhotoCol, rockPhotoCol * 0.54 + mCol * 0.46, microFade * 0.70);
                 microOffW = mOff * microFade;
-                // Single dominant-axis biome geological tap on mobile so basalt/marble/bryce/painted stay distinct
-                vec2 mBioUv = triW.y > 0.5 ? (rockSamplePos.xz * 0.12) : (triW.x > triW.z ? rockSamplePos.zy * 0.12 : rockSamplePos.xy * 0.12);
+                // Single dominant-axis biome geological tap on mobile so basalt/marble/bryce/painted stay distinct.
+                // Each axis has its own offset so corners do not mirror one tile; it fades by 120 m and shows in
+                // macroNoise patches (no extra noise or tap).
+                vec2 mBioUv = triW.y > 0.5 ? (rockSamplePos.xz * 0.12 + vec2(0.19, 0.37)) : (triW.x > triW.z ? rockSamplePos.zy * 0.12 + vec2(0.61, 0.08) : rockSamplePos.xy * 0.12 + vec2(0.43, 0.71));
                 vec4 mBio = texture2D(uBiomeRockDetail, mBioUv);
-                biomeFeatureMask = clamp(mBio.a * uBiomeParams.z * microFade, 0.0, 1.0);
-                biomeDetailAO = mix(1.0, 0.76 + mBio.b * 0.34, microFade * 0.45);
+                float mBioFade = (1.0 - smoothstep(45.0, 120.0, camDist)) * mix(0.15, 1.0, smoothstep(0.42, 0.64, macroNoise));
+                biomeFeatureMask = clamp(mBio.a * uBiomeParams.z * mBioFade, 0.0, 1.0);
+                biomeDetailAO = mix(1.0, 0.76 + mBio.b * 0.34, mBioFade * 0.45);
               }
             #endif
             #ifdef CANYON_PROP_ROCK
@@ -1570,59 +1606,65 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
               uBiomeParams.x > 1.5 && uBiomeParams.x < 2.5 ? 0.145 :
               uBiomeParams.x > 3.5 && uBiomeParams.x < 4.5 ? 0.28 :
               uBiomeParams.x > 4.5 ? 0.125 : 0.175;
-            vec2 bUvX = wPos.zy * bioScale;
-            vec2 bUvY = (CANYON_TOP_ROT * wPos.xz) * (bioScale * 0.92);
-            vec2 bUvZ = wPos.xy * bioScale;
-            float bioGradScale = mix(1.0, 0.58, uTexSharpness);
+            // Per-axis offsets so the X and Z projections never show the same cell at a corner
+            vec2 bUvX = wPos.zy * bioScale + vec2(0.61, 0.08);
+            vec2 bUvY = (CANYON_TOP_ROT * wPos.xz) * (bioScale * 0.92) + vec2(0.19, 0.37);
+            vec2 bUvZ = wPos.xy * bioScale + vec2(0.43, 0.71);
+            float bioGradScale = mix(1.0, 0.85, uTexSharpness);
             vec2 bDxX = dFdx(bUvX) * bioGradScale, bDyX = dFdy(bUvX) * bioGradScale;
             vec2 bDxY = dFdx(bUvY) * bioGradScale, bDyY = dFdy(bUvY) * bioGradScale;
             vec2 bDxZ = dFdx(bUvZ) * bioGradScale, bDyZ = dFdy(bUvZ) * bioGradScale;
 
-            float bioFade = 1.0 - smoothstep(95.0, 210.0, camDist);${rockDbg(`
+            // Gone by 120 m, so the 0.2-2 m flutes, veins and cracks never alias into moire
+            float bioFade = 1.0 - smoothstep(45.0, 120.0, camDist);${rockDbg(`
             #ifdef CANYON_ROCK_DEBUG
               if (RDBG(16)) bioFade = 0.0;
             #endif`)}
             if (bioFade > 0.01) {
+              // ~60 m patches (a lattice of its own, rising with height so vertical walls vary too): the detail is
+              // strong in some patches and faint between them instead of covering every wall like wallpaper
+              float bioPatch = smoothstep(0.42, 0.66, canyonNoise2(wPos.xz * 0.0165 + wPos.y * vec2(0.0125, -0.0105) + vec2(5.3, 1.7)));
               vec3 bActW = topTwoTriWeights(triW);
               float bHeight = 0.0;
               float bFeat = 0.0;
+              vec2 bDomUvX = bUvX, bDomUvY = bUvY, bDomUvZ = bUvZ;
+              float bDomFx = 1.0, bDomFy = 1.0, bDomFz = 1.0;
               float bHx = 0.5;
               float bHy = 0.5;
               float bHz = 0.5;
               vec3 bWorldOff = vec3(0.0);
-              float bNorScale = uBiomeParams.w * bioFade;
+              float bNorScale = uBiomeParams.w * bioFade * mix(0.3, 1.0, bioPatch);
 
               if (bActW.x > 0.0) {
-                vec4 sx = textureGrad(uBiomeRockDetail, bUvX, bDxX, bDyX);
+                vec4 sx = sampleBioHex(uBiomeRockDetail, bUvX, bDxX, bDyX, bDomUvX, bDomFx, bHx);
                 vec2 nx = (sx.rg * 2.0 - 1.0) * bNorScale;
                 bWorldOff += vec3(0.0, nx.y, nx.x) * bActW.x;
-                bHx = sx.b;
                 bHeight += sx.b * bActW.x;
                 bFeat += sx.a * bActW.x;
               }
               if (bActW.y > 0.0) {
-                vec4 sy = textureGrad(uBiomeRockDetail, bUvY, bDxY, bDyY);
+                vec4 sy = sampleBioHex(uBiomeRockDetail, bUvY, bDxY, bDyY, bDomUvY, bDomFy, bHy);
                 vec2 ny = ((sy.rg * 2.0 - 1.0) * bNorScale) * CANYON_TOP_ROT;
                 bWorldOff += vec3(ny.x, 0.0, ny.y) * bActW.y;
-                bHy = sy.b;
                 bHeight += sy.b * bActW.y;
                 bFeat += sy.a * bActW.y;
               }
               if (bActW.z > 0.0) {
-                vec4 sz = textureGrad(uBiomeRockDetail, bUvZ, bDxZ, bDyZ);
+                vec4 sz = sampleBioHex(uBiomeRockDetail, bUvZ, bDxZ, bDyZ, bDomUvZ, bDomFz, bHz);
                 vec2 nz = (sz.rg * 2.0 - 1.0) * bNorScale;
                 bWorldOff += vec3(nz.x, nz.y, 0.0) * bActW.z;
-                bHz = sz.b;
                 bHeight += sz.b * bActW.z;
                 bFeat += sz.a * bActW.z;
               }
 
-              biomeFeatureMask = bFeat * bioFade;
-              biomeDetailAO = mix(1.0, clamp(0.54 + bHeight * 0.56, 0.42, 1.05), bioFade * 0.72);
+              float bioPatchFade = bioFade * mix(0.1, 1.0, bioPatch);
+              biomeFeatureMask = bFeat * bioPatchFade;
+              biomeDetailAO = mix(1.0, clamp(0.54 + bHeight * 0.56, 0.42, 1.05), bioPatchFade * 0.72);
               microOffW += bWorldOff * 0.78;
 
-              // World-locked sun horizon self-shadowing across biome rock joints, flutes & mud-cracks (zero view-angle swimming)
-              float bioShadowFade = 1.0 - smoothstep(36.0, 82.0, camDist);
+              // World-locked sun horizon self-shadowing across biome rock joints, flutes & mud-cracks (zero view-angle
+              // swimming), traced in the dominant axis's dominant hex cell so it matches the relief drawn there
+              float bioShadowFade = (1.0 - smoothstep(25.0, 60.0, camDist)) * mix(0.3, 1.0, bioPatch);
               if (bioShadowFade > 0.02) {
                 vec3 sdB = normalize(uSunDir);
                 vec2 sUv;
@@ -1630,19 +1672,23 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
                 vec2 sDy;
                 vec2 sunTan;
                 float domH;
+                float domF;
                 if (triW.x >= triW.y && triW.x >= triW.z) {
-                  sUv = bUvX; sDx = bDxX; sDy = bDyX;
+                  sUv = bDomUvX; sDx = bDxX; sDy = bDyX; domF = bDomFx;
                   sunTan = vec2(sdB.z, sdB.y);
                   domH = bHx;
                 } else if (triW.z >= triW.y) {
-                  sUv = bUvZ; sDx = bDxZ; sDy = bDyZ;
+                  sUv = bDomUvZ; sDx = bDxZ; sDy = bDyZ; domF = bDomFz;
                   sunTan = vec2(sdB.x, sdB.y);
                   domH = bHz;
                 } else {
-                  sUv = bUvY; sDx = bDxY; sDy = bDyY;
+                  sUv = bDomUvY; sDx = bDxY; sDy = bDyY; domF = bDomFy;
                   sunTan = CANYON_TOP_ROT * sdB.xz;
                   domH = bHy;
                 }
+                sunTan.x *= domF;
+                sDx.x *= domF;
+                sDy.x *= domF;
                 float sh1 = textureGrad(uBiomeRockDetail, sUv + sunTan * 0.014, sDx, sDy).b;
                 float sh2 = textureGrad(uBiomeRockDetail, sUv + sunTan * 0.030, sDx, sDy).b;
                 float occB = max(sh1 - domH - 0.05, (sh2 - domH - 0.10) * 0.82);
