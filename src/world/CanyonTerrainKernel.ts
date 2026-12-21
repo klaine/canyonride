@@ -14,6 +14,7 @@ import {
   STRATA_TEXTURE_WIDTH,
   StrataColumn,
   strataBedWarpKeep,
+  strataCoordFromDip,
   strataFaciesOffset,
 } from './StrataProfile';
 import { BED_MASSIVE_HARDNESS, BedTable, bedIndexAt, createBedTable } from './StrataBeds';
@@ -856,7 +857,7 @@ export function computeCanyonTerrainPayload(
   const apronPosAt = (hAt: number): number =>
     apronCtx.shape(Math.max(0, Math.min(1, (hAt - apronCtx.dip - apronCtx.baseY) / apronCtx.h)));
   // Scratch outputs of the upper-wall shape closures (read at once).
-  const upShape = { wy: 0, approxX: 0, approxZ: 0, stepped: 0, spurs: 0 };
+  const upShape = { wy: 0, approxX: 0, approxZ: 0, dip: 0, stepped: 0, spurs: 0 };
 
   const hasUpper = path.hasUpperTiers;
   const outerRidgeCols = isMountain ? (mobileLite ? 10 : 18) : 3;
@@ -1661,8 +1662,7 @@ export function computeCanyonTerrainPayload(
         smoothstep(0.2, 0.85, 1.0 - Math.abs(sNoise2D(APRON_GULLY_FREQ, 2.3, salt)) * 2.0);
       const upperApron = (
         wy: number,
-        approxX: number,
-        approxZ: number,
+        dip: number,
         baseY: number,
         wallH: number,
         shapeX: number,
@@ -1675,7 +1675,7 @@ export function computeCanyonTerrainPayload(
         if (wy - baseY < UPPER_APRON_FLOOR) return 0;
         apronCtx.baseY = baseY;
         apronCtx.h = wallH;
-        apronCtx.dip = computeStrataDipOffset(approxX, approxZ);
+        apronCtx.dip = dip;
         apronCtx.shape = shape;
         // Chutes run down the whole wall: the swell must not change with height inside a column, or the apron
         // would step against itself (gully, cover and cap stay per column). Its noise is slow along s: a cone
@@ -1706,7 +1706,9 @@ export function computeCanyonTerrainPayload(
         seedOff: number,
         withApron = true
       ): { horizFrac: number; reliefTowardWall: number; benchTalus: number } => {
-        const st = computeStrataCoord(approxX, wy, approxZ, path.strataMaxY);
+        // One dip offset for every strata height read at this column (the apron's included)
+        const dip = computeStrataDipOffset(approxX, approxZ);
+        const st = strataCoordFromDip(wy, dip, path.strataMaxY);
         let horizFrac: number;
         if (isAlpine) {
           // Continuous sweeping U-shaped Alpine mountainside from meadow valley floor up into grassy slopes (no sharp top crease!)
@@ -1719,8 +1721,8 @@ export function computeCanyonTerrainPayload(
           const moraineSpur = sFbm2D(0.009, hNorm * 1.8 + 4.1, 2, seedOff) * 0.055;
           horizFrac = Math.max(0, Math.min(1, vWall + moraineSpur));
         } else {
-          const stBot = computeStrataCoord(approxX, dw.riverY + 0.5, approxZ, path.strataMaxY);
-          const stTop = computeStrataCoord(approxX, dw.riverY + 0.5 + dropH, approxZ, path.strataMaxY);
+          const stBot = strataCoordFromDip(dw.riverY + 0.5, dip, path.strataMaxY);
+          const stTop = strataCoordFromDip(dw.riverY + 0.5 + dropH, dip, path.strataMaxY);
           const rBot = strataCol.sampleFormationRetreat(stBot);
           const rTop = strataCol.sampleFormationRetreat(stTop);
           const rCur = strataCol.sampleFormationRetreat(st);
@@ -1779,7 +1781,7 @@ export function computeCanyonTerrainPayload(
             lgCtx.seedOff = seedOff;
             apronCtx.baseY = dw.riverY + 0.35;
             apronCtx.h = Math.max(1, dropH);
-            apronCtx.dip = computeStrataDipOffset(approxX, approxZ);
+            apronCtx.dip = dip;
             apronCtx.shape = lowerShape;
             // Per column, so the swell does not change with height; slow along s like the upper walls' cones
             // (the chimney notches are only a few rows wide, too narrow for a debris cone)
@@ -1896,7 +1898,8 @@ export function computeCanyonTerrainPayload(
           (hasUpper ? 0 : bandHalfXL) + leftBaseRetreat + u * leftUpperSpan,
           leftBaseRetreat
         );
-        const st = computeStrataCoord(approxX, wy, approxZ, path.strataMaxY);
+        const dip = computeStrataDipOffset(approxX, approxZ);
+        const st = strataCoordFromDip(wy, dip, path.strataMaxY);
         const mtnRimTaper = 1.0 - smoothstep(0.76, 1.0, u);
         const stepped = isMountain
           ? Math.max(
@@ -1924,6 +1927,7 @@ export function computeCanyonTerrainPayload(
         upShape.wy = wy;
         upShape.approxX = approxX;
         upShape.approxZ = approxZ;
+        upShape.dip = dip;
         upShape.stepped = stepped;
         upShape.spurs = spurs;
         return stepped * leftUpperSpan + spurs;
@@ -1937,6 +1941,7 @@ export function computeCanyonTerrainPayload(
         const wy = upShape.wy;
         const approxX = upShape.approxX;
         const approxZ = upShape.approxZ;
+        const dip = upShape.dip;
         const stepped = upShape.stepped;
         const spurs = upShape.spurs;
         const joinFade = 1.0 - smoothstep(0.0, 14.0, u * leftUpperH);
@@ -1954,7 +1959,7 @@ export function computeCanyonTerrainPayload(
                 (hasUpper ? leftHighYVal + leftHighHeroTopH : dw.leftY + leftHeroTopH) + u * 14.0
               ).protrusion * joinFade
             : 0;
-        const apronL = upperApron(wy, approxX, approxZ, leftUpperBaseY, leftUpperH, shapeX, 5.7, leftUpperShape);
+        const apronL = upperApron(wy, dip, leftUpperBaseY, leftUpperH, shapeX, 5.7, leftUpperShape);
         let distFromToe =
           (hasUpper ? 0 : bandHalfXL) +
           Math.max(
@@ -2475,7 +2480,8 @@ export function computeCanyonTerrainPayload(
           (hasUpper ? 0 : bandHalfXR) + rightBaseRetreat + u * rightUpperSpan,
           rightBaseRetreat
         );
-        const st = computeStrataCoord(approxX, wy, approxZ, path.strataMaxY);
+        const dip = computeStrataDipOffset(approxX, approxZ);
+        const st = strataCoordFromDip(wy, dip, path.strataMaxY);
         const mtnRimTaper = 1.0 - smoothstep(0.76, 1.0, u);
         const stepped = isMountain
           ? Math.max(
@@ -2501,6 +2507,7 @@ export function computeCanyonTerrainPayload(
         upShape.wy = wy;
         upShape.approxX = approxX;
         upShape.approxZ = approxZ;
+        upShape.dip = dip;
         upShape.stepped = stepped;
         upShape.spurs = tierSpurs;
         return stepped * rightUpperSpan + tierSpurs;
@@ -2514,6 +2521,7 @@ export function computeCanyonTerrainPayload(
         const wy = upShape.wy;
         const approxX = upShape.approxX;
         const approxZ = upShape.approxZ;
+        const dip = upShape.dip;
         const stepped = upShape.stepped;
         const spurs = upShape.spurs;
         const joinFade = 1.0 - smoothstep(0.0, 14.0, u * rightUpperH);
@@ -2531,7 +2539,7 @@ export function computeCanyonTerrainPayload(
                 (hasUpper ? rightHighYVal + rightHighHeroTopH : dw.rightY + rightHeroTopH) + u * 14.0
               ).protrusion * joinFade
             : 0;
-        const apronR = upperApron(wy, approxX, approxZ, rightUpperBaseY, rightUpperH, shapeX, 17.3, rightUpperShape);
+        const apronR = upperApron(wy, dip, rightUpperBaseY, rightUpperH, shapeX, 17.3, rightUpperShape);
         const distOut =
           (hasUpper ? 0 : bandHalfXR) +
           Math.max(

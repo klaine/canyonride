@@ -29,7 +29,12 @@ export function computeStrataCoord(
   wz: number,
   maxElevation: number = STRATA_MAX_ELEVATION
 ): number {
-  return clamp01((wy + computeStrataDipOffset(wx, wz)) / Math.max(180.0, maxElevation));
+  return strataCoordFromDip(wy, computeStrataDipOffset(wx, wz), maxElevation);
+}
+
+/** `computeStrataCoord` with the dip offset at (wx, wz) already known (callers reading several heights there). */
+export function strataCoordFromDip(wy: number, dip: number, maxElevation: number = STRATA_MAX_ELEVATION): number {
+  return clamp01((wy + dip) / Math.max(180.0, maxElevation));
 }
 
 export const CANYON_STRATA_COORD_GLSL = /* glsl */ `
