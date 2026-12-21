@@ -517,6 +517,9 @@ export function createMacroLightingSamplerFromDem(
   };
 }
 
+/** 3x3 max-dilation passes over the splatted DEM before the shadow, sky and bounce bakes read it. */
+const DEM_DILATE_PASSES = 1;
+
 /** Share of skylight blocked deep inside a rock tunnel. */
 export const TUNNEL_DARKNESS = 0.82;
 
@@ -2492,9 +2495,11 @@ export function computeCanyonTerrainPayload(
     }
   }
 
+  // One 3x3 max pass closes splat gaps between columns. A second pass fattened every wall by another cell
+  // (5-12 m), so sunlit cliff faces shadowed themselves in the bake and shadow edges sat past the cliff edges.
   const temp = new Float32Array(gw * gh);
   let maxDemY = -9999;
-  for (let pass = 0; pass < 2; pass++) {
+  for (let pass = 0; pass < DEM_DILATE_PASSES; pass++) {
     for (let z = 0; z < gh; z++) {
       const z0 = Math.max(0, z - 1);
       const z1 = Math.min(gh - 1, z + 1);
@@ -2510,7 +2515,7 @@ export function computeCanyonTerrainPayload(
           }
         }
         temp[z * gw + x] = m;
-        if (pass === 1 && m > maxDemY) maxDemY = m;
+        if (pass === DEM_DILATE_PASSES - 1 && m > maxDemY) maxDemY = m;
       }
     }
     dem.set(temp);
