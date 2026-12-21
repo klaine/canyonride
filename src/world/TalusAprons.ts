@@ -72,10 +72,28 @@ export interface TalusFill {
   fill: number;
   /** 0..1 apron mask for the geoMetas talus channel. */
   mask: number;
+  /**
+   * Set by the caller to a value unique to the wall column being filled (or -1 for no caching): the profile at
+   * each contact and at its apron's foot is then read once per column (when a vertex first falls in that
+   * apron's reach) and reused down it, which also keeps them exactly constant along the column.
+   */
+  column: number;
+  cachedColumn: number;
+  posC: Float64Array;
+  posBot: Float64Array;
 }
 
+const CACHE_SLOTS = 32;
+
 export function createTalusFill(): TalusFill {
-  return { fill: 0, mask: 0 };
+  return {
+    fill: 0,
+    mask: 0,
+    column: -1,
+    cachedColumn: -1,
+    posC: new Float64Array(CACHE_SLOTS),
+    posBot: new Float64Array(CACHE_SLOTS),
+  };
 }
 
 /**
@@ -98,17 +116,32 @@ export function talusApronFill(
   out.fill = 0;
   out.mask = 0;
   const g = Math.max(0, Math.min(1, gully));
+  const cached = out.column >= 0 && contacts.length <= CACHE_SLOTS;
+  if (cached && out.cachedColumn !== out.column) {
+    out.cachedColumn = out.column;
+    out.posC.fill(NaN);
+  }
   for (let i = 0; i < contacts.length; i++) {
     const c = contacts[i];
     const cover = c.coverM * (1 + 0.8 * g);
     if (hM > c.hM + cover) continue;
     const hBot = Math.max(floorM, c.hM - Math.min(c.softM, (c.coverM + c.fillM * 1.5) * (1 + 0.5 * g)));
-    const reach = c.hM - hBot;
-    if (reach < 3 || hM <= hBot) continue;
-    const posC = posAt(c.hM);
+    if (c.hM - hBot < 3 || hM <= hBot) continue;
+    let posC: number;
+    let posBot: number;
+    if (cached && !Number.isNaN(out.posC[i])) {
+      posC = out.posC[i];
+      posBot = out.posBot[i];
+    } else {
+      posC = posAt(c.hM);
+      posBot = posAt(hBot);
+      if (cached) {
+        out.posC[i] = posC;
+        out.posBot[i] = posBot;
+      }
+    }
     const lineFill = posHere - posC + (c.hM + cover - hM) * TALUS_COT;
     if (lineFill <= 0) continue;
-    const posBot = posAt(hBot);
     // A share of the run left down to the apron's foot: x_new = 0.2 x + 0.8 x(foot), which rises with x.
     const taperFill = TAPER_SHARE * Math.max(0, posHere - posBot);
     const cap = c.fillM * (1 + 0.9 * g);

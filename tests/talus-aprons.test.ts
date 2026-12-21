@@ -67,3 +67,25 @@ test('talus apron fill keeps every wall profile monotonic (no overhang) and insi
   }
   assert.ok(TALUS_COT > 1.45 && TALUS_COT < 1.5);
 });
+
+test('talus apron column cache gives the uncached fill and reads the profile once per contact', () => {
+  const contacts = findTalusContacts(createCanyonTheme('KAIBAB-402', {}).formations, SPAN);
+  let calls = 0;
+  const posAt = (h: number) => {
+    calls++;
+    return h < 300 ? h * 0.9 : 270 + (h - 300) * 0.15;
+  };
+  const plain = createTalusFill();
+  const cachedFill = createTalusFill();
+  cachedFill.column = 7;
+  let cachedCalls = 0;
+  for (let h = 0; h < 600; h += 1) {
+    talusApronFill(contacts, h, posAt(h), 0.4, posAt, plain);
+    const before = calls;
+    talusApronFill(contacts, h, posAt(h), 0.4, posAt, cachedFill);
+    cachedCalls += calls - before - 1;
+    assert.equal(cachedFill.fill, plain.fill);
+    assert.equal(cachedFill.mask, plain.mask);
+  }
+  assert.ok(cachedCalls <= contacts.length * 2, `profile read ${cachedCalls} times`);
+});

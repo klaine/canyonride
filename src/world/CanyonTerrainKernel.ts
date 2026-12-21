@@ -684,6 +684,8 @@ export function computeCanyonTerrainPayload(
   const talusSpanM = Math.max(180.0, path.strataMaxY);
   const talusContacts = isMountain ? [] : findTalusContacts(strataCol.formations, talusSpanM);
   const apronOut = createTalusFill();
+  // Each wall column (one per side and wall per row) gets its own key, so the apron reads its profile once.
+  let apronColumnSeq = 0;
   // The wall column being filled: `shape(hn)` is its horizontal profile (metres into the wall) at height fraction
   // hn = (y - baseY) / h, set per vertex before `talusApronFill` reads it through `apronPosAt` (strata metres).
   const apronCtx = { baseY: 0, h: 1, dip: 0, shape: (hn: number): number => hn };
@@ -1753,6 +1755,7 @@ export function computeCanyonTerrainPayload(
         return stepped * leftUpperSpan + spurs;
       };
 
+      apronOut.column = ++apronColumnSeq;
       for (let i = 0; i < leftUpperCols; i++) {
         const rawU = 1.0 - i / leftUpperCols;
         const u = Math.pow(rawU, isMountain ? 1.12 : 1.22);
@@ -1985,6 +1988,7 @@ export function computeCanyonTerrainPayload(
       const leftDropStartZ = leftOuterZ + lRightZ * bandHalfXL;
       const leftDropH = Math.max(0.5, leftDropTopY - (dw.riverY + 0.35));
       const leftDropSpan = Math.hypot(leftBarEdgeX - leftDropStartX, leftBarEdgeZ - leftDropStartZ);
+      apronOut.column = ++apronColumnSeq;
       for (let i = 0; i < leftDropCols; i++) {
         if (i >= leftDropCols - 2) {
           const barU = i === leftDropCols - 2 ? 0.48 : 1.0;
@@ -2064,6 +2068,7 @@ export function computeCanyonTerrainPayload(
       const rightDropEndZ = rightInnerZ - rAxisZ * bandHalfXR;
       const rightDropH = Math.max(0.5, rightDropTopY - (dw.riverY + 0.35));
       const rightDropSpan = Math.hypot(rightDropEndX - rightBarEdgeX, rightDropEndZ - rightBarEdgeZ);
+      apronOut.column = ++apronColumnSeq;
       for (let i = 0; i < rightDropCols; i++) {
         if (i < 2) {
           const barU = i === 0 ? 0.0 : 0.52;
@@ -2323,6 +2328,7 @@ export function computeCanyonTerrainPayload(
         return stepped * rightUpperSpan + tierSpurs;
       };
 
+      apronOut.column = ++apronColumnSeq;
       for (let i = 0; i < rightUpperCols; i++) {
         const rawU = (i + 1) / rightUpperCols;
         const u = Math.pow(rawU, isMountain ? 1.12 : 1.22);
