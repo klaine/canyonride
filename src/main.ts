@@ -4,7 +4,8 @@ import { InputManager, type PlayerInputView, type ViewportRect } from './core/In
 import { installZoomGuard } from './core/ZoomGuard';
 import { compareSplitStanding, FINISH_TIE_S, type SplitStanding } from './core/SplitStandings';
 import { AudioEngine } from './core/AudioEngine';
-import { createStrataColumn, createStrataLUTTexture } from './world/StrataProfile';
+import { createStrataColumn } from './world/StrataProfile';
+import { createDefaultStrataTexture, createStrataTexture, STRATA_TEXTURE_WIDTH, STRATA_TEXTURE_WIDTH_MOBILE, type StrataTexture } from './world/StrataTexture';
 import {
   CanyonBiomeId,
   CanyonCustomOptions,
@@ -57,6 +58,7 @@ import { createCliffProbe } from './world/CliffProbe';
 import { buildCanyonAtmosphere, CanyonAtmosphereRig } from './world/CanyonAtmosphere';
 import { WorldObstacleIndex } from './world/WorldObstacles';
 import { createPostProcessing, detectSoftwareWebGL, PostPipeline } from './shaders/PostProcessing';
+import { ROCK_DEBUG_BITS, ROCK_DEBUG_UNIFORM, parseRockDebugMask, setRockDebugMask } from './shaders/RockDebug';
 import { SplitLayout, SplitPlayerCount, SplitScreenRenderer, type SplitViewportInput } from './shaders/SplitScreenRenderer';
 import { DirtBike, P1_BIKE_LIVERY, PLAYER_BIKE_LIVERIES, UNLOCKABLE_LIVERIES, type BikeLivery } from './entities/DirtBike';
 import { CLASSIC_LIVERY, LIVERY_UNLOCKS, activeLiveryId, addRun, loadCareer, saveCareer, unlockedLiveryIds, type Career } from './core/Career';
@@ -237,8 +239,14 @@ class CanyonRideApp {
   private readonly tmpFreeCamFwd = new THREE.Vector3();
 
   private readonly isSoftware: boolean;
+  /** DEV `?gpu=force`: a software-WebGL browser runs the real desktop path (for headless captures) */
+  private readonly devForceGpu =
+    import.meta.env.DEV && new URLSearchParams(window.location.search).get('gpu')?.toLowerCase() === 'force';
   private readonly isMobileLite = IS_MOBILE_LITE;
-  private strataLUT!: THREE.DataTexture;
+  /** Bound before the first world and between worlds; never disposed. */
+  private defaultStrata!: StrataTexture;
+  /** The loaded seed's strata colour texture (built once its path exists), disposed with the world. */
+  private strata: StrataTexture | null = null;
   private rockTextures!: ProceduralRockTextureSet;
   private shaderUniforms!: CanyonShaderUniforms;
   private skyRig!: SkyEnvironmentRig;
@@ -468,6 +476,11 @@ class CanyonRideApp {
 
   constructor() {
     installDebugErrorRecorder();
+    if (import.meta.env.DEV) {
+      // Rock shader per-term ablation mask: must be on before the first rock material compiles
+      const rockDbg = new URLSearchParams(window.location.search).get('rockDbg');
+      if (rockDbg !== null) setRockDebugMask(parseRockDebugMask(rockDbg));
+    }
     this.debugModal = new DebugModal({
       onClose: (goToPauseMenu) => {
         if (goToPauseMenu) {
@@ -781,7 +794,7 @@ class CanyonRideApp {
       antialias: this.isMobileLite,
       powerPreference: 'high-performance',
     });
-    this.isSoftware = detectSoftwareWebGL(this.renderer);
+    this.isSoftware = detectSoftwareWebGL(this.renderer) && !this.devForceGpu;
     this.renderer.setPixelRatio(this.renderPixelRatio());
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
@@ -1022,7 +1035,7 @@ class CanyonRideApp {
 
   private initEngineSync(): void {
     if (this.engineReady) return;
-    this.strataLUT = createStrataLUTTexture();
+    this.defaultStrata = createDefaultStrataTexture(this.isMobileLite);
     const maxAniso = this.isSoftware ? 1 : Math.min(16, this.renderer.capabilities.getMaxAnisotropy());
     this.rockTextures = createProceduralRockTextures(
       maxAniso,
@@ -1032,7 +1045,7 @@ class CanyonRideApp {
       this.graphicsSettings.textures
     );
     if (this.isSoftware) this.rockTextures.setFastFilterMode();
-    this.shaderUniforms = createCanyonShaderUniforms(this.strataLUT, this.rockTextures);
+    this.shaderUniforms = createCanyonShaderUniforms(this.defaultStrata.texture, this.defaultStrata.bedData, this.rockTextures);
     setCanyonTextureSharpness(
       this.shaderUniforms,
       this.isSoftware || this.isMobileLite ? 'med' : this.graphicsSettings.textures
@@ -1086,7 +1099,7 @@ class CanyonRideApp {
     await yieldToPaint();
     if (this.engineReady) return;
 
-    this.strataLUT = createStrataLUTTexture();
+    this.defaultStrata = createDefaultStrataTexture(this.isMobileLite);
     const maxAniso = this.isSoftware ? 1 : Math.min(16, this.renderer.capabilities.getMaxAnisotropy());
     this.rockTextures = await createProceduralRockTexturesAsync(
       maxAniso,
@@ -1103,7 +1116,7 @@ class CanyonRideApp {
 
     this.reportLoadingProgress(16, 'INITIALIZING SKY & LIGHTING');
     await yieldToPaint();
-    this.shaderUniforms = createCanyonShaderUniforms(this.strataLUT, this.rockTextures);
+    this.shaderUniforms = createCanyonShaderUniforms(this.defaultStrata.texture, this.defaultStrata.bedData, this.rockTextures);
     setCanyonTextureSharpness(
       this.shaderUniforms,
       this.isSoftware || this.isMobileLite ? 'med' : this.graphicsSettings.textures
@@ -1531,7 +1544,22 @@ class CanyonRideApp {
     );
   }
 
+  /** Makes `strata` the seed's strata textures (`uStrataLUT`, `uStrataBeds`, facies offset), disposing the previous one. */
+  private bindStrataTexture(strata: StrataTexture | null): void {
+    if (this.strata && this.strata !== strata) {
+      this.strata.texture.dispose();
+      this.strata.bedData.dispose();
+    }
+    this.strata = strata;
+    const bound = strata ?? this.defaultStrata;
+    this.shaderUniforms.uStrataLUT.value = bound.texture;
+    this.shaderUniforms.uStrataBeds.value = bound.bedData;
+    this.shaderUniforms.uStrataFacies.value.set(bound.faciesOffset.x, bound.faciesOffset.z);
+  }
+
   private disposeCurrentWorld(): void {
+    // Before the early return: a build that failed half way may have bound its strata texture already
+    if (this.strata) this.bindStrataTexture(null);
     if (!this.world) {
       this.disposeRetiredBikes();
       return;
@@ -1629,24 +1657,15 @@ class CanyonRideApp {
 
     const theme = createCanyonTheme(cleanSeed, this.customOptions);
     this.currentTheme = theme;
-    const strataColumn = createStrataColumn(theme.formations, cleanSeed);
+    const strataColumn = createStrataColumn(theme.formations);
 
     this.reportLoadingProgress(mapPct(0.03), 'PREPARING BIOME MATERIALS');
     await yieldToPaint();
-    if (isCancelled()) {
-      strataColumn.texture.dispose();
-      return;
-    }
+    if (isCancelled()) return;
 
     await this.rockTextures.prepareBiomeAsync(theme.biomeId);
-    if (isCancelled()) {
-      strataColumn.texture.dispose();
-      return;
-    }
+    if (isCancelled()) return;
 
-    if (this.strataLUT) this.strataLUT.dispose();
-    this.strataLUT = strataColumn.texture;
-    this.shaderUniforms.uStrataLUT.value = strataColumn.texture;
     setCanyonBiomeMaterial(this.shaderUniforms, this.rockTextures, theme.biomeId);
     this.shaderUniforms.uSunDir.value.copy(theme.sunDir);
     this.shaderUniforms.uHazeCoolColor.value.copy(theme.hazeCoolColor);
@@ -1698,6 +1717,9 @@ class CanyonRideApp {
       infiniteLaps: this.circuitMode === 'hotlap',
     });
     this.skyRig.setElevationScale(Math.max(1.0, path.startElevation / 535));
+    this.bindStrataTexture(createStrataTexture(strataColumn, cleanSeed, path.strataMaxY, {
+      width: this.isMobileLite ? STRATA_TEXTURE_WIDTH_MOBILE : STRATA_TEXTURE_WIDTH,
+    }));
 
     const worldGeo = workerPayload
       ? await assembleCanyonWorldFromPayloadAsync(
@@ -1805,6 +1827,7 @@ class CanyonRideApp {
       decks: worldGeo.bridges.decks,
       boulder: props.rockVariantGeos[0],
       cliffAt: createCliffProbe(path, worldGeo.terrainColliders),
+      strata: this.strata ?? this.defaultStrata,
       encounters: () => this.world.encounters,
       enemiesEnabled: () => this.enemiesOn(),
       tailRidersEnabled: () => this.enemiesOn() && !this.isSplitScreen,
@@ -1995,11 +2018,8 @@ class CanyonRideApp {
 
     const theme = createCanyonTheme(cleanSeed, this.customOptions);
     this.currentTheme = theme;
-    const strataColumn = createStrataColumn(theme.formations, cleanSeed);
+    const strataColumn = createStrataColumn(theme.formations);
 
-    if (this.strataLUT) this.strataLUT.dispose();
-    this.strataLUT = strataColumn.texture;
-    this.shaderUniforms.uStrataLUT.value = strataColumn.texture;
     setCanyonBiomeMaterial(this.shaderUniforms, this.rockTextures, theme.biomeId);
     this.shaderUniforms.uSunDir.value.copy(theme.sunDir);
     this.shaderUniforms.uHazeCoolColor.value.copy(theme.hazeCoolColor);
@@ -2044,6 +2064,9 @@ class CanyonRideApp {
       infiniteLaps: this.circuitMode === 'hotlap',
     });
     this.skyRig.setElevationScale(Math.max(1.0, path.startElevation / 535));
+    this.bindStrataTexture(createStrataTexture(strataColumn, cleanSeed, path.strataMaxY, {
+      width: this.isMobileLite ? STRATA_TEXTURE_WIDTH_MOBILE : STRATA_TEXTURE_WIDTH,
+    }));
     const worldGeo = workerPayload
       ? assembleCanyonWorldFromPayload(workerPayload, path, this.shaderUniforms, theme, strataColumn)
       : buildCanyonWorld(path, this.shaderUniforms, theme, strataColumn, this.isMobileLite);
@@ -2082,6 +2105,7 @@ class CanyonRideApp {
       decks: worldGeo.bridges.decks,
       boulder: props.rockVariantGeos[0],
       cliffAt: createCliffProbe(path, worldGeo.terrainColliders),
+      strata: this.strata ?? this.defaultStrata,
       encounters: () => this.world.encounters,
       enemiesEnabled: () => this.enemiesOn(),
       tailRidersEnabled: () => this.enemiesOn() && !this.isSplitScreen,
@@ -2868,8 +2892,9 @@ class CanyonRideApp {
     const forgivingLinear = this.forgivingGaps && (this.route === 'descent' || this.route === 'climb');
     const layout = forgivingLinear ? `${LAYOUT_VERSION}.f${FORGIVING_LAYOUT_REVISION}` : `${LAYOUT_VERSION}`;
     // Glider courses gained boost rings and slalom ribbons (g2), then rings moved out of rock and within reach (g3),
+    // then the walls the glider flies past changed (g4: bed-table hero cliffs, talus aprons, fallen blocks),
     // so older records and ghosts do not apply
-    return `${layout}${this.route === 'glider' ? '.g3' : ''}|${this.loadedWorldKey}${this.runAssisted ? '|assist' : ''}${this.enemiesEnabled ? '' : '|peaceful'}${mutatorSuffix(this.runMutators)}`;
+    return `${layout}${this.route === 'glider' ? '.g4' : ''}|${this.loadedWorldKey}${this.runAssisted ? '|assist' : ''}${this.enemiesEnabled ? '' : '|peaceful'}${mutatorSuffix(this.runMutators)}`;
   }
 
   private parTime(): number {
@@ -4141,7 +4166,7 @@ class CanyonRideApp {
       this.hud.setRenderScaleUI(this.dynamicResolution.scale, this.graphicsSettings.dynamicRes);
       this.fastModeFallback.settle(nowMs, 1500);
     }
-    if (!this.isSoftware && !this.adaptiveFastMode) {
+    if (!this.isSoftware && !this.adaptiveFastMode && !this.devForceGpu) {
       // Only fall back to the direct (no post-processing) path on SUSTAINED very low frame rates (see FastModeFallback)
       const eligible = this.worldReady && !this.isLoadingWorld && !document.hidden;
       const scalerHasRoom = !!this.dynamicResolution?.enabled && !this.dynamicResolution.atMinimum;
@@ -6445,9 +6470,26 @@ class CanyonRideApp {
             setHealth: (fraction: number) => {
               if (this.worldReady) this.physics.hp = Math.max(1, this.physics.maxHp * fraction);
             },
+            setRockDebug: (bits: number | string) => this.devSetRockDebug(bits),
+            getRockDebug: () => ({ mask: ROCK_DEBUG_UNIFORM.value, bits: ROCK_DEBUG_BITS, softwareGl: this.isSoftware }),
+            /** Raw app for headless probe scripts (world path, chunks, camera); dev server only */
+            __app: this,
           }
         : {}),
     };
+  }
+
+  /** DEV: set the rock shader ablation mask; the first call recompiles every material in the scene. */
+  private devSetRockDebug(bits: number | string): number {
+    if (!import.meta.env.DEV) return 0;
+    if (setRockDebugMask(parseRockDebugMask(bits))) {
+      this.scene.traverse((o) => {
+        const mat = (o as THREE.Mesh).material;
+        if (Array.isArray(mat)) mat.forEach((m) => (m.needsUpdate = true));
+        else if (mat) mat.needsUpdate = true;
+      });
+    }
+    return ROCK_DEBUG_UNIFORM.value;
   }
 
   /**

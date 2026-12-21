@@ -86,6 +86,7 @@ workerScope.onmessage = (ev: MessageEvent<TerrainWorkerRequest>) => {
       ch.normals.buffer,
       ch.trailInfos.buffer,
       ch.geoMetas.buffer,
+      ch.wallMetas.buffer,
       ch.bounce.buffer,
       ch.uvs.buffer,
       ch.indices.buffer
