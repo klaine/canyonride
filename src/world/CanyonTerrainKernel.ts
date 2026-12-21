@@ -66,6 +66,48 @@ function hash11(p: number): number {
   return s - Math.floor(s);
 }
 
+/**
+ * Half-width (in tiers) of the blend between neighbouring spur seeds on the upper and lower walls. Each tier keeps
+ * its own seed over the middle 56% and hands over across the contour, so spurs of up to +-24 m no longer jump across
+ * one vertex step where `st * 6` (or `st * 7.5`) crosses a whole number. 0 would be the old hard step.
+ */
+const TIER_BLEND = 0.22;
+
+/** Strata-coordinate window of the lower-gorge bench (Tonto platform / shale bench), or null for no bench. */
+export interface SoftBenchWindow {
+  readonly t0: number;
+  readonly t1: number;
+  /** 0-1: how much softer the bench unit is than the cliff it rests on. */
+  readonly strength: number;
+}
+
+/** A bench unit is softer than this and rests on a unit at least this hard. */
+const BENCH_SOFT_MAX = 0.45;
+const BENCH_FOOT_MIN = 0.6;
+
+/**
+ * The lower-gorge bench comes from the column: the thickest soft unit (hardness < 0.45) that rests on a hard one
+ * (>= 0.6) and starts in the lower 62% of the column, above the inner gorge. For the default (Kaibab) column that
+ * is the Bright Angel shale, t 0.17-0.29, which reproduces the old fixed windows exactly. Columns without such a
+ * unit get no bench. Pure function of the formations, so worker and main thread agree.
+ */
+export function findSoftBench(formations: readonly FormationUnit[]): SoftBenchWindow | null {
+  let best: SoftBenchWindow | null = null;
+  let bestThick = 0;
+  for (let i = 1; i < formations.length; i++) {
+    const u = formations[i];
+    const below = formations[i - 1];
+    if (u.hardness >= BENCH_SOFT_MAX || below.hardness < BENCH_FOOT_MIN) continue;
+    if (u.t0 < 0.04 || u.t0 > 0.62) continue;
+    const thick = u.t1 - u.t0;
+    if (thick > bestThick + 1e-9) {
+      bestThick = thick;
+      best = { t0: u.t0, t1: u.t1, strength: Math.min(1, (below.hardness - u.hardness) / 0.55) };
+    }
+  }
+  return best;
+}
+
 /** Grid step (metres) of the precomputed hero-cliff shelf profile. */
 const HERO_PROFILE_STEP = 0.25;
 /** Hard beds spread this far (metres) into softer neighbours before smoothing, so a lip stays sharp at its contact. */
@@ -581,6 +623,8 @@ export function computeCanyonTerrainPayload(
   onProgress?.(0.07, 'SCULPTING CANYON TERRAIN');
   // Same (column, seed, strataMaxY) on the worker and the main thread, so both build the same beds.
   const heroBeds = createHeroBedProfile(strataCol, seed, path.strataMaxY);
+  // Lower-gorge bench (Tonto platform) at the column's thickest soft unit above the inner gorge.
+  const softBench = findSoftBench(strataCol.formations);
 
   const playableStep = mobileLite ? 3.1 : 2.1;
   const vistaStep = mobileLite ? 8.8 : 6.2;
@@ -990,6 +1034,28 @@ export function computeCanyonTerrainPayload(
         path.isRingCanyon
           ? path.noise.ridgeNoise2D(ringCos * freqS * ringR + sAdd * 0.71 + y * 1.13, ringSin * freqS * ringR - y * 0.79)
           : path.noise.ridgeNoise2D(s * freqS + sAdd, y);
+      /**
+       * `sFbm2D` seeded per tier (`sAdd = k * tierStep + sAddBase`, k = floor(tierCoord)), blended into the next
+       * tier's seed around each boundary with the variance kept (mix / sqrt(a^2 + b^2)). Outside the blend band it
+       * is exactly the old per-tier value.
+       */
+      const sFbm2DTiered = (
+        freqS: number,
+        y: number,
+        octaves: number,
+        tierCoord: number,
+        tierStep: number,
+        sAddBase: number
+      ): number => {
+        const tp = tierCoord - 0.5;
+        const k = Math.floor(tp);
+        const w = smoothstep(0.5 - TIER_BLEND, 0.5 + TIER_BLEND, tp - k);
+        if (w <= 0) return sFbm2D(freqS, y, octaves, k * tierStep + sAddBase);
+        if (w >= 1) return sFbm2D(freqS, y, octaves, (k + 1) * tierStep + sAddBase);
+        const a = sFbm2D(freqS, y, octaves, k * tierStep + sAddBase);
+        const b = sFbm2D(freqS, y, octaves, (k + 1) * tierStep + sAddBase);
+        return (a * (1 - w) + b * w) / Math.sqrt((1 - w) * (1 - w) + w * w);
+      };
 
       const nCoordA = path.isRingCanyon ? ringCos * 1.4 : s * 0.0035;
       const nCoordB = path.isRingCanyon ? ringSin * 1.4 : 1.7;
@@ -1445,10 +1511,9 @@ export function computeCanyonTerrainPayload(
         const depthScale = Math.min(1.0, Math.max(0.18, dropH / 220.0));
         const env = botEnv * topCut * depthScale;
 
-        const tierBand = Math.floor(st * 7.5);
         const macroAlcoveRaw = sFbm2D(0.0085, hNorm * 1.35 + seedOff, 3, seedOff * 1.7);
         const alcoveCarve = Math.max(0, macroAlcoveRaw + 0.12) * (isMountain ? 20.0 : 26.0);
-        const spurRaw = sFbm2D(0.018, hNorm * 2.1 + 2.7, 2, tierBand * 4.3 + seedOff);
+        const spurRaw = sFbm2DTiered(0.018, hNorm * 2.1 + 2.7, 2, st * 7.5, 4.3, seedOff);
         const angularProw = isMountain ? spurRaw : angularButtress(spurRaw);
 
         const vGully1 = 1.0 - Math.abs(sNoise2D(0.042, hNorm * 0.55 + 1.4, seedOff * 3.1)) * 2.0;
@@ -1456,16 +1521,26 @@ export function computeCanyonTerrainPayload(
         const chimneyNotch = Math.max(0, vGully1) * (isMountain ? 15.0 : 11.5) + Math.max(0, vGully2) * (isMountain ? 7.2 : 5.2);
 
         const cragRib = (sRidge2D(0.036, st * 5.5 + 2.1, seedOff) - 0.48) * (isHimalaya ? 21.0 : 14.0);
-        const tontoShelf = isMountain
-          ? 0.0
-          : smoothstep(0.16, 0.22, st) * (1.0 - smoothstep(0.28, 0.34, st)) * 9.5;
+        const tontoShelf =
+          isMountain || !softBench
+            ? 0.0
+            : smoothstep(softBench.t0 - 0.01, softBench.t0 + 0.05, st) *
+              (1.0 - smoothstep(softBench.t1 - 0.01, softBench.t1 + 0.05, st)) *
+              9.5 *
+              softBench.strength;
 
         const rawTowardWall = alcoveCarve + chimneyNotch - angularProw * 16.5 - cragRib - tontoShelf * 0.45;
         const maxOutwardJut = Math.min(18.0, dropSpan * horizFrac * 0.62);
         const reliefTowardWall = Math.max(-maxOutwardJut, Math.min(36.0, rawTowardWall * env));
 
         const baseTalus = (1.0 - smoothstep(talusTop - 0.08, talusTop + 0.08, hNorm)) * (dropH > 85 ? 0.88 : 0.42);
-        const shaleBench = isMountain ? 0.0 : smoothstep(0.16, 0.21, st) * (1.0 - smoothstep(0.27, 0.32, st)) * 0.72;
+        const shaleBench =
+          isMountain || !softBench
+            ? 0.0
+            : smoothstep(softBench.t0 - 0.01, softBench.t0 + 0.04, st) *
+              (1.0 - smoothstep(softBench.t1 - 0.02, softBench.t1 + 0.03, st)) *
+              0.72 *
+              softBench.strength;
         const benchTalus = Math.max(baseTalus, shaleBench);
 
         return { horizFrac, reliefTowardWall, benchTalus };
@@ -1557,8 +1632,7 @@ export function computeCanyonTerrainPayload(
               upperTalusTop,
               st
             );
-        const tierPhase = Math.floor(st * 6.0);
-        const rawSpur = sFbm2D(0.014, u * 2.6 + 3.1, 2, tierPhase * 9.7);
+        const rawSpur = sFbm2DTiered(0.014, u * 2.6 + 3.1, 2, st * 6.0, 9.7, 0);
         const cragRib = (sRidge2D(0.042, st * 4.0 + 1.7) - 0.45) * (isHimalaya ? 19.0 : isAlpine ? 14.0 : 9.5);
         const spurScale = path.isRingCanyon ? 0.35 : 1.0;
         const spurs =
@@ -2110,8 +2184,7 @@ export function computeCanyonTerrainPayload(
               upperTalusTop,
               st
             );
-        const tierPhase = Math.floor(st * 6.0);
-        const rawSpur = sFbm2D(0.013, u * 2.6 + 7.1, 2, tierPhase * 11.3);
+        const rawSpur = sFbm2DTiered(0.013, u * 2.6 + 7.1, 2, st * 6.0, 11.3, 0);
         const cragRib = (sRidge2D(0.041, st * 4.0 + 8.2, 5.3) - 0.45) * (isHimalaya ? 20.0 : isAlpine ? 14.5 : 10.5);
         const tierSpurs =
           ((isMountain ? rawSpur * 28.0 : angularButtress(rawSpur) * 28.0) + cragRib) *
