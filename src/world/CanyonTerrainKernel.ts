@@ -5,6 +5,7 @@ import { CanyonCustomOptions, CanyonTheme, createCanyonTheme, TerrainProfile } f
 import { computeStrataCoord, computeStrataDipOffset, createStrataColumn, FormationUnit, StrataColumn } from './StrataProfile';
 import { BED_MASSIVE_HARDNESS, BedTable, bedIndexAt, createBedTable } from './StrataBeds';
 import { RUT_COLUMN_OFFSETS } from './TrailRelief';
+import { createTalusFill, findTalusContacts, talusApronFill } from './TalusAprons';
 import { createBounceBaker } from './BounceLight';
 
 export interface SerializedChunkPayload {
@@ -72,6 +73,8 @@ function hash11(p: number): number {
  * one vertex step where `st * 6` (or `st * 7.5`) crosses a whole number. 0 would be the old hard step.
  */
 const TIER_BLEND = 0.22;
+/** Metres above the upper-wall base (the hero cliff top) below which no talus apron reaches: the join slab's zone. */
+const UPPER_APRON_FLOOR = 14.0;
 
 /** Strata-coordinate window of the lower-gorge bench (Tonto platform / shale bench), or null for no bench. */
 export interface SoftBenchWindow {
@@ -676,6 +679,18 @@ export function computeCanyonTerrainPayload(
   const isAlpine = terrainProfile === 'alpine_gorge';
   const isHimalaya = terrainProfile === 'himalaya';
   const isMountain = isAlpine || isHimalaya;
+
+  // Talus aprons under hard-over-soft contacts (canyon biomes: mountain walls have no strata cliffs).
+  const talusSpanM = Math.max(180.0, path.strataMaxY);
+  const talusContacts = isMountain ? [] : findTalusContacts(strataCol.formations, talusSpanM);
+  const apronOut = createTalusFill();
+  // The wall column being filled: `shape(hn)` is its horizontal profile (metres into the wall) at height fraction
+  // hn = (y - baseY) / h, set per vertex before `talusApronFill` reads it through `apronPosAt` (strata metres).
+  const apronCtx = { baseY: 0, h: 1, dip: 0, shape: (hn: number): number => hn };
+  const apronPosAt = (hAt: number): number =>
+    apronCtx.shape(Math.max(0, Math.min(1, (hAt - apronCtx.dip - apronCtx.baseY) / apronCtx.h)));
+  // Scratch outputs of the upper-wall shape closures (read at once).
+  const upShape = { wy: 0, approxX: 0, approxZ: 0, stepped: 0, spurs: 0 };
 
   const hasUpper = path.hasUpperTiers;
   const outerRidgeCols = isMountain ? (mobileLite ? 10 : 18) : 3;
@@ -1465,6 +1480,45 @@ export function computeCanyonTerrainPayload(
       const effHighHeroRetreatL = heroBaseRetreat * (0.42 + 0.58 * wLH) + 0.14 * leftHighHeroTopH * 0.58 * inactiveLH;
       const effHighHeroRetreatR = heroBaseRetreat * (0.42 + 0.58 * wRH) + 0.14 * rightHighHeroTopH * 0.58 * inactiveRH;
 
+      /**
+       * Talus apron on an upper-wall vertex: fills `apronOut` and returns the weight to apply it with (0 on
+       * mountain walls). No apron reaches into the join with the hero cliff (`UPPER_APRON_FLOOR`): the taper ends
+       * there, so the join is not undercut and the join slab stays out of the profile the apron reads. Cones swell
+       * under chutes (a per-column noise along the wall).
+       */
+      const upperApron = (
+        wy: number,
+        approxX: number,
+        approxZ: number,
+        baseY: number,
+        wallH: number,
+        shapeX: number,
+        gullySalt: number,
+        shape: (u: number) => number
+      ): number => {
+        apronOut.fill = 0;
+        apronOut.mask = 0;
+        if (isMountain || talusContacts.length === 0) return 0;
+        if (wy - baseY < UPPER_APRON_FLOOR) return 0;
+        apronCtx.baseY = baseY;
+        apronCtx.h = wallH;
+        apronCtx.dip = computeStrataDipOffset(approxX, approxZ);
+        apronCtx.shape = shape;
+        // Chutes run down the whole wall: the swell must not change with height inside a column, or the apron
+        // would step against itself (gully, cover and cap stay per column).
+        const gully = smoothstep(0.3, 0.85, 1.0 - Math.abs(sNoise2D(0.031, 2.3, gullySalt)) * 2.0);
+        talusApronFill(
+          talusContacts,
+          wy + apronCtx.dip,
+          shapeX,
+          gully,
+          apronPosAt,
+          apronOut,
+          baseY + UPPER_APRON_FLOOR + apronCtx.dip
+        );
+        return 1;
+      };
+
       const evalLowerGorgeDisplacement = (
         hNorm: number,
         wy: number,
@@ -1474,7 +1528,8 @@ export function computeCanyonTerrainPayload(
         dropH: number,
         talusTop: number,
         activeWeight: number,
-        seedOff: number
+        seedOff: number,
+        withApron = true
       ): { horizFrac: number; reliefTowardWall: number; benchTalus: number } => {
         const st = computeStrataCoord(approxX, wy, approxZ, path.strataMaxY);
         let horizFrac: number;
@@ -1531,7 +1586,41 @@ export function computeCanyonTerrainPayload(
 
         const rawTowardWall = alcoveCarve + chimneyNotch - angularProw * 16.5 - cragRib - tontoShelf * 0.45;
         const maxOutwardJut = Math.min(18.0, dropSpan * horizFrac * 0.62);
-        const reliefTowardWall = Math.max(-maxOutwardJut, Math.min(36.0, rawTowardWall * env));
+        let reliefTowardWall = Math.max(-maxOutwardJut, Math.min(36.0, rawTowardWall * env));
+        // Talus apron: debris fill in front of the wall below hard-over-soft contacts, swelling into cones under
+        // the chimney notches. The apron reads this same profile (`withApron` false) at its contact and foot.
+        // It is kept 15 m clear of the trail lip (fading out upward only steepens the wall) and stops at a floor
+        // above the river bar instead of fading in there, which would undercut the wall.
+        let apronMask = 0;
+        if (withApron && !isMountain && talusContacts.length > 0) {
+          const apronFade = 1.0 - smoothstep(dropH - 30.0, dropH - 15.0, hNorm * dropH);
+          if (apronFade > 0.001) {
+            lgCtx.approxX = approxX;
+            lgCtx.approxZ = approxZ;
+            lgCtx.dropSpan = dropSpan;
+            lgCtx.dropH = dropH;
+            lgCtx.talusTop = talusTop;
+            lgCtx.activeWeight = activeWeight;
+            lgCtx.seedOff = seedOff;
+            apronCtx.baseY = dw.riverY + 0.35;
+            apronCtx.h = Math.max(1, dropH);
+            apronCtx.dip = computeStrataDipOffset(approxX, approxZ);
+            apronCtx.shape = lowerShape;
+            // The chimney notch noise at mid-wall: per column, so the swell does not change with height
+            const gully = smoothstep(0.3, 0.85, 1.0 - Math.abs(sNoise2D(0.042, 1.675, seedOff * 3.1)) * 2.0);
+            talusApronFill(
+              talusContacts,
+              wy + apronCtx.dip,
+              horizFrac * dropSpan + reliefTowardWall,
+              gully,
+              apronPosAt,
+              apronOut,
+              apronCtx.baseY + 0.13 * dropH + apronCtx.dip
+            );
+            reliefTowardWall = Math.max(-maxOutwardJut, reliefTowardWall - apronOut.fill * apronFade);
+            apronMask = apronOut.mask * apronFade;
+          }
+        }
 
         const baseTalus = (1.0 - smoothstep(talusTop - 0.08, talusTop + 0.08, hNorm)) * (dropH > 85 ? 0.88 : 0.42);
         const shaleBench =
@@ -1541,9 +1630,26 @@ export function computeCanyonTerrainPayload(
               (1.0 - smoothstep(softBench.t1 - 0.02, softBench.t1 + 0.03, st)) *
               0.72 *
               softBench.strength;
-        const benchTalus = Math.max(baseTalus, shaleBench);
+        const benchTalus = Math.max(baseTalus, shaleBench, apronMask);
 
         return { horizFrac, reliefTowardWall, benchTalus };
+      };
+      // The lower-gorge column being filled (set by `evalLowerGorgeDisplacement` before it calls the apron).
+      const lgCtx = { approxX: 0, approxZ: 0, dropSpan: 1, dropH: 1, talusTop: 0, activeWeight: 0, seedOff: 0 };
+      const lowerShape = (hn: number): number => {
+        const lg = evalLowerGorgeDisplacement(
+          hn,
+          dw.riverY + 0.35 + hn * lgCtx.dropH,
+          lgCtx.approxX,
+          lgCtx.approxZ,
+          lgCtx.dropSpan,
+          lgCtx.dropH,
+          lgCtx.talusTop,
+          lgCtx.activeWeight,
+          lgCtx.seedOff,
+          false
+        );
+        return lg.horizFrac * lgCtx.dropSpan + lg.reliefTowardWall;
       };
 
       // Upper-tier (Tier 1) geometry anchors when multi-level walls are active
@@ -1603,9 +1709,9 @@ export function computeCanyonTerrainPayload(
         }
       }
 
-      for (let i = 0; i < leftUpperCols; i++) {
-        const rawU = 1.0 - i / leftUpperCols;
-        const u = Math.pow(rawU, isMountain ? 1.12 : 1.22);
+      // Left upper-wall profile at height fraction u (also read by the talus apron through `upperPosAt`).
+      const upperTalusTopL = (hasUpper ? 1 - wLH : inactiveL) * leftTalusTop * 0.55;
+      const leftUpperShape = (u: number): number => {
         const wy = leftUpperBaseY + u * leftUpperH;
         const [approxX, approxZ] = projectOutwardXZ(
           leftAnchorX,
@@ -1615,7 +1721,6 @@ export function computeCanyonTerrainPayload(
           leftBaseRetreat
         );
         const st = computeStrataCoord(approxX, wy, approxZ, path.strataMaxY);
-        const upperTalusTop = (hasUpper ? 1 - wLH : inactiveL) * leftTalusTop * 0.55;
         const mtnRimTaper = 1.0 - smoothstep(0.76, 1.0, u);
         const stepped = isMountain
           ? Math.max(
@@ -1629,7 +1734,7 @@ export function computeCanyonTerrainPayload(
           : strataCol.canyonCliffAndTalusProfile(
               u,
               sNoise2D(0.015, u * 3.2),
-              upperTalusTop,
+              upperTalusTopL,
               st
             );
         const rawSpur = sFbm2DTiered(0.014, u * 2.6 + 3.1, 2, st * 6.0, 9.7, 0);
@@ -1640,6 +1745,23 @@ export function computeCanyonTerrainPayload(
           spurScale *
           smoothstep(0.04, 0.28, u) *
           (isMountain ? mtnRimTaper : 1.0 - smoothstep(0.88, 1.0, u) * 0.6);
+        upShape.wy = wy;
+        upShape.approxX = approxX;
+        upShape.approxZ = approxZ;
+        upShape.stepped = stepped;
+        upShape.spurs = spurs;
+        return stepped * leftUpperSpan + spurs;
+      };
+
+      for (let i = 0; i < leftUpperCols; i++) {
+        const rawU = 1.0 - i / leftUpperCols;
+        const u = Math.pow(rawU, isMountain ? 1.12 : 1.22);
+        const shapeX = leftUpperShape(u);
+        const wy = upShape.wy;
+        const approxX = upShape.approxX;
+        const approxZ = upShape.approxZ;
+        const stepped = upShape.stepped;
+        const spurs = upShape.spurs;
         const joinFade = 1.0 - smoothstep(0.0, 14.0, u * leftUpperH);
         const joinSlab =
           joinFade > 0.01
@@ -1655,17 +1777,21 @@ export function computeCanyonTerrainPayload(
                   computeStrataDipOffset(approxX, approxZ)
               ).protrusion * joinFade
             : 0;
+        const apronL = upperApron(wy, approxX, approxZ, leftUpperBaseY, leftUpperH, shapeX, 5.7, leftUpperShape);
         let distFromToe =
           (hasUpper ? 0 : bandHalfXL) +
           Math.max(
             (hasUpper ? effHighHeroRetreatL : effHeroRetreatL) * 0.75,
-            leftBaseRetreat + stepped * leftUpperSpan + spurs - joinSlab
+            leftBaseRetreat + stepped * leftUpperSpan + spurs - joinSlab - apronOut.fill * apronL
           );
         if (path.isRingCanyon && dw.innerMaxDist !== undefined) {
           distFromToe = Math.min(distFromToe, Math.max(8, dw.innerMaxDist - leftInnerDistFromRiver - 4));
         }
         const [wx, wz] = projectOutwardXZ(leftAnchorX, leftAnchorZ, -1, distFromToe, leftBaseRetreat);
-        const talus = (hasUpper ? 1 - wLH : inactiveL) * smoothstep(0.0, 0.08, u) * (1.0 - smoothstep(0.14, 0.28, u)) * 0.42;
+        const talus = Math.max(
+          (hasUpper ? 1 - wLH : inactiveL) * smoothstep(0.0, 0.08, u) * (1.0 - smoothstep(0.14, 0.28, u)) * 0.42,
+          apronOut.mask * apronL
+        );
         writeVert(wx, wy, wz, -1.2, 0.0, talus);
       }
 
@@ -2155,9 +2281,9 @@ export function computeCanyonTerrainPayload(
       const rightUpperBaseY = hasUpper ? rightHighYVal + rightHighHeroTopH : dw.rightY + rightHeroTopH;
       const rightUpperH = Math.max(24, rightRimY - rightUpperBaseY);
 
-      for (let i = 0; i < rightUpperCols; i++) {
-        const rawU = (i + 1) / rightUpperCols;
-        const u = Math.pow(rawU, isMountain ? 1.12 : 1.22);
+      // Right upper-wall profile at height fraction u (also read by the talus apron through `upperPosAt`).
+      const upperTalusTopR = (hasUpper ? 1 - wRH : inactiveR) * rightTalusTop * 0.55;
+      const rightUpperShape = (u: number): number => {
         const wy = rightUpperBaseY + u * rightUpperH;
         const [approxX, approxZ] = projectOutwardXZ(
           rightAnchorX,
@@ -2167,7 +2293,6 @@ export function computeCanyonTerrainPayload(
           rightBaseRetreat
         );
         const st = computeStrataCoord(approxX, wy, approxZ, path.strataMaxY);
-        const upperTalusTop = (hasUpper ? 1 - wRH : inactiveR) * rightTalusTop * 0.55;
         const mtnRimTaper = 1.0 - smoothstep(0.76, 1.0, u);
         const stepped = isMountain
           ? Math.max(
@@ -2181,7 +2306,7 @@ export function computeCanyonTerrainPayload(
           : strataCol.canyonCliffAndTalusProfile(
               u,
               sNoise2D(0.011, u * 3.2 + 21.0),
-              upperTalusTop,
+              upperTalusTopR,
               st
             );
         const rawSpur = sFbm2DTiered(0.013, u * 2.6 + 7.1, 2, st * 6.0, 11.3, 0);
@@ -2190,6 +2315,23 @@ export function computeCanyonTerrainPayload(
           ((isMountain ? rawSpur * 28.0 : angularButtress(rawSpur) * 28.0) + cragRib) *
           smoothstep(0.04, 0.28, u) *
           (isMountain ? mtnRimTaper : 1.0 - smoothstep(0.88, 1.0, u) * 0.6);
+        upShape.wy = wy;
+        upShape.approxX = approxX;
+        upShape.approxZ = approxZ;
+        upShape.stepped = stepped;
+        upShape.spurs = tierSpurs;
+        return stepped * rightUpperSpan + tierSpurs;
+      };
+
+      for (let i = 0; i < rightUpperCols; i++) {
+        const rawU = (i + 1) / rightUpperCols;
+        const u = Math.pow(rawU, isMountain ? 1.12 : 1.22);
+        const shapeX = rightUpperShape(u);
+        const wy = upShape.wy;
+        const approxX = upShape.approxX;
+        const approxZ = upShape.approxZ;
+        const stepped = upShape.stepped;
+        const spurs = upShape.spurs;
         const joinFade = 1.0 - smoothstep(0.0, 14.0, u * rightUpperH);
         const joinSlab =
           joinFade > 0.01
@@ -2205,14 +2347,18 @@ export function computeCanyonTerrainPayload(
                   computeStrataDipOffset(approxX, approxZ)
               ).protrusion * joinFade
             : 0;
+        const apronR = upperApron(wy, approxX, approxZ, rightUpperBaseY, rightUpperH, shapeX, 17.3, rightUpperShape);
         const distOut =
           (hasUpper ? 0 : bandHalfXR) +
           Math.max(
             (hasUpper ? effHighHeroRetreatR : effHeroRetreatR) * 0.75,
-            rightBaseRetreat + stepped * rightUpperSpan + tierSpurs - joinSlab
+            rightBaseRetreat + stepped * rightUpperSpan + spurs - joinSlab - apronOut.fill * apronR
           );
         const [wx, wz] = projectOutwardXZ(rightAnchorX, rightAnchorZ, 1, distOut, rightBaseRetreat);
-        const talus = (hasUpper ? 1 - wRH : inactiveR) * smoothstep(0.0, 0.08, u) * (1.0 - smoothstep(0.14, 0.28, u)) * 0.42;
+        const talus = Math.max(
+          (hasUpper ? 1 - wRH : inactiveR) * smoothstep(0.0, 0.08, u) * (1.0 - smoothstep(0.14, 0.28, u)) * 0.42,
+          apronOut.mask * apronR
+        );
         writeVert(wx, wy, wz, 1.2, 0.0, talus);
       }
 
