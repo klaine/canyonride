@@ -1073,7 +1073,8 @@ export function computeCanyonTerrainPayload(
     geoMetas: Float32Array;
     wallMetas: Uint8Array;
     uvs: Float32Array;
-    indices: number[];
+    /** Triangle indices over the extended rows (the skirt rows included), for the normals. */
+    indices: Uint32Array;
     /** Per row: how roofed-over a trail tier is, and the columns that lie under that roof. */
     rowCover: { cover: number; from: number; to: number }[];
   }
@@ -1163,7 +1164,6 @@ export function computeCanyonTerrainPayload(
     const geoMetas = new Float32Array(numRowsExt * totalCols * 3);
     const wallMetas = new Uint8Array(numRowsExt * totalCols * 4);
     const uvs = new Float32Array(numRowsExt * totalCols * 2);
-    const indices: number[] = [];
 
     for (let r = 0; r < numRowsExt; r++) {
       const s = rowS[r];
@@ -2648,6 +2648,9 @@ export function computeCanyonTerrainPayload(
       }
     }
 
+    // Sized for every quad up front (bore apertures only drop some), then cut to the triangles written
+    const extIndices = new Uint32Array((numRowsExt - 1) * (totalCols - 1) * 6);
+    let extIndexCount = 0;
     for (let r = 0; r < numRowsExt - 1; r++) {
       for (let c = 0; c < totalCols - 1; c++) {
         const a = r * totalCols + c;
@@ -2655,9 +2658,16 @@ export function computeCanyonTerrainPayload(
         const d = (r + 1) * totalCols + c;
         const e = d + 1;
         if (isQuadInBoreAperture(positions, trailInfos, a, b, d, e)) continue;
-        indices.push(a, b, d, b, e, d);
+        extIndices[extIndexCount] = a;
+        extIndices[extIndexCount + 1] = b;
+        extIndices[extIndexCount + 2] = d;
+        extIndices[extIndexCount + 3] = b;
+        extIndices[extIndexCount + 4] = e;
+        extIndices[extIndexCount + 5] = d;
+        extIndexCount += 6;
       }
     }
+    const indices = extIndices.subarray(0, extIndexCount);
 
     pendingChunks.push({ sStart, sEnd, numRows, positions, trailInfos, geoMetas, wallMetas, uvs, indices, rowCover });
     onProgress?.(
@@ -2908,7 +2918,7 @@ export function computeCanyonTerrainPayload(
     const pc = pendingChunks[pcIdx];
     const extGeo = new THREE.BufferGeometry();
     extGeo.setAttribute('position', new THREE.BufferAttribute(pc.positions, 3));
-    extGeo.setIndex(pc.indices);
+    extGeo.setIndex(new THREE.BufferAttribute(pc.indices, 1));
     extGeo.computeVertexNormals();
     const extNormals = extGeo.getAttribute('normal').array as Float32Array;
     extGeo.dispose();
@@ -2918,7 +2928,8 @@ export function computeCanyonTerrainPayload(
 
     const trimmedPos = trim(pc.positions, 3);
     const trimmedTrailInfos = trim(pc.trailInfos, 4);
-    const triList: number[] = [];
+    const triList = new Uint32Array((pc.numRows - 1) * (totalCols - 1) * 6);
+    let triCount = 0;
     for (let r = 0; r < pc.numRows - 1; r++) {
       for (let c = 0; c < totalCols - 1; c++) {
         const a = r * totalCols + c;
@@ -2926,10 +2937,17 @@ export function computeCanyonTerrainPayload(
         const d = (r + 1) * totalCols + c;
         const e = d + 1;
         if (isQuadInBoreAperture(trimmedPos, trimmedTrailInfos, a, b, d, e)) continue;
-        triList.push(a, b, d, b, e, d);
+        triList[triCount] = a;
+        triList[triCount + 1] = b;
+        triList[triCount + 2] = d;
+        triList[triCount + 3] = b;
+        triList[triCount + 4] = e;
+        triList[triCount + 5] = d;
+        triCount += 6;
       }
     }
-    const idxArr = new Uint32Array(triList);
+    // Its own buffer (the payload transfers it), exactly triCount long
+    const idxArr = triList.slice(0, triCount);
 
     let cMinX = Infinity,
       cMaxX = -Infinity,
