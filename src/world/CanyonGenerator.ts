@@ -869,7 +869,7 @@ export async function assembleCanyonWorldFromPayloadAsync(
   return assembler.finalize();
 }
 
-/** Neutral `aWallMeta` (no drip source, centre tone, no seep, sheltered from the rim) on every mesh under `root`
+/** Neutral `aWallMeta` (no drip source, unused G = 128, no seep, sheltered from the rim) on every mesh under `root`
  * drawn with `material` that has none yet. */
 function fillNeutralWallMeta(root: THREE.Object3D, material: THREE.Material): void {
   root.traverse((o) => {

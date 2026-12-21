@@ -621,6 +621,30 @@ float canyonFbm2(vec2 p) {
   return v / 0.875;
 }
 
+// Integer-hashed value noise (the facies lattice hash): exact on any GPU, cells kept positive by the callers' offsets
+float canyonValueNoiseU(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = p - i;
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  uvec2 c = uvec2(i);
+  return mix(
+    mix(canyonFaciesHash(c), canyonFaciesHash(c + uvec2(1u, 0u)), u.x),
+    mix(canyonFaciesHash(c + uvec2(0u, 1u)), canyonFaciesHash(c + uvec2(1u, 1u)), u.x),
+    u.y
+  );
+}
+
+// Broad weathering tone (iron-stained pockets vs sun-bleached zones) at a world position: a 2-octave ~100 m value
+// fbm plus a ~300 m octave, rising slowly with height, centred on 0.5 with a spread (sd ~0.16) matched to the old
+// 3-octave macroWeather fbm. Every rock mesh (terrain, arches, ramps, tunnels, formations, prop rocks, far mesas)
+// evaluates this same field, so their tones agree where they meet. 3 value noises.
+float canyonWallTone(vec3 w) {
+  vec2 p = vec2(w.x * 0.010 + w.y * 0.008 + 1201.7, w.z * 0.010 + 1187.3);
+  float f = (canyonValueNoiseU(p) + 0.5 * canyonValueNoiseU(p * 2.07 + vec2(13.1, 7.7))) * (1.0 / 1.5);
+  float q = canyonValueNoiseU(vec2(w.x * 0.0033 + w.y * 0.0026 + 1307.9, w.z * 0.0033 + 1311.1));
+  return 0.5 + ((f - 0.5) * 0.57 + (q - 0.5) * 0.36) * (1.0 / 0.74);
+}
+
 vec3 blendWhiteout(vec3 n1, vec3 n2) {
   return normalize(vec3(n1.xy + n2.xy, n1.z * n2.z));
 }
@@ -1834,19 +1858,15 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
           (1.0 + uTexSharpness * 0.14 * canyonNearSharp);
         rockDetailMult = clamp(mix(vec3(1.0), rockDetailMult, photoContrast), vec3(0.32), vec3(1.68));
 
-        // Broad weathering panels (iron-stained pockets vs sun-bleached zones): a ~100 m fbm plus a ~300 m octave,
-        // renormalised to the old spread, then scaled to about +-15% on soft units and +-23% on hard cliff formers.
-        // Same centre tone as before, (1.0, 0.94, 0.88), so the walls' mean colour does not shift.
-        // Terrain meshes read it from the worker's baked wall data (aWallMeta.g, the same scales and spread), which
-        // saves the fbm here; formations, prop rocks and far mesas keep the shader noise.
+        // Broad weathering panels (canyonWallTone, ~100 m + ~300 m), scaled to about +-15% on soft units and +-23%
+        // on hard cliff formers. Same centre tone as before, (1.0, 0.94, 0.88), so the walls' mean colour does not
+        // shift. One field for every rock mesh, so terrain, arches, formations and far mesas match where they meet.
         #ifdef CANYON_HAS_TRAIL
           vec4 wallMeta = vWallMeta;
-          float macroWeather = wallMeta.g;
         #else
           const vec4 wallMeta = vec4(0.0, 0.5, 0.0, 1.0);
-          float macroWeather = 0.5 + ((canyonFbm2(wPos.xz * 0.010 + vec2(wPos.y * 0.008, 3.4)) - 0.5) * 0.64 +
-            (canyonNoise2(wPos.xz * 0.0033 + vec2(wPos.y * 0.0026, 8.1)) - 0.5) * 0.36) * (1.0 / 0.74);
         #endif
+        float macroWeather = canyonWallTone(wPos);
         vec3 macroTone = max(vec3(1.0, 0.94, 0.88) + (macroWeather - 0.5) * vec3(0.28, 0.24, 0.16) *
           (1.4 * mix(0.75, 1.2, formationHardness)), vec3(0.55));
         rockDetailMult *= macroTone;${rockDbg(`
@@ -2090,7 +2110,7 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
         #ifdef CANYON_HAS_TRAIL
           #ifdef CANYON_MOBILE_LITE
           // Phones: the same pour-off curtains as desktop, hung under lips by the bed data, with one value noise for
-          // streaks (in place of the desktop's 6 fbm / noise calls); the macroWeather bake above saved four
+          // streaks (in place of the desktop's 6 fbm / noise calls)
           if (wallMeta.r > 0.02 && cliffVertical > 0.5 && uBiomeGeoStyle.y < 0.99 && rubbleMask < 0.98${rockDbg(' && !RDBG(128)')}) {
             float mStreak = canyonNoise2(wPos.xz * 0.16 + vec2(wPos.y * 0.004, 4.7));
             float mVarnish =

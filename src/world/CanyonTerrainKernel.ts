@@ -2532,22 +2532,13 @@ export function computeCanyonTerrainPayload(
         const c1 = left ? wallMetaMidCol : totalCols;
         for (let c = c0; c < c1; c++) {
           const v = r * totalCols + c;
-          const vx = positions[v * 3];
-          const vy = positions[v * 3 + 1];
-          const vz = positions[v * 3 + 2];
-          const depth = rimY - vy;
+          const depth = rimY - positions[v * 3 + 1];
           const belowRim = smoothstep(-3, 6, depth);
           const drip = pour * belowRim * (0.6 + 0.4 * Math.exp(-Math.max(0, depth) / reach));
-          // Broad weathering panels (iron-stained vs bleached), the baked twin of the shader's old macroWeather fbm:
-          // same ~100 m + ~300 m scales and height skew, scaled to its spread (sd 0.164 around 0.5)
-          const tone =
-            0.5 +
-            (path.noise.fbm2D(vx * 0.010 + vy * 0.008, vz * 0.010 + 3.4, 2) * 0.64 +
-              path.noise.noise2D(vx * 0.0033 + vy * 0.0026, vz * 0.0033 + 8.1) * 0.36) *
-              0.629;
           const rimExposure = belowRim * (1 - smoothstep(4, 34, depth));
           wallMetas[v * 4] = Math.round(Math.max(0, Math.min(1, drip)) * 255);
-          wallMetas[v * 4 + 1] = Math.round(Math.max(0, Math.min(1, tone)) * 255);
+          // G is unused (128): the weathering tone is one shader field for every rock mesh (canyonWallTone)
+          wallMetas[v * 4 + 1] = 128;
           wallMetas[v * 4 + 2] = Math.round(Math.max(0, Math.min(1, seep * belowRim)) * 255);
           wallMetas[v * 4 + 3] = Math.round((1 - Math.max(0, Math.min(1, rimExposure))) * 255);
         }
