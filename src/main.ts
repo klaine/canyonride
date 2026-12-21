@@ -2873,7 +2873,7 @@ class CanyonRideApp {
     const forgivingLinear = this.forgivingGaps && (this.route === 'descent' || this.route === 'climb');
     const layout = forgivingLinear ? `${LAYOUT_VERSION}.f${FORGIVING_LAYOUT_REVISION}` : `${LAYOUT_VERSION}`;
     // Glider courses gained boost rings and slalom ribbons (v2), so their old records and ghosts do not apply
-    return `${layout}${this.route === 'glider' ? '.g2' : ''}|${this.loadedWorldKey}${this.runAssisted ? '|assist' : ''}${this.enemiesEnabled ? '' : '|peaceful'}${mutatorSuffix(this.runMutators)}`;
+    return `${layout}${this.route === 'glider' ? '.g3' : ''}|${this.loadedWorldKey}${this.runAssisted ? '|assist' : ''}${this.enemiesEnabled ? '' : '|peaceful'}${mutatorSuffix(this.runMutators)}`;
   }
 
   private parTime(): number {

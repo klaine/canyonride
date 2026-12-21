@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { CanyonPath, DualWallRowSample, evalInnerBerm, PathBranch, PIT_RIM, PIT_WALL } from './CanyonPath';
 import { roofHoles } from './RockTunnel';
 import { CanyonCustomOptions, CanyonTheme, createCanyonTheme, TerrainProfile } from './CanyonTheme';
-import { computeStrataCoord, createStrataColumn, StrataColumn } from './StrataProfile';
+import { computeStrataCoord, computeStrataDipOffset, createStrataColumn, FormationUnit, StrataColumn } from './StrataProfile';
+import { BED_MASSIVE_HARDNESS, BedTable, bedIndexAt, createBedTable } from './StrataBeds';
 import { RUT_COLUMN_OFFSETS } from './TrailRelief';
 import { createBounceBaker } from './BounceLight';
 
@@ -55,10 +56,6 @@ export interface CanyonTerrainPayload {
   probeData: MacroProbePayload;
 }
 
-function fract(x: number): number {
-  return x - Math.floor(x);
-}
-
 function smoothstep(e0: number, e1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
   return t * t * (3 - 2 * t);
@@ -69,12 +66,218 @@ function hash11(p: number): number {
   return s - Math.floor(s);
 }
 
+/** Grid step (metres) of the precomputed hero-cliff shelf profile. */
+const HERO_PROFILE_STEP = 0.25;
+/** Hard beds spread this far (metres) into softer neighbours before smoothing, so a lip stays sharp at its contact. */
+const HERO_LIP_DILATE = 0.75;
+/** Taps each side of the final box filter: (2 * 3 + 1) * 0.25 = 1.75 m, so no shelf edge is under 1.5 m tall. */
+const HERO_SMOOTH_TAPS = 3;
+/** Undercut beneath a hard bed resting on a softer one (metres of extra recess). */
+const HERO_UNDERCUT = 1.45;
+/** Groove at a weak parting inside a massive unit (metres). */
+const HERO_PARTING = 2.0;
+/** Block cells are 1.1x the mean with boundaries jittered +-0.227 cell: widths 0.6-1.6x the mean. */
+const HERO_CELL_SCALE = 1.1;
+const HERO_CELL_JITTER = 0.227;
+
+/**
+ * Hero-cliff shelves derived from the seed's bed table (`StrataBeds.ts`, canonical row 0), built once per
+ * payload in the worker and on the main thread alike from (column, seed, path.strataMaxY).
+ * `profile` is the shelf protrusion against metres up the strata column (`y + computeStrataDipOffset`):
+ * `mix(-0.9, 3.0, bedHardness)`, hard beds dilated into softer neighbours, an undercut below hard-over-soft
+ * contacts, then box-filtered so every edge spans >= 1.5 m.
+ */
+export interface HeroBedProfile {
+  readonly table: BedTable;
+  readonly profile: Float32Array;
+  /** Mean block (vertical joint) spacing per bed: clamp(1.3 x thickness, 3, 18) m. */
+  readonly blockMean: Float32Array;
+  /** How strongly a bed shows its joints: 0 for beds the 2 m vertex grid cannot resolve, 1 from 4 m up. */
+  readonly jointAmp: Float32Array;
+}
+
+export function createHeroBedProfile(
+  column: { readonly formations: readonly FormationUnit[] },
+  seed: string,
+  strataMaxY: number
+): HeroBedProfile {
+  const table = createBedTable(column, seed, strataMaxY, 0);
+  const n = Math.ceil(table.spanM / HERO_PROFILE_STEP) + 1;
+  const raw = new Float32Array(n);
+  let bed = 0;
+  for (let j = 0; j < n; j++) {
+    const h = j * HERO_PROFILE_STEP;
+    while (bed < table.count - 1 && table.topM[bed] <= h) bed++;
+    const hard = Math.max(0, Math.min(1, table.hardness[bed]));
+    raw[j] = -0.9 + 3.9 * hard;
+  }
+  const r = Math.round(HERO_LIP_DILATE / HERO_PROFILE_STEP);
+  const dil = new Float32Array(n);
+  for (let j = 0; j < n; j++) {
+    let m = raw[j];
+    for (let k = Math.max(0, j - r); k <= Math.min(n - 1, j + r); k++) if (raw[k] > m) m = raw[k];
+    dil[j] = m;
+  }
+  // Undercut: a hard bed on a softer one overhangs its base. The recess sits in the softer rock below the
+  // contact, past the dilated hard face, and scales with the hardness contrast.
+  for (let i = 1; i < table.count; i++) {
+    if (!table.hardOverSoft[i]) continue;
+    const base = table.bottomM[i];
+    const contrast = Math.max(0, table.hardness[i] - table.hardness[i - 1]);
+    const amt = HERO_UNDERCUT * Math.min(1, 0.4 + contrast * 1.5);
+    const j0 = Math.max(0, Math.floor((base - 3.0) / HERO_PROFILE_STEP));
+    const j1 = Math.min(n - 1, Math.ceil(base / HERO_PROFILE_STEP));
+    for (let j = j0; j <= j1; j++) {
+      const d = base - j * HERO_PROFILE_STEP;
+      if (d >= HERO_LIP_DILATE && d < 3.0) dil[j] -= amt;
+    }
+  }
+  // Partings between beds of one massive unit: a shallow groove, so a 10-30 m face still reads as beds.
+  for (let i = 0; i + 1 < table.count; i++) {
+    const hi = Math.min(table.hardness[i], table.hardness[i + 1]);
+    if (hi < BED_MASSIVE_HARDNESS || Math.abs(table.hardness[i] - table.hardness[i + 1]) > 0.12) continue;
+    const c = table.topM[i];
+    const j0 = Math.max(0, Math.floor((c - 0.75) / HERO_PROFILE_STEP));
+    const j1 = Math.min(n - 1, Math.ceil((c + 0.75) / HERO_PROFILE_STEP));
+    for (let j = j0; j <= j1; j++) if (Math.abs(j * HERO_PROFILE_STEP - c) <= 0.75) dil[j] -= HERO_PARTING;
+  }
+  const profile = new Float32Array(n);
+  for (let j = 0; j < n; j++) {
+    let sum = 0;
+    for (let k = j - HERO_SMOOTH_TAPS; k <= j + HERO_SMOOTH_TAPS; k++) sum += dil[k < 0 ? 0 : k >= n ? n - 1 : k];
+    profile[j] = sum / (2 * HERO_SMOOTH_TAPS + 1);
+  }
+  const blockMean = new Float32Array(table.count);
+  const jointAmp = new Float32Array(table.count);
+  for (let i = 0; i < table.count; i++) {
+    const t = table.thickM[i];
+    blockMean[i] = Math.max(3, Math.min(18, 1.3 * t));
+    jointAmp[i] = smoothstep(1.5, 4.0, t);
+  }
+  return { table, profile, blockMean, jointAmp };
+}
+
+function heroProfileAt(beds: HeroBedProfile, hM: number): number {
+  const p = beds.profile;
+  const x = Math.max(0, Math.min(p.length - 1, hM / HERO_PROFILE_STEP));
+  const j = Math.min(p.length - 2, Math.floor(x));
+  const f = x - j;
+  return p[j] + (p[j + 1] - p[j]) * f;
+}
+
+/** Result of `jitteredCell` (module scratch; read it before the next call). */
+const cellOut = { k: 0, f: 0, width: 1 };
+/**
+ * Cell containing `x` on a grid of unit cells whose boundaries are hashed +-`jitter` (< 0.5): widths
+ * 1 +- 2 * jitter. `period > 0` makes the boundaries (and the returned k) repeat every `period` cells.
+ * `shift(k)` (cell units) tilts boundary k with height: callers pass the per-boundary dip offset.
+ */
+function jitteredCell(x: number, salt: number, jitter: number, period: number, shiftScale = 0, shiftSalt = 0): typeof cellOut {
+  const k0 = Math.floor(x);
+  const bound = (k: number): number => {
+    const kk = period > 0 ? ((k % period) + period) % period : k;
+    let b = k + jitter * (2 * hash11(kk * 1.618 + salt) - 1);
+    if (shiftScale !== 0) b += shiftScale * (2 * hash11(kk * 2.173 + shiftSalt) - 1);
+    return b;
+  };
+  const b0 = bound(k0);
+  let k: number;
+  let lo: number;
+  let hi: number;
+  if (x < b0) {
+    k = k0 - 1;
+    lo = bound(k0 - 1);
+    hi = b0;
+  } else {
+    const b1 = bound(k0 + 1);
+    if (x >= b1) {
+      k = k0 + 1;
+      lo = b1;
+      hi = bound(k0 + 2);
+    } else {
+      k = k0;
+      lo = b0;
+      hi = b1;
+    }
+  }
+  cellOut.k = period > 0 ? ((k % period) + period) % period : k;
+  cellOut.width = Math.max(1e-6, hi - lo);
+  cellOut.f = Math.max(0, Math.min(1, (x - lo) / cellOut.width));
+  return cellOut;
+}
+
+/** Smooth per-segment value along the wall: segments of ~`mean` metres (0.6-1.6x), blended over `blend` m. */
+function segmentValue(sOff: number, mean: number, blend: number, salt: number): number {
+  const c = jitteredCell(sOff / (mean * HERO_CELL_SCALE), salt, HERO_CELL_JITTER, 0);
+  const k = c.k;
+  const wM = c.width * mean * HERO_CELL_SCALE;
+  const posM = c.f * wM;
+  const v = 2 * hash11(k * 3.31 + salt) - 1;
+  const half = Math.min(blend * 0.5, wM * 0.5);
+  if (posM < half) {
+    const vPrev = 2 * hash11((k - 1) * 3.31 + salt) - 1;
+    return vPrev + (v - vPrev) * smoothstep(-half, half, posM);
+  }
+  if (wM - posM < half) {
+    const vNext = 2 * hash11((k + 1) * 3.31 + salt) - 1;
+    return v + (vNext - v) * smoothstep(-half, half, posM - wM);
+  }
+  return v;
+}
+
+/** Signed 4-6 deg per segment, as a fraction of a radian. */
+function dipJitter(sOff: number, salt: number): number {
+  const v = segmentValue(sOff, 70, 18, salt);
+  return Math.sign(v) * (4 + 2 * Math.abs(v)) * (Math.PI / 180) * Math.min(1, Math.abs(v) * 4);
+}
+
+const blockOut = { factor: 1, tone: 0.5 };
+function heroBlock(
+  beds: HeroBedProfile,
+  bed: number,
+  s: number,
+  sOff: number,
+  path: CanyonPath,
+  sideSeed: number
+): typeof blockOut {
+  const mean = beds.blockMean[bed];
+  const cellM = mean * HERO_CELL_SCALE;
+  const salt = bed * 17.31 + sideSeed * 7.3;
+  let c: typeof cellOut;
+  if (path.isRingCanyon) {
+    // Whole number of cells around the ring so the joints close at u = 0 == canyonLength.
+    const L = Math.max(1, path.canyonLength);
+    const cells = Math.max(3, Math.round(L / cellM));
+    const wrapped = ((s % L) + L) % L;
+    c = jitteredCell((wrapped / L) * cells + bed * 0.613 + sideSeed * 0.37, salt, HERO_CELL_JITTER, cells);
+  } else {
+    c = jitteredCell(sOff / cellM + bed * 0.613, salt, HERO_CELL_JITTER, 0);
+  }
+  const wM = c.width * cellM;
+  const fm = c.f * wM;
+  const ramp = Math.min(1.5, 0.3 * wM);
+  const notch = smoothstep(0, ramp, fm) * smoothstep(wM, wM - ramp, fm);
+  const tone = hash11(c.k + bed * 19.1 + sideSeed * 7.3);
+  const amp = beds.jointAmp[bed];
+  blockOut.factor = 1 + ((0.4 + 1.1 * tone) * notch - 1) * amp;
+  blockOut.tone = 0.5 + (tone - 0.5) * amp;
+  return blockOut;
+}
+
+/**
+ * Horizontal protrusion (and a small vertical jitter) of the trail-side hero cliff.
+ * `strataM` is metres up the strata column at the vertex (`worldY + computeStrataDipOffset(x, z)`), so the
+ * shelves sit on the same beds as the colour bands instead of sliding with the trail; mountain profiles
+ * (alpine, Himalaya) do not use the beds.
+ */
 export function heroCliffSlabDisplacement(
   s: number,
   heightAboveTrail: number,
   path: CanyonPath,
-  sideSeed = 0,
-  profile: TerrainProfile = 'canyon'
+  sideSeed: number,
+  profile: TerrainProfile,
+  beds: HeroBedProfile,
+  strataM: number
 ): {
   protrusion: number;
   yJitter: number;
@@ -83,11 +286,16 @@ export function heroCliffSlabDisplacement(
   if (toeFade <= 0.001) return { protrusion: 0, yJitter: 0 };
 
   if (profile === 'alpine_gorge') {
-    // Ice-scoured alpine granite & cleaved Dolomite buttresses: vertical glacial ribs + angled joint blocks (no horizontal sandstone shelves)
+    // Ice-scoured alpine granite & cleaved Dolomite buttresses: vertical glacial ribs + angled joint blocks (no horizontal sandstone shelves).
+    // Joint sets: cell-hashed spacing (0.6-1.6x the ~24 m mean) with each wall segment's dip turned 4-6 deg.
     const sOff = s + sideSeed * 137.4;
     const ribA = Math.pow(path.noise.ridgeNoise2D(sOff * 0.036, heightAboveTrail * 0.018 + sideSeed * 2.1), 1.45);
     const ribB = path.noise.fbm2D(sOff * 0.075, heightAboveTrail * 0.052 + sideSeed * 4.3, 2);
-    const diagJoint = Math.sin(sOff * 0.14 - heightAboveTrail * 0.22 + ribB * 2.4);
+    const baseDip = Math.atan2(0.14, 0.22);
+    const kh = 0.14 / Math.tan(baseDip + dipJitter(sOff, 41.7 + sideSeed * 5.1));
+    const phase = (sOff * 0.14 - (heightAboveTrail - 17) * kh - 17 * 0.22 + ribB * 2.4) / (Math.PI * 2);
+    const cell = jitteredCell(phase / HERO_CELL_SCALE, 23.9 + sideSeed * 3.7, HERO_CELL_JITTER, 0);
+    const diagJoint = Math.sin(cell.f * Math.PI * 2);
     const cleavage = smoothstep(-0.35, 0.55, diagJoint) * 1.45 - 0.55;
     const rawProtrusion = ((ribA - 0.35) * 3.1 + cleavage + ribB * 1.2) * toeFade;
     const yJitter = ribB * 0.32 * toeFade;
@@ -95,11 +303,15 @@ export function heroCliffSlabDisplacement(
   }
 
   if (profile === 'himalaya') {
-    // Steeply-tilted (~35 deg) tectonic Himalayan gneiss thrust slabs & frost-shattered jagged crags
+    // Steeply-tilted tectonic Himalayan gneiss thrust slabs & frost-shattered jagged crags. Slabs ~6.4 m
+    // (cell-hashed 0.6-1.6x), each wall segment's tilt turned 4-6 deg.
     const sOff = s + sideSeed * 151.7;
-    const tiltedH = heightAboveTrail * 0.85 + sOff * 0.34;
+    const baseDip = Math.atan2(0.34, 0.85);
+    const kh = 0.34 / Math.tan(baseDip + dipJitter(sOff, 87.3 + sideSeed * 6.7));
+    const tiltedH = (heightAboveTrail - 17) * kh + 17 * 0.85 + sOff * 0.34;
     const thrustWarp = path.noise.fbm2D(sOff * 0.020, heightAboveTrail * 0.028 + sideSeed, 2) * 3.6;
-    const slabPhase = fract((tiltedH + thrustWarp) / 6.4);
+    const slab = jitteredCell((tiltedH + thrustWarp) / (6.4 * HERO_CELL_SCALE), 61.3 + sideSeed * 2.9, HERO_CELL_JITTER, 0);
+    const slabPhase = slab.f;
     const thrustEdge = smoothstep(0.08, 0.24, slabPhase) * (1.0 - smoothstep(0.80, 0.98, slabPhase) * 0.55);
     const crag = Math.pow(path.noise.ridgeNoise2D(sOff * 0.045, tiltedH * 0.032 + sideSeed * 3.3), 1.55) * 3.2;
     const shatter = (path.noise.noise2D(sOff * 0.13, heightAboveTrail * 0.11 + sideSeed * 9.1) - 0.5) * 1.4;
@@ -108,65 +320,60 @@ export function heroCliffSlabDisplacement(
     return { protrusion: rawProtrusion, yJitter };
   }
 
-  let bedWarp: number;
-  let bs: number;
+  const table = beds.table;
+  const hM = strataM;
+  const shelf = heroProfileAt(beds, hM);
+  const bed = bedIndexAt(table, hM);
+  const sOff = s + sideSeed * 137.4;
+
+  // Joints differ per bed; blend the two beds' block patterns across the nearest contact (0.75 m each side)
+  // so a contact never steps between neighbouring vertices.
+  const block = heroBlock(beds, bed, s, sOff, path, sideSeed);
+  let factor = block.factor;
+  let tone = block.tone;
+  const dBelow = bed > 0 ? hM - table.bottomM[bed] : Infinity;
+  const dAbove = bed < table.count - 1 ? table.topM[bed] - hM : Infinity;
+  const nearAbove = dAbove <= dBelow;
+  const dContact = nearAbove ? dAbove : dBelow;
+  if (dContact < 0.75) {
+    const w = 0.5 * (1 - smoothstep(0, 0.75, Math.max(0, dContact)));
+    const other = heroBlock(beds, nearAbove ? bed + 1 : bed - 1, s, sOff, path, sideSeed);
+    factor += (other.factor - factor) * w;
+    tone += (other.tone - tone) * w;
+  }
+
   let buttress: number;
-  let bedIndex: number;
-  let bedPhase: number;
+  let crumble: number;
+  let rough: number;
   if (path.isRingCanyon) {
     const L = Math.max(1, path.canyonLength);
     const ringR = L / (Math.PI * 2);
     const ang = ((((s % L) + L) % L) / L) * Math.PI * 2;
     const ca = Math.cos(ang);
     const sa = Math.sin(ang);
-    bedWarp =
-      path.noise.fbm2D(
-        ca * 0.014 * ringR + sideSeed * 7.1 + heightAboveTrail * 0.024,
-        sa * 0.014 * ringR - heightAboveTrail * 0.018,
-        2
-      ) * 3.4;
-    const hBed = heightAboveTrail + bedWarp;
-    const bedPeriod = 5.8;
-    bedIndex = Math.floor(hBed / bedPeriod);
-    bedPhase = fract(hBed / bedPeriod);
-    const rawFreq = 0.072 + (Math.abs(bedIndex) % 3) * 0.024;
-    // Integer cycle count around the 360-deg ring guarantees zero seam discontinuity at u = 0 == canyonLength!
-    const cycles = Math.max(12, Math.round(L * rawFreq));
-    bs = ((((s % L) + L) % L) / L) * cycles + bedIndex * 4.37;
     buttress =
       Math.pow(
-        path.noise.ridgeNoise2D(
-          ca * 0.028 * ringR + bedIndex * 0.55 + sideSeed * 3.7,
-          sa * 0.028 * ringR - bedIndex * 0.41
-        ),
+        path.noise.ridgeNoise2D(ca * 0.028 * ringR + hM * 0.035 + sideSeed * 3.7, sa * 0.028 * ringR - hM * 0.027),
         1.45
       ) * 2.6;
+    crumble = path.noise.noise2D(ca * 0.21 * ringR + hM * 0.3 + sideSeed * 5.3, sa * 0.21 * ringR) * 0.6;
+    rough = path.noise.ridgeNoise2D(ca * 0.16 * ringR - hM * 0.11, sa * 0.16 * ringR + hM * 0.19 + sideSeed * 2.9);
   } else {
-    const sOff = s + sideSeed * 137.4;
-    bedWarp = path.noise.fbm2D(sOff * 0.014, heightAboveTrail * 0.024, 2) * 3.4;
-    const hBed = heightAboveTrail + bedWarp;
-    const bedPeriod = 5.8;
-    bedIndex = Math.floor(hBed / bedPeriod);
-    bedPhase = fract(hBed / bedPeriod);
-    const blockFreq = 0.072 + (Math.abs(bedIndex) % 3) * 0.024;
-    bs = sOff * blockFreq + bedIndex * 4.37;
-    buttress =
-      Math.pow(path.noise.ridgeNoise2D(sOff * 0.028, bedIndex * 0.55 + sideSeed), 1.45) * 2.6;
+    buttress = Math.pow(path.noise.ridgeNoise2D(sOff * 0.028, hM * 0.035 + sideSeed), 1.45) * 2.6;
+    crumble = path.noise.noise2D(sOff * 0.21, hM * 0.3 + sideSeed * 5.3) * 0.6;
+    rough = path.noise.ridgeNoise2D(sOff * 0.16, hM * 0.22 + sideSeed * 2.9);
   }
-
-  const slabShelf =
-    smoothstep(0.08, 0.24, bedPhase) * (1.0 - smoothstep(0.84, 0.99, bedPhase) * 0.45);
-  const undercut = (1.0 - smoothstep(0.0, 0.20, bedPhase)) * -1.45;
-
-  const bIdx = Math.floor(bs);
-  const bFrac = fract(bs);
-  const jointNotch = smoothstep(0.0, 0.14, bFrac) * smoothstep(1.0, 0.86, bFrac);
-  const blockTone = hash11(bIdx + bedIndex * 19.1 + sideSeed * 7.3);
-  const blockProtrude = 1.15 + blockTone * 2.15;
-
+  // Soft units recess into a crumbly slope; hard beds stand out as jointed blocks.
+  const softness = Math.max(0, Math.min(1, 1 - (shelf + 0.9) / 3.9));
+  // Hard faces get a weathered ~6 m knobbly relief so a single massive bed is not a smooth sheet.
   const rawProtrusion =
-    (slabShelf * blockProtrude * jointNotch + undercut + buttress * 0.58) * toeFade;
-  const yJitter = (blockTone - 0.5) * 0.44 * toeFade;
+    (Math.max(shelf, 0) * factor +
+      Math.min(shelf, 0) +
+      crumble * 0.9 * softness +
+      (rough - 0.62) * 2.4 * (1 - softness) +
+      buttress * 0.58) *
+    toeFade;
+  const yJitter = (tone - 0.5) * 0.44 * toeFade;
   return { protrusion: rawProtrusion, yJitter };
 }
 
@@ -372,6 +579,8 @@ export function computeCanyonTerrainPayload(
       forgivingGaps: customOptions.forgivingGaps,
     });
   onProgress?.(0.07, 'SCULPTING CANYON TERRAIN');
+  // Same (column, seed, strataMaxY) on the worker and the main thread, so both build the same beds.
+  const heroBeds = createHeroBedProfile(strataCol, seed, path.strataMaxY);
 
   const playableStep = mobileLite ? 3.1 : 2.1;
   const vistaStep = mobileLite ? 8.8 : 6.2;
@@ -1360,7 +1569,17 @@ export function computeCanyonTerrainPayload(
         const joinFade = 1.0 - smoothstep(0.0, 14.0, u * leftUpperH);
         const joinSlab =
           joinFade > 0.01
-            ? heroCliffSlabDisplacement(s, (hasUpper ? leftHighHeroTopH : leftHeroTopH) + u * 14.0, path, hasUpper ? 2 : 0, terrainProfile).protrusion * joinFade
+            ? heroCliffSlabDisplacement(
+                s,
+                (hasUpper ? leftHighHeroTopH : leftHeroTopH) + u * 14.0,
+                path,
+                hasUpper ? 2 : 0,
+                terrainProfile,
+                heroBeds,
+                (hasUpper ? leftHighYVal + leftHighHeroTopH : dw.leftY + leftHeroTopH) +
+                  u * 14.0 +
+                  computeStrataDipOffset(approxX, approxZ)
+              ).protrusion * joinFade
             : 0;
         let distFromToe =
           (hasUpper ? 0 : bandHalfXL) +
@@ -1390,7 +1609,16 @@ export function computeCanyonTerrainPayload(
           const u = Math.pow(rawU, 1.15);
           const hAbove = u * leftHighHeroTopH;
           const baseStep = Math.pow(u, 1.0 + 0.12 * wLH) * effHighHeroRetreatL;
-          const slab = heroCliffSlabDisplacement(s, hAbove, path, 2, terrainProfile);
+          const slab = heroCliffSlabDisplacement(
+            s,
+            hAbove,
+            path,
+            2,
+            terrainProfile,
+            heroBeds,
+            leftHighYVal + hAbove +
+              computeStrataDipOffset(leftHighInnerX - rRight.x * baseStep, leftHighInnerZ - rRight.z * baseStep)
+          );
           const inactiveSmooth = wLH + inactiveLH * smoothstep(0.06, 0.32, u);
           const headClear = wLH > 0.1 ? smoothstep(2.4, 7.0, hAbove) : 1.0;
           const safeProtrude = Math.min(
@@ -1477,7 +1705,21 @@ export function computeCanyonTerrainPayload(
         const u = 1.0 - i / leftHeroCols;
         const hAbove = bandHalfYL + u * (leftHeroTopH - bandHalfYL);
         const baseStep = Math.pow(u, 1.0 + 0.12 * wL) * effHeroRetreatL;
-        const slab = heroCliffSlabDisplacement(s, hAbove, path, 0, terrainProfile);
+        const dirBlend = smoothstep(0.15, 1.0, u);
+        const dirX = lRightX * (1.0 - dirBlend) + rRight.x * dirBlend;
+        const dirZ = lRightZ * (1.0 - dirBlend) + rRight.z * dirBlend;
+        const dirL = Math.hypot(dirX, dirZ) || 1;
+        const baseDist = bandHalfXL + baseStep + leftHallCarve;
+        const slab = heroCliffSlabDisplacement(
+          s,
+          hAbove,
+          path,
+          0,
+          terrainProfile,
+          heroBeds,
+          dw.leftY + hAbove +
+            computeStrataDipOffset(leftInnerX - (dirX / dirL) * baseDist, leftInnerZ - (dirZ / dirL) * baseDist)
+        );
         const inactiveSmooth = wL + inactiveL * smoothstep(0.06, 0.32, u);
         const headClear = wL > 0.1 ? smoothstep(2.4, 7.0, hAbove) : 1.0;
         const safeProtrude = Math.min(
@@ -1485,10 +1727,6 @@ export function computeCanyonTerrainPayload(
           Math.max(-2.4, slab.protrusion * (0.58 + 0.42 * wL) * inactiveSmooth * (0.20 + 0.80 * headClear))
         );
         const distLeft = bandHalfXL + Math.max(0.65 * wL + 0.08 * inactiveL, baseStep - safeProtrude) + leftHallCarve;
-        const dirBlend = smoothstep(0.15, 1.0, u);
-        const dirX = lRightX * (1.0 - dirBlend) + rRight.x * dirBlend;
-        const dirZ = lRightZ * (1.0 - dirBlend) + rRight.z * dirBlend;
-        const dirL = Math.hypot(dirX, dirZ) || 1;
         const wx = leftInnerX - (dirX / dirL) * distLeft;
         const wz = leftInnerZ - (dirZ / dirL) * distLeft;
         // Blend banked wallride lift smoothly into the hero cliff toe so no V-trench folds behind wallrides!
@@ -1704,7 +1942,21 @@ export function computeCanyonTerrainPayload(
         const u = (i + 1) / rightHeroCols;
         const hAbove = bandHalfYR + u * (rightHeroTopH - bandHalfYR);
         const baseStep = Math.pow(u, 1.0 + 0.12 * wR) * effHeroRetreatR;
-        const slab = heroCliffSlabDisplacement(s, hAbove, path, 1, terrainProfile);
+        const dirBlend = smoothstep(0.15, 1.0, u);
+        const dirX = rAxisX * (1.0 - dirBlend) + rRight.x * dirBlend;
+        const dirZ = rAxisZ * (1.0 - dirBlend) + rRight.z * dirBlend;
+        const dirL = Math.hypot(dirX, dirZ) || 1;
+        const baseDist = bandHalfXR + baseStep + rightHallCarve;
+        const slab = heroCliffSlabDisplacement(
+          s,
+          hAbove,
+          path,
+          1,
+          terrainProfile,
+          heroBeds,
+          dw.rightY + hAbove +
+            computeStrataDipOffset(rightOuterX + (dirX / dirL) * baseDist, rightOuterZ + (dirZ / dirL) * baseDist)
+        );
         const inactiveSmooth = wR + inactiveR * smoothstep(0.06, 0.32, u);
         const headClear = wR > 0.1 ? smoothstep(2.4, 7.0, hAbove) : 1.0;
         const safeProtrude = Math.min(
@@ -1712,10 +1964,6 @@ export function computeCanyonTerrainPayload(
           Math.max(-2.4, slab.protrusion * (0.58 + 0.42 * wR) * inactiveSmooth * (0.20 + 0.80 * headClear))
         );
         const distRight = bandHalfXR + Math.max(0.65 * wR + 0.08 * inactiveR, baseStep - safeProtrude) + rightHallCarve;
-        const dirBlend = smoothstep(0.15, 1.0, u);
-        const dirX = rAxisX * (1.0 - dirBlend) + rRight.x * dirBlend;
-        const dirZ = rAxisZ * (1.0 - dirBlend) + rRight.z * dirBlend;
-        const dirL = Math.hypot(dirX, dirZ) || 1;
         const wx = rightOuterX + (dirX / dirL) * distRight;
         const wz = rightOuterZ + (dirZ / dirL) * distRight;
         const bankLift = rightWallShapeLift * (1.0 - smoothstep(0.0, 0.25, u));
@@ -1801,7 +2049,16 @@ export function computeCanyonTerrainPayload(
           const u = Math.pow(rawU, 1.15);
           const hAbove = u * rightHighHeroTopH;
           const baseStep = Math.pow(u, 1.0 + 0.12 * wRH) * effHighHeroRetreatR;
-          const slab = heroCliffSlabDisplacement(s, hAbove, path, 3, terrainProfile);
+          const slab = heroCliffSlabDisplacement(
+            s,
+            hAbove,
+            path,
+            3,
+            terrainProfile,
+            heroBeds,
+            rightHighYVal + hAbove +
+              computeStrataDipOffset(rightHighOuterX + rRight.x * baseStep, rightHighOuterZ + rRight.z * baseStep)
+          );
           const inactiveSmooth = wRH + inactiveRH * smoothstep(0.06, 0.32, u);
           const headClear = wRH > 0.1 ? smoothstep(2.4, 7.0, hAbove) : 1.0;
           const safeProtrude = Math.min(
@@ -1863,7 +2120,17 @@ export function computeCanyonTerrainPayload(
         const joinFade = 1.0 - smoothstep(0.0, 14.0, u * rightUpperH);
         const joinSlab =
           joinFade > 0.01
-            ? heroCliffSlabDisplacement(s, (hasUpper ? rightHighHeroTopH : rightHeroTopH) + u * 14.0, path, hasUpper ? 3 : 1, terrainProfile).protrusion * joinFade
+            ? heroCliffSlabDisplacement(
+                s,
+                (hasUpper ? rightHighHeroTopH : rightHeroTopH) + u * 14.0,
+                path,
+                hasUpper ? 3 : 1,
+                terrainProfile,
+                heroBeds,
+                (hasUpper ? rightHighYVal + rightHighHeroTopH : dw.rightY + rightHeroTopH) +
+                  u * 14.0 +
+                  computeStrataDipOffset(approxX, approxZ)
+              ).protrusion * joinFade
             : 0;
         const distOut =
           (hasUpper ? 0 : bandHalfXR) +
