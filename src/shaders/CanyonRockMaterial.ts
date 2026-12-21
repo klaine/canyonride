@@ -10,6 +10,8 @@ import { STRATA_FACIES_ROWS } from '../world/StrataTexture';
 
 export interface CanyonShaderUniforms {
   uStrataLUT: { value: THREE.DataTexture };
+  /** Bed data from the same bed tables (`StrataTexture.bedData`): contact distance, contrast, thickness, depth below a lip. */
+  uStrataBeds: { value: THREE.DataTexture };
   uStrataMaxY?: { value: number };
   /** Lattice offset of the lateral facies noise (`strataFaciesOffset(seed)`, `StrataTexture.faciesOffset`). */
   uStrataFacies: { value: THREE.Vector2 };
@@ -98,10 +100,12 @@ function createDefaultMacroLightTexture(): THREE.DataTexture {
 
 export function createCanyonShaderUniforms(
   strataLUT: THREE.DataTexture,
+  strataBeds: THREE.DataTexture,
   textures: ProceduralRockTextureSet
 ): CanyonShaderUniforms {
   return {
     uStrataLUT: { value: strataLUT },
+    uStrataBeds: { value: strataBeds },
     uStrataMaxY: { value: STRATA_MAX_ELEVATION },
     uStrataFacies: { value: new THREE.Vector2(256, 256) },
     uCliffDiff: textures.cliffDiff,
@@ -1075,6 +1079,7 @@ export function createCanyonRockMaterial(
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uStrataLUT = uniforms.uStrataLUT;
+    shader.uniforms.uStrataBeds = uniforms.uStrataBeds;
     shader.uniforms.uStrataMaxY = uniforms.uStrataMaxY ?? { value: STRATA_MAX_ELEVATION };
     shader.uniforms.uStrataFacies = uniforms.uStrataFacies;
     shader.uniforms.uCliffDiff = uniforms.uCliffDiff;
@@ -1205,6 +1210,7 @@ export function createCanyonRockMaterial(
         uniform int uRockDbg;
         #define RDBG(b) ((uRockDbg & (b)) != 0)`)}
         uniform sampler2D uStrataLUT;
+        uniform sampler2D uStrataBeds;
         uniform float uStrataMaxY;
         uniform vec2 uStrataFacies;
         uniform sampler2D uCliffDiff;
@@ -1294,6 +1300,8 @@ export function createCanyonRockMaterial(
           if (RDBG(2048)) strataFaciesV = ${(0.5 / STRATA_FACIES_ROWS).toFixed(4)};
         #endif`)}
         vec4 strataSample = texture2D(uStrataLUT, vec2(strataCoord, strataFaciesV));
+        // Where the bed data is read: the colour's own coordinate (warp included), so ledges sit on the colour beds
+        float bedT = strataCoord;
         #if !defined(CANYON_MOBILE_LITE) && !defined(CANYON_FAR_MESA)
           // Colour-only bed warp, +-2.5 m over ~90 m, so beds are not ruled lines. Hardness (alpha) stays on the
           // unwarped sample, and where the warped one lands in a formation contact (its alpha differs: contact
@@ -1303,7 +1311,9 @@ export function createCanyonRockMaterial(
             if (RDBG(2048) || RDBG(32768)) bedWarpT = 0.0;
           #endif`)}
           vec4 strataWarped = texture2D(uStrataLUT, vec2(clamp(strataCoord + bedWarpT, 0.0, 1.0), strataFaciesV));
-          strataSample.rgb = mix(strataSample.rgb, strataWarped.rgb, 1.0 - smoothstep(0.6 / 255.0, 5.0 / 255.0, abs(strataWarped.a - strataSample.a)));
+          float bedWarpKeep = 1.0 - smoothstep(0.6 / 255.0, 5.0 / 255.0, abs(strataWarped.a - strataSample.a));
+          strataSample.rgb = mix(strataSample.rgb, strataWarped.rgb, bedWarpKeep);
+          bedT = clamp(strataCoord + bedWarpT * bedWarpKeep, 0.0, 1.0);
         #endif${rockDbg(`
         #ifdef CANYON_ROCK_DEBUG
           if (RDBG(1024)) {
@@ -1401,8 +1411,7 @@ export function createCanyonRockMaterial(
           const float rockMask = 1.0;
         #endif
 
-        // Horizontal wall tangent and strata height (metres up the dipping column, plus a slow warp), shared by
-        // the chisel bedding, the cross-bed sets and the varnish curtains. hStrat is only needed on walls.
+        // Horizontal wall tangent, shared by the chisel joints
         vec2 wallTan = normalize(vec2(-wNorm.z, wNorm.x) + vec2(1e-4));
         // Coconino Sandstone (~0.78..0.88) / Wingate fossil-dune cross-bedding (none on non-canyon mountain rock)
         float isVermilion = uBiomeParams.x > 0.5 && uBiomeParams.x < 1.5 ? 1.0 : 0.0;
@@ -1410,13 +1419,20 @@ export function createCanyonRockMaterial(
           smoothstep(0.775, 0.795, strataCoord) * (1.0 - smoothstep(0.865, 0.885, strataCoord)),
           isVermilion * smoothstep(0.24, 0.38, strataCoord) * 0.85
         ) * cliffVertical * (1.0 - uBiomeGeoStyle.y);
-        float hStrat = wPos.y;
-        if (cliffVertical > 0.02 && (formationHardness > 0.24 || coconinoMask > 0.01)) {
-          float hWarp = canyonFbm2(wPos.xz * 0.018 + vec2(wPos.y * 0.004, 2.3)) * 5.2 + (midNoise - 0.5) * 1.8;
-          hStrat = wPos.y + canyonStrataDipOffset(wPos.xz) + hWarp;
-        }
-        // Metres of strata height one pixel spans (outside the branch, so the derivative is defined)
-        float hStratFw = max(fwidth(hStrat), 0.01);
+        // Bed data (StrataTexture.ts, the same bed tables as the colour): metres to the nearest bed contact, its signed
+        // hardness contrast, the bed's thickness and the depth below the nearest hard lip. hStrat is metres up the
+        // strata column at the colour's coordinate, plus a ragged +-0.25 m jitter near the camera so lips are not ruled.
+        float bedSpanM = max(180.0, uStrataMaxY);
+        float lipJitter = camDist < 140.0 && cliffVertical > 0.02 ? (canyonNoise2(wPos.xz * 0.31 + vec2(wPos.y * 0.05, 8.7)) - 0.5) * 0.5 * (1.0 - smoothstep(60.0, 140.0, camDist)) : 0.0;
+        float hStrat = bedT * bedSpanM + lipJitter;
+        vec4 bedData = texture2D(uStrataBeds, vec2(clamp(hStrat / bedSpanM, 0.0, 1.0), strataFaciesV));
+        // Which side of its nearest contact a pixel lies: d(distance) / d(height) is +1 above the contact, -1 below.
+        // Derivatives here, outside every branch; where a quad straddles a contact or a bed middle this reads ~0,
+        // and there every profile that uses it is flat.
+        vec2 bedDh = vec2(dFdx(hStrat), dFdy(hStrat));
+        float bedSide = clamp(dot(vec2(dFdx(bedData.r), dFdy(bedData.r)), bedDh) / max(dot(bedDh, bedDh), 1e-6), -1.0, 1.0);
+        // Metres of strata height one pixel spans
+        float hStratFw = max(abs(bedDh.x) + abs(bedDh.y), 0.01);
 
         // --- PHOTOSCAN ROCK & CLIFF SAMPLING + ANALYTIC MID-DISTANCE CLIFF CHISELING ---
         vec3 rockPhotoCol = vec3(0.24, 0.15, 0.09);
@@ -1574,32 +1590,59 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
           if (cliffHardMask > 0.02) {
             // Macro monolith vs finely-bedded variation so beds organically pinch out across massive walls
             float wallMonolith = smoothstep(0.26, 0.76, canyonFbm2(wPos.xz * 0.012 + vec2(wPos.y * 0.0045, 1.9)));
-            float bedScaleMix = mix(1.0, 0.32, wallMonolith);
 
-            // Aperiodic multi-harmonic sedimentary bedding ledges (irregular thickness 1.2m..14m, zero cinder-block periodicity!)
-            float bA = canyonNoise2(vec2(hStrat * 0.145, 1.7 + macroNoise * 0.45));
-            float bB = canyonNoise2(vec2(hStrat * 0.365, 6.1 + midNoise * 0.35));
-            float bC = nearChiselW > 0.01 ? canyonNoise2(vec2(hStrat * 0.740, 11.3)) : 0.5;
-            // Each octave (periods 6.9, 2.74, 1.35 m) fades once a pixel spans a quarter to half of it: anti-aliasing
-            float bAw = 1.0 - smoothstep(1.725, 3.45, hStratFw);
-            float bBw = 1.0 - smoothstep(0.685, 1.37, hStratFw);
-            float bCw = (1.0 - smoothstep(0.3375, 0.675, hStratFw)) * nearChiselW;
-            float bedField = 0.5 + (bA - 0.5) * (0.52 * bAw) + (bB - 0.5) * (0.32 * bBw) + (bC - 0.5) * (0.16 * bCw) - 0.08 * (1.0 - nearChiselW);
-
-            // Finite-difference vertical slope of aperiodic bedding + sharp occasional undercut seams
-            float bA2 = canyonNoise2(vec2((hStrat + 0.55) * 0.145, 1.7 + macroNoise * 0.45));
-            float bB2 = canyonNoise2(vec2((hStrat + 0.55) * 0.365, 6.1 + midNoise * 0.35));
-            float bC2 = nearChiselW > 0.01 ? canyonNoise2(vec2((hStrat + 0.55) * 0.740, 11.3)) : 0.5;
-            float bedFieldUp = 0.5 + (bA2 - 0.5) * (0.52 * bAw) + (bB2 - 0.5) * (0.32 * bBw) + (bC2 - 0.5) * (0.16 * bCw) - 0.08 * (1.0 - nearChiselW);
-            float bedSlopeY = clamp((bedFieldUp - bedField) * 4.4, -0.85, 0.85);
-            float bedUndercut = smoothstep(0.32, 0.14, bedField) * bedScaleMix * (1.0 - isMountainBiome);
-            float ledgeTiltY = (bedSlopeY * 0.78 - bedUndercut * 0.55) * bedScaleMix * (1.0 - isMountainBiome);
+            // Bedding relief from the bed data, on the colour's own beds. At each contact: a step where the hardness
+            // changes (a lip, the normal tilting up, where a hard bed lies under a softer one; an undercut, tilting down
+            // with a shadow under it, where a hard bed lies over a softer one) and a groove at every parting. Bands are
+            // crisp (a lip ~0.14 x its bed, a groove ~0.06 x) and sharp on the hard side; each is widened to at least
+            // 1.5 px with its strength scaled down by as much (a prefilter: far lips become soft lines, not shimmer),
+            // and fades once it would spread over ~40% of its bed, so thin beds go first. Lip strength wanders along
+            // the wall, so lips are not ruled lines.
+            float bedC = bedData.g;
+            float bedThick = max(bedData.b, 0.05);
+            float bedGain = clamp(abs(bedC) * 3.2, 0.0, 1.0);
+            // +1 on the softer bed's side of the contact, -1 on the harder one's
+            float softSide = bedSide * (bedC >= 0.0 ? 1.0 : -1.0);
+            float bedPxW = 1.5 * hStratFw;
+            float lipW0 = clamp(bedThick * 0.14, 0.12, 1.2);
+            float lipW = max(lipW0, bedPxW);
+            float lipFp = (lipW0 / lipW) * (1.0 - smoothstep(0.25, 0.42, lipW / bedThick));
+            float shadeW0 = clamp(bedThick * 0.20, 0.25, 1.2);
+            float shadeW = max(shadeW0, bedPxW);
+            float shadeFp = (shadeW0 / shadeW) * (1.0 - smoothstep(0.30, 0.48, shadeW / bedThick));
+            float grooveW0 = clamp(bedThick * 0.06, 0.08, 0.60);
+            float grooveW = max(grooveW0, bedPxW);
+            float grooveFp = (grooveW0 / grooveW) * (1.0 - smoothstep(0.25, 0.42, grooveW / bedThick));
+            float stepX = clamp(bedData.r / (lipW * mix(0.6, 2.2, softSide * 0.5 + 0.5)), 0.0, 1.0);
+            float stepBump = (1.0 - stepX) * (1.0 - stepX) * lipFp;
+            float shadeX = clamp(bedData.r / shadeW, 0.0, 1.0);
+            float grooveX = clamp(bedData.r / grooveW, 0.0, 1.0);
+            float grooveDepth = smoothstep(0.4, 6.0, bedThick) * (0.35 + 0.5 * (1.0 - bedGain)) * grooveFp;
+            // Weathered beds round off toward their partings (pillows): the face tilts up under each parting and down
+            // above it across ~40% of the bed, so raking light picks out every bed of a cliff, not only its contacts
+            float pillowW0 = bedThick * 0.40;
+            float pillowW = max(pillowW0, bedPxW);
+            float pillowX = clamp(bedData.r / pillowW, 0.0, 1.0);
+            float pillowAmp = smoothstep(0.8, 4.0, bedThick) * 0.55 * (pillowW0 / pillowW) * (1.0 - smoothstep(0.45, 0.5, pillowW / bedThick));
+            float lipVar = mix(0.55, 1.30, smoothstep(0.22, 0.78, midNoise * 0.55 + macroNoise * 0.45));
+            float bedRelief = lipVar * mix(1.0, 0.6, wallMonolith) * (1.0 - isMountainBiome);
+            float bedUndercut = (
+              (bedC < 0.0 ? bedGain * (1.0 - shadeX) * (1.0 - shadeX) * smoothstep(-0.2, 0.6, softSide) * shadeFp : 0.0) +
+              (1.0 - grooveX) * (1.0 - grooveX) * grooveDepth
+            ) * bedRelief;
+            float ledgeTiltY = (
+              (bedC >= 0.0 ? 1.0 : -1.0) * bedGain * stepBump * 1.1 -
+              bedSide * (4.0 * grooveX * (1.0 - grooveX) * grooveDepth + (1.0 - pillowX) * (1.0 - pillowX) * pillowAmp)
+            ) * bedRelief;${rockDbg(`
+            #ifdef CANYON_ROCK_DEBUG
+              if (RDBG(65536)) { bedUndercut = 0.0; ledgeTiltY = 0.0; }
+            #endif`)}
 
             // Coordinate-invariant vertical rock joints, dihedral cliff columns & broad flutings (pure wPos.xz + slow wPos.y!)
             vec2 fPosA = wPos.xz * 0.036 + vec2(wPos.y * 0.0022, -wPos.y * 0.0018);
             vec2 fPosB = (CANYON_ANTI_ROT * wPos.xz) * 0.092 + vec2(-wPos.y * 0.006, wPos.y * 0.005);
             float fluteA = canyonFbm2(fPosA) - 0.5;
-            float fluteB = canyonNoise2(fPosB + vec2(macroNoise * 1.6, floor(bA * 5.0) * 1.37)) - 0.5;
+            float fluteB = canyonNoise2(fPosB + vec2(macroNoise * 1.6, 0.0)) - 0.5;
             float crackA = 1.0 - smoothstep(0.015, 0.16, abs(fluteA) * 2.0);
             float crackB = (1.0 - smoothstep(0.015, 0.14, abs(fluteB) * 2.0)) * (0.45 + 0.55 * nearChiselW);
             // Gate vertical joints organically so cracks appear in natural clusters instead of uniform stripes
@@ -1613,7 +1656,7 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
                (fluteB / (abs(fluteB) + 0.04)) * (1.0 - abs(fluteB) * 2.0) * 0.38 * crackGate) *
               mix(0.85, 1.45, wallMonolith);
 
-            float seamOcc = clamp(bedUndercut * 0.42 + vertJointOcc, 0.0, 0.68);
+            float seamOcc = clamp(bedUndercut * 0.6 + vertJointOcc, 0.0, 0.75);
             // Modulate macro cliff chiseling per biome (sharper basalt/gneiss in Black Gorge & Himalaya, softer clay in Painted)
             float biomeChiselScale =
               (uBiomeParams.x > 1.5 && uBiomeParams.x < 2.5) || uBiomeParams.x > 6.5 ? 1.26 :
@@ -1783,7 +1826,7 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
         #endif`)}
 
         // Cross-bed sets in the Coconino / Wingate dune units. Set boundaries are a 1D jittered-cell lookup on the
-        // warped strata height: nominal every 9 m, each moved +-0.4 T by hash, so sets run ~2-16 m with no lattice.
+        // strata height of the bed data (plus a +-2 m wobble), and every bed contact: nominal every 9 m, each moved +-0.4 T by hash, so sets run ~2-16 m with no lattice.
         // Each set hashes its own foreset dip (12-28 deg), dip azimuth and laminae spacing (0.25-0.6 m). Laminae fade
         // by footprint (gone by ~120 m); the darker set bases fade by footprint further out (~400 m).
         if (coconinoMask > 0.01${rockDbg(' && !RDBG(256)')}) {
@@ -1803,7 +1846,9 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
           float xbT = fract(xbPhase);
           float xbLamAmp = (0.55 + 0.45 * canyonHash21(vec2(floor(xbPhase), xbId * 1.37 + 5.1))) * xbLamW;
           float xbLam = (xbT * (1.0 - xbT) * 4.0 - 0.667) * xbLamAmp;
-          float xbSeam = (1.0 - smoothstep(0.0, 0.6, xbAbove)) * (1.0 - smoothstep(0.3, 0.6, fwidth(setH)));
+          // Set bases darken, and so does every bed contact of the bed data (a bed contact always ends a set)
+          float xbSeam = max(1.0 - smoothstep(0.0, 0.6, xbAbove), (1.0 - smoothstep(0.0, 0.6, bedData.r)) * smoothstep(1.5, 4.0, bedData.b)) *
+            (1.0 - smoothstep(0.3, 0.6, fwidth(setH)));
           float xbTone = (fract(xbHa.x * 7.31 + xbHa.y * 3.17) - 0.5) * 0.06;
           rockDetailMult *= 1.0 + (xbLam * (0.13 + isVermilion * 0.07) + xbTone - xbSeam * 0.10) * coconinoMask;
           macroOffW.y += (1.0 - 2.0 * xbT) * xbLamAmp * (1.0 - smoothstep(35.0, 60.0, camDist)) *
@@ -1935,6 +1980,13 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
             smoothstep(0.0, 1.0, cbK - cbI)
           );
           float hardCliff = smoothstep(0.42, 0.85, formationHardness);
+          // Varnish hangs from hard lips: full strength just under a lip, fading over 20-120 m down (per curtain),
+          // none above the highest lip. bedData.a is the depth below the nearest lip at or above this pixel.
+          float lipReach = mix(20.0, 120.0, smoothstep(0.25, 0.75, warpV));
+          float lipAnchor = exp(-bedData.a / lipReach);${rockDbg(`
+          #ifdef CANYON_ROCK_DEBUG
+            if (RDBG(131072)) lipAnchor = 1.0;
+          #endif`)}
           // Steep faces only (past ~70 deg): on sloping risers the plumb columns would read as smudges
           float varnishMask =
             smoothstep(0.55, 0.95, cliffVertical) *
@@ -1943,6 +1995,7 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
             (1.0 - uBiomeGeoStyle.y) *
             smoothstep(0.14, 0.28, strataCoord) *
             smoothstep(0.15, 0.45, curtainReach) *
+            lipAnchor *
             smoothstep(0.42, 0.74, broadCurtain) *
             mix(0.15, 1.0, smoothstep(0.30, 0.70, curtainBody)) *
             mix(streakFloor, 1.0, smoothstep(0.36, 0.64, fineStreak));
@@ -2419,6 +2472,7 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
           if (RDBG(64)) microSunShadow = 1.0;
           if (RDBG(8192)) finalAlbedo = vec3(0.30);
           if (RDBG(4096)) finalAlbedo = triW * 0.55;
+          if (RDBG(262144)) finalAlbedo = vec3(clamp(bedData.r * 0.5, 0.0, 1.0), clamp(bedSide * 0.5 + 0.5, 0.0, 1.0), clamp(bedData.b / 20.0, 0.0, 1.0)) * 0.6;
         #endif`)}
         diffuseColor.rgb *= finalAlbedo;
         `

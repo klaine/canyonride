@@ -1040,7 +1040,7 @@ class CanyonRideApp {
       this.graphicsSettings.textures
     );
     if (this.isSoftware) this.rockTextures.setFastFilterMode();
-    this.shaderUniforms = createCanyonShaderUniforms(this.defaultStrata.texture, this.rockTextures);
+    this.shaderUniforms = createCanyonShaderUniforms(this.defaultStrata.texture, this.defaultStrata.bedData, this.rockTextures);
     setCanyonTextureSharpness(
       this.shaderUniforms,
       this.isSoftware || this.isMobileLite ? 'med' : this.graphicsSettings.textures
@@ -1111,7 +1111,7 @@ class CanyonRideApp {
 
     this.reportLoadingProgress(16, 'INITIALIZING SKY & LIGHTING');
     await yieldToPaint();
-    this.shaderUniforms = createCanyonShaderUniforms(this.defaultStrata.texture, this.rockTextures);
+    this.shaderUniforms = createCanyonShaderUniforms(this.defaultStrata.texture, this.defaultStrata.bedData, this.rockTextures);
     setCanyonTextureSharpness(
       this.shaderUniforms,
       this.isSoftware || this.isMobileLite ? 'med' : this.graphicsSettings.textures
@@ -1538,12 +1538,16 @@ class CanyonRideApp {
     );
   }
 
-  /** Makes `strata` the seed's strata colour texture (`uStrataLUT` + facies offset), disposing the previous one. */
+  /** Makes `strata` the seed's strata textures (`uStrataLUT`, `uStrataBeds`, facies offset), disposing the previous one. */
   private bindStrataTexture(strata: StrataTexture | null): void {
-    if (this.strata && this.strata !== strata) this.strata.texture.dispose();
+    if (this.strata && this.strata !== strata) {
+      this.strata.texture.dispose();
+      this.strata.bedData.dispose();
+    }
     this.strata = strata;
     const bound = strata ?? this.defaultStrata;
     this.shaderUniforms.uStrataLUT.value = bound.texture;
+    this.shaderUniforms.uStrataBeds.value = bound.bedData;
     this.shaderUniforms.uStrataFacies.value.set(bound.faciesOffset.x, bound.faciesOffset.z);
   }
 

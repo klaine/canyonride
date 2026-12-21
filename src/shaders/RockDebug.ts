@@ -40,6 +40,12 @@ export const ROCK_DEBUG_BITS = {
   flatNormal: 16384,
   /** Colour-only bed warp of the strata texture off (facies rows kept) */
   bedWarpOff: 32768,
+  /** Bed-data ledges, lips, undercuts and partings off (joints and lateral tilt kept) */
+  bedLedgesOff: 65536,
+  /** Varnish not anchored under hard lips (no depth-below-lip decay) */
+  lipVarnishOff: 131072,
+  /** Albedo shows the bed data: red = metres to the nearest contact / 2, green = side (0 below, 1 above), blue = bed thickness / 20 m */
+  bedDataView: 262144,
 } as const;
 
 export const ROCK_DEBUG_UNIFORM: { value: number } = { value: 0 };

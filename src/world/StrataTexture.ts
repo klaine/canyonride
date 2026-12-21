@@ -18,9 +18,12 @@
 // the texture can hold. Mips are built here, in linear light. A is hardness for the shader's cliff masks,
 // with the old LUT's formula (unit hardness, its contact blend and seam dip), the same in every row and,
 // unfiltered, at every mip level: hardness masks never drift sideways off the geometry, near or far.
+//
+// Built next to it from the same bed tables: the bed-data texture (`uStrataBeds`, see `StrataTexture.bedData`),
+// which the rock shader's ledges, undercuts, cross-bed seams and varnish origin read, so they sit on the colour beds.
 
 import * as THREE from 'three';
-import { createBedTable, type BedTable } from './StrataBeds';
+import { bedIndexAt, createBedTable, type BedTable } from './StrataBeds';
 import {
   DEFAULT_FORMATIONS,
   STRATA_MAX_ELEVATION,
@@ -34,6 +37,19 @@ export const STRATA_TEXTURE_HEIGHT = 64;
 export const STRATA_TEXTURE_WIDTH = 1024;
 /** Mobile lite keeps textures at 512 px or less. */
 export const STRATA_TEXTURE_WIDTH_MOBILE = 512;
+
+/**
+ * Bed-data texture (`uStrataBeds`): RGBA16F, linear filtering, no mips, one row per key facies row (the GPU's
+ * vertical filter blends neighbouring rows exactly as the colour texture's baked rows do).
+ */
+export const STRATA_BED_DATA_WIDTH = 4096;
+/** Mobile lite keeps textures at 512 px or less; contacts closer than two texels (2.3 m) merge there. */
+export const STRATA_BED_DATA_WIDTH_MOBILE = 512;
+/** Caps of the bed-data channels in metres: R (contact distance) and B (bed thickness), and A (depth below a lip). */
+export const BED_DATA_MAX_DIST_M = 64;
+export const BED_DATA_MAX_LIP_M = 2048;
+/** Contacts are kept at least this many texels apart (weaker ones merge), so the R tent is always resolved. */
+const BED_DATA_MIN_SEP_TEXELS = 2;
 
 /** Sub-samples per texel when the bed profile is box-sampled. */
 const SUPERSAMPLE = 8;
@@ -68,10 +84,108 @@ export interface StrataTexture {
   readonly faciesOffset: { readonly x: number; readonly z: number };
   /** The key rows' bed tables, row 0 first (row 0 is the canonical table the geometry steps use). */
   readonly beds: readonly BedTable[];
+  /**
+   * `uStrataBeds`: per texel along t (centred like the colour texture), per key facies row, only quantities that
+   * filter correctly: R metres to the nearest bed contact (a tent), G that contact's signed hardness contrast (bed
+   * below minus bed above: > 0 a lip, < 0 a hard bed over a softer one), B thickness in metres of the bed between
+   * the contacts around the texel, A metres below the nearest hard-bed lip at or above (`BED_DATA_MAX_LIP_M` if
+   * none). R and A are continuous; G and B change only at bed middles (R at its peak) and at lips (A). Contacts
+   * closer than two texels merge (the stronger is kept), so mobile drops the thinnest beds.
+   */
+  readonly bedData: THREE.DataTexture;
+  readonly bedDataWidth: number;
+  /** The bed data as floats before half-float rounding, `bedDataWidth * STRATA_FACIES_ROWS * 4`. */
+  readonly bedValues: Float32Array;
 }
 
 export interface StrataTextureOptions {
   width?: number;
+  /** Bed-data width; defaults to STRATA_BED_DATA_WIDTH_MOBILE when `width` is the mobile width or less. */
+  bedDataWidth?: number;
+}
+
+/** Contacts of one bed table kept for the bed-data texture: positions (m, ascending) and signed contrasts. */
+interface ResolvedContacts {
+  pos: Float64Array;
+  contrast: Float32Array;
+}
+
+function resolveContacts(table: BedTable, minSepM: number): ResolvedContacts {
+  const n = Math.max(0, table.count - 1);
+  const order: number[] = [];
+  const priority = new Float64Array(n);
+  for (let k = 0; k < n; k++) {
+    order.push(k);
+    // Formation contacts first, then the strongest hardness contrast, then the thicker beds' partings
+    priority[k] =
+      (table.formation[k] !== table.formation[k + 1] ? 10 : 0) +
+      Math.abs(table.hardness[k] - table.hardness[k + 1]) +
+      0.001 * Math.min(table.thickM[k], table.thickM[k + 1]);
+  }
+  order.sort((a, b) => priority[b] - priority[a] || a - b);
+  const kept: number[] = []; // sorted by position
+  for (const k of order) {
+    const p = table.topM[k];
+    let lo = 0;
+    let hi = kept.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (table.topM[kept[mid]] < p) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0 && p - table.topM[kept[lo - 1]] < minSepM) continue;
+    if (lo < kept.length && table.topM[kept[lo]] - p < minSepM) continue;
+    kept.splice(lo, 0, k);
+  }
+  const pos = new Float64Array(kept.length);
+  const contrast = new Float32Array(kept.length);
+  for (let i = 0; i < kept.length; i++) {
+    pos[i] = table.topM[kept[i]];
+    contrast[i] = table.hardness[kept[i]] - table.hardness[kept[i] + 1];
+  }
+  return { pos, contrast };
+}
+
+/** Fills one row (`width` texels, RGBA floats) of the bed data from `table`. */
+function fillBedDataRow(table: BedTable, width: number, out: Float32Array, offset: number): void {
+  const spanM = table.spanM;
+  const { pos, contrast } = resolveContacts(table, (BED_DATA_MIN_SEP_TEXELS * spanM) / width);
+  let j = 0; // first kept contact at or above h
+  for (let i = 0; i < width; i++) {
+    const h = ((i + 0.5) / width) * spanM;
+    while (j < pos.length && pos[j] < h) j++;
+    const below = j > 0 ? pos[j - 1] : -Infinity;
+    const above = j < pos.length ? pos[j] : Infinity;
+    const dBelow = h - below;
+    const dAbove = above - h;
+    const d = Math.min(dBelow, dAbove, BED_DATA_MAX_DIST_M);
+    const c = dAbove === Infinity && dBelow === Infinity ? 0 : dAbove <= dBelow ? contrast[j] : contrast[j - 1];
+    const thick = Math.min(BED_DATA_MAX_DIST_M, (above === Infinity ? spanM : above) - (below === -Infinity ? 0 : below));
+    const lip = table.nextLipM[bedIndexAt(table, h)] - h;
+    const o = offset + i * 4;
+    out[o] = d;
+    out[o + 1] = c;
+    out[o + 2] = thick;
+    out[o + 3] = lip === Infinity ? BED_DATA_MAX_LIP_M : Math.min(BED_DATA_MAX_LIP_M, Math.max(0, lip));
+  }
+}
+
+function createBedData(beds: readonly BedTable[], width: number): { texture: THREE.DataTexture; values: Float32Array } {
+  const rows = beds.length;
+  const values = new Float32Array(width * rows * 4);
+  for (let r = 0; r < rows; r++) fillBedDataRow(beds[r], width, values, r * width * 4);
+  const half = new Uint16Array(values.length);
+  for (let i = 0; i < values.length; i++) half[i] = THREE.DataUtils.toHalfFloat(values[i]);
+  const texture = new THREE.DataTexture(half, width, rows, THREE.RGBAFormat, THREE.HalfFloatType);
+  texture.generateMipmaps = false;
+  texture.minFilter = THREE.LinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.wrapS = THREE.ClampToEdgeWrapping;
+  texture.wrapT = THREE.ClampToEdgeWrapping;
+  texture.colorSpace = THREE.NoColorSpace;
+  texture.name = 'StrataBedData';
+  texture.needsUpdate = true;
+  return { texture, values };
 }
 
 /** Texture v of a facies coordinate in [0, 1]: from key row 0's centre to the last key row's centre. */
@@ -235,9 +349,9 @@ function prefilter(profile: Float64Array, width: number, sigmaTexels: number, ou
 }
 
 /**
- * Builds the strata colour texture for (column, seed, strataMaxY). Deterministic; about 10 ms on desktop.
- * Dispose `texture` with the world (`disposeCurrentWorld`); its CPU data is kept, so a context restore
- * re-uploads it.
+ * Builds the strata colour and bed-data textures for (column, seed, strataMaxY). Deterministic; about 10-20 ms on
+ * desktop. Dispose `texture` and `bedData` with the world (`disposeCurrentWorld`); their CPU data is kept, so a
+ * context restore re-uploads them.
  */
 export function createStrataTexture(
   column: { readonly formations: readonly FormationUnit[] },
@@ -315,6 +429,9 @@ export function createStrataTexture(
   }
 
   const data = mipmaps[0].data;
+  const bedDataWidth =
+    options.bedDataWidth ?? (width <= STRATA_TEXTURE_WIDTH_MOBILE ? STRATA_BED_DATA_WIDTH_MOBILE : STRATA_BED_DATA_WIDTH);
+  const bedData = createBedData(beds, bedDataWidth);
   const texture = new THREE.DataTexture(data, width, height, THREE.RGBAFormat, THREE.UnsignedByteType);
   texture.mipmaps = mipmaps;
   texture.generateMipmaps = false;
@@ -335,7 +452,37 @@ export function createStrataTexture(
     data,
     faciesOffset: strataFaciesOffset(seed),
     beds,
+    bedData: bedData.texture,
+    bedDataWidth,
+    bedValues: bedData.values,
   };
+}
+
+/**
+ * The bed data at strata coordinate `strataT` and `facies`, bilinear on the float values as the GPU filters them
+ * (`out` = [R, G, B, A], see `StrataTexture.bedData`).
+ */
+export function sampleStrataBedData(strata: StrataTexture, strataT: number, facies: number, out: Float32Array): Float32Array {
+  const width = strata.bedDataWidth;
+  const rows = STRATA_FACIES_ROWS;
+  const v = strata.bedValues;
+  const t = strataT < 0 ? 0 : strataT > 1 ? 1 : strataT;
+  const x = t * width - 0.5;
+  const y = strataFaciesV(facies) * rows - 0.5;
+  const xf = Math.floor(x);
+  const yf = Math.floor(y);
+  const fx = x - xf;
+  const fy = y - yf;
+  const x0 = Math.min(width - 1, Math.max(0, xf));
+  const x1 = Math.min(width - 1, Math.max(0, xf + 1));
+  const y0 = Math.min(rows - 1, Math.max(0, yf));
+  const y1 = Math.min(rows - 1, Math.max(0, yf + 1));
+  for (let c = 0; c < 4; c++) {
+    const a = v[(y0 * width + x0) * 4 + c] * (1 - fx) + v[(y0 * width + x1) * 4 + c] * fx;
+    const b = v[(y1 * width + x0) * 4 + c] * (1 - fx) + v[(y1 * width + x1) * 4 + c] * fx;
+    out[c] = a * (1 - fy) + b * fy;
+  }
+  return out;
 }
 
 /**

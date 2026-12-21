@@ -13,12 +13,17 @@ import {
   type StrataColumn,
 } from '../src/world/StrataProfile';
 import {
+  BED_DATA_MAX_DIST_M,
+  BED_DATA_MAX_LIP_M,
+  STRATA_BED_DATA_WIDTH,
+  STRATA_BED_DATA_WIDTH_MOBILE,
   STRATA_FACIES_ROWS,
   STRATA_TEXTURE_HEIGHT,
   STRATA_TEXTURE_WIDTH,
   STRATA_TEXTURE_WIDTH_MOBILE,
   createStrataTexture,
   sampleFormationColor,
+  sampleStrataBedData,
   strataFaciesV,
   type StrataTexture,
 } from '../src/world/StrataTexture';
@@ -291,4 +296,131 @@ test('the facies noise matches its GLSL twin and spreads over every row', () => 
   assert.ok(maxStep < 0.12, `facies step ${maxStep} per 25 m`);
   const total = hist.reduce((a, b) => a + b, 0);
   for (let r = 0; r < STRATA_FACIES_ROWS; r++) assert.ok(hist[r] / total > 0.04, `row ${r} only ${hist[r] / total}`);
+});
+
+test('the bed-data texture: size, half floats, no mips, deterministic', () => {
+  for (const width of WIDTHS) {
+    const a = createStrataTexture(columnOf('BRYCE-219'), 'BRYCE-219', 753, { width });
+    const b = createStrataTexture(columnOf('BRYCE-219'), 'BRYCE-219', 753, { width });
+    const bw = width === STRATA_TEXTURE_WIDTH_MOBILE ? STRATA_BED_DATA_WIDTH_MOBILE : STRATA_BED_DATA_WIDTH;
+    assert.equal(a.bedDataWidth, bw);
+    if (width === STRATA_TEXTURE_WIDTH_MOBILE) assert.ok(bw <= 512, 'mobile lite keeps textures at 512 px or less');
+    assert.equal(a.bedData.image.width, bw);
+    assert.equal(a.bedData.image.height, STRATA_FACIES_ROWS);
+    assert.equal(a.bedValues.length, bw * STRATA_FACIES_ROWS * 4);
+    assert.equal(a.bedData.type, THREE.HalfFloatType);
+    assert.equal(a.bedData.generateMipmaps, false);
+    assert.equal(a.bedData.mipmaps.length, 0);
+    assert.equal(a.bedData.minFilter, THREE.LinearFilter);
+    assert.deepEqual(a.bedValues, b.bedValues);
+    assert.notDeepEqual(
+      a.bedValues.subarray(0, bw * 4),
+      a.bedValues.subarray(bw * 4, bw * 8),
+      'facies rows have their own beds'
+    );
+    const c = createStrataTexture(columnOf('BRYCE-219'), 'BRYCE-220', 753, { width });
+    assert.notDeepEqual(a.bedValues, c.bedValues);
+  }
+});
+
+test('bed data: R is continuous across contacts, G changes only at bed middles, A only rises at lips', () => {
+  const fromHalf = THREE.DataUtils.fromHalfFloat;
+  for (const [seed, , , , maxY] of SEEDS) {
+    for (const width of WIDTHS) {
+      const tex = textureOf(seed, maxY, width);
+      const bw = tex.bedDataWidth;
+      const v = tex.bedValues;
+      const half = tex.bedData.image.data as Uint16Array;
+      const texelM = tex.spanM / bw;
+      for (let r = 0; r < STRATA_FACIES_ROWS; r++) {
+        const table = tex.beds[r];
+        const o = r * bw * 4;
+        let contacts = 0;
+        let lipsSeen = 0;
+        for (let i = 0; i < bw; i++) {
+          const q = o + i * 4;
+          assert.ok(v[q] >= 0 && v[q] <= BED_DATA_MAX_DIST_M, `${seed} R range`);
+          assert.ok(v[q + 2] > 0 && v[q + 2] <= BED_DATA_MAX_DIST_M, `${seed} B range`);
+          assert.ok(v[q + 3] >= 0 && v[q + 3] <= BED_DATA_MAX_LIP_M, `${seed} A range`);
+          assert.ok(Math.abs(v[q + 1]) <= 1, `${seed} G range`);
+          // The texel lies inside its bed, so the distance to a contact is at most half the bed (the column's end
+          // beds have a contact on one side only)
+          const hM = ((i + 0.5) / bw) * tex.spanM;
+          const endBed = hM < v[q + 2] + 1e-6 || tex.spanM - hM < v[q + 2] + 1e-6;
+          assert.ok(endBed || v[q] <= v[q + 2] / 2 + 1e-6, `${seed} R ${v[q]} > B/2 ${v[q + 2] / 2}`);
+          if (i === 0) continue;
+          const p = q - 4;
+          // R is a tent: 1-Lipschitz in metres, in the float data and after half-float rounding
+          const dR = Math.abs(v[q] - v[p]);
+          if (dR > texelM * (1 + 1e-6) + 1e-6) assert.fail(`${seed} w${bw} row ${r} texel ${i}: R jumps ${dR} m (texel ${texelM} m)`);
+          const dRh = Math.abs(fromHalf(half[q]) - fromHalf(half[p]));
+          if (dRh > texelM + 0.04) assert.fail(`${seed} w${bw} row ${r} texel ${i}: half-float R jumps ${dRh} m`);
+          // A contact between two texels: R falls then rises (the formation-contact test checks G across it)
+          if (v[q] > v[p] + 1e-9 && i >= 2 && v[p] < v[p - 4] - 1e-9 && v[p] < texelM) contacts++;
+          // G changes only near a bed middle, where R is at its peak (within a texel of B / 2); B changes at contacts
+          // too (the bed below vs the bed above), where the shader's profiles do not depend on it beyond their width
+          if (v[q + 1] !== v[p + 1]) {
+            const peak = Math.max(v[q], v[p]);
+            assert.ok(
+              peak >= Math.min(v[q + 2], v[p + 2]) / 2 - 1.5 * texelM - 1e-6 || peak >= BED_DATA_MAX_DIST_M - texelM,
+              `${seed} w${bw} row ${r} texel ${i}: G/B change away from a bed middle (R ${peak})`
+            );
+          }
+          // A falls by one texel per texel (less where a lip lies between the texels) and only jumps up across a lip
+          const dA = v[q + 3] - v[p + 3];
+          if (dA > 1e-6) lipsSeen++;
+          else assert.ok(dA >= -texelM - 1e-3, `${seed} row ${r} texel ${i}: A falls by ${-dA} m`);
+          if (dA <= 1e-6 && v[q + 3] > 0 && Math.abs(dA + texelM) > 1e-3) {
+            // Not a whole texel: a lip lies between them, so A at q is at most the distance to it
+            assert.ok(v[q + 3] <= texelM + 1e-3, `${seed} row ${r} texel ${i}: A ${v[q + 3]} after a partial fall`);
+          }
+        }
+        assert.ok(contacts >= table.formationT.length - 3, `${seed} w${bw} row ${r}: only ${contacts} contacts resolved`);
+        let lips = 0;
+        for (let k = 0; k < table.count - 1; k++) lips += table.lipTop[k];
+        assert.ok(lipsSeen <= lips, `${seed} row ${r}: ${lipsSeen} A jumps for ${lips} lips`);
+      }
+    }
+  }
+});
+
+test('bed data: every formation contact is a resolved contact with the table\'s contrast', () => {
+  for (const [seed, , , , maxY] of SEEDS) {
+    for (const width of WIDTHS) {
+      const tex = textureOf(seed, maxY, width);
+      const bw = tex.bedDataWidth;
+      const texelM = tex.spanM / bw;
+      const out = new Float32Array(4);
+      for (let r = 0; r < STRATA_FACIES_ROWS; r++) {
+        const table = tex.beds[r];
+        const fT = table.formationT;
+        for (let f = 1; f < fT.length - 1; f++) {
+          // Skip formation contacts that another one merges away (closer than two texels)
+          if ((fT[f] - fT[f - 1]) * tex.spanM < 2 * texelM || (fT[f + 1] - fT[f]) * tex.spanM < 2 * texelM) continue;
+          const facies = r / (STRATA_FACIES_ROWS - 1);
+          sampleStrataBedData(tex, fT[f], facies, out);
+          assert.ok(out[0] <= texelM * 0.51 + 1e-6, `${seed} w${bw} row ${r} formation contact ${f}: R ${out[0]} m`);
+          // The bed under the contact and the bed over it
+          let k = 0;
+          while (k < table.count - 1 && table.topT[k] < fT[f] - 1e-12) k++;
+          const c = table.hardness[k] - table.hardness[k + 1];
+          // Exactly at the contact the GPU blends the two texels around it, which see the same contact
+          assert.ok(Math.abs(out[1] - c) < 1e-6, `${seed} row ${r} contact ${f}: contrast ${out[1]} vs ${c}`);
+        }
+      }
+    }
+  }
+});
+
+test('sampleStrataBedData reads the bed values at texel centres', () => {
+  const out = new Float32Array(4);
+  const tex = textureOf('KAIBAB-402', 595, STRATA_TEXTURE_WIDTH);
+  const bw = tex.bedDataWidth;
+  for (let r = 0; r < STRATA_FACIES_ROWS; r++) {
+    for (let n = 0; n < 50; n++) {
+      const i = (n * 613 + 7) % bw;
+      sampleStrataBedData(tex, (i + 0.5) / bw, r / (STRATA_FACIES_ROWS - 1), out);
+      for (let c = 0; c < 4; c++) assert.ok(Math.abs(out[c] - tex.bedValues[(r * bw + i) * 4 + c]) < 1e-4);
+    }
+  }
 });
