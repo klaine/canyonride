@@ -570,6 +570,10 @@ export function applyCanyonFoliageShader(
 const GLSL_TRIPLANAR_LIB = /* glsl */ `
 ${CANYON_STRATA_COORD_GLSL}
 
+// Weight of the Ultra/High texture sharpening (gradient scale, negative LOD bias). The canyon rock fragment sets it
+// to fade out by 150 m, so a sharpened mip does not keep the photo's fine stripes on distant walls.
+float canyonNearSharp = 1.0;
+
 float canyonHash21(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
   p += dot(p, p + 45.32);
@@ -890,7 +894,7 @@ void sampleTriplanarHexPBR(
   vec2 uvX = wPos.zy * scale;
   vec2 uvY = (CANYON_TOP_ROT * wPos.xz) * (scale * 0.88) + vec2(0.31, 0.17);
   vec2 uvZ = wPos.xy * scale;
-  float gradScale = mix(1.0, 0.80, uTexSharpness);
+  float gradScale = mix(1.0, 0.80, uTexSharpness * canyonNearSharp);
   vec2 dxX = dFdx(uvX) * gradScale, dyX = dFdy(uvX) * gradScale;
   vec2 dxY = dFdx(uvY) * gradScale, dyY = dFdy(uvY) * gradScale;
   vec2 dxZ = dFdx(uvZ) * gradScale, dyZ = dFdy(uvZ) * gradScale;
@@ -939,7 +943,7 @@ void sampleTriplanarHexAlbedoNormal(
   vec2 uvX = wPos.zy * scale;
   vec2 uvY = (CANYON_TOP_ROT * wPos.xz) * (scale * 0.88) + vec2(0.31, 0.17);
   vec2 uvZ = wPos.xy * scale;
-  float gradScale = mix(1.0, 0.80, uTexSharpness);
+  float gradScale = mix(1.0, 0.80, uTexSharpness * canyonNearSharp);
   vec2 dxX = dFdx(uvX) * gradScale, dyX = dFdy(uvX) * gradScale;
   vec2 dxY = dFdx(uvY) * gradScale, dyY = dFdy(uvY) * gradScale;
   vec2 dxZ = dFdx(uvZ) * gradScale, dyZ = dFdy(uvZ) * gradScale;
@@ -974,7 +978,7 @@ vec3 sampleTriplanarHexWorldNormalOffset(sampler2D norSide, sampler2D norTop, ve
   vec2 uvX = wPos.zy * scale;
   vec2 uvY = (CANYON_TOP_ROT * wPos.xz) * (scale * 0.88) + vec2(0.31, 0.17);
   vec2 uvZ = wPos.xy * scale;
-  float gradScale = mix(1.0, 0.80, uTexSharpness);
+  float gradScale = mix(1.0, 0.80, uTexSharpness * canyonNearSharp);
   vec2 dxX = dFdx(uvX) * gradScale, dyX = dFdy(uvX) * gradScale;
   vec2 dxY = dFdx(uvY) * gradScale, dyY = dFdy(uvY) * gradScale;
   vec2 dxZ = dFdx(uvZ) * gradScale, dyZ = dFdy(uvZ) * gradScale;
@@ -999,7 +1003,7 @@ vec3 sampleTriplanarHexWorldNormalOffset(sampler2D norSide, sampler2D norTop, ve
 #endif
 
 vec3 sampleTriplanarAlbedo(sampler2D texSide, sampler2D texTop, vec3 wPos, vec3 triW, float scale) {
-  float lodBias = mix(0.0, -0.35, uTexSharpness);
+  float lodBias = mix(0.0, -0.35, uTexSharpness * canyonNearSharp);
   vec3 sx = texture2D(texSide, wPos.zy * scale, lodBias).rgb;
   vec3 sy = texture2D(texTop, (CANYON_TOP_ROT * wPos.xz) * (scale * 0.88) + vec2(0.31, 0.17), lodBias).rgb;
   vec3 sz = texture2D(texSide, wPos.xy * scale, lodBias).rgb;
@@ -1007,7 +1011,7 @@ vec3 sampleTriplanarAlbedo(sampler2D texSide, sampler2D texTop, vec3 wPos, vec3 
 }
 
 vec2 sampleTriplanarAoRough(sampler2D armSide, sampler2D armTop, vec3 wPos, vec3 triW, float scale) {
-  float lodBias = mix(0.0, -0.35, uTexSharpness);
+  float lodBias = mix(0.0, -0.35, uTexSharpness * canyonNearSharp);
   vec2 sx = texture2D(armSide, wPos.zy * scale, lodBias).rg;
   vec2 sy = texture2D(armTop, (CANYON_TOP_ROT * wPos.xz) * (scale * 0.88) + vec2(0.31, 0.17), lodBias).rg;
   vec2 sz = texture2D(armSide, wPos.xy * scale, lodBias).rg;
@@ -1015,7 +1019,7 @@ vec2 sampleTriplanarAoRough(sampler2D armSide, sampler2D armTop, vec3 wPos, vec3
 }
 
 vec3 sampleTriplanarWorldNormalOffset(sampler2D norSide, sampler2D norTop, vec3 wPos, vec3 triW, float scale) {
-  float lodBias = mix(0.0, -0.35, uTexSharpness);
+  float lodBias = mix(0.0, -0.35, uTexSharpness * canyonNearSharp);
   vec2 nx = texture2D(norSide, wPos.zy * scale, lodBias).xy * 2.0 - 1.0;
   vec2 ny = (texture2D(norTop, (CANYON_TOP_ROT * wPos.xz) * (scale * 0.88) + vec2(0.31, 0.17), lodBias).xy * 2.0 - 1.0) * CANYON_TOP_ROT;
   vec2 nz = texture2D(norSide, wPos.xy * scale, lodBias).xy * 2.0 - 1.0;
@@ -1241,6 +1245,7 @@ export function createCanyonRockMaterial(
         vec3 wPos = vCanyonWorldPos;
         vec3 wNorm = normalize(vCanyonWorldNormal);
         float camDist = length(wPos - cameraPosition);
+        canyonNearSharp = 1.0 - smoothstep(110.0, 150.0, camDist);
 
         // Vertex normals are smoothed across the trail lip and cliff toe, so steep faces there claim to be nearly
         // flat (and flat ones steep), which picks the wrong projection axis and smears textures into streaks.
@@ -1386,6 +1391,8 @@ export function createCanyonRockMaterial(
           float hWarp = canyonFbm2(wPos.xz * 0.018 + vec2(wPos.y * 0.004, 2.3)) * 5.2 + (midNoise - 0.5) * 1.8;
           hStrat = wPos.y + canyonStrataDipOffset(wPos.xz) + hWarp;
         }
+        // Metres of strata height one pixel spans (outside the branch, so the derivative is defined)
+        float hStratFw = max(fwidth(hStrat), 0.01);
 
         // --- PHOTOSCAN ROCK & CLIFF SAMPLING + ANALYTIC MID-DISTANCE CLIFF CHISELING ---
         vec3 rockPhotoCol = vec3(0.24, 0.15, 0.09);
@@ -1549,13 +1556,17 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
             float bA = canyonNoise2(vec2(hStrat * 0.145, 1.7 + macroNoise * 0.45));
             float bB = canyonNoise2(vec2(hStrat * 0.365, 6.1 + midNoise * 0.35));
             float bC = nearChiselW > 0.01 ? canyonNoise2(vec2(hStrat * 0.740, 11.3)) : 0.5;
-            float bedField = bA * 0.52 + bB * 0.32 + bC * 0.16 * nearChiselW;
+            // Each octave (periods 6.9, 2.74, 1.35 m) fades once a pixel spans a quarter to half of it: anti-aliasing
+            float bAw = 1.0 - smoothstep(1.725, 3.45, hStratFw);
+            float bBw = 1.0 - smoothstep(0.685, 1.37, hStratFw);
+            float bCw = (1.0 - smoothstep(0.3375, 0.675, hStratFw)) * nearChiselW;
+            float bedField = 0.5 + (bA - 0.5) * (0.52 * bAw) + (bB - 0.5) * (0.32 * bBw) + (bC - 0.5) * (0.16 * bCw) - 0.08 * (1.0 - nearChiselW);
 
             // Finite-difference vertical slope of aperiodic bedding + sharp occasional undercut seams
             float bA2 = canyonNoise2(vec2((hStrat + 0.55) * 0.145, 1.7 + macroNoise * 0.45));
             float bB2 = canyonNoise2(vec2((hStrat + 0.55) * 0.365, 6.1 + midNoise * 0.35));
             float bC2 = nearChiselW > 0.01 ? canyonNoise2(vec2((hStrat + 0.55) * 0.740, 11.3)) : 0.5;
-            float bedFieldUp = bA2 * 0.52 + bB2 * 0.32 + bC2 * 0.16 * nearChiselW;
+            float bedFieldUp = 0.5 + (bA2 - 0.5) * (0.52 * bAw) + (bB2 - 0.5) * (0.32 * bBw) + (bC2 - 0.5) * (0.16 * bCw) - 0.08 * (1.0 - nearChiselW);
             float bedSlopeY = clamp((bedFieldUp - bedField) * 4.4, -0.85, 0.85);
             float bedUndercut = smoothstep(0.32, 0.14, bedField) * bedScaleMix * (1.0 - isMountainBiome);
             float ledgeTiltY = (bedSlopeY * 0.78 - bedUndercut * 0.55) * bedScaleMix * (1.0 - isMountainBiome);
@@ -1726,7 +1737,14 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
         vec3 chromaDetail = clamp(rockPhotoCol / meanCliff, vec3(0.38), vec3(1.55));
         float lumDetail = clamp(dot(rockPhotoCol, vec3(0.299, 0.587, 0.114)) / dot(meanCliff, vec3(0.299, 0.587, 0.114)), 0.38, 1.55);
         vec3 rockDetailMult = mix(vec3(lumDetail), chromaDetail, 0.16);
-        rockDetailMult = clamp(mix(vec3(1.0), rockDetailMult, 1.0 + uTexSharpness * 0.14), vec3(0.32), vec3(1.68));
+        // Photo contrast eases off with distance (to 75% by 500 m) and on massive units past 50-140 m (to 88%), so the
+        // scan's grain does not read as fine stripes on far walls; the Ultra boost applies only within 150 m. One
+        // contrast scale for every axis and unit, never a switch of UV scale, so nothing seams. (The plan's 35% / 55%
+        // turned 200-400 m walls to plaster once the cliff photo was de-banded: that grain is now what reads as rock.)
+        float photoContrast = (1.0 - smoothstep(200.0, 500.0, camDist) * 0.25) *
+          (1.0 - smoothstep(0.78, 0.86, formationHardness) * smoothstep(50.0, 140.0, camDist) * 0.12) *
+          (1.0 + uTexSharpness * 0.14 * canyonNearSharp);
+        rockDetailMult = clamp(mix(vec3(1.0), rockDetailMult, photoContrast), vec3(0.32), vec3(1.68));
 
         // Broad 40..110m natural geological weathering patches (mineral iron-rich pockets vs sun-bleached dusty zones)
         float macroWeather = canyonFbm2(wPos.xz * 0.010 + vec2(wPos.y * 0.008, 3.4));
@@ -1988,6 +2006,9 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
         #ifndef CANYON_MOBILE_LITE
         // Only fade in beyond 95m on gentler benches/plateaus in desert canyons (suppressed on mountain ranges!)
         float shrubDistFade = smoothstep(95.0, 210.0, camDist) * (1.0 - smoothstep(700.0, 1200.0, camDist)) * (1.0 - uBiomeGeoStyle.y);
+        // Pixels across one 1.61 m shrub cell: below ~3 px the crowns would speckle, so they give way to their mean tint
+        float shrubCellPx = 1.0 / max(length(fwidth(wPos.xz)) * 0.62, 1e-4);
+        float shrubCrownW = smoothstep(2.2, 3.8, shrubCellPx);
         if (shrubDistFade > 0.01 && trailPresence < 0.05 && slopeUp > 0.60 && (isRiverBank < 0.5 || hAboveRiver > 1.8)) {
           float habitat = clamp(
             (1.0 - formationHardness) * 0.65 +
@@ -2002,14 +2023,18 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
             vec2 f = fract(shrubGrid);
             vec2 rnd = canyonHash22(cell);
             float patchDensity = canyonFbm2(wPos.xz * 0.026 + vec2(7.3, 2.9));
-            float hasShrub = step(1.0 - habitat * patchDensity * 0.68, rnd.x);
+            // Mean of the crowns (shrub odds x ~12% crown cover) where they are too small to draw
+            float shrubCover = habitat * patchDensity * 0.68 * 0.12 * (1.0 - shrubCrownW) * shrubDistFade;
+            rockAlbedo = mix(rockAlbedo, vec3(0.115, 0.127, 0.078), shrubCover * 0.62);
+            shrubShadowAO = 1.0 - shrubCover * 0.28;
+            float hasShrub = step(1.0 - habitat * patchDensity * 0.68, rnd.x) * step(0.01, shrubCrownW);
             if (hasShrub > 0.5) {
               vec2 center = vec2(0.25 + rnd.y * 0.50, 0.25 + fract(rnd.x * 17.3) * 0.50);
               float edgeJagged = (canyonNoise2(wPos.xz * 2.8) - 0.5) * 0.16;
               float radius = 0.19 + rnd.y * 0.14;
               vec2 dVec = f - center;
               float d = length(dVec) + edgeJagged;
-              float crown = (1.0 - smoothstep(radius * 0.45, radius, d)) * shrubDistFade;
+              float crown = (1.0 - smoothstep(radius * 0.45, radius, d)) * shrubDistFade * shrubCrownW;
               if (crown > 0.01) {
                 vec3 sageTone = mix(vec3(0.095, 0.112, 0.068), vec3(0.135, 0.142, 0.088), rnd.y);
                 rockAlbedo = mix(rockAlbedo, sageTone, crown * 0.62);
@@ -2018,8 +2043,8 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
               }
               vec2 sunStep = -normalize(uSunDir.xz + vec2(1e-4)) * (radius * 0.65);
               float sd = length(f - (center + sunStep)) + edgeJagged * 0.5;
-              float sDot = (1.0 - smoothstep(radius * 0.30, radius * 0.95, sd)) * shrubDistFade;
-              shrubShadowAO = 1.0 - sDot * 0.28;
+              float sDot = (1.0 - smoothstep(radius * 0.30, radius * 0.95, sd)) * shrubDistFade * shrubCrownW;
+              shrubShadowAO *= 1.0 - sDot * 0.28;
             }
           }
         }
@@ -2395,7 +2420,7 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
           }
 
           // Boost normal map relief slightly at mid-distance (60..320m) to counteract mipmap smoothing
-          float midNormalBoost = 1.0 + smoothstep(50.0, 190.0, camDist) * 0.35;
+          float midNormalBoost = 1.0 + smoothstep(50.0, 190.0, camDist) * 0.10;
           // Snow blankets the rock's crack/facet relief (the gneiss hex pattern would otherwise read through powder)
           float snowSmooth = 1.0 - snowMask * 0.78;
           vec3 rockPerturbedW = normalize(
