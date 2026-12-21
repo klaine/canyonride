@@ -3,8 +3,15 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
 import { createCanyonTheme } from '../src/world/CanyonTheme';
+import { createHeroBedProfile } from '../src/world/CanyonTerrainKernel';
 import {
   CANYON_STRATA_FACIES_GLSL,
+  STRATA_BED_WARP_FREQ,
+  STRATA_BED_WARP_M,
+  STRATA_BED_WARP_OFFSET,
+  computeStrataBedWarp,
+  createStrataAlphaRow,
+  strataBedWarpKeep,
   STRATA_FACIES_FREQ,
   STRATA_FACIES_STRETCH,
   computeStrataFacies,
@@ -423,4 +430,53 @@ test('sampleStrataBedData reads the bed values at texel centres', () => {
       for (let c = 0; c < 4; c++) assert.ok(Math.abs(out[c] - tex.bedValues[(r * bw + i) * 4 + c]) < 1e-4);
     }
   }
+});
+
+test('the hero cliff shelves read the same bed tables, alpha and bed warp as the shader', () => {
+  assert.ok(CANYON_STRATA_FACIES_GLSL.includes(`xz * ${STRATA_BED_WARP_FREQ.toFixed(4)} + vec2(${STRATA_BED_WARP_OFFSET[0].toFixed(1)}, ${STRATA_BED_WARP_OFFSET[1].toFixed(1)})`));
+  assert.ok(CANYON_STRATA_FACIES_GLSL.includes(`(n - 0.5) * ${(2 * STRATA_BED_WARP_M).toFixed(1)}`));
+  assert.equal(Number(STRATA_BED_WARP_FREQ.toFixed(4)), STRATA_BED_WARP_FREQ);
+  for (const [seed, , , , maxY] of SEEDS.filter((_, i) => i % 3 === 0)) {
+    const col = columnOf(seed);
+    const tex = textureOf(seed, maxY, STRATA_TEXTURE_WIDTH);
+    const hero = createHeroBedProfile(col, seed, maxY);
+    assert.equal(hero.rows.length, STRATA_FACIES_ROWS);
+    assert.deepEqual(hero.faciesOffset, tex.faciesOffset);
+    for (let r = 0; r < STRATA_FACIES_ROWS; r++) {
+      assert.equal(hero.rows[r].table.spanM, tex.spanM, `${seed} row ${r} span`);
+      assert.deepEqual(Array.from(hero.rows[r].table.topM), Array.from(tex.beds[r].topM), `${seed} row ${r} beds`);
+    }
+    const mip0 = (tex.texture.mipmaps as { data: Uint8Array; width: number }[])[0];
+    const alpha = createStrataAlphaRow(col.formations, STRATA_TEXTURE_WIDTH);
+    assert.ok(hero.warpAlpha);
+    for (let i = 0; i < mip0.width; i++) {
+      if (alpha[i] !== mip0.data[i * 4 + 3]) assert.fail(`${seed} alpha texel ${i}: ${alpha[i]} != ${mip0.data[i * 4 + 3]}`);
+    }
+    assert.equal(createHeroBedProfile(col, seed, maxY, true).warpAlpha, null);
+    // The warp is held back at formation contacts (alpha seam or hardness step) and kept inside units
+    const dT = STRATA_BED_WARP_M / tex.spanM;
+    for (let f = 1; f < col.formations.length; f++) {
+      const t0 = col.formations[f].t0;
+      const keep = Math.min(strataBedWarpKeep(alpha, t0, t0 + dT), strataBedWarpKeep(alpha, t0, t0 - dT));
+      assert.ok(keep < 0.95, `${seed} contact ${f} keeps the warp (${keep})`);
+      const u = col.formations[f];
+      const mid = (u.t0 + u.t1) / 2;
+      if ((u.t1 - u.t0) * tex.spanM > 20 && u.hardness > 0.05) {
+        assert.ok(strataBedWarpKeep(alpha, mid, mid + dT) > 0.99, `${seed} unit ${f} drops the warp mid-unit`);
+      }
+    }
+  }
+  let maxW = 0;
+  let maxStep = 0;
+  for (let x = -5000; x <= 5000; x += 10) {
+    let prev = computeStrataBedWarp(x, -40);
+    for (let z = -40; z <= 40; z += 2) {
+      const w = computeStrataBedWarp(x, z);
+      maxW = Math.max(maxW, Math.abs(w));
+      maxStep = Math.max(maxStep, Math.abs(w - prev));
+      prev = w;
+    }
+  }
+  assert.ok(maxW <= STRATA_BED_WARP_M && maxW > 0.6 * STRATA_BED_WARP_M, `warp max ${maxW}`);
+  assert.ok(maxStep < 0.2, `warp step ${maxStep} per 2 m`);
 });

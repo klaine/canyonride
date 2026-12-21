@@ -27,14 +27,15 @@ import { bedIndexAt, createBedTable, type BedTable } from './StrataBeds';
 import {
   DEFAULT_FORMATIONS,
   STRATA_MAX_ELEVATION,
-  evalFormationRaw,
+  STRATA_FACIES_ROWS,
+  STRATA_TEXTURE_WIDTH,
   strataFaciesOffset,
+  strataHardnessAlphaByte,
   type FormationUnit,
 } from './StrataProfile';
 
-export const STRATA_FACIES_ROWS = 8;
+export { STRATA_FACIES_ROWS, STRATA_TEXTURE_WIDTH } from './StrataProfile';
 export const STRATA_TEXTURE_HEIGHT = 64;
-export const STRATA_TEXTURE_WIDTH = 1024;
 /** Mobile lite keeps textures at 512 px or less. */
 export const STRATA_TEXTURE_WIDTH_MOBILE = 512;
 
@@ -224,18 +225,6 @@ function linearToSrgbByte(c: number): number {
   return lo;
 }
 
-/** The old 512 x 1 LUT's alpha: hardness x (0.85 + 0.15 x seam), seams 0.65% of the column wide. */
-function hardnessAlpha(formations: readonly FormationUnit[], t: number): number {
-  const base = evalFormationRaw(formations, t);
-  let seamDarken = 1.0;
-  for (let s = 1; s < formations.length; s++) {
-    const d = Math.abs(t - formations[s].t0);
-    if (d < 0.0065) seamDarken *= 0.78 + (d / 0.0065) * 0.22;
-  }
-  const a = base.hardness * (0.85 + 0.15 * seamDarken);
-  return Math.round((a < 0 ? 0 : a > 1 ? 1 : a) * 255);
-}
-
 /** Formation colour (sRGB 0-1) at t with a metric contact blend; writes out[0..2]. */
 function formationColorInto(
   formations: readonly FormationUnit[],
@@ -394,7 +383,7 @@ export function createStrataTexture(
   for (;;) {
     const bytes = new Uint8Array(w * h * 4);
     const alpha = new Uint8Array(w);
-    for (let i = 0; i < w; i++) alpha[i] = hardnessAlpha(formations, (i + 0.5) / w);
+    for (let i = 0; i < w; i++) alpha[i] = strataHardnessAlphaByte(formations, (i + 0.5) / w);
     for (let j = 0; j < h; j++) {
       for (let i = 0; i < w; i++) {
         const s = (j * w + i) * 3;

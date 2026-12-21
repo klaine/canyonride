@@ -94,6 +94,14 @@ export function computeStrataFacies(wx: number, wz: number, offset: { readonly x
   return clamp01((n - 0.5) * STRATA_FACIES_STRETCH + 0.5);
 }
 
+/** Lattice frequency of the colour bed warp: one cell per ~90 m of wall. */
+export const STRATA_BED_WARP_FREQ = 0.011;
+/** The bed warp moves beds up or down by at most this many metres. */
+export const STRATA_BED_WARP_M = 2.5;
+/** Lattice offset of the bed warp: keeps cells positive for any world position within +-90 km. */
+export const STRATA_BED_WARP_OFFSET = [1017.3, 1004.1] as const;
+const BED_WARP_FREQ_F32 = Math.fround(STRATA_BED_WARP_FREQ);
+
 /** GLSL twin of `computeStrataFacies`; needs `uniform vec2 uStrataFacies` (= `strataFaciesOffset(seed)`). */
 export const CANYON_STRATA_FACIES_GLSL = /* glsl */ `
 float canyonFaciesHash(uvec2 c) {
@@ -118,7 +126,87 @@ float canyonStrataFacies(vec2 xz) {
   );
   return clamp((n - 0.5) * ${STRATA_FACIES_STRETCH.toFixed(2)} + 0.5, 0.0, 1.0);
 }
+// Colour bed warp (metres), twin of computeStrataBedWarp
+float canyonStrataBedWarp(vec2 xz) {
+  vec2 p = xz * ${STRATA_BED_WARP_FREQ.toFixed(4)} + vec2(${STRATA_BED_WARP_OFFSET[0].toFixed(1)}, ${STRATA_BED_WARP_OFFSET[1].toFixed(1)});
+  vec2 i = floor(p);
+  vec2 f = p - i;
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  uvec2 c = uvec2(i);
+  float n = mix(
+    mix(canyonFaciesHash(c), canyonFaciesHash(c + uvec2(1u, 0u)), u.x),
+    mix(canyonFaciesHash(c + uvec2(0u, 1u)), canyonFaciesHash(c + uvec2(1u, 1u)), u.x),
+    u.y
+  );
+  return (n - 0.5) * ${(2 * STRATA_BED_WARP_M).toFixed(1)};
+}
 `;
+
+/** Key facies rows of the strata colour and bed-data textures (`StrataTexture.ts`): bed tables 0..7. */
+export const STRATA_FACIES_ROWS = 8;
+/** Desktop strata colour texture width (texels along the strata coordinate); mobile lite uses 512. */
+export const STRATA_TEXTURE_WIDTH = 1024;
+
+
+/**
+ * Desktop colour bed warp in metres at world (x, z): the rock shader reads the strata colour and bed data
+ * this far up or down (`canyonStrataBedWarp`, ~90 m cells, +-2.5 m) and the trail-side hero cliff
+ * (`createHeroBedProfile`) shapes its shelves at the same height, so ledges, colour beds and the geometric
+ * shelves stay together. Integer-hashed value noise like `computeStrataFacies` (lattice bit-identical).
+ */
+export function computeStrataBedWarp(wx: number, wz: number): number {
+  const f32 = Math.fround;
+  const px = f32(f32(f32(wx) * BED_WARP_FREQ_F32) + f32(STRATA_BED_WARP_OFFSET[0]));
+  const pz = f32(f32(f32(wz) * BED_WARP_FREQ_F32) + f32(STRATA_BED_WARP_OFFSET[1]));
+  const ix = Math.floor(px);
+  const iz = Math.floor(pz);
+  const fx = px - ix;
+  const fz = pz - iz;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uz = fz * fz * (3 - 2 * fz);
+  const a = faciesHash(ix, iz);
+  const b = faciesHash(ix + 1, iz);
+  const c = faciesHash(ix, iz + 1);
+  const d = faciesHash(ix + 1, iz + 1);
+  const n = (a + (b - a) * ux) * (1 - uz) + (c + (d - c) * ux) * uz;
+  return (n - 0.5) * 2 * STRATA_BED_WARP_M;
+}
+
+/** The strata texture's alpha byte at t: hardness x (0.85 + 0.15 x seam), seams 0.65% of the column wide. */
+export function strataHardnessAlphaByte(formations: readonly FormationUnit[], t: number): number {
+  const base = evalFormationRaw(formations, t);
+  let seamDarken = 1.0;
+  for (let s = 1; s < formations.length; s++) {
+    const d = Math.abs(t - formations[s].t0);
+    if (d < 0.0065) seamDarken *= 0.78 + (d / 0.0065) * 0.22;
+  }
+  const a = base.hardness * (0.85 + 0.15 * seamDarken);
+  return Math.round((a < 0 ? 0 : a > 1 ? 1 : a) * 255);
+}
+
+/** One row of the strata texture's alpha (texel i centred on t = (i + 0.5) / width). */
+export function createStrataAlphaRow(formations: readonly FormationUnit[], width: number): Uint8Array {
+  const alpha = new Uint8Array(width);
+  for (let i = 0; i < width; i++) alpha[i] = strataHardnessAlphaByte(formations, (i + 0.5) / width);
+  return alpha;
+}
+
+function sampleAlphaRow(alpha: Uint8Array, t: number): number {
+  const w = alpha.length;
+  const x = Math.min(w - 1, Math.max(0, t * w - 0.5));
+  const i = Math.min(w - 2, Math.floor(x));
+  const f = x - i;
+  return (alpha[i] + (alpha[i + 1] - alpha[i]) * f) / 255;
+}
+
+/**
+ * CPU twin of the shader's `bedWarpKeep`: 1 where the warped and unwarped strata taps have the same alpha,
+ * fading to 0 where the warp would carry the colour across a formation contact or seam.
+ */
+export function strataBedWarpKeep(alpha: Uint8Array, t: number, tWarped: number): number {
+  const d = Math.abs(sampleAlphaRow(alpha, clamp01(tWarped)) - sampleAlphaRow(alpha, clamp01(t)));
+  return 1 - smoothstep(0.6 / 255, 5 / 255, d);
+}
 
 export interface FormationUnit {
   name: string;

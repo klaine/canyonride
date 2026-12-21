@@ -1303,10 +1303,11 @@ export function createCanyonRockMaterial(
         // Where the bed data is read: the colour's own coordinate (warp included), so ledges sit on the colour beds
         float bedT = strataCoord;
         #if !defined(CANYON_MOBILE_LITE) && !defined(CANYON_FAR_MESA)
-          // Colour-only bed warp, +-2.5 m over ~90 m, so beds are not ruled lines. Hardness (alpha) stays on the
+          // Colour bed warp, +-2.5 m over ~90 m, so beds are not ruled lines. Hardness (alpha) stays on the
           // unwarped sample, and where the warped one lands in a formation contact (its alpha differs: contact
           // blend or seam) the colour stays unwarped too, so colour contacts keep to the geometric slope breaks.
-          float bedWarpT = (canyonNoise2(wPos.xz * 0.011 + vec2(17.3, 4.1)) - 0.5) * 5.0 / max(180.0, uStrataMaxY);${rockDbg(`
+          // The kernel's hero cliff shelves follow the same warp and keep (computeStrataBedWarp, strataBedWarpKeep).
+          float bedWarpT = canyonStrataBedWarp(wPos.xz) / max(180.0, uStrataMaxY);${rockDbg(`
           #ifdef CANYON_ROCK_DEBUG
             if (RDBG(2048) || RDBG(32768)) bedWarpT = 0.0;
           #endif`)}

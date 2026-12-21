@@ -2,7 +2,20 @@ import * as THREE from 'three';
 import { CanyonPath, DualWallRowSample, evalInnerBerm, PathBranch, PIT_RIM, PIT_WALL } from './CanyonPath';
 import { roofHoles } from './RockTunnel';
 import { CanyonCustomOptions, CanyonTheme, createCanyonTheme, TerrainProfile } from './CanyonTheme';
-import { computeStrataCoord, computeStrataDipOffset, createStrataColumn, FormationUnit, StrataColumn } from './StrataProfile';
+import {
+  computeStrataBedWarp,
+  computeStrataCoord,
+  computeStrataDipOffset,
+  computeStrataFacies,
+  createStrataAlphaRow,
+  createStrataColumn,
+  FormationUnit,
+  STRATA_FACIES_ROWS,
+  STRATA_TEXTURE_WIDTH,
+  StrataColumn,
+  strataBedWarpKeep,
+  strataFaciesOffset,
+} from './StrataProfile';
 import { BED_MASSIVE_HARDNESS, BedTable, bedIndexAt, createBedTable } from './StrataBeds';
 import { RUT_COLUMN_OFFSETS } from './TrailRelief';
 import { createTalusFill, findTalusContacts, talusApronFill } from './TalusAprons';
@@ -127,15 +140,10 @@ const HERO_PARTING = 2.0;
 const HERO_CELL_SCALE = 1.1;
 const HERO_CELL_JITTER = 0.227;
 
-/**
- * Hero-cliff shelves derived from the seed's bed table (`StrataBeds.ts`, canonical row 0), built once per
- * payload in the worker and on the main thread alike from (column, seed, path.strataMaxY).
- * `profile` is the shelf protrusion against metres up the strata column (`y + computeStrataDipOffset`):
- * `mix(-0.9, 3.0, bedHardness)`, hard beds dilated into softer neighbours, an undercut below hard-over-soft
- * contacts, then box-filtered so every edge spans >= 1.5 m.
- */
-export interface HeroBedProfile {
+/** One facies row of the hero-cliff shelves: built from bed table `row` (`createBedTable(..., row)`). */
+export interface HeroBedRow {
   readonly table: BedTable;
+  /** Shelf protrusion against metres up the strata column, on a HERO_PROFILE_STEP grid. */
   readonly profile: Float32Array;
   /** Mean block (vertical joint) spacing per bed: clamp(1.3 x thickness, 3, 18) m. */
   readonly blockMean: Float32Array;
@@ -143,12 +151,42 @@ export interface HeroBedProfile {
   readonly jointAmp: Float32Array;
 }
 
+/**
+ * Hero-cliff shelves derived from the seed's bed tables (`StrataBeds.ts`), built once per payload in the
+ * worker and on the main thread alike from (column, seed, path.strataMaxY, mobileLite). There is one row per
+ * facies row of the strata textures (row 0 canonical), and a vertex blends its two rows by
+ * `computeStrataFacies(x, z)` exactly as the shader's texture filtering blends the colour and bed-data rows, at
+ * the same height: `y + computeStrataDipOffset`, plus on desktop the shader's colour bed warp
+ * (`computeStrataBedWarp`, held back near formation contacts by `strataBedWarpKeep` on the texture's alpha).
+ * So the geometric shelves sit on the beds the colour and chisel ledges draw.
+ * Each row's profile is `mix(-0.9, 3.0, bedHardness)`, hard beds dilated into softer neighbours, an undercut
+ * below hard-over-soft contacts, then box-filtered so every edge spans >= 1.5 m.
+ */
+export interface HeroBedProfile {
+  readonly rows: readonly HeroBedRow[];
+  readonly faciesOffset: { readonly x: number; readonly z: number };
+  /** Strata texture alpha row (desktop width) for the bed-warp keep; null on mobile lite (no warp there). */
+  readonly warpAlpha: Uint8Array | null;
+  readonly spanM: number;
+}
+
 export function createHeroBedProfile(
   column: { readonly formations: readonly FormationUnit[] },
   seed: string,
-  strataMaxY: number
+  strataMaxY: number,
+  mobileLite = false
 ): HeroBedProfile {
-  const table = createBedTable(column, seed, strataMaxY, 0);
+  const rows: HeroBedRow[] = [];
+  for (let r = 0; r < STRATA_FACIES_ROWS; r++) rows.push(createHeroBedRow(createBedTable(column, seed, strataMaxY, r)));
+  return {
+    rows,
+    faciesOffset: strataFaciesOffset(seed),
+    warpAlpha: mobileLite ? null : createStrataAlphaRow(column.formations, STRATA_TEXTURE_WIDTH),
+    spanM: rows[0].table.spanM,
+  };
+}
+
+function createHeroBedRow(table: BedTable): HeroBedRow {
   const n = Math.ceil(table.spanM / HERO_PROFILE_STEP) + 1;
   const raw = new Float32Array(n);
   let bed = 0;
@@ -204,12 +242,34 @@ export function createHeroBedProfile(
   return { table, profile, blockMean, jointAmp };
 }
 
-function heroProfileAt(beds: HeroBedProfile, hM: number): number {
-  const p = beds.profile;
+function heroProfileAt(row: HeroBedRow, hM: number): number {
+  const p = row.profile;
   const x = Math.max(0, Math.min(p.length - 1, hM / HERO_PROFILE_STEP));
   const j = Math.min(p.length - 2, Math.floor(x));
   const f = x - j;
   return p[j] + (p[j + 1] - p[j]) * f;
+}
+
+/** Result of `heroStrataAt` (module scratch; read it before the next call). */
+const heroStrataOut = { hM: 0, row0: 0, row1: 0, w: 0 };
+/**
+ * Where the shader reads the beds at world (x, y, z): metres up the strata column (dip offset, desktop bed
+ * warp) and the two facies rows with the second row's weight.
+ */
+function heroStrataAt(beds: HeroBedProfile, x: number, z: number, y: number): typeof heroStrataOut {
+  const span = beds.spanM;
+  let t = Math.max(0, Math.min(1, (y + computeStrataDipOffset(x, z)) / span));
+  if (beds.warpAlpha) {
+    const wT = computeStrataBedWarp(x, z) / span;
+    t = Math.max(0, Math.min(1, t + wT * strataBedWarpKeep(beds.warpAlpha, t, t + wT)));
+  }
+  const rf = computeStrataFacies(x, z, beds.faciesOffset) * (STRATA_FACIES_ROWS - 1);
+  const r0 = Math.min(STRATA_FACIES_ROWS - 2, Math.floor(rf));
+  heroStrataOut.hM = t * span;
+  heroStrataOut.row0 = r0;
+  heroStrataOut.row1 = r0 + 1;
+  heroStrataOut.w = rf - r0;
+  return heroStrataOut;
 }
 
 /** Result of `jitteredCell` (module scratch; read it before the next call). */
@@ -280,7 +340,7 @@ function dipJitter(sOff: number, salt: number): number {
 
 const blockOut = { factor: 1, tone: 0.5 };
 function heroBlock(
-  beds: HeroBedProfile,
+  beds: HeroBedRow,
   bed: number,
   s: number,
   sOff: number,
@@ -311,11 +371,45 @@ function heroBlock(
   return blockOut;
 }
 
+const rowBlockOut = { factor: 1, tone: 0.5 };
+/**
+ * Block pattern of one facies row at strata height hM. Joints differ per bed; the two beds' patterns blend
+ * across the nearest contact (0.75 m each side) so a contact never steps between neighbouring vertices.
+ */
+function heroRowBlock(
+  row: HeroBedRow,
+  hM: number,
+  s: number,
+  sOff: number,
+  path: CanyonPath,
+  sideSeed: number
+): typeof rowBlockOut {
+  const table = row.table;
+  const bed = bedIndexAt(table, hM);
+  const block = heroBlock(row, bed, s, sOff, path, sideSeed);
+  let factor = block.factor;
+  let tone = block.tone;
+  const dBelow = bed > 0 ? hM - table.bottomM[bed] : Infinity;
+  const dAbove = bed < table.count - 1 ? table.topM[bed] - hM : Infinity;
+  const nearAbove = dAbove <= dBelow;
+  const dContact = nearAbove ? dAbove : dBelow;
+  if (dContact < 0.75) {
+    const w = 0.5 * (1 - smoothstep(0, 0.75, Math.max(0, dContact)));
+    const other = heroBlock(row, nearAbove ? bed + 1 : bed - 1, s, sOff, path, sideSeed);
+    factor += (other.factor - factor) * w;
+    tone += (other.tone - tone) * w;
+  }
+  rowBlockOut.factor = factor;
+  rowBlockOut.tone = tone;
+  return rowBlockOut;
+}
+
 /**
  * Horizontal protrusion (and a small vertical jitter) of the trail-side hero cliff.
- * `strataM` is metres up the strata column at the vertex (`worldY + computeStrataDipOffset(x, z)`), so the
- * shelves sit on the same beds as the colour bands instead of sliding with the trail; mountain profiles
- * (alpine, Himalaya) do not use the beds.
+ * `(x, y, z)` is the vertex's approximate world position: the shelves are read where the shader reads its beds
+ * (`heroStrataAt`: strata height with dip and desktop bed warp, facies rows blended), so they sit on the same
+ * beds as the colour bands and chisel ledges instead of sliding with the trail; mountain profiles (alpine,
+ * Himalaya) do not use the beds.
  */
 export function heroCliffSlabDisplacement(
   s: number,
@@ -324,7 +418,9 @@ export function heroCliffSlabDisplacement(
   sideSeed: number,
   profile: TerrainProfile,
   beds: HeroBedProfile,
-  strataM: number
+  x: number,
+  z: number,
+  y: number
 ): {
   protrusion: number;
   yJitter: number;
@@ -367,26 +463,22 @@ export function heroCliffSlabDisplacement(
     return { protrusion: rawProtrusion, yJitter };
   }
 
-  const table = beds.table;
-  const hM = strataM;
-  const shelf = heroProfileAt(beds, hM);
-  const bed = bedIndexAt(table, hM);
+  const at = heroStrataAt(beds, x, z, y);
+  const hM = at.hM;
+  const wRow = at.w;
+  const rowA = beds.rows[at.row0];
+  const rowB = beds.rows[at.row1];
   const sOff = s + sideSeed * 137.4;
-
-  // Joints differ per bed; blend the two beds' block patterns across the nearest contact (0.75 m each side)
-  // so a contact never steps between neighbouring vertices.
-  const block = heroBlock(beds, bed, s, sOff, path, sideSeed);
-  let factor = block.factor;
-  let tone = block.tone;
-  const dBelow = bed > 0 ? hM - table.bottomM[bed] : Infinity;
-  const dAbove = bed < table.count - 1 ? table.topM[bed] - hM : Infinity;
-  const nearAbove = dAbove <= dBelow;
-  const dContact = nearAbove ? dAbove : dBelow;
-  if (dContact < 0.75) {
-    const w = 0.5 * (1 - smoothstep(0, 0.75, Math.max(0, dContact)));
-    const other = heroBlock(beds, nearAbove ? bed + 1 : bed - 1, s, sOff, path, sideSeed);
-    factor += (other.factor - factor) * w;
-    tone += (other.tone - tone) * w;
+  // Facies rows blend like the shader's texture rows: shelf profile and block pattern alike.
+  let shelf = heroProfileAt(rowA, hM);
+  heroRowBlock(rowA, hM, s, sOff, path, sideSeed);
+  let factor = rowBlockOut.factor;
+  let tone = rowBlockOut.tone;
+  if (wRow > 1e-4) {
+    shelf += (heroProfileAt(rowB, hM) - shelf) * wRow;
+    heroRowBlock(rowB, hM, s, sOff, path, sideSeed);
+    factor += (rowBlockOut.factor - factor) * wRow;
+    tone += (rowBlockOut.tone - tone) * wRow;
   }
 
   let buttress: number;
@@ -630,7 +722,7 @@ export function computeCanyonTerrainPayload(
     });
   onProgress?.(0.07, 'SCULPTING CANYON TERRAIN');
   // Same (column, seed, strataMaxY) on the worker and the main thread, so both build the same beds.
-  const heroBeds = createHeroBedProfile(strataCol, seed, path.strataMaxY);
+  const heroBeds = createHeroBedProfile(strataCol, seed, path.strataMaxY, mobileLite);
   // Lower-gorge bench (Tonto platform) at the column's thickest soft unit above the inner gorge.
   const softBench = findSoftBench(strataCol.formations);
 
@@ -1786,9 +1878,9 @@ export function computeCanyonTerrainPayload(
                 hasUpper ? 2 : 0,
                 terrainProfile,
                 heroBeds,
-                (hasUpper ? leftHighYVal + leftHighHeroTopH : dw.leftY + leftHeroTopH) +
-                  u * 14.0 +
-                  computeStrataDipOffset(approxX, approxZ)
+                approxX,
+                approxZ,
+                (hasUpper ? leftHighYVal + leftHighHeroTopH : dw.leftY + leftHeroTopH) + u * 14.0
               ).protrusion * joinFade
             : 0;
         const apronL = upperApron(wy, approxX, approxZ, leftUpperBaseY, leftUpperH, shapeX, 5.7, leftUpperShape);
@@ -1830,8 +1922,9 @@ export function computeCanyonTerrainPayload(
             2,
             terrainProfile,
             heroBeds,
-            leftHighYVal + hAbove +
-              computeStrataDipOffset(leftHighInnerX - rRight.x * baseStep, leftHighInnerZ - rRight.z * baseStep)
+            leftHighInnerX - rRight.x * baseStep,
+            leftHighInnerZ - rRight.z * baseStep,
+            leftHighYVal + hAbove
           );
           const inactiveSmooth = wLH + inactiveLH * smoothstep(0.06, 0.32, u);
           const headClear = wLH > 0.1 ? smoothstep(2.4, 7.0, hAbove) : 1.0;
@@ -1931,8 +2024,9 @@ export function computeCanyonTerrainPayload(
           0,
           terrainProfile,
           heroBeds,
-          dw.leftY + hAbove +
-            computeStrataDipOffset(leftInnerX - (dirX / dirL) * baseDist, leftInnerZ - (dirZ / dirL) * baseDist)
+          leftInnerX - (dirX / dirL) * baseDist,
+          leftInnerZ - (dirZ / dirL) * baseDist,
+          dw.leftY + hAbove
         );
         const inactiveSmooth = wL + inactiveL * smoothstep(0.06, 0.32, u);
         const headClear = wL > 0.1 ? smoothstep(2.4, 7.0, hAbove) : 1.0;
@@ -2170,8 +2264,9 @@ export function computeCanyonTerrainPayload(
           1,
           terrainProfile,
           heroBeds,
-          dw.rightY + hAbove +
-            computeStrataDipOffset(rightOuterX + (dirX / dirL) * baseDist, rightOuterZ + (dirZ / dirL) * baseDist)
+          rightOuterX + (dirX / dirL) * baseDist,
+          rightOuterZ + (dirZ / dirL) * baseDist,
+          dw.rightY + hAbove
         );
         const inactiveSmooth = wR + inactiveR * smoothstep(0.06, 0.32, u);
         const headClear = wR > 0.1 ? smoothstep(2.4, 7.0, hAbove) : 1.0;
@@ -2272,8 +2367,9 @@ export function computeCanyonTerrainPayload(
             3,
             terrainProfile,
             heroBeds,
-            rightHighYVal + hAbove +
-              computeStrataDipOffset(rightHighOuterX + rRight.x * baseStep, rightHighOuterZ + rRight.z * baseStep)
+            rightHighOuterX + rRight.x * baseStep,
+            rightHighOuterZ + rRight.z * baseStep,
+            rightHighYVal + hAbove
           );
           const inactiveSmooth = wRH + inactiveRH * smoothstep(0.06, 0.32, u);
           const headClear = wRH > 0.1 ? smoothstep(2.4, 7.0, hAbove) : 1.0;
@@ -2359,9 +2455,9 @@ export function computeCanyonTerrainPayload(
                 hasUpper ? 3 : 1,
                 terrainProfile,
                 heroBeds,
-                (hasUpper ? rightHighYVal + rightHighHeroTopH : dw.rightY + rightHeroTopH) +
-                  u * 14.0 +
-                  computeStrataDipOffset(approxX, approxZ)
+                approxX,
+                approxZ,
+                (hasUpper ? rightHighYVal + rightHighHeroTopH : dw.rightY + rightHeroTopH) + u * 14.0
               ).protrusion * joinFade
             : 0;
         const apronR = upperApron(wy, approxX, approxZ, rightUpperBaseY, rightUpperH, shapeX, 17.3, rightUpperShape);
