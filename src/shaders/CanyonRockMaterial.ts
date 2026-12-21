@@ -1160,8 +1160,11 @@ export function createCanyonRockMaterial(
            // Baked wall weathering (worker, normalized bytes): drip source, weathering tone, seep, rim shelter.
            // Every mesh drawn with this material carries it (CanyonGenerator fills neutral (0, 0.5, 0, 1) where none is baked)
            attribute vec4 aWallMeta;
+           // Metres in front of the wall smoothed down the canyon (CanyonGenerator, WallFlatten.ts); 0 off the terrain chunks
+           attribute float aWallFlat;
            varying vec4 vBounce;
            varying vec4 vWallMeta;
+           varying float vWallFlat;
            varying float vRut;
            varying float vSurface;
            varying vec2 vTrailInfo;
@@ -1190,6 +1193,7 @@ export function createCanyonRockMaterial(
            vSurface = aTrailInfo.w - 1.0;
            vBounce = aBounce;
            vWallMeta = aWallMeta;
+           vWallFlat = aWallFlat;
            vGeoMeta = aGeoMeta;
            vRockExtra = vec4(1.0, -999.0, -999.0, 0.0);
            vInstSeed = 0.5;`
@@ -1269,6 +1273,7 @@ export function createCanyonRockMaterial(
           varying float vSurface;
           varying vec4 vBounce;
           varying vec4 vWallMeta;
+          varying float vWallFlat;
         #endif
         uniform float uWetness;
         uniform vec3 uBiomeBounceColor;
@@ -1326,7 +1331,22 @@ export function createCanyonRockMaterial(
         float midNoise = canyonNoise2(wPos.xz * 0.052);
         // Break concentric topographic contour rings on rounded/horizontal cliff crests (skip on sheer vertical walls)
         float crestWarp = triW.y > 0.02 ? triW.y * (canyonFbm2(wPos.xz * 0.032 + vec2(3.1, 7.4)) - 0.5) * 0.058 : 0.0;
-        float strataCoord = clamp(canyonStrataCoord(wPos) + crestWarp, 0.0, 1.0);
+        // Past ~150 m the strata height is read where the view ray meets the wall smoothed down the canyon
+        // (aWallFlat, WallFlatten.ts), not on the wall's 5-20 m blocks, which jog up to ~10 m in and out: a level
+        // contact drawn on them steps in perspective, and with crisp beds that read as rectangular stair-steps.
+        // Nearer, beds stay on the real geometry (hero cliff shelves, ledges). ALU only.
+        vec3 strataPos = wPos;
+        #ifdef CANYON_HAS_TRAIL
+          float wallFlatW = smoothstep(130.0, 230.0, camDist);${rockDbg(`
+          #ifdef CANYON_ROCK_DEBUG
+            if (RDBG(4194304)) wallFlatW = 0.0;
+          #endif`)}
+          if (wallFlatW > 0.0) {
+            vec3 viewDir = (wPos - cameraPosition) / max(camDist, 1e-3);
+            strataPos.y += viewDir.y * vWallFlat / max(-dot(viewDir, wNorm), 0.35) * wallFlatW;
+          }
+        #endif
+        float strataCoord = clamp(canyonStrataCoord(strataPos) + crestWarp, 0.0, 1.0);
         // Lateral facies: which of the texture's facies rows (own bed draw, thickness and tone per unit) this
         // wall shows, from a ~0.9 km noise; filtering blends neighbouring rows (StrataTexture.ts)
         float strataFaciesV = canyonStrataFacies(wPos.xz) * ${((STRATA_FACIES_ROWS - 1) / STRATA_FACIES_ROWS).toFixed(4)} + ${FACIES_ROW0_V};${rockDbg(`

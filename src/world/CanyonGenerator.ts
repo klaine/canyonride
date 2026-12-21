@@ -30,6 +30,7 @@ import {
   createWoodenCratePBR,
 } from '../entities/EntityMaterials';
 import { IS_MOBILE_LITE } from '../core/DeviceProfile';
+import { computeWallFlatOffsets } from './WallFlatten';
 import { createCliffProbe } from './CliffProbe';
 import { buildSectionLandmarks } from './SectionLandmarks';
 import { createWarningBoardTexture } from './TurnSigns';
@@ -264,6 +265,8 @@ function createCanyonWorldAssembler(
     geo.setAttribute('aGeoMeta', new THREE.BufferAttribute(ch.geoMetas, 3));
     geo.setAttribute('aBounce', new THREE.BufferAttribute(ch.bounce, 4, true));
     geo.setAttribute('aWallMeta', new THREE.BufferAttribute(ch.wallMetas, 4, true));
+    // Offset from the wall smoothed down the canyon: far strata contacts follow the smoothed wall (WallFlatten.ts)
+    geo.setAttribute('aWallFlat', new THREE.BufferAttribute(computeWallFlatOffsets(payload.chunks, i), 1));
     geo.setIndex(new THREE.BufferAttribute(ch.indices, 1));
     geo.computeBoundingBox();
     geo.computeBoundingSphere();
@@ -413,6 +416,7 @@ function createCanyonWorldAssembler(
   const finalize = (): CanyonWorldGeometry => {
   // The worker bakes aWallMeta for terrain chunks only; every other mesh drawn with the terrain material (ramps,
   // decks, arches, tunnels, the Moria hall, monoliths...) gets the neutral value, never WebGL's (0, 0, 0, 1) default.
+  // Likewise aWallFlat (made here for terrain chunks): 0 elsewhere.
   fillNeutralWallMeta(group, rockMaterial);
 
   const sampleBedYFromProfile = (pts: { d: number; y: number }[], signedD: number): number => {
@@ -892,8 +896,9 @@ function fillNeutralWallMeta(root: THREE.Object3D, material: THREE.Material): vo
     const mesh = o as THREE.Mesh;
     if (!mesh.isMesh || mesh.material !== material) return;
     const geo = mesh.geometry;
-    if (geo.getAttribute('aWallMeta')) return;
     const n = geo.getAttribute('position').count;
+    if (!geo.getAttribute('aWallFlat')) geo.setAttribute('aWallFlat', new THREE.BufferAttribute(new Float32Array(n), 1));
+    if (geo.getAttribute('aWallMeta')) return;
     const data = new Uint8Array(n * 4);
     for (let i = 0; i < n; i++) {
       data[i * 4 + 1] = 128;

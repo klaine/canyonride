@@ -52,6 +52,8 @@ export const ROCK_DEBUG_BITS = {
   rimBleachOff: 1048576,
   /** Albedo shows the baked wall data: red = drip source, green = seep, blue = rim exposure */
   wallMetaView: 2097152,
+  /** Far strata contacts drawn on the real wall blocks instead of the smoothed wall (aWallFlat, WallFlatten.ts) */
+  wallFlatOff: 4194304,
 } as const;
 
 export const ROCK_DEBUG_UNIFORM: { value: number } = { value: 0 };
