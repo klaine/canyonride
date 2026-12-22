@@ -7,6 +7,7 @@ import type { CanyonWorldGeometry } from './CanyonGenerator';
 import { computeStrataDipOffset } from './StrataProfile';
 import { bedThicknessAt, createBedTable } from './StrataBeds';
 import { findTalusContacts } from './TalusAprons';
+import { buildFallenShape, FALLEN_SHAPE_KINDS, type FallenShapeKind } from './FallenBlockShapes';
 import {
   applyCanyonAerialHaze,
   CanyonShaderUniforms,
@@ -34,8 +35,7 @@ type FormationArchetype =
   | 'alpine_crag'
   | 'glacial_slab'
   | 'himalaya_serac'
-  | 'himalaya_thrust_slab'
-  | 'fallen_blocks';
+  | 'himalaya_thrust_slab';
 
 interface FormationEntry {
   matrix: THREE.Matrix4;
@@ -741,34 +741,27 @@ function buildHimalayaThrustSlabGeo(seed: number, highDetail: boolean): THREE.Bu
   return geo;
 }
 
-/**
- * One fallen cliff block: a jittered, chamfered unit cube centred on the origin (y = -0.5..0.5). Every piece of a
- * fallen-block cluster is its own instance (scaled to its joint-bounded edges, turned onto the slope it rests on
- * and sunk into it: see placeFallenBlocks), so each piece sits on the ground under it instead of the cluster
- * sharing one horizontal base that leaves the downhill pieces hanging over a slope.
- */
-function buildFallenBlocksGeo(seed: number, highDetail: boolean): THREE.BufferGeometry {
-  const segs = highDetail ? 2 : 1;
-  const geo = new THREE.BoxGeometry(1, 1, 1, segs, segs, segs);
-  const pos = geo.attributes.position as THREE.BufferAttribute;
-  const ao = new Float32Array(pos.count);
-  for (let i = 0; i < pos.count; i++) {
-    let x = pos.getX(i);
-    let y = pos.getY(i);
-    let z = pos.getZ(i);
-    // Chamfer: pull corners in (weathered edges), keyed on position so shared corners stay welded
-    const corner = Math.max(0, (Math.abs(x) + Math.abs(y) + Math.abs(z)) * 2 - 2.2);
-    const pull = 1.0 - corner * 0.16;
-    const n = fNoise3(x * 3.1, y * 3.1, z * 3.1, seed * 13) - 0.5;
-    x *= pull * (1.0 + n * 0.16);
-    y *= pull * (1.0 + n * 0.12);
-    z *= pull * (1.0 + n * 0.16);
-    ao[i] = clamp(0.62 + y * 0.5 + n * 0.2, 0.4, 1.0);
-    pos.setXYZ(i, x, y, z);
-  }
-  geo.setAttribute('aVertexAO', new THREE.BufferAttribute(ao, 1));
-  geo.computeVertexNormals();
-  return finalizeMergedFormation([geo]);
+/** One fallen-block shape (FallenBlockShapes.ts) as an indexed geometry with position, normal and aVertexAO. */
+function buildFallenShapeGeo(kind: FallenShapeKind, highDetail: boolean): THREE.BufferGeometry {
+  const m = buildFallenShape(kind, 1111, highDetail ? 2 : 1);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(m.positions, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(m.normals, 3));
+  geo.setAttribute('aVertexAO', new THREE.BufferAttribute(m.ao, 1));
+  geo.setIndex(new THREE.BufferAttribute(m.index, 1));
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+let cachedFallenGeos: { near: THREE.BufferGeometry[]; far: THREE.BufferGeometry[] } | null = null;
+
+function getCachedFallenGeos(): { near: THREE.BufferGeometry[]; far: THREE.BufferGeometry[] } {
+  cachedFallenGeos ??= {
+    near: FALLEN_SHAPE_KINDS.map((k) => buildFallenShapeGeo(k, true)),
+    far: FALLEN_SHAPE_KINDS.map((k) => buildFallenShapeGeo(k, false)),
+  };
+  return cachedFallenGeos;
 }
 
 interface CachedFormationGeos {
@@ -791,7 +784,6 @@ function getCachedFormationGeos(): CachedFormationGeos {
     glacial_slab: buildGlacialSlabGeo(808, true),
     himalaya_serac: buildHimalayaSeracGeo(909, true),
     himalaya_thrust_slab: buildHimalayaThrustSlabGeo(1010, true),
-    fallen_blocks: buildFallenBlocksGeo(1111, true),
   };
   const far: Record<FormationArchetype, THREE.BufferGeometry> = {
     cliff_buttress: buildCliffButtressGeo(101, false),
@@ -804,7 +796,6 @@ function getCachedFormationGeos(): CachedFormationGeos {
     glacial_slab: buildGlacialSlabGeo(808, false),
     himalaya_serac: buildHimalayaSeracGeo(909, false),
     himalaya_thrust_slab: buildHimalayaThrustSlabGeo(1010, false),
-    fallen_blocks: buildFallenBlocksGeo(1111, false),
   };
   const bounds: Record<FormationArchetype, GeoLocalBounds> = {
     cliff_buttress: computeGeoLocalBounds(near.cliff_buttress),
@@ -817,7 +808,6 @@ function getCachedFormationGeos(): CachedFormationGeos {
     glacial_slab: computeGeoLocalBounds(near.glacial_slab),
     himalaya_serac: computeGeoLocalBounds(near.himalaya_serac),
     himalaya_thrust_slab: computeGeoLocalBounds(near.himalaya_thrust_slab),
-    fallen_blocks: computeGeoLocalBounds(near.fallen_blocks),
   };
   cachedFormationGeos = { near, far, bounds };
   return cachedFormationGeos;
@@ -919,7 +909,6 @@ const ALL_ARCHETYPES: readonly FormationArchetype[] = [
   'glacial_slab',
   'himalaya_serac',
   'himalaya_thrust_slab',
-  'fallen_blocks',
 ];
 
 /**
@@ -1133,7 +1122,24 @@ interface FallenBlock {
   tiltZ: number;
   waterY: number;
   groundY: number;
+  /** Index into FALLEN_SHAPE_KINDS. */
+  variant: number;
+  /** Strata metres (dip included) of the block's centre where it broke off the cliff above its contact. */
+  srcH: number;
+  /** Bed normal in the block's own frame: (bedX, 1, bedZ). Small for blocks lying on a bedding face. */
+  bedX: number;
+  bedZ: number;
 }
+
+/** Shape weights (FALLEN_SHAPE_KINDS order: block, wedge, slab, chunk, split) for main blocks and split-off pieces. */
+const FALLEN_MAIN_SHAPES = [0.3, 0.15, 0.2, 0.15, 0.2];
+const FALLEN_PIECE_SHAPES = [0.2, 0.25, 0.1, 0.3, 0.15];
+/** Small pieces stay chunky: shortest edge at least this fraction of the longest (no planks). */
+const FALLEN_PIECE_MIN_ASPECT = 0.62;
+/** A piece sunk deeper than this fraction of its height would show as a thin sliver: left out. */
+const FALLEN_PIECE_MAX_SINK = 0.45;
+/** Pieces sink only this fraction of their drawn 20-40 % (12-24 %), so they show as chunks, not slivers. */
+const FALLEN_PIECE_SINK_SCALE = 0.6;
 
 /** Strata metres between sampled terrain rows (doubled on mobile lite: half the clusters). */
 const FALLEN_ROW_STEP = 5.0;
@@ -1163,10 +1169,14 @@ const fbCorner = new THREE.Vector3();
  * it rolls on down the column (up to 2.2 wall vertices) to the first spot where it can. 2-5 split-off pieces lie
  * around it, mostly downhill. Each piece is seated on the ground under it the way a block comes to rest: its shortest
  * edge along the ground normal (so its long axes lie in the slope, never on end), the four corners of its bottom
- * face no higher than the ground and the whole block sunk 18-32 % of its height. A piece whose ground is steeper
- * than 45 deg, falls away under its footprint (a drop edge) or touches a rideable lane, bridge or jump arc
- * (`TrackClearanceIndex`) is left out; a cluster whose main block fails is dropped. Own salted rngs (seats and
- * pieces), so the other formations keep their places. Returns the pieces per formation chunk.
+ * face no higher than the ground and the whole block sunk 18-32 % of its height (pieces 12-24 %, chunky: no edge
+ * under 0.62 x the longest, and left out when sunk past 45 %, where only a sliver would show). A piece whose ground
+ * is steeper than 45 deg, falls away under its footprint (a drop edge) or touches a rideable lane, bridge or jump arc
+ * (`TrackClearanceIndex`) is left out; a cluster whose main block fails is dropped. Each placed block then draws its
+ * shape (`FallenBlockShapes`), the height on the cliff it broke from (`srcH`, within the cliff's visible height and
+ * 30 m above the contact) and its bed tilt (most lie on a bedding face, some on their side) for the fallen-block rock
+ * material. Own salted rngs (seats, pieces, shapes), so the other formations keep their places and the shape draws
+ * never move a block. Returns the pieces per formation chunk.
  */
 function placeFallenBlocks(
   path: CanyonPath,
@@ -1186,6 +1196,30 @@ function placeFallenBlocks(
   const beds = createBedTable({ formations: theme.formations }, path.seed, path.strataMaxY);
   const rng = new SeededRandom(`${path.seed}-fallen-blocks-v1`);
   const pieceRng = new SeededRandom(`${path.seed}-fallen-pieces-v1`);
+  // Shape, source bed and bedding tilt of each placed block: drawn only once a block is in, from its own stream,
+  // so the seats and pieces above stay exactly where they were
+  const shapeRng = new SeededRandom(`${path.seed}-fallen-shape-v1`);
+  const pickShape = (weights: number[]): number => {
+    let u = shapeRng.next();
+    for (let i = 0; i < weights.length; i++) {
+      u -= weights[i];
+      if (u < 0) return i;
+    }
+    return weights.length - 1;
+  };
+  /** Shape and source for a block of height h shed by contact ct's cliff (visible `cliffM` metres above it). */
+  const dress = (b: FallenBlock, h: number, contactH: number, cliffM: number, weights: number[], sideChance: number) => {
+    b.variant = pickShape(weights);
+    b.srcH = contactH + h * 0.5 + shapeRng.next() * Math.max(0, cliffM - h);
+    if (shapeRng.chance(sideChance)) {
+      // Came to rest on its side: beds stand steeply across it
+      b.bedX = (shapeRng.chance(0.5) ? -1 : 1) * shapeRng.range(2.5, 6);
+      b.bedZ = shapeRng.range(-0.6, 0.6);
+    } else {
+      b.bedX = shapeRng.range(-0.14, 0.14);
+      b.bedZ = shapeRng.range(-0.14, 0.14);
+    }
+  };
   const rowStep = FALLEN_ROW_STEP * (isMobileLite ? 2 : 1);
   const maxCount = isMobileLite ? FALLEN_MAX / 2 : FALLEN_MAX;
   const maxPieces = isMobileLite ? 3 : 5;
@@ -1293,7 +1327,8 @@ function placeFallenBlocks(
     yaw: number,
     wobX: number,
     wobZ: number,
-    sinkFrac: number
+    sinkFrac: number,
+    maxDrop = 0.75
   ): FallenBlock | null => {
     const g = groundAt(x, z, refY);
     if (!g || g.ny < FALLEN_REST_NY) return null;
@@ -1321,7 +1356,7 @@ function placeFallenBlocks(
     // Ground falling away (or rising) under the footprint by more than the block can bridge: a ledge edge
     if (maxGap - minGap > h * 0.9) return null;
     const drop = Math.max(0, maxGap) + h * sinkFrac;
-    if (drop > h * 0.75) return null;
+    if (drop > h * maxDrop) return null;
     fbEuler.setFromQuaternion(fbQuat, 'YXZ');
     return {
       x: cx,
@@ -1335,6 +1370,10 @@ function placeFallenBlocks(
       tiltZ: fbEuler.z,
       waterY: -999,
       groundY: gy,
+      variant: 0,
+      srcH: 0,
+      bedX: 0,
+      bedZ: 0,
     };
   };
   const clearOfTrack = (b: FallenBlock): boolean => {
@@ -1465,6 +1504,9 @@ function placeFallenBlocks(
             if (gy0 < dw.riverY + 9) waterY = dw.riverY;
           }
           main.waterY = waterY;
+          // Broke from the cliff's lowest beds: within its visible height (and 30 m) above the contact
+          const cliffM = Math.min(ct.capM, rise + 4, 30);
+          dress(main, mh, ct.hM, cliffM, FALLEN_MAIN_SHAPES, 0.12);
           out[ci].push(main);
           // Split-off pieces, mostly downhill of the main block (they rolled further), each seated on its own ground
           const g0 = groundAt(px, pz, gy0);
@@ -1473,9 +1515,15 @@ function placeFallenBlocks(
           const mainR = 0.5 * Math.hypot(mw, md);
           for (let b = 0; b < pieces; b++) {
             const edge = size * pieceRng.range(0.22, 0.55);
-            const w = edge * pieceRng.range(0.9, 1.25);
-            const d = edge * pieceRng.range(0.7, 1.05);
-            const h = edge * pieceRng.range(0.55, 0.85);
+            const w0 = edge * pieceRng.range(0.9, 1.25);
+            const d0 = edge * pieceRng.range(0.7, 1.05);
+            const h0 = edge * pieceRng.range(0.55, 0.85);
+            // Chunky, never plank-like: the short edges lifted to FALLEN_PIECE_MIN_ASPECT x the long one
+            // (after the draws, so the stream is unchanged)
+            const long = Math.max(w0, d0, h0);
+            const w = Math.max(w0, long * FALLEN_PIECE_MIN_ASPECT);
+            const d = Math.max(d0, long * FALLEN_PIECE_MIN_ASPECT);
+            const h = Math.max(h0, long * FALLEN_PIECE_MIN_ASPECT);
             const ang = downAng + pieceRng.range(-1.7, 1.7);
             const dist = mainR + 0.5 * Math.hypot(w, d) + size * pieceRng.range(0.05, 0.8);
             const piece = seat(
@@ -1488,10 +1536,12 @@ function placeFallenBlocks(
               pieceRng.range(0, Math.PI * 2),
               pieceRng.range(-0.25, 0.25),
               pieceRng.range(-0.25, 0.25),
-              pieceRng.range(0.2, 0.4)
+              pieceRng.range(0.2, 0.4) * FALLEN_PIECE_SINK_SCALE,
+              FALLEN_PIECE_MAX_SINK
             );
             if (!piece || !clearOfTrack(piece)) continue;
             piece.waterY = waterY;
+            dress(piece, h, ct.hM, cliffM, FALLEN_PIECE_SHAPES, 0.35);
             out[ci].push(piece);
           }
           placed.push({ x: px, z: pz, r: fpR });
@@ -1553,6 +1603,12 @@ export function buildBiomeFormations(
     keySuffix: 'biome-formation-v1',
   });
   disposables.push(rockMat);
+  const fallenMat = createCanyonRockMaterial(uniforms, {
+    hasTrailInfo: false,
+    isFallenBlock: true,
+    keySuffix: 'fallen-block-v1',
+  });
+  disposables.push(fallenMat);
 
   // Crisp glossy cyan-white glacial serac ice material for Himalaya serac towers
   const seracIceMat = new THREE.MeshStandardMaterial({
@@ -1629,7 +1685,6 @@ export function buildBiomeFormations(
       glacial_slab: [],
       himalaya_serac: [],
       himalaya_thrust_slab: [],
-      fallen_blocks: [],
     };
 
     const pushFormation = (
@@ -1823,9 +1878,25 @@ export function buildBiomeFormations(
     }
 
     // 2b. Fallen block clusters at the foot of hard cliffs (placed up front: see placeFallenBlocks)
+    // (their own buckets: one InstancedMesh per shape, drawn with the fallen-block material)
+    const fallenBuckets: { entry: FormationEntry; fb: FallenBlock }[][] = FALLEN_SHAPE_KINDS.map(() => []);
     if (fallenBlocks) {
       for (const fb of fallenBlocks[ci]) {
-        pushFormation('fallen_blocks', fb.x, fb.y, fb.z, fb.sx, fb.sy, fb.sz, fb.yaw, fb.tiltX, fb.tiltZ, fb.waterY, fb.groundY);
+        dummy.position.set(fb.x, fb.y, fb.z);
+        dummy.rotation.set(fb.tiltX, fb.yaw, fb.tiltZ, 'YXZ');
+        dummy.scale.set(fb.sx, fb.sy, fb.sz);
+        dummy.updateMatrix();
+        const lit = sampleLit(fb.x, fb.y + fb.sy * 0.45, fb.z);
+        fallenBuckets[fb.variant].push({
+          entry: {
+            matrix: dummy.matrix.clone(),
+            shadowDeficit: lit.shadowDeficit,
+            skyDeficit: lit.skyDeficit,
+            waterY: fb.waterY,
+            groundY: fb.groundY,
+          },
+          fb,
+        });
       }
     }
 
@@ -1914,6 +1985,50 @@ export function buildBiomeFormations(
 
       const nearInst = makeInst(geos.near[arch], true);
       const farInst = makeInst(geos.far[arch], false);
+      farInst.instanceMatrix = nearInst.instanceMatrix;
+      farInst.boundingSphere = nearInst.boundingSphere;
+      chunkGroup.add(nearInst, farInst);
+      nearMeshes.push(nearInst);
+      farMeshes.push(farInst);
+      shadowCasters.push(nearInst);
+    }
+
+    // Fallen blocks: per shape, with aFallenSrc (source strata metres, bed tilt) for the fallen-block material
+    const fallenGeos = getCachedFallenGeos();
+    for (let vi = 0; vi < fallenBuckets.length; vi++) {
+      const list = fallenBuckets[vi];
+      if (list.length === 0) continue;
+      const metaArr = new Float32Array(list.length * 4);
+      const srcArr = new Float32Array(list.length * 4);
+      for (let i = 0; i < list.length; i++) {
+        const { entry: e, fb } = list[i];
+        metaArr.set([e.shadowDeficit, e.skyDeficit, e.waterY, e.groundY], i * 4);
+        srcArr.set([fb.srcH, fb.bedX, fb.bedZ, 0], i * 4);
+      }
+      const metaAttr = new THREE.InstancedBufferAttribute(metaArr, 4);
+      const srcAttr = new THREE.InstancedBufferAttribute(srcArr, 4);
+      const makeFallen = (baseGeo: THREE.BufferGeometry, isNear: boolean): THREE.InstancedMesh => {
+        const instGeo = new THREE.BufferGeometry();
+        instGeo.setAttribute('position', baseGeo.attributes.position);
+        instGeo.setAttribute('normal', baseGeo.attributes.normal);
+        instGeo.setAttribute('aVertexAO', baseGeo.attributes.aVertexAO);
+        instGeo.setIndex(baseGeo.index);
+        instGeo.setAttribute('aInstGeoMeta', metaAttr);
+        instGeo.setAttribute('aFallenSrc', srcAttr);
+        disposables.push(instGeo);
+        const inst = new THREE.InstancedMesh(instGeo, fallenMat, list.length);
+        inst.castShadow = isNear;
+        inst.receiveShadow = true;
+        for (let i = 0; i < list.length; i++) inst.setMatrixAt(i, list[i].entry.matrix);
+        inst.instanceMatrix.needsUpdate = true;
+        inst.computeBoundingSphere();
+        if (!isNear) inst.visible = false;
+        inst.userData.formationArch = 'fallen_blocks';
+        inst.userData.fallenShape = FALLEN_SHAPE_KINDS[vi];
+        return inst;
+      };
+      const nearInst = makeFallen(fallenGeos.near[vi], true);
+      const farInst = makeFallen(fallenGeos.far[vi], false);
       farInst.instanceMatrix = nearInst.instanceMatrix;
       farInst.boundingSphere = nearInst.boundingSphere;
       chunkGroup.add(nearInst, farInst);

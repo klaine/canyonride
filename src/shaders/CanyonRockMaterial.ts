@@ -1071,6 +1071,12 @@ vec3 sampleTriplanarWorldNormalOffset(sampler2D norSide, sampler2D norTop, vec3 
 export interface CanyonRockMaterialOptions {
   hasTrailInfo?: boolean;
   isPropRock?: boolean;
+  /**
+   * Fallen cliff blocks (implies isPropRock): per-instance `aFallenSrc` (x = strata metres, dip included, at the
+   * block's centre where it broke off the cliff; yz = tilt of its beds in the block's own frame). The strata colour
+   * is read along the block's bed normal from there, so it carries the source cliff's beds, tilted as it rolled.
+   */
+  isFallenBlock?: boolean;
   isFarHorizon?: boolean;
   keySuffix?: string;
 }
@@ -1090,7 +1096,8 @@ export function createCanyonRockMaterial(
   options: CanyonRockMaterialOptions = {}
 ): THREE.MeshStandardMaterial {
   const hasTrailInfo = options.hasTrailInfo ?? true;
-  const isPropRock = options.isPropRock ?? false;
+  const isFallenBlock = options.isFallenBlock ?? false;
+  const isPropRock = (options.isPropRock ?? false) || isFallenBlock;
   const isFarHorizon = options.isFarHorizon ?? false;
   const mobileLite = IS_MOBILE_LITE;
   const suffix = options.keySuffix ?? (isPropRock ? 'prop-rock' : hasTrailInfo ? 'trail' : 'rock');
@@ -1147,7 +1154,9 @@ export function createCanyonRockMaterial(
 
     const trailAttrVert = isPropRock
       ? `attribute float aVertexAO;
-         attribute vec4 aInstGeoMeta;
+         attribute vec4 aInstGeoMeta;${isFallenBlock ? `
+         attribute vec4 aFallenSrc;
+         varying float vFallenStrataH;` : ''}
          varying vec2 vTrailInfo;
          varying vec3 vGeoMeta;
          varying vec4 vRockExtra;
@@ -1186,7 +1195,15 @@ export function createCanyonRockMaterial(
          #else
            instOrigin = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
          #endif
-         vInstSeed = fract(sin(dot(instOrigin.xz, vec2(12.9898, 78.233))) * 43758.5453);`
+         vInstSeed = fract(sin(dot(instOrigin.xz, vec2(12.9898, 78.233))) * 43758.5453);${isFallenBlock ? `
+         // Strata metres at this vertex: the source height plus the distance along the block's bed normal (its local
+         // (tilt.x, 1, tilt.z) through the instance's cofactor, so non-uniform scale keeps the beds planar)
+         #ifdef USE_INSTANCING
+           vec3 fbBedN = normalize(mat3(modelMatrix) * (instCof * normalize(vec3(aFallenSrc.y, 1.0, aFallenSrc.z))));
+         #else
+           vec3 fbBedN = vec3(0.0, 1.0, 0.0);
+         #endif
+         vFallenStrataH = aFallenSrc.x + dot(canyonWp.xyz - instOrigin, fbBedN);` : ''}`
       : hasTrailInfo
         ? `vTrailInfo = aTrailInfo.xy;
            vRut = aTrailInfo.z;
@@ -1241,6 +1258,7 @@ export function createCanyonRockMaterial(
         `#include <common>
         ${mobileLite ? '#define CANYON_MOBILE_LITE 1' : ''}
         ${isPropRock ? '#define CANYON_PROP_ROCK 1' : ''}
+        ${isFallenBlock ? '#define CANYON_FALLEN_BLOCK 1\n        varying float vFallenStrataH;' : ''}
         ${hasTrailInfo && !isPropRock ? '#define CANYON_HAS_TRAIL 1' : ''}
         ${isFarHorizon ? '#define CANYON_FAR_MESA 1' : ''}${rockDbg(`
         #define CANYON_ROCK_DEBUG 1
@@ -1347,6 +1365,13 @@ export function createCanyonRockMaterial(
           }
         #endif
         float strataCoord = clamp(canyonStrataCoord(strataPos) + crestWarp, 0.0, 1.0);
+        #ifdef CANYON_FALLEN_BLOCK
+          // The bed it broke from, carried along the block's own (tilted) bedding
+          strataCoord = clamp(vFallenStrataH / max(180.0, uStrataMaxY), 0.0, 1.0);${rockDbg(`
+          #ifdef CANYON_ROCK_DEBUG
+            if (RDBG(268435456)) strataCoord = clamp(canyonStrataCoord(strataPos) + crestWarp, 0.0, 1.0);
+          #endif`)}
+        #endif
         // Lateral facies: which of the texture's facies rows (own bed draw, thickness and tone per unit) this
         // wall shows, from a ~0.9 km noise; filtering blends neighbouring rows (StrataTexture.ts)
         float strataFaciesV = canyonStrataFacies(wPos.xz) * ${((STRATA_FACIES_ROWS - 1) / STRATA_FACIES_ROWS).toFixed(4)} + ${FACIES_ROW0_V};${rockDbg(`
@@ -1575,6 +1600,13 @@ export function createCanyonRockMaterial(
                 float propDetFade = 1.0 - smoothstep(14.0, 36.0, camDist);
                 vec3 pPos = wPos + vec3(vInstSeed * 9.7, 0.0, vInstSeed * 5.3);
                 vec3 pCol = sampleTriplanarAlbedo(uCaprockDiff, uCaprockDiff, pPos, triW, 0.88);
+                #ifdef CANYON_FALLEN_BLOCK
+                  vec3 fbGrainTint = mix(CANYON_CAPROCK_TO_CLIFF, vec3(1.0), triW.y);${rockDbg(`
+                  #ifdef CANYON_ROCK_DEBUG
+                    if (RDBG(268435456)) fbGrainTint = vec3(1.0);
+                  #endif`)}
+                  pCol *= fbGrainTint;
+                #endif
                 vec3 pOff = sampleTriplanarWorldNormalOffset(uCaprockNor, uCaprockNor, pPos, triW, 0.88);
                 rockPhotoCol = mix(rockPhotoCol, rockPhotoCol * 0.44 + pCol * 0.56, propDetFade * 0.80);
                 microOffW += pOff * (0.85 * propDetFade);
@@ -1641,6 +1673,15 @@ export function createCanyonRockMaterial(
             if (camDist < 48.0) {
               float propDetFade = 1.0 - smoothstep(18.0, 48.0, camDist);
               vec3 pCol = sampleTriplanarAlbedo(uCaprockDiff, uCaprockDiff, wPos + vec3(vInstSeed * 9.7, 0.0, vInstSeed * 5.3), triW, 0.88);
+              #ifdef CANYON_FALLEN_BLOCK
+                // Cliff rock, not a pale boulder: the caprock grain tinted to the cliff photo's mean on its sides, as
+                // the walls' micro layer is (no brightness shift against the wall it fell from)
+                vec3 fbGrainTint = mix(CANYON_CAPROCK_TO_CLIFF, vec3(1.0), triW.y);${rockDbg(`
+                #ifdef CANYON_ROCK_DEBUG
+                  if (RDBG(268435456)) fbGrainTint = vec3(1.0);
+                #endif`)}
+                pCol *= fbGrainTint;
+              #endif
               vec2 pArm = sampleTriplanarAoRough(uCaprockArm, uCaprockArm, wPos + vec3(vInstSeed * 9.7, 0.0, vInstSeed * 5.3), triW, 0.88);
               vec3 pOff = sampleTriplanarWorldNormalOffset(uCaprockNor, uCaprockNor, wPos + vec3(vInstSeed * 9.7, 0.0, vInstSeed * 5.3), triW, 0.88);
               rockPhotoCol = mix(rockPhotoCol, rockPhotoCol * 0.42 + pCol * 0.58, propDetFade * 0.85);
@@ -2686,6 +2727,14 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
             boulderTint = mix(boulderTint, tintOchre, smoothstep(0.52, 0.88, vInstSeed));
             // River-gorge boulders carry heavier dark Vishnu Schist & mineral-stained granite tones
             boulderTint = mix(boulderTint, mix(vec3(0.56, 0.52, 0.48), mix(vec3(0.84, 0.66, 0.52), vec3(0.76, 0.80, 0.84), uBiomeGeoStyle.z), vInstSeed), isRiverRock * 0.65);
+            #ifdef CANYON_FALLEN_BLOCK
+              // A fallen block keeps its cliff's colour: only a +-6% tone per block, no boulder mineral tints
+              vec3 fallenTint = vec3(0.94 + 0.12 * vInstSeed);${rockDbg(`
+              #ifdef CANYON_ROCK_DEBUG
+                if (RDBG(268435456)) fallenTint = boulderTint;
+              #endif`)}
+              boulderTint = fallenTint;
+            #endif
             rockAlbedo *= boulderTint;
 
             // 2. River waterline dark glossy wetness + subtle river-mineral/moss collar on riverbank boulders

@@ -64,6 +64,8 @@ export const ROCK_DEBUG_BITS = {
   varnishRunnelOff: 67108864,
   /** Near sub-beds off (inside 130 m, thin hashed beds with partings and tones inside table beds 2 m+ thick) */
   subBedNearOff: 134217728,
+  /** Fallen blocks shaded like other prop rocks: strata at their own world height, boulder mineral tints */
+  fallenSrcOff: 268435456,
 } as const;
 
 export const ROCK_DEBUG_UNIFORM: { value: number } = { value: 0 };
