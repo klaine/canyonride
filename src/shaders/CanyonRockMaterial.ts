@@ -2685,12 +2685,14 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
             float farPeakBoost = smoothstep(140.0, 460.0, camDist) * smoothstep(560.0, 820.0, wPos.y);
             float summitSnowBonus = smoothstep(780.0, 1480.0, wPos.y) * 0.08;
             float baseThresh = mix(0.56, 0.52, isHimalayaMat) + farPeakBoost * 0.14 - summitSnowBonus;
-            // Ragged at every scale, or each dent in the mesh would hold one smooth round blob
+            // Each dent in the mesh swings the normal from flat to sheer within a few metres, and snow that followed it
+            // would lie in smooth round blobs: lean on the mesh slope only in part, and let ragged noise draw the edges
+            float snowUp = mix(slopeUp, 0.60, mix(0.66, 0.12, smoothstep(120.0, 500.0, camDist)) * smoothstep(0.12, 0.42, slopeUp));
             float snowTatter = canyonFaceFbm(wPos * vec3(0.19, 0.13, 0.19) + 4.6, triW);
             float couloirCarve = (rockButtress - 0.48) * (0.20 + farPeakBoost * 0.16) + (mtnDetail - 0.5) * 0.42 + (snowTatter - 0.5) * 0.46 - ledgeCatch;
             // Snow ends on a crisp edge near by; farther off the edge covers more ground per pixel
-            float snowEdge = mix(0.075, 0.14, smoothstep(60.0, 700.0, camDist));
-            float snowSlope = smoothstep(baseThresh + 0.09 - snowEdge, baseThresh + 0.09 + snowEdge, slopeUp - couloirCarve);
+            float snowEdge = mix(0.05, 0.14, smoothstep(60.0, 700.0, camDist));
+            float snowSlope = smoothstep(baseThresh + 0.09 - snowEdge, baseThresh + 0.09 + snowEdge, snowUp - couloirCarve);
             // Thin lines of snow lodged on the tilted foliation ledges of faces too steep to hold a cover
             float ledgeH = dot(wPos, vec3(0.30, 0.93, 0.21)) + (mtnDetail - 0.5) * 9.0;
             float ledgeN = canyonNoise2(vec2(ledgeH * 0.16, mtnPatch * 5.0 + 2.6));

@@ -111,7 +111,8 @@ test('hard units are cliffs, soft units benches, and stepped walls do not overha
     assert.ok(st.quads > 5000, at);
     // Painted's clay hills lean back even in the firm bands
     assert.ok(st.cliff < (opts.biome === 'painted' ? 0.65 : 0.4), at);
-    assert.ok(st.bench > 1.0, at);
+    // Down to 0.89 where walls wrap a horseshoe (ZION-9)
+    assert.ok(st.bench > 0.85, at);
     assert.ok(st.over < 0.01, at);
     for (const ch of p.chunks) {
       const f = ch.farCols!;

@@ -607,13 +607,15 @@ export function heroCliffSlabDisplacement(
     const baseDip = Math.atan2(0.34, 0.85);
     const kh = 0.34 / Math.tan(baseDip + dipJitter(sOff, 87.3 + sideSeed * 6.7));
     const tiltedH = (heightAboveTrail - 17) * kh + 17 * 0.85 + sOff * 0.34;
-    const thrustWarp = path.noise.fbm2D(sOff * 0.020, heightAboveTrail * 0.028 + sideSeed, 2) * 3.6;
+    const thrustWarp = path.noise.fbm2D(sOff * 0.020, heightAboveTrail * 0.010 + sideSeed, 2) * 3.6;
     const slab = jitteredCell((tiltedH + thrustWarp) / (6.4 * HERO_CELL_SCALE), 61.3 + sideSeed * 2.9, HERO_CELL_JITTER, 0);
     const slabPhase = slab.f;
     const thrustEdge = smoothstep(0.08, 0.24, slabPhase) * (1.0 - smoothstep(0.80, 0.98, slabPhase) * 0.55);
-    const crag = Math.pow(path.noise.ridgeNoise2D(sOff * 0.045, tiltedH * 0.032 + sideSeed * 3.3), 1.55) * 3.2;
-    const shatter = (path.noise.noise2D(sOff * 0.13, heightAboveTrail * 0.11 + sideSeed * 9.1) - 0.5) * 1.4;
-    const rawProtrusion = (thrustEdge * 2.35 - 0.85 + crag * 0.72 + shatter * 0.55) * toeFade;
+    // Ribs and joints run up the face. Relief that also comes and goes with height dimples it, and snow fills each
+    // dimple with its own round patch.
+    const crag = Math.pow(path.noise.ridgeNoise2D(sOff * 0.045 + heightAboveTrail * 0.014, heightAboveTrail * 0.006 + sideSeed * 3.3), 1.55) * 3.2;
+    const shatter = (path.noise.noise2D(sOff * 0.13, heightAboveTrail * 0.022 + sideSeed * 9.1) - 0.5) * 1.4;
+    const rawProtrusion = (thrustEdge * 1.15 - 0.42 + crag * 0.6 + shatter * 0.28) * toeFade;
     const yJitter = shatter * 0.38 * toeFade;
     return { protrusion: rawProtrusion, yJitter };
   }
@@ -2314,7 +2316,7 @@ export function computeCanyonTerrainPayload(
         const cragRib = ((isMountain ? 0.9 - 2.0 * Math.abs(rockFbm(0.021, approxX, wy, approxZ, 2, 5.1 + 8.8)) : sRidge2D(0.042, st * 4.0 + 1.7)) - 0.45) * (isHimalaya ? 19.0 : isAlpine ? 14.0 : 9.5);
         const spurScale = path.isRingCanyon ? 0.35 : 1.0;
         const spurs =
-          ((isMountain ? rawSpur * 26.0 : angularButtress(rawSpur) * 24.0) + cragRib + (isMountain ? rockFbm(0.036, approxX, wy, approxZ, 3, 5.1 + 3.9) * 13.0 : 0)) *
+          ((isMountain ? rawSpur * 26.0 : angularButtress(rawSpur) * 24.0) + cragRib + (isMountain ? rockFbm(0.036, approxX, wy, approxZ, 2, 5.1 + 3.9) * 7.0 : 0)) *
           spurScale *
           smoothstep(0.04, 0.28, u) *
           (isMountain ? mtnRimTaper : 1.0 - smoothstep(0.88, 1.0, u) * 0.6);
@@ -2949,7 +2951,7 @@ export function computeCanyonTerrainPayload(
         const rawSpur = isMountain ? rockFbm(0.012, approxX, wy, approxZ, 3, 33.7) : sFbm2DTiered(0.013, u * 2.6 + 7.1, 2, st * 6.0, 11.3, 0);
         const cragRib = ((isMountain ? 0.9 - 2.0 * Math.abs(rockFbm(0.021, approxX, wy, approxZ, 2, 33.7 + 8.8)) : sRidge2D(0.041, st * 4.0 + 8.2, 5.3)) - 0.45) * (isHimalaya ? 20.0 : isAlpine ? 14.5 : 10.5);
         const tierSpurs =
-          ((isMountain ? rawSpur * 28.0 : angularButtress(rawSpur) * 28.0) + cragRib + (isMountain ? rockFbm(0.036, approxX, wy, approxZ, 3, 33.7 + 3.9) * 13.0 : 0)) *
+          ((isMountain ? rawSpur * 28.0 : angularButtress(rawSpur) * 28.0) + cragRib + (isMountain ? rockFbm(0.036, approxX, wy, approxZ, 2, 33.7 + 3.9) * 7.0 : 0)) *
           smoothstep(0.04, 0.28, u) *
           (isMountain ? mtnRimTaper : 1.0 - smoothstep(0.88, 1.0, u) * 0.6);
         upShape.wy = wy;

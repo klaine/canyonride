@@ -1,3 +1,4 @@
+import { hasOwnRoute } from '../world/CanyonTheme';
 import type { CanyonCustomOptions, CircuitArchetype, CircuitMode, LinearArchetype, Route } from '../world/CanyonTheme';
 
 export interface WorldKeyOptions {
@@ -28,5 +29,8 @@ export function worldKey(cleanSeed: string, o: WorldKeyOptions): string {
           ? `|circuit${o.circuitMode === 'hotlap' ? '|hotlap' : ''}|${o.circuitArchetype}|${gaps}`
           : linearTag;
   const c = o.customOptions;
-  return `${cleanSeed}${way}|${c.biome ?? 'auto'}|${c.timeOfDay ?? 'auto'}|${c.weather ?? 'auto'}`;
+  // Biomes a seed doesn't draw itself once shared its route; times and ghosts from then don't fit the one they have now
+  const biome = c.biome ?? 'auto';
+  const ownRoute = biome !== 'auto' && hasOwnRoute(cleanSeed, biome) ? '|route2' : '';
+  return `${cleanSeed}${way}|${biome}|${c.timeOfDay ?? 'auto'}|${c.weather ?? 'auto'}${ownRoute}`;
 }

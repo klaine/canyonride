@@ -258,6 +258,8 @@ export interface RunLayoutInput {
   extraDropBudget?: number;
   /** Net vertical elevation span of this seed (startElevation - finishElevation, m). */
   totalVertical?: number;
+  /** Set when the biome shapes the route: scales its bends, and its favourite sections count for more. */
+  biomeBends?: { radius: number; period: number };
 }
 
 export const SECTION_NAMES: Record<SectionType, string> = {
@@ -428,7 +430,10 @@ class LayoutBuilder {
    * Linked bends of a given radius. The river axis runs 0.9 m per metre of path, so the sideways swing
    * that gives radius R over a repeat of P metres is (0.9 P / 2 pi)^2 / R.
    */
-  bends(sStart: number, sEnd: number, radius: number, period: number): void {
+  bends(sStart: number, sEnd: number, baseRadius: number, basePeriod: number): void {
+    const own = this.input.biomeBends;
+    const radius = own ? Math.max(33, baseRadius * own.radius) : baseRadius;
+    const period = basePeriod * (own?.period ?? 1);
     this.out.corners.push({
       sStart,
       sEnd,
@@ -1529,7 +1534,8 @@ export function planRun(input: RunLayoutInput): RunLayout {
   const b = new LayoutBuilder(input);
   const { rng, archetype, climbs, modifier = 'none' } = input;
   const types = Object.keys(SECTION_SPECS) as SectionType[];
-  const taste = BIOME_TASTE[input.theme.biomeId];
+  const taste = { ...BIOME_TASTE[input.theme.biomeId] };
+  if (input.biomeBends) for (const t of types) taste[t] = (taste[t] ?? 1) ** 2;
   const profile = archetype ? ARCHETYPE_PROFILES[archetype] : null;
 
   // Curated seed spotlight deck: heavily favors this seed's archetype signature & supporting sections

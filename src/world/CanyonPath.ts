@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { ROUTE_CHARACTERS, pickWeighted, type RouteCharacter } from './BiomeRoute';
 import { SeededRandom, SimplexNoise } from '../core/SeededRandom';
 import {
   CanyonShapeId,
@@ -8,7 +9,9 @@ import {
   ElevationProfileId,
   LinearArchetype,
   resolveCircuitArchetype,
+  hasOwnRoute,
   resolveLinearArchetype,
+  routeSeed,
   Route,
   RunModifierId,
 } from './CanyonTheme';
@@ -264,6 +267,8 @@ export interface TurnDef {
   radius: number;
 }
 
+/** Fastest take-off (m/s) a side-chasm gap may ask for: a boosted run-up reaches the lip at about 34. */
+const MAX_GAP_SPEED = 31;
 /** Run length varies by seed; undulating climbs make longer rides (up to ~5.4 km) viable and varied. */
 const MIN_RUN_LENGTH = 1800;
 const MAX_RUN_LENGTH = 5400;
@@ -617,6 +622,8 @@ export class CanyonPath {
 
   private readonly riverCache: { x: number; z: number; y: number; hw: number }[] = [];
   private readonly isCanonicalSeed: boolean;
+  /** Set when the biome draws its own linear route instead of the seed's usual one. */
+  private readonly character: RouteCharacter | null = null;
   private readonly meanderAmp1: number = 0;
   private readonly meanderFreq1: number = 0.002;
   private readonly meanderPhase1: number = 0;
@@ -660,7 +667,7 @@ export class CanyonPath {
       this.strataMaxY = 595.0;
       this.runModifier = 'none';
       this.startSide = -1;
-      const seed = `${canyonSeed}-CIRCUIT-${archetype.toUpperCase()}`;
+      const seed = `${routeSeed(canyonSeed, this.theme.biomeId)}-CIRCUIT-${archetype.toUpperCase()}`;
       this.seed = seed;
       this.rng = new SeededRandom(seed);
       this.noise = new SimplexNoise(`${seed}-path`);
@@ -731,7 +738,9 @@ export class CanyonPath {
     this.upstreamLength = 420;
     this.downstreamLength = this.climbs ? 1620 : 940;
     // The way up is a different trail with its own layout, under the same sky & in the same rock
-    const seed = this.climbs ? `${canyonSeed}-CLIMB` : canyonSeed;
+    const ownSeed = routeSeed(canyonSeed, this.theme.biomeId);
+    const seed = this.climbs ? `${ownSeed}-CLIMB` : ownSeed;
+    this.character = hasOwnRoute(canyonSeed, this.theme.biomeId) ? ROUTE_CHARACTERS[this.theme.biomeId] : null;
     this.seed = seed;
     this.rng = new SeededRandom(seed);
     this.noise = new SimplexNoise(`${seed}-path`);
@@ -746,7 +755,12 @@ export class CanyonPath {
     const lengthRng = new SeededRandom(`${seed}-length-v1`);
     this.totalLength = this.isCanonicalSeed
       ? 2400
-      : Math.round(lengthRng.range(MIN_RUN_LENGTH, MAX_RUN_LENGTH) / 10) * 10;
+      : Math.round(
+          Math.max(
+            MIN_RUN_LENGTH,
+            Math.min(MAX_RUN_LENGTH, lengthRng.range(MIN_RUN_LENGTH, MAX_RUN_LENGTH) * (this.character?.length ?? 1))
+          ) / 10
+        ) * 10;
     this.canyonLength = this.totalLength;
 
     const layoutRng = new SeededRandom(`${seed}-layout-v3-${this.linearArchetype ?? 'base'}`);
@@ -847,7 +861,9 @@ export class CanyonPath {
       this.strataMaxY = Math.max(250, this.startElevation + 60);
 
       const shapeRoll = layoutRng.next();
-      if (this.linearArchetype === 'switchback_pass') {
+      if (this.character) {
+        this.canyonShape = pickWeighted(layoutRng, this.character.shapes);
+      } else if (this.linearArchetype === 'switchback_pass') {
         this.canyonShape =
           shapeRoll < 0.30
             ? 's_gorge'
@@ -882,7 +898,9 @@ export class CanyonPath {
 
       // Balanced 6-profile elevation distribution across all archetypes (terraced, rim_hugger, early_plunge, rollercoaster, staircase, double_valley)
       const epRoll = layoutRng.next();
-      if (this.linearArchetype === 'river_slalom') {
+      if (this.character) {
+        this.elevationProfile = pickWeighted(layoutRng, this.character.profiles);
+      } else if (this.linearArchetype === 'river_slalom') {
         this.elevationProfile =
           epRoll < 0.34
             ? 'early_plunge'
@@ -1036,6 +1054,7 @@ export class CanyonPath {
       forgivingGaps: this.forgivingGaps,
       extraDropBudget: Math.round(waveGain * 0.65),
       totalVertical: Math.max(100, this.startElevation - this.finishElevation),
+      biomeBends: this.character?.bends,
     });
 
     // Register alt-branch cliff-bore shortcut tunnels into layout.tunnels so RockTunnel, RoofDressing & CanyonTerrainKernel build them!
@@ -1666,7 +1685,7 @@ export class CanyonPath {
         : Math.min(roller ? 0.28 : 0.24, (roller ? 0.215 : 0.175) + avgDescentSlope * 0.45);
       const maxH = Math.min(vertCap, (halfWidth * maxWaveSlope) / (Math.PI * 0.5));
       const minH = Math.min(maxH * 0.72, this.climbs ? 20 : roller ? 36 : 26);
-      const rawH = this.isCanonicalSeed ? Math.min(44, maxH) : rng.range(minH, maxH);
+      const rawH = this.isCanonicalSeed ? Math.min(44, maxH) : Math.min(maxH, rng.range(minH, maxH) * (this.character?.swell ?? 1));
       // On climb runs, waves dip down into a side gorge and then ramp back up toward the rim;
       // on descent runs, waves climb back up over a headland and plunge down again!
       const height = this.climbs ? -rawH : rawH;
@@ -2354,7 +2373,7 @@ export class CanyonPath {
       const s = i * this.sampleStep;
       let bhw = Math.max(
         3.4,
-        Math.min(5.15, 4.25 + this.theme.trailWidthBias + tightBias + this.noise.noise2D(s * 0.018, 9.2) * 0.72)
+        Math.min(5.15, 4.25 + this.theme.trailWidthBias + (this.character?.width ?? 0) + tightBias + this.noise.noise2D(s * 0.018, 9.2) * 0.72)
       );
       if (s < 40) bhw = 7.0 - (s / 40) * 2.4;
       const flare = this.totalLength - 130;
@@ -2738,7 +2757,14 @@ export class CanyonPath {
       // The landing's height comes from the baked trail (elevation waves and undulation on top of the step), so the
       // layout's nominal speed can be well short of what the gap really takes. Store the real figure plus a margin:
       // respawns resume at it.
-      const need = this.jumpClearSpeedOf(jc);
+      let need = this.jumpClearSpeedOf(jc);
+      // Just past a bridge in a wide valley the trail swings out so fast that 25 m of s can be 90 m of air: bring the
+      // far lip in until the run-up can carry the bike over
+      while (jc.kind === 'gorge_gap' && !(need <= MAX_GAP_SPEED) && jc.sLand - jc.sTakeoff > 7) {
+        jc.sLand = lj.sLand = jc.sLand - 1;
+        jc.yLand = mainY[Math.min(count - 1, Math.round(jc.sLand))];
+        need = this.jumpClearSpeedOf(jc);
+      }
       if (Number.isFinite(need)) jc.minClearSpeed = Math.round((need + 1.5) * 10) / 10;
       // The layout sizes gaps along s before the trail exists; where it runs long (a gap across a bend's outside) the
       // run-up's boost pad has to carry the bike to the real figure, plus the speed the kicker's climb takes off it

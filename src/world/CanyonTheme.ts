@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { hashSeed, SeededRandom } from '../core/SeededRandom';
+import { pickWeighted } from './BiomeRoute';
 import type { FormationUnit } from './StrataProfile';
 
 export type CanyonBiomeId =
@@ -64,6 +65,10 @@ export function resolveCircuitArchetype(
   if (requested && requested !== 'auto' && CIRCUIT_ARCHETYPES.includes(requested)) {
     return requested;
   }
+  if (hasOwnRoute(seed, biomeId)) {
+    const usual = resolveCircuitArchetype(seed, resolveBiomeFromSeed(seed));
+    return pickOwnArchetype(`${routeSeed(seed, biomeId)}-circuit-archetype`, BIOME_CIRCUIT_WEIGHTS[biomeId], usual);
+  }
   const rng = new SeededRandom(`${seed.trim().toUpperCase()}-circuit-archetype-v1`);
   const weights = BIOME_CIRCUIT_WEIGHTS[biomeId];
   const total = CIRCUIT_ARCHETYPES.reduce((sum, a) => sum + weights[a], 0);
@@ -73,6 +78,26 @@ export function resolveCircuitArchetype(
     if (pick <= 0) return a;
   }
   return 'stacked_gorge';
+}
+
+/**
+ * A seed keeps the route it has always had in the biome its name draws. Picking any other biome for it builds a
+ * different route, shaped by that biome (`BiomeRoute.ts`). `worldKey` tags those worlds, so keep the two in step.
+ */
+export function hasOwnRoute(seed: string, biomeId: CanyonBiomeId): boolean {
+  return biomeId !== resolveBiomeFromSeed(seed);
+}
+
+/** The seed a route is drawn from. */
+export function routeSeed(seed: string, biomeId: CanyonBiomeId): string {
+  return hasOwnRoute(seed, biomeId) ? `${seed.trim().toUpperCase()}@${biomeId}` : seed;
+}
+
+/** Leans hard on the biome's favourites, and never repeats the archetype the seed usually rides. */
+function pickOwnArchetype<T extends string>(rngSeed: string, weights: Record<T, number>, usual: T): T {
+  const own = { ...weights };
+  for (const key of Object.keys(own) as T[]) own[key] = key === usual ? 0 : own[key] ** 3;
+  return pickWeighted(new SeededRandom(rngSeed), own);
 }
 
 export type LinearArchetype =
@@ -147,6 +172,14 @@ export function resolveLinearArchetype(
     return requested;
   }
   const clean = seed.trim().toUpperCase();
+  if (hasOwnRoute(seed, biomeId)) {
+    const usual = resolveLinearArchetype(seed, resolveBiomeFromSeed(seed), climbs);
+    return pickOwnArchetype(
+      `${routeSeed(seed, biomeId)}${climbs ? '-CLIMB' : ''}-linear-archetype`,
+      BIOME_LINEAR_WEIGHTS[biomeId],
+      usual
+    );
+  }
   const rng = new SeededRandom(`${clean}${climbs ? '-CLIMB' : ''}-linear-archetype-v1`);
   const weights = BIOME_LINEAR_WEIGHTS[biomeId];
   const total = LINEAR_ARCHETYPES.reduce((sum, a) => sum + weights[a], 0);

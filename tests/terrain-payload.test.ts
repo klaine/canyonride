@@ -141,9 +141,9 @@ test('rock stays out of the head space above the trail', () => {
 });
 
 test('trail vertices lie on the physics surface of linear runs', () => {
-  // Rows where a structure (trestle deck, over-under, loops) carries the rider above the carved terrain are skipped,
+  // Rows where a structure (trestle deck, over-under, loops, the span over a hall's chasm) carries the rider above the carved terrain are skipped,
   // and so are bridges, pits, gap air and kickers, which the surface query reports itself.
-  const structures = new Set(['trestle', 'over_under', 'death_loop', 'corkscrew']);
+  const structures = new Set(['trestle', 'over_under', 'death_loop', 'corkscrew', 'halls']);
   for (const c of CASES.filter((x) => !x.opts.route)) {
     const p = payloadOf(c);
     const path = new CanyonPath(c.seed, createCanyonTheme(c.seed, c.opts), c.opts.route, {});
