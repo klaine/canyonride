@@ -23,10 +23,10 @@ export interface ProceduralRockTextureSet {
   // Desert scree / colluvium pebbles & gravel (Poly Haven CC0: sandy_gravel_02)
   gravelDiff: { value: THREE.Texture };
   gravelNor: { value: THREE.Texture };
-  // High-res 1024x1024 (Ultra) / 512x512 (High/Med) angular faceted rocky gravel + embedded cobbles (RGB=normal, A=height)
-  trailGravelNor: { value: THREE.DataTexture };
-  // Packed gravel metadata (R=crevice AO, G=stone mask, B=mineral tint index, A=roughness)
-  trailGravelData: { value: THREE.DataTexture };
+  // High-res 1024x1024 (Ultra) / 512x512 (High/Med) angular faceted rocky gravel + embedded cobbles, a 2-layer array so
+  // both maps cost the rock shader one sampler (it sits at the 16-sampler limit):
+  // layer 0 RGB=normal, A=height; layer 1 R=crevice AO, G=stone mask, B=mineral tint index, A=roughness
+  trailGravel: { value: THREE.DataArrayTexture };
   // Per-biome 1024x1024 (Ultra) / 512x512 geological detail map (RG=normal XY, B=displacement height, A=feature mask)
   biomeRockDetail: { value: THREE.Texture };
   // Photoscanned weathered timber planks for suspension bridges & ramps
@@ -201,8 +201,8 @@ function makeSolidDataTexture(
  */
 interface TrailGravelBuffers {
   size: number;
-  normalRgba: Uint8Array;
-  dataRgba: Uint8Array;
+  /** Two size x size RGBA8 layers back to back: normal + height, then AO / stone / tint / roughness. */
+  layers: Uint8Array;
 }
 
 function proceduralDetailSizeFor(isMobileLite: boolean, quality: TextureQuality): number {
@@ -405,7 +405,8 @@ function createTrailGravelRunner(gSize: number) {
       }
     }
 
-    const gravelDataRgba = new Uint8Array(gTotal * 4);
+    const layers = new Uint8Array(gTotal * 8);
+    const gravelDataRgba = layers.subarray(gTotal * 4);
     for (let i = 0; i < gTotal; i++) {
       const cav = clamp01(0.74 + (gHeight[i] - blurMean[i]) * 2.65) * gCrevice[i];
       const p4 = i * 4;
@@ -415,8 +416,8 @@ function createTrailGravelRunner(gSize: number) {
       gravelDataRgba[p4 + 3] = Math.round(clamp01(gRough[i]) * 255);
     }
 
-    const trailGravelNorData = buildNormalDataFromHeight(gHeight, gSize, 4.4 * Math.max(1.0, gScale), gHeight);
-    return { size: gSize, normalRgba: trailGravelNorData, dataRgba: gravelDataRgba };
+    layers.set(buildNormalDataFromHeight(gHeight, gSize, 4.4 * Math.max(1.0, gScale), gHeight), 0);
+    return { size: gSize, layers };
   };
 
   return {
@@ -476,19 +477,16 @@ function createProceduralRockTexturesFromBuffers(
     return tex;
   };
 
-  const makeTrailGravelPair = (buf: TrailGravelBuffers): [THREE.DataTexture, THREE.DataTexture] => {
-    const nor = new THREE.DataTexture(buf.normalRgba, buf.size, buf.size, THREE.RGBAFormat);
-    configureTex(nor, false);
-    const dat = new THREE.DataTexture(buf.dataRgba, buf.size, buf.size, THREE.RGBAFormat);
-    configureTex(dat, false);
-    return [nor, dat];
+  const makeTrailGravelTex = (buf: TrailGravelBuffers): THREE.DataArrayTexture => {
+    const tex = new THREE.DataArrayTexture(buf.layers, buf.size, buf.size, 2);
+    configureTex(tex, false);
+    return tex;
   };
 
-  const gravelCache = new Map<number, [THREE.DataTexture, THREE.DataTexture]>();
-  const initialGravelPair = makeTrailGravelPair(gravel);
-  gravelCache.set(gravel.size, initialGravelPair);
-  const trailGravelNor = { value: initialGravelPair[0] };
-  const trailGravelData = { value: initialGravelPair[1] };
+  const gravelCache = new Map<number, THREE.DataArrayTexture>();
+  const initialGravelTex = makeTrailGravelTex(gravel);
+  gravelCache.set(gravel.size, initialGravelTex);
+  const trailGravel = { value: initialGravelTex };
 
   // Per-biome cached geological normal + displacement height + feature mask textures keyed by `${size}:${biomeId}`
   const biomeTexCache = new Map<string, THREE.DataTexture>();
@@ -769,9 +767,7 @@ function createProceduralRockTexturesFromBuffers(
   const upgradeProceduralDetailSizeAsync = async (targetSize: number) => {
     if (disposed || isMobileLite || fastMode) return;
     if (gravelCache.has(targetSize)) {
-      const pair = gravelCache.get(targetSize)!;
-      trailGravelNor.value = pair[0];
-      trailGravelData.value = pair[1];
+      trailGravel.value = gravelCache.get(targetSize)!;
     } else if (!ultraDetailUpgradeInFlight) {
       ultraDetailUpgradeInFlight = true;
       try {
@@ -799,11 +795,10 @@ function createProceduralRockTexturesFromBuffers(
         const upgraded = runner.finalizeGravel();
         await budget.yieldIfNeeded();
         if (disposed) return;
-        const pair = makeTrailGravelPair(upgraded);
-        gravelCache.set(targetSize, pair);
+        const gravelTex = makeTrailGravelTex(upgraded);
+        gravelCache.set(targetSize, gravelTex);
         if (detailSize === targetSize) {
-          trailGravelNor.value = pair[0];
-          trailGravelData.value = pair[1];
+          trailGravel.value = gravelTex;
         }
       } finally {
         ultraDetailUpgradeInFlight = false;
@@ -899,8 +894,7 @@ function createProceduralRockTexturesFromBuffers(
     caprockArm,
     gravelDiff,
     gravelNor,
-    trailGravelNor,
-    trailGravelData,
+    trailGravel,
     biomeRockDetail,
     planks,
     photoscanMix,
@@ -944,8 +938,7 @@ function createProceduralRockTexturesFromBuffers(
           detailSize = nextDetailSize;
           const cachedGravel = gravelCache.get(nextDetailSize);
           if (cachedGravel) {
-            trailGravelNor.value = cachedGravel[0];
-            trailGravelData.value = cachedGravel[1];
+            trailGravel.value = cachedGravel;
           }
           const cachedBiome = biomeTexCache.get(`${nextDetailSize}:${currentBiomeId}`);
           if (cachedBiome) {

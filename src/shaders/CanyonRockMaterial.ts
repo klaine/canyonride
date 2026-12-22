@@ -26,8 +26,8 @@ export interface CanyonShaderUniforms {
   uCaprockArm: { value: THREE.Texture };
   uGravelDiff: { value: THREE.Texture };
   uGravelNor: { value: THREE.Texture };
-  uTrailGravelNor: { value: THREE.DataTexture };
-  uTrailGravelData: { value: THREE.DataTexture };
+  /** 2 layers: 0 = normal + height, 1 = AO / stone mask / tint / roughness (one sampler for both). */
+  uTrailGravel: { value: THREE.DataArrayTexture };
   /** Per-biome 512x512 geological detail map (RG=normal XY, B=relief height, A=vein/crack/grain feature mask). */
   uBiomeRockDetail: { value: THREE.Texture };
   /** (biomeIndex 0..7, roughnessOffset, featureColorContrast, reliefNormalStrength) */
@@ -119,8 +119,7 @@ export function createCanyonShaderUniforms(
     uCaprockArm: textures.caprockArm,
     uGravelDiff: textures.gravelDiff,
     uGravelNor: textures.gravelNor,
-    uTrailGravelNor: textures.trailGravelNor,
-    uTrailGravelData: textures.trailGravelData,
+    uTrailGravel: textures.trailGravel,
     uBiomeRockDetail: textures.biomeRockDetail,
     uBiomeParams: { value: new THREE.Vector4(0, 0.0, 0.24, 0.58) },
     uBiomeVeinColor: { value: new THREE.Color(0.28, 0.14, 0.08) },
@@ -1110,7 +1109,7 @@ export function createCanyonRockMaterial(
   });
 
   mat.customProgramCacheKey = () =>
-    `canyon-geology-v14-${suffix}-${isFarHorizon ? 'far' : 'near'}-${mobileLite ? 'mob' : 'dsk'}${rockDbg('-dbg')}`;
+    `canyon-geology-v15-${suffix}-${isFarHorizon ? 'far' : 'near'}-${mobileLite ? 'mob' : 'dsk'}${rockDbg('-dbg')}`;
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uStrataLUT = uniforms.uStrataLUT;
@@ -1125,8 +1124,7 @@ export function createCanyonRockMaterial(
     shader.uniforms.uCaprockArm = uniforms.uCaprockArm;
     shader.uniforms.uGravelDiff = uniforms.uGravelDiff;
     shader.uniforms.uGravelNor = uniforms.uGravelNor;
-    shader.uniforms.uTrailGravelNor = uniforms.uTrailGravelNor;
-    shader.uniforms.uTrailGravelData = uniforms.uTrailGravelData;
+    shader.uniforms.uTrailGravel = uniforms.uTrailGravel;
     shader.uniforms.uBiomeRockDetail = uniforms.uBiomeRockDetail;
     shader.uniforms.uBiomeParams = uniforms.uBiomeParams;
     shader.uniforms.uBiomeVeinColor = uniforms.uBiomeVeinColor;
@@ -1285,8 +1283,7 @@ export function createCanyonRockMaterial(
         uniform vec4 uBiomeSurfaceParams;
         uniform vec4 uBiomeGeoStyle;
         #ifdef CANYON_HAS_TRAIL
-          uniform sampler2D uTrailGravelNor;
-          uniform sampler2D uTrailGravelData;
+          uniform sampler2DArray uTrailGravel; // layer 0 = normal + height, layer 1 = AO / stone / tint / roughness
           varying float vRut;
           varying float vSurface;
           varying vec4 vBounce;
@@ -2573,8 +2570,8 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
 
           // 2. Pure world-locked angular faceted cobble/gravel sampling (eliminates approach-distance POM sliding & mip swimming!)
           vec2 gUvCoarse = wPos.xz * 0.50;
-          vec4 coarseNorH = texture2D(uTrailGravelNor, gUvCoarse, trailLodBias);
-          vec4 coarseData = texture2D(uTrailGravelData, gUvCoarse, trailLodBias);
+          vec4 coarseNorH = texture(uTrailGravel, vec3(gUvCoarse, 0.0), trailLodBias);
+          vec4 coarseData = texture(uTrailGravel, vec3(gUvCoarse, 1.0), trailLodBias);
           vec2 coarseNor = coarseNorH.xy * 2.0 - 1.0;
           float hCoarse = coarseNorH.a;
 
@@ -2587,8 +2584,8 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
           float sunShadowFade = 1.0 - smoothstep(32.0, 62.0, camDist);
           if (sunShadowFade > 0.01) {
             vec2 sun2D = normalize(uSunDir.xz + vec2(1e-4));
-            float sH1 = texture2D(uTrailGravelNor, gUvCoarse + sun2D * 0.011, trailLodBias).a;
-            float sH2 = texture2D(uTrailGravelNor, gUvCoarse + sun2D * 0.024, trailLodBias).a;
+            float sH1 = texture(uTrailGravel, vec3(gUvCoarse + sun2D * 0.011, 0.0), trailLodBias).a;
+            float sH2 = texture(uTrailGravel, vec3(gUvCoarse + sun2D * 0.024, 0.0), trailLodBias).a;
             float occ = max(sH1 - hCoarse - 0.045, (sH2 - hCoarse - 0.095) * 0.86);
             trailMicroShadow = 1.0 - clamp(occ * 2.75, 0.0, 0.58) * (0.40 + 0.60 * gravelDensity) * sunShadowFade;
           }
@@ -2597,8 +2594,8 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
           float closeGritFade = 1.0 - smoothstep(20.0, 46.0, camDist);
           vec2 fineUv = (CANYON_ANTI_ROT * wPos.xz) * 1.46 + vec2(0.31, 0.77);
           if (closeGritFade > 0.01) {
-            vec4 fNorH = texture2D(uTrailGravelNor, fineUv, trailLodBias);
-            vec4 fDat = texture2D(uTrailGravelData, fineUv, trailLodBias);
+            vec4 fNorH = texture(uTrailGravel, vec3(fineUv, 0.0), trailLodBias);
+            vec4 fDat = texture(uTrailGravel, vec3(fineUv, 1.0), trailLodBias);
             fineNor = ((fNorH.xy * 2.0 - 1.0) * CANYON_ANTI_ROT) * closeGritFade;
             fineCav = mix(1.0, fDat.r, closeGritFade * 0.58);
             fineStone = fDat.g * closeGritFade;

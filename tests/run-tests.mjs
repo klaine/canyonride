@@ -21,6 +21,8 @@ try {
     outdir: outDir,
     outExtension: { '.js': '.mjs' },
     external: ['node:test', 'node:assert/strict'],
+    // Vite's flag, absent under plain esbuild: tests see the production shaders
+    define: { 'import.meta.env.DEV': 'false' },
   });
   const outfiles = testFiles.map((name) => join(outDir, name.replace(/\.ts$/, '.mjs')));
   const res = spawnSync(process.execPath, ['--test', ...outfiles], { stdio: 'inherit' });
