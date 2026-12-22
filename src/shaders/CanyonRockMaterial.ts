@@ -2155,6 +2155,7 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
           float cbK = hStrat * (1.0 / 34.0);
           float cbI = floor(cbK);
           vec2 cbUv = wPos.xz * 0.09 + warpV * vec2(1.1, -0.8);
+          float runnelTint = 0.0;
           float curtainBody = mix(
             canyonNoise2(cbUv + cbI * vec2(7.31, 3.17)),
             canyonNoise2(cbUv + (cbI + 1.0) * vec2(7.31, 3.17)),
@@ -2207,17 +2208,54 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
             float sEdge = mix(0.035, 0.18, smoothstep(160.0, 650.0, camDist));
             // Crisp edge, darker core
             float sCore = smoothstep(sThr - sEdge, sThr + sEdge, streakV) * (0.6 + 0.4 * smoothstep(sThr, sThr + 0.16, streakV));
-            // Near (inside 45-110 m) a ~6 m streak is a broad smudge: there it is a light stain carrying the dark,
-            // 0.2-0.5 m runnels, the contours of a ~1.6 m value noise along the wall (plumb, wandering with sXZ),
-            // only inside the streak
+            // Near (inside 45-110 m) a ~6 m streak is a broad smudge: there it is a light stain carrying a few thin
+            // runnels, a dark-brown tint of the rock (applied below, after the varnish colour)
             float thinStreakW = 1.0 - smoothstep(45.0, 110.0, camDist);${rockDbg(`
             #ifdef CANYON_ROCK_DEBUG
               if (RDBG(67108864)) thinStreakW = 0.0;
             #endif`)}
             if (thinStreakW > 0.0 && sCore > 0.0) {
-              float runN = canyonNoise2(sXZ * 0.62 + vec2(wPos.y * 0.02 + warpV * 0.9, 31.7));
-              float runnel = 1.0 - smoothstep(0.035, 0.11 + 0.05 * streakLen, abs(runN - 0.5));
-              sCore *= mix(1.0, mix(0.34, 1.15, runnel), thinStreakW);
+              // Runnels are where a ~1.7 m value noise over xz alone crosses 0.5: each crossing is a plumb line on
+              // the wall (no height in the noise, so no forks or loops), its distance along the wall from the
+              // noise's gradient along the wall (finite differences, vertex normal), so every runnel has the
+              // width it is given and wall relief barely moves it. Crossings where the contour runs along the
+              // wall are dropped. Sideways wander: two value noises over ~25 m of height, +-0.25 m.
+              // Eight value noises, no texture fetch.
+              vec2 rWander = (vec2(
+                canyonNoise2(vec2(wPos.y * 0.04, wPos.x * 0.05 + 3.1)),
+                canyonNoise2(vec2(wPos.y * 0.04 + 7.7, wPos.z * 0.05))
+              ) - 0.5) * 0.5;
+              vec2 rP = (CANYON_ANTI_ROT * (wPos.xz + rWander)) * 0.6 + vec2(31.7, 5.3);
+              float rN = canyonNoise2(rP);
+              vec2 rG = vec2(canyonNoise2(rP + vec2(0.03, 0.0)), canyonNoise2(rP + vec2(0.0, 0.03))) - rN;
+              vec2 rTan = CANYON_ANTI_ROT * normalize(vec2(-wNorm.z, wNorm.x) + vec2(1e-4));
+              float rGt = abs(dot(rG, rTan)) * (0.6 / 0.03);
+              float rDist = abs(rN - 0.5) / max(rGt, 1e-3);
+              float rCross = smoothstep(0.35, 0.6, abs(dot(rG, rTan)) / max(length(rG), 1e-5));
+              // Which runnels exist (about half; the streak mask groups them), their width and how far they run:
+              // a ~1.9 m noise over xz, so constant down each runnel
+              float rPick = canyonNoise2(rP * 0.9 + vec2(-7.1, 22.9));
+              float rKeep = smoothstep(0.36, 0.48, rPick);
+              float rH = fract(rPick * 37.13);
+              // Each runnel starts 0-2 m under the streak's top (so under each lip), darkest there, and narrows to
+              // half and fades to a fifth over 0.5-1.3x the streak's length
+              float rDown = sLipD - sTop - rH * 2.0;
+              float rLen = max(sLen * mix(0.5, 1.3, fract(rH * 7.31)), 4.0);
+              float rFall = clamp(rDown / rLen, 0.0, 1.0);
+              // Width and strength swell and pinch along the fall (~3 m value noise), breaking where it runs low;
+              // a ~0.7 m one makes the edges ragged
+              float rSwell = canyonNoise2(vec2(wPos.y * 0.33, rPick * 41.0));
+              float rRag = canyonNoise2(vec2(wPos.y * 1.4, rPick * 53.0 + 9.1));
+              float rRad = mix(0.09, 0.20, rH) * mix(1.0, 0.5, rFall) * (0.6 + 0.8 * rSwell) * (0.7 + 0.6 * rRag);
+              // 0.18-0.4 m wide at the top. Under ~2 px wide it is widened and weakened by the same factor
+              float rRadMin = camDist * 0.0017;
+              float rAA = rRad / max(rRad, rRadMin);
+              rRad = max(rRad, rRadMin);
+              float rProf = 1.0 - smoothstep(0.35, 1.0, rDist / rRad);
+              runnelTint = rProf * rAA * rKeep * rCross *
+                smoothstep(-0.3, 0.5, rDown) * (1.0 - 0.8 * rFall) * smoothstep(0.12, 0.40, rSwell) *
+                smoothstep(0.0, 0.35, sCore) * thinStreakW;
+              sCore *= mix(1.0, 0.34, thinStreakW);
             }
             float sFade = 1.0 - sFall * mix(0.5, 1.0, sFall);
             // Far away (no streaks resolved) the tone also fades down from the lip, so a thin hard band under a
@@ -2264,6 +2302,15 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
           rockAlbedo = mix(rockAlbedo, vec3(0.058, 0.040, 0.038) * mix(vec3(1.0), rockDetailMult, 0.78), varnishMask * varnishDark);
           // Varnish is a smooth clay-manganese skin: a little glossier than the bare rock
           varnishGloss = varnishMask;
+          if (runnelTint > 0.0) {
+            // Near runnels darken the rock towards a brown (a multiply, to about a third at most): its grain shows
+            float runnelMask = clamp(
+              smoothstep(0.55, 0.95, cliffVertical) * hardCliff * (1.0 - rubbleMask * 0.75) * (1.0 - uBiomeGeoStyle.y) *
+              smoothstep(0.14, 0.28, strataCoord) * mix(0.5, 1.0, smoothstep(0.30, 0.70, curtainBody)) * runnelTint,
+              0.0, 1.0);
+            rockAlbedo *= mix(vec3(1.0), vec3(0.42, 0.34, 0.28), runnelMask);
+            varnishGloss = max(varnishGloss, runnelMask);
+          }
 
           // Freshly sheared rockfall scars expose brighter unweathered stone between dark varnish drapes; plumb
           // columns too, cut to length where the curtains stop (a fresh scar has not varnished yet)
