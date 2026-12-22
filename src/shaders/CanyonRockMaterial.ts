@@ -2032,49 +2032,6 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
           // along them). Not dot(wPos.xz, wallTan): hundreds of metres from the origin that jumps with every facet's
           // normal. Height enters only through a slow warp (a gentle meander) and the curtains' reach.
           float warpV = canyonNoise2(wPos.xz * 0.022 + vec2(wPos.y * 0.005, 1.3));
-          // ~6 m streaks inside each curtain, softened past 400 m so they never alias
-          float fineStreak = canyonFbm2(wPos.xz * 0.16 + vec2(warpV * 1.4, 4.7));
-          float streakFloor = mix(0.15, 0.60, smoothstep(400.0, 900.0, camDist));
-          #ifdef CANYON_HAS_TRAIL
-            // Terrain: curtains hang under the worker's pour-off sources (rim low points, side drainages, seeded
-            // ~46 m / ~17 m peaks along each wall, aWallMeta.r), so they run down the fall line of every row
-            // ~2 m drips inside the ~6 m streaks, drifting slowly with height so each starts, thins and ends on its own
-            // (faded out past ~150-420 m, where 2 m drops under a few pixels and would only shimmer)
-            float dripW = 1.0 - smoothstep(150.0, 420.0, camDist);
-            float dripN = mix(0.5, canyonNoise2(wPos.xz * 0.47 + vec2(wPos.y * 0.021, 2.3) + warpV * 0.8), dripW);
-            float streakV = 0.5 + (fineStreak - 0.5) * mix(1.0, 0.8, dripW) + (dripN - 0.5) * 0.9;
-            // The pour-off strength is smooth over 10-16 m vertex columns, so on its own a curtain's sides follow the
-            // vertex columns. Scale it by a ~14 m noise (ragged by the drips) so the sides wander below that spacing
-            float gateN = canyonNoise2(wPos.xz * 0.07 + vec2(warpV * 1.7, 8.3)) + (dripN - 0.5) * 0.3;
-            float curtainGate = smoothstep(0.02, 0.35, wallMeta.r * mix(0.5, 1.5, gateN));
-            float scarGate = 1.0 - smoothstep(0.05, 0.35, wallMeta.r);
-            // Each drip hangs its own length below the lip (longer under a strong pour-off), so a curtain ends in
-            // ragged drips instead of a straight or rounded lower edge
-            float lipReach = mix(14.0, 120.0, wallMeta.r) * mix(0.25, 1.0, smoothstep(0.25, 0.75, streakV));
-            // Water from a rim pour-off runs the whole wall, so under one the curtain does not need a lip to hang from
-            // (half strength between lips), and it stains moderately hard rock too
-            float lipFloor = 0.6 * smoothstep(0.05, 0.40, wallMeta.r);
-            float varnishHardLo = 0.30;
-            // Crisper streaks than the shader-only curtains: separate drips rather than one smudge per curtain
-            float streakTerm = mix(mix(0.12, 0.55, smoothstep(300.0, 900.0, camDist)), 1.0, smoothstep(0.42, 0.58, streakV));
-            // and each drip starts at its own depth under the lip (0.5-6 m), so the curtain top is not a ruled line
-            float lipTop = smoothstep(0.0, mix(0.5, 6.0, dripN), bedData.a);
-            const float bodyFloor = 0.30;
-            const float varnishDark = 0.66;
-          #else
-            float broadCurtain = canyonFbm2(wPos.xz * 0.028 + warpV * vec2(0.9, -0.7));
-            // Where curtains run and where they stop (~130 m tall cells up the strata), so they do not span every wall
-            float curtainReach = canyonNoise2(wPos.xz * 0.012 + vec2(hStrat * 0.0075, 2.9));
-            float curtainGate = smoothstep(0.15, 0.45, curtainReach) * smoothstep(0.42, 0.74, broadCurtain);
-            float scarGate = smoothstep(0.30, 0.60, 1.0 - curtainReach);
-            float lipReach = mix(20.0, 120.0, smoothstep(0.25, 0.75, warpV));
-            const float lipFloor = 0.0;
-            const float varnishHardLo = 0.42;
-            float streakTerm = mix(streakFloor, 1.0, smoothstep(0.36, 0.64, fineStreak));
-            const float bodyFloor = 0.15;
-            const float varnishDark = 0.58;
-            const float lipTop = 1.0;
-          #endif
           // Down its length a curtain thins, breaks and resumes: a value noise over xz (~11 m) blended between layers
           // ~34 m apart up the strata (so nothing slants), instead of one uniform bar with ruler-straight sides
           float cbK = hStrat * (1.0 / 34.0);
@@ -2085,15 +2042,85 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
             canyonNoise2(cbUv + (cbI + 1.0) * vec2(7.31, 3.17)),
             smoothstep(0.0, 1.0, cbK - cbI)
           );
-          float hardCliff = smoothstep(varnishHardLo, 0.85, formationHardness);
-          // Varnish hangs from hard lips: full strength just under a lip, fading over 20-120 m down (per curtain),
-          // none above the highest lip. bedData.a is the depth below the nearest lip at or above this pixel.
-          // Kept provably finite (exponent capped, divisor >= 1 m, mask clamped below): on SwiftShader this term came out
-          // non-finite on a few far-wall pixels and drew world-locked pure-black dots; exp(-40) already reads as 0
-          float lipAnchor = max(exp(-min(bedData.a / max(lipReach, 1.0), 40.0)), lipFloor) * lipTop;${rockDbg(`
-          #ifdef CANYON_ROCK_DEBUG
-            if (RDBG(131072)) lipAnchor = 1.0;
-          #endif`)}
+          #ifdef CANYON_HAS_TRAIL
+            // Terrain: separate streaks, each hanging from a lip, darkest at its top, narrowing and fading down to an
+            // end of its own. They thicken and merge only under the worker's pour-off sources (rim low points, side
+            // drainages, seeded ~46 m / ~17 m peaks along each wall: aWallMeta.r, spread ~28 m along the wall on the
+            // main thread so no streak ends on the plumb line where a pour-off starts). Between streaks the rock
+            // shows. Fine structure (edge wander, pinching, ~2 m drips) fades out over 160-450 m, and the streak edges
+            // soften with distance, so far walls get a soft darker tone under their lips instead of shimmer.
+            float fineW = 1.0 - smoothstep(160.0, 450.0, camDist);
+            // Edges wander up to ~0.35 m sideways down the fall (two waves of height): plumb, but never ruled
+            vec2 sXZ = wPos.xz + vec2(sin(wPos.y * 0.83 + warpV * 9.0), sin(wPos.y * 0.57 + warpV * 7.0 + 1.7)) * (0.35 * fineW);
+            // ~6 m streaks with ~2 m drips in them; the drips drift with height (~17 m) so each starts, thins and
+            // ends on its own
+            float fineStreak = canyonFbm2(sXZ * 0.16 + vec2(warpV * 1.4, 4.7));
+            float dripN = mix(0.5, canyonNoise2(sXZ * 0.47 + vec2(wPos.y * 0.06, 2.3) + warpV * 0.8), fineW);
+            float streakV = 0.5 + (fineStreak - 0.5) * 0.9 + (dripN - 0.5) * 0.8;
+            // A ~3.5 m value that stays the same down each streak's fall: its length, strength, start and pinch phase
+            float streakLen = canyonNoise2(sXZ * 0.29 + vec2(warpV * 0.6, 17.3));
+            // Pour-off strength, broken along the wall by a ~14 m noise
+            float gateN = canyonNoise2(wPos.xz * 0.07 + vec2(warpV * 1.7, 8.3));
+            float pour = clamp(wallMeta.r * mix(0.5, 1.5, gateN), 0.0, 1.0);
+            float scarGate = 1.0 - smoothstep(0.05, 0.35, wallMeta.r);
+            // Each streak starts 0.3-8 m under its lip (bedData.a: metres below the nearest hard lip at or above), or
+            // as far under the top of a harder bed (bedData.g > 0: the contact above is a lip), so tops are ragged
+            float sTop = mix(0.3, 8.0, dripN * 0.5 + (1.0 - streakLen) * 0.5);
+            float lipC = (bedSide < -0.25 && bedData.g > 0.04) ? bedData.r : 99.0;
+            // Lengths 2-25 m anywhere on a hard face; under a pour-off the longest run most of the wall
+            float sLen = mix(2.0, 25.0, streakLen * streakLen) + sqrt(pour) * mix(15.0, 130.0, streakLen);
+            // Under a pour-off water also runs down walls with no lip for a long way up (soft or thinly bedded rock):
+            // there a streak swells and thins every 40-75 m as if 20-80% of the way down its fall, each at a phase
+            // of its own. Smooth (no restart line) and pushed out of reach where the pour-off is weak.
+            float sVirt = 0.2 + 0.3 * (1.0 + sin(wPos.y * (6.2832 / mix(40.0, 75.0, streakLen)) + streakLen * 6.2832));
+            float sLipD = min(bedData.a, sTop + sLen * sVirt + (1.0 - smoothstep(0.03, 0.14, pour)) * 400.0);
+            float sStart = smoothstep(sTop - 0.5, sTop + 1.0, min(sLipD, lipC));
+            float sFall = clamp((sLipD - sTop) / max(sLen, 1.0), 0.0, 1.0);${rockDbg(`
+            #ifdef CANYON_ROCK_DEBUG
+              if (RDBG(131072)) { sFall = 0.0; sStart = 1.0; }
+            #endif`)}
+            // Threshold on the streak field: lower under a pour-off (more and wider streaks, merging into a sheet only
+            // under a strong one), higher on softer beds (streaks thin out over them instead of stopping on a ruled
+            // contact), rising down the fall so every streak narrows to its own end (a tall peak lasts longest), and
+            // swelling / pinching each streak by up to ~0.5 m along its fall
+            float hardV = smoothstep(0.15, 0.60, formationHardness);
+            float sPinch = (sin(wPos.y * 1.3 + streakLen * 17.0) + sin(wPos.y * 0.53 + streakLen * 29.0)) * 0.05 * fineW;
+            float sThr = mix(0.52, 0.445, smoothstep(0.0, 0.5, pour)) + sFall * 0.24 + (1.0 - hardV) * 0.13 + sPinch;
+            float sEdge = mix(0.035, 0.18, smoothstep(160.0, 650.0, camDist));
+            // Crisp edge, darker core
+            float sCore = smoothstep(sThr - sEdge, sThr + sEdge, streakV) * (0.6 + 0.4 * smoothstep(sThr, sThr + 0.16, streakV));
+            float sFade = 1.0 - sFall * mix(0.5, 1.0, sFall);
+            // Far away (no streaks resolved) the tone also fades down from the lip, so a thin hard band under a
+            // pour-off reads as a stain hanging from its lip rather than a filled box
+            float farW = smoothstep(300.0, 650.0, camDist);
+            sFade *= mix(1.0, 0.5 + 0.5 * exp(-min(max(sLipD - sTop, 0.0) / 14.0, 40.0)), farW);
+            float varnishShape = sCore * sFade * sStart * mix(0.72, 1.0, streakLen);
+            float hardCliff = smoothstep(0.08, 0.40, formationHardness);
+            const float bodyFloor = 0.45;
+            const float varnishDark = 0.66;
+          #else
+            float fineStreak = canyonFbm2(wPos.xz * 0.16 + vec2(warpV * 1.4, 4.7));
+            // ~6 m streaks inside each curtain, softened past 400 m so they never alias
+            float streakFloor = mix(0.15, 0.60, smoothstep(400.0, 900.0, camDist));
+            float broadCurtain = canyonFbm2(wPos.xz * 0.028 + warpV * vec2(0.9, -0.7));
+            // Where curtains run and where they stop (~130 m tall cells up the strata), so they do not span every wall
+            float curtainReach = canyonNoise2(wPos.xz * 0.012 + vec2(hStrat * 0.0075, 2.9));
+            float curtainGate = smoothstep(0.15, 0.45, curtainReach) * smoothstep(0.42, 0.74, broadCurtain);
+            float scarGate = smoothstep(0.30, 0.60, 1.0 - curtainReach);
+            float lipReach = mix(20.0, 120.0, smoothstep(0.25, 0.75, warpV));
+            float streakTerm = mix(streakFloor, 1.0, smoothstep(0.36, 0.64, fineStreak));
+            // Varnish hangs from hard lips: full strength just under a lip, fading over 20-120 m down (per curtain),
+            // none above the highest lip. Kept provably finite (exponent capped, divisor >= 1 m, mask clamped below):
+            // on SwiftShader this term came out non-finite on a few far-wall pixels and drew world-locked black dots
+            float lipAnchor = exp(-min(bedData.a / max(lipReach, 1.0), 40.0));${rockDbg(`
+            #ifdef CANYON_ROCK_DEBUG
+              if (RDBG(131072)) lipAnchor = 1.0;
+            #endif`)}
+            float varnishShape = curtainGate * lipAnchor * streakTerm;
+            float hardCliff = smoothstep(0.42, 0.85, formationHardness);
+            const float bodyFloor = 0.15;
+            const float varnishDark = 0.58;
+          #endif
           // Steep faces only (past ~70 deg): on sloping risers the plumb columns would read as smudges
           float varnishMask =
             smoothstep(0.55, 0.95, cliffVertical) *
@@ -2101,10 +2128,8 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
             (1.0 - rubbleMask * 0.75) *
             (1.0 - uBiomeGeoStyle.y) *
             smoothstep(0.14, 0.28, strataCoord) *
-            curtainGate *
-            lipAnchor *
-            mix(bodyFloor, 1.0, smoothstep(0.30, 0.70, curtainBody)) *
-            streakTerm;
+            varnishShape *
+            mix(bodyFloor, 1.0, smoothstep(0.30, 0.70, curtainBody));
           varnishMask = clamp(varnishMask, 0.0, 1.0);
           rockAlbedo = mix(rockAlbedo, vec3(0.058, 0.040, 0.038) * mix(vec3(1.0), rockDetailMult, 0.78), varnishMask * varnishDark);
           // Varnish is a smooth clay-manganese skin: a little glossier than the bare rock
@@ -2129,23 +2154,42 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
         float wetGloss = 0.0;
         #ifdef CANYON_HAS_TRAIL
           #ifdef CANYON_MOBILE_LITE
-          // Phones: the same pour-off curtains as desktop, hung under lips by the bed data, with one value noise for
-          // streaks (in place of the desktop's 6 fbm / noise calls)
-          if (wallMeta.r > 0.02 && cliffVertical > 0.5 && uBiomeGeoStyle.y < 0.99 && rubbleMask < 0.98${rockDbg(' && !RDBG(128)')}) {
-            float mStreak = canyonNoise2(wPos.xz * 0.16 + vec2(wPos.y * 0.004, 4.7));
+          // Phones: the same streaks as desktop (each from a lip, narrowing and fading to its own end, merging only
+          // under pour-offs) from two value noises: ~6 m streaks (also breaking the pour-off strength along the wall)
+          // and a ~2.3 m value that gives the drips and, constant down the fall, each streak's length and start
+          if (cliffVertical > 0.5 && uBiomeGeoStyle.y < 0.99 && rubbleMask < 0.98${rockDbg(' && !RDBG(128)')}) {
+            float mFine = 1.0 - smoothstep(160.0, 450.0, camDist);
+            vec2 mXZ = wPos.xz + vec2(sin(wPos.y * 0.83), sin(wPos.y * 0.57 + 1.7)) * (0.35 * mFine);
+            float mStreak = canyonNoise2(mXZ * 0.16 + vec2(wPos.y * 0.004, 4.7));
+            float mLen = canyonNoise2(mXZ * 0.43 + vec2(3.1, 17.3));
+            float mV = 0.5 + (mStreak - 0.5) * 0.75 + (mix(0.5, mLen, mFine) - 0.5) * 0.5;
+            float mPour = clamp(wallMeta.r * mix(0.5, 1.5, mStreak), 0.0, 1.0);
+            float mTop = mix(0.3, 8.0, mLen);
+            float mLipC = (bedSide < -0.25 && bedData.g > 0.04) ? bedData.r : 99.0;
+            float mSLen = mix(2.0, 25.0, mLen * mLen) + sqrt(mPour) * mix(15.0, 130.0, mLen);
+            // as on desktop, under a pour-off a streak also swells and thins every 40-75 m where no lip is near
+            float mLipD = min(bedData.a, mTop + mSLen * (0.2 + 0.3 * (1.0 + sin(wPos.y * (6.2832 / mix(40.0, 75.0, mLen)) + mLen * 6.2832))) +
+              (1.0 - smoothstep(0.03, 0.14, mPour)) * 400.0);
+            float mFall = clamp((mLipD - mTop) / max(mSLen, 1.0), 0.0, 1.0);
+            float mThr =
+              mix(0.52, 0.445, smoothstep(0.0, 0.5, mPour)) + mFall * 0.24 +
+              (1.0 - smoothstep(0.15, 0.60, formationHardness)) * 0.13 +
+              (sin(wPos.y * 1.3 + mLen * 17.0) + sin(wPos.y * 0.53 + mLen * 29.0)) * 0.05 * mFine;
+            float mEdge = mix(0.035, 0.18, smoothstep(160.0, 650.0, camDist));
+            float mFade = (1.0 - mFall * mix(0.5, 1.0, mFall)) *
+              mix(1.0, 0.5 + 0.5 * exp(-min(max(mLipD - mTop, 0.0) / 14.0, 40.0)), smoothstep(300.0, 650.0, camDist));
             float mVarnish =
               smoothstep(0.55, 0.95, cliffVertical) *
-              smoothstep(0.30, 0.85, formationHardness) *
+              smoothstep(0.08, 0.40, formationHardness) *
               (1.0 - rubbleMask * 0.75) *
               (1.0 - uBiomeGeoStyle.y) *
               smoothstep(0.14, 0.28, strataCoord) *
-              max(exp(-min(bedData.a / (mix(14.0, 120.0, wallMeta.r) * mix(0.25, 1.0, smoothstep(0.25, 0.75, mStreak))), 40.0)),
-                0.6 * smoothstep(0.05, 0.40, wallMeta.r)) *
-              // as on desktop: each streak starts 0.5-6 m under its lip, and the pour-off strength is broken
-              // along the wall by the same streak noise, so a curtain's sides do not follow the vertex columns
-              smoothstep(0.0, mix(0.5, 6.0, mStreak), bedData.a) *
-              smoothstep(0.02, 0.35, wallMeta.r * mix(0.5, 1.5, mStreak)) *
-              mix(mix(0.30, 0.70, smoothstep(300.0, 700.0, camDist)), 1.0, smoothstep(0.30, 0.70, mStreak));
+              smoothstep(mThr - mEdge, mThr + mEdge, mV) * (0.6 + 0.4 * smoothstep(mThr, mThr + 0.16, mV)) *
+              mFade *
+              smoothstep(mTop - 0.5, mTop + 1.0, min(mLipD, mLipC)) *
+              mix(0.72, 1.0, mLen);
+            // Kept finite and in range (the exponent is capped above, the divisor >= 1 m)
+            mVarnish = clamp(mVarnish, 0.0, 1.0);
             rockAlbedo = mix(rockAlbedo, vec3(0.058, 0.040, 0.038) * mix(vec3(1.0), rockDetailMult, 0.78), mVarnish * 0.62);
             varnishGloss = mVarnish;
           }

@@ -146,3 +146,66 @@ export function computeWallFlatOffsets(chunks: readonly WallFlatChunk[], index: 
   }
   return out;
 }
+
+/** A terrain chunk with its baked wall data (`aWallMeta`, 4 bytes per vertex, R = pour-off strength). */
+export interface WallMetaChunk extends WallFlatChunk {
+  readonly wallMetas: Uint8Array;
+}
+
+/**
+ * `aWallMeta` for `chunks[index]` with the pour-off strength (R) smoothed along the rows by the same tent
+ * (~WALL_FLAT_HALF_M either side, across shared seams) as the smoothed wall. The worker bakes R per row, so where a
+ * pour-off starts it rises within a row or two; the rock shader's varnish streaks would end on that plumb line,
+ * drawing curtains with ruled sides. Spread over ~28 m, the streaks thin and shorten across it instead. At a seam
+ * with no matching neighbour the result tapers back to the raw value so both chunks agree on the seam row.
+ * G, B and A are copied unchanged; returns the chunk's own array when it is not a plain grid.
+ */
+export function smoothWallPourOffs(chunks: readonly WallMetaChunk[], index: number): Uint8Array {
+  const ch = chunks[index];
+  const src = ch.wallMetas;
+  if (!isGrid(ch) || src.length !== ch.numRows * ch.totalCols * 4) return src;
+  const out = new Uint8Array(src);
+  const n = ch.numRows;
+  const C = ch.totalCols;
+  const count = chunks.length;
+  const prevCand = chunks[(index - 1 + count) % count];
+  const nextCand = chunks[(index + 1) % count];
+  const prev = count > 1 && sharesSeam(prevCand, ch) && prevCand.wallMetas.length === prevCand.numRows * C * 4 ? prevCand : null;
+  const next = count > 1 && sharesSeam(ch, nextCand) && nextCand.wallMetas.length === nextCand.numRows * C * 4 ? nextCand : null;
+  const radii = rowRadii(chunks, groupKey(ch));
+  for (let k = 0; k < C; k++) {
+    const R = radii[k];
+    for (let r = 0; r < n; r++) {
+      let sw = 0;
+      let sum = 0;
+      for (let j = -R; j <= R; j++) {
+        const rr = r + j;
+        let m: Uint8Array;
+        let row: number;
+        if (rr < 0) {
+          if (!prev || prev.numRows - 1 + rr < 0) continue;
+          m = prev.wallMetas;
+          row = prev.numRows - 1 + rr;
+        } else if (rr >= n) {
+          if (!next || rr - (n - 1) >= next.numRows) continue;
+          m = next.wallMetas;
+          row = rr - (n - 1);
+        } else {
+          m = src;
+          row = rr;
+        }
+        const w = 1 - Math.abs(j) / (R + 1);
+        sum += m[(row * C + k) * 4] * w;
+        sw += w;
+      }
+      if (sw <= 0) continue;
+      const o = (r * C + k) * 4;
+      let t = 1;
+      if (!prev && r < R) t = Math.min(t, r / R);
+      if (!next && n - 1 - r < R) t = Math.min(t, (n - 1 - r) / R);
+      const raw = src[o];
+      out[o] = Math.round(raw + (sum / sw - raw) * t);
+    }
+  }
+  return out;
+}

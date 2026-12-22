@@ -30,7 +30,7 @@ import {
   createWoodenCratePBR,
 } from '../entities/EntityMaterials';
 import { IS_MOBILE_LITE } from '../core/DeviceProfile';
-import { computeWallFlatOffsets } from './WallFlatten';
+import { computeWallFlatOffsets, smoothWallPourOffs } from './WallFlatten';
 import { createCliffProbe } from './CliffProbe';
 import { buildSectionLandmarks } from './SectionLandmarks';
 import { createWarningBoardTexture } from './TurnSigns';
@@ -264,7 +264,8 @@ function createCanyonWorldAssembler(
     geo.setAttribute('aTrailInfo', new THREE.BufferAttribute(ch.trailInfos, 4));
     geo.setAttribute('aGeoMeta', new THREE.BufferAttribute(ch.geoMetas, 3));
     geo.setAttribute('aBounce', new THREE.BufferAttribute(ch.bounce, 4, true));
-    geo.setAttribute('aWallMeta', new THREE.BufferAttribute(ch.wallMetas, 4, true));
+    // Wall data, its pour-off strength spread along the wall so varnish streaks thin out across a pour-off's edge
+    geo.setAttribute('aWallMeta', new THREE.BufferAttribute(smoothWallPourOffs(payload.chunks, i), 4, true));
     // Offset from the wall smoothed down the canyon: far strata contacts follow the smoothed wall (WallFlatten.ts)
     geo.setAttribute('aWallFlat', new THREE.BufferAttribute(computeWallFlatOffsets(payload.chunks, i), 1));
     geo.setIndex(new THREE.BufferAttribute(ch.indices, 1));
