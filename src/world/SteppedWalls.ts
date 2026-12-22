@@ -1,3 +1,4 @@
+import type { CanyonBiomeId } from './CanyonTheme';
 import type { FormationUnit } from './StrataProfile';
 
 /**
@@ -16,6 +17,85 @@ export const CLIFF_COT = 0.1;
 export const SLOPE_COT = 1.5;
 /** Benches never lie flatter than this (about 18 deg). */
 export const SLOPE_COT_MAX = 3.0;
+
+/**
+ * How a biome's walls weather. Lengths are metres into the wall, frequencies are noise cells per metre along it.
+ * The recipe shapes the plan relief (`steppedRelief` in CanyonTerrainKernel); the strata give the profile.
+ */
+export interface WallLandform {
+  /** Run per metre of rise on hard units, on soft ones, and the flattest a soft one may get. */
+  cliffCot: number;
+  slopeCot: number;
+  slopeCotMax: number;
+  /** Big buttresses; `blocky` 1 squares them off along joints, 0 leaves them rounded. */
+  prow: number;
+  prowFreq: number;
+  blocky: number;
+  /** Hollows between the buttresses. */
+  alcove: number;
+  /** Joint-bounded steps on the cliffs. */
+  joint: number;
+  /** Tall narrow clefts that split the cliffs, in the same place from cliff to cliff. */
+  chimney: number;
+  chimneyFreq: number;
+  /** Rills down the slopes, and the share of them that cuts the hard units too. */
+  gully: number;
+  gullyFreq: number;
+  gullyHard: number;
+  /** Thin walls standing out from the cliff. */
+  fin: number;
+  /** Smooth water-worn vertical scallops. */
+  flute: number;
+  /** How far the top of the wall rounds back into a dome. */
+  dome: number;
+  /** Depth of the cracks and broken slabs in the trailside cliff (1 = Kaibab, 0 = none). */
+  fracture: number;
+  /** Depth in metres of the rills that rain cuts into soft units of the trailside cliff. */
+  rill: number;
+}
+
+const KAIBAB_WALL: WallLandform = {
+  cliffCot: CLIFF_COT, slopeCot: SLOPE_COT, slopeCotMax: SLOPE_COT_MAX,
+  prow: 21, prowFreq: 0.014, blocky: 1, alcove: 24, joint: 2.9,
+  chimney: 9, chimneyFreq: 0.038, gully: 5.5, gullyFreq: 0.031, gullyHard: 0,
+  fin: 0, flute: 0, dome: 0, fracture: 1, rill: 0,
+};
+
+/** The canyon biomes' walls. The mountain biomes have no strata cliffs and are not listed. */
+export const WALL_LANDFORMS: Partial<Record<CanyonBiomeId, WallLandform>> = {
+  kaibab: KAIBAB_WALL,
+  // Zion: sheer massive sandstone, wide-spaced deep slots, big hollows, domed tops
+  vermilion: {
+    ...KAIBAB_WALL, cliffCot: 0.06, slopeCot: 1.7, slopeCotMax: 3.2,
+    prow: 25, prowFreq: 0.01, blocky: 0.55, alcove: 30, joint: 1.4,
+    chimney: 17, chimneyFreq: 0.021, dome: 16, fracture: 0.6,
+  },
+  // Gunnison: dark crystalline rock split top to bottom by close-set clefts, hardly any benches
+  black_gorge: {
+    ...KAIBAB_WALL, cliffCot: 0.12, slopeCot: 0.95, slopeCotMax: 2.0,
+    prow: 17, prowFreq: 0.019, alcove: 18, joint: 3.6,
+    chimney: 16, chimneyFreq: 0.052, gully: 7, gullyHard: 0.35, fracture: 1.2,
+  },
+  // Bryce: thin fins and gullies between them, stepped by the bands
+  bryce: {
+    ...KAIBAB_WALL, cliffCot: 0.16, slopeCot: 1.15, slopeCotMax: 2.6,
+    prow: 13, blocky: 0.3, alcove: 20, joint: 1.2,
+    chimney: 6, chimneyFreq: 0.05, gully: 9, gullyFreq: 0.045, gullyHard: 0.5,
+    fin: 15, dome: 5, fracture: 0.7, rill: 3.4,
+  },
+  // Badlands: soft clay hills, rounded and rilled all the way up, with thin firmer bands
+  painted: {
+    ...KAIBAB_WALL, cliffCot: 0.42, slopeCot: 1.25, slopeCotMax: 2.6,
+    prow: 19, prowFreq: 0.016, blocky: 0, alcove: 20, joint: 0,
+    chimney: 0, gully: 11, gullyFreq: 0.05, gullyHard: 0.8, dome: 14, fracture: 0.25, rill: 3.2,
+  },
+  // Marble: narrow, water-polished, scalloped walls
+  marble: {
+    ...KAIBAB_WALL, cliffCot: 0.05, slopeCot: 1.1, slopeCotMax: 2.2,
+    prow: 15, prowFreq: 0.012, blocky: 0.2, alcove: 26, joint: 0.8,
+    chimney: 5, chimneyFreq: 0.027, gully: 4, flute: 5.5, dome: 6, fracture: 0.35,
+  },
+};
 
 const GRID_M = 0.5;
 /** Half-distance between the two mesh columns of a contact, metres. */
@@ -39,6 +119,7 @@ export interface WallLevels {
 }
 
 export interface SteppedWallProfile {
+  readonly form: WallLandform;
   readonly spanM: number;
   readonly levels: WallLevels;
   /** 0..1 softness at strata height h (metres). */
@@ -75,7 +156,8 @@ function wallLevels(units: readonly FormationUnit[], spanM: number, mobileLite: 
 export function createSteppedWallProfile(
   formations: readonly FormationUnit[],
   spanM: number,
-  mobileLite = false
+  mobileLite = false,
+  form: WallLandform = KAIBAB_WALL
 ): SteppedWallProfile {
   const units = formations.slice().sort((a, b) => a.t0 - b.t0);
   const n = Math.ceil(spanM / GRID_M) + 1;
@@ -94,6 +176,7 @@ export function createSteppedWallProfile(
     return a[j] + (a[j + 1] - a[j]) * (x - j);
   };
   return {
+    form,
     spanM,
     levels: wallLevels(units, spanM, mobileLite),
     softAt: (h) => sample(soft, h),
@@ -104,7 +187,7 @@ export function createSteppedWallProfile(
 /** Natural run (metres) of a wall between strata heights h0 and h1, before it is fitted to a span. */
 export function naturalRun(p: SteppedWallProfile, h0: number, h1: number): number {
   const soft = p.softBelow(h1) - p.softBelow(h0);
-  return Math.max(0, h1 - h0 - soft) * CLIFF_COT + soft * SLOPE_COT;
+  return Math.max(0, h1 - h0 - soft) * p.form.cliffCot + soft * p.form.slopeCot;
 }
 
 /**
@@ -122,11 +205,11 @@ export function steppedRun(
 ): number {
   const soft = p.softBelow(h1) - p.softBelow(h0);
   const hard = Math.max(0, h1 - h0 - soft);
-  const cot = soft > 0.01 ? Math.max(0.3, Math.min(SLOPE_COT_MAX, (span - hard * CLIFF_COT) / soft)) : 0;
+  const cot = soft > 0.01 ? Math.max(0.3, Math.min(p.form.slopeCotMax, (span - hard * p.form.cliffCot) / soft)) : 0;
   const hc = Math.max(h0, Math.min(h1, h));
   const softHere = p.softBelow(hc) - p.softBelow(h0);
-  const run = Math.max(0, hc - h0 - softHere) * CLIFF_COT + softHere * cot;
-  const total = hard * CLIFF_COT + soft * cot;
+  const run = Math.max(0, hc - h0 - softHere) * p.form.cliffCot + softHere * cot;
+  const total = hard * p.form.cliffCot + soft * cot;
   const scale = exact || total > span ? span / Math.max(1e-6, total) : 1;
   return run * scale;
 }

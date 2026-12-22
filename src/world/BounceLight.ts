@@ -24,9 +24,9 @@ const SUN_STEPS = [12, 26, 46, 74, 112, 165, 240, 340, 450];
  * sends (packed to signed bytes). The 4th component is -1 to mark baked vertices: meshes without this attribute
  * read WebGL's default of +1 and keep the shader's generic bounce instead.
  *
- * `scan` (Kaibab) walks outward per azimuth and weighs each lit patch by the slice of the view it fills above
- * the horizon so far, so tall walls across a wide canyon count and hidden rock does not. The other biomes keep the
- * fixed-ring bake, which misses most steep walls.
+ * `scan` (what the terrain uses) walks outward per azimuth and weighs each lit patch by the slice of the view it fills above
+ * the horizon so far, so tall walls across a wide canyon count and hidden rock does not. Without it, the older
+ * fixed-ring bake runs, which misses most steep walls.
  */
 export function createBounceBaker(
   grid: DemGridPayload,

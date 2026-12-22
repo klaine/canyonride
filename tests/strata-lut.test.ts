@@ -36,27 +36,28 @@ import {
 } from '../src/world/StrataTexture';
 
 // [seed, biome, FNV-1a of hardnessLut bytes, of retreatLut bytes, descent strataMaxY], recorded on the
-// commit before the strata colour texture was split out of createStrataColumn (same values as
+// commit before the strata colour texture was split out of createStrataColumn (the vermilion, bryce, painted and
+// marble rows again when `weatherColumn` split their units; same values as
 // tests/strata-beds.test.ts): the geometry LUTs must not move with the colour texture.
 const SEEDS: ReadonlyArray<readonly [string, string, string, string, number]> = [
   ['KAIBAB-402', 'kaibab', 'd28edd15', '7c0c56ce', 595],
   ['BRIGHT-118', 'kaibab', 'ed93d66f', 'b691cb9e', 569],
   ['COLORADO-733', 'kaibab', 'cc196ed3', '89225583', 266],
-  ['VERMILION-311', 'vermilion', '922cfd5c', 'fe86ec06', 250],
-  ['ZION-207', 'vermilion', '41ec005f', '4d52c722', 676],
-  ['NAVAJO-905', 'vermilion', 'be76ff85', '40001199', 800],
+  ['VERMILION-311', 'vermilion', 'd69dcf4b', '381a68ec', 250],
+  ['ZION-207', 'vermilion', 'd700db27', 'a3ded5ff', 676],
+  ['NAVAJO-905', 'vermilion', '8f1f7ad2', 'a9679055', 800],
   ['BLACKGORGE-144', 'black_gorge', 'bb0b18d5', '6d823fa7', 250],
   ['VISHNU-650', 'black_gorge', '133d55c3', '4bdea3ce', 831],
   ['GUNNISON-382', 'black_gorge', 'd29be720', '9f7a1b05', 935],
-  ['BRYCE-219', 'bryce', '94190e65', '970ac387', 753],
-  ['ESCALANTE-561', 'bryce', '422cd76e', 'b100b723', 512],
-  ['ARCHES-808', 'bryce', '6f1c6bc9', 'e62b9125', 485],
-  ['PAINTED-123', 'painted', 'b2fe48ad', '95719fd0', 361],
-  ['SUPAI-470', 'painted', 'a11b0d80', '2d4f4c97', 273],
-  ['CHINLE-936', 'painted', '08e0d929', 'c459043c', 480],
-  ['MARBLE-245', 'marble', 'a83ddd0a', '7037ed41', 766],
-  ['REDWALL-618', 'marble', 'f24928d7', 'd0ed1219', 624],
-  ['TOROWEAP-377', 'marble', 'ff8558b6', 'd5b595d3', 896],
+  ['BRYCE-219', 'bryce', 'f41a66ca', '5882694a', 753],
+  ['ESCALANTE-561', 'bryce', '83a650ec', 'a4731904', 512],
+  ['ARCHES-808', 'bryce', '7d8a4caf', 'eba800fc', 485],
+  ['PAINTED-123', 'painted', '766a4aff', '24d02136', 361],
+  ['SUPAI-470', 'painted', '5df499f8', '59d22611', 273],
+  ['CHINLE-936', 'painted', '683f8483', '2abc99ff', 480],
+  ['MARBLE-245', 'marble', 'c4ab66fa', '75a261ce', 766],
+  ['REDWALL-618', 'marble', '1774144c', '68998893', 624],
+  ['TOROWEAP-377', 'marble', '669e2ce4', '280a2080', 896],
   ['ALPINE-512', 'alpine_gorge', '96c8bc1a', 'b3f953e0', 856],
   ['DOLOMITE-289', 'alpine_gorge', '0dd76506', '87d7e33b', 572],
   ['MATTERHORN-743', 'alpine_gorge', 'f4e5356b', '66843168', 250],

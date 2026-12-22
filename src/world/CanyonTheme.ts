@@ -408,6 +408,62 @@ export function resolveBiomeFromSeed(seed: string): CanyonBiomeId {
   return BIOME_ORDER[hashSeed(`${upper}-biome`) % BIOME_ORDER.length];
 }
 
+/** Units thicker than this share of the column are split by `weatherColumn`. */
+const INTERBED_MIN_T = 0.075;
+
+/**
+ * Keeps a column from reading as a stack of flat colour slabs. `unify` pulls every unit toward the column's mean
+ * colour, since real walls share one iron-stained rock family. Thick units are split at uneven heights: a hard one by
+ * thin recessed partings, a soft one by thin ledges, each a shade off its parent. Draws come from a stream of their
+ * own, because the caller's also decides the light and the shape of the canyon. Crystalline rock has no beds to split.
+ */
+function weatherColumn(units: FormationUnit[], unify: number, interbeds = true): FormationUnit[] {
+  const keys = ['r0', 'g0', 'b0', 'r1', 'g1', 'b1'] as const;
+  const mean = [0, 0, 0];
+  for (const u of units) {
+    const w = (u.t1 - u.t0) / 2;
+    keys.forEach((k, i) => (mean[i % 3] += u[k] * w));
+  }
+  const tinted = units.map((u) => {
+    const v = { ...u };
+    keys.forEach((k, i) => (v[k] = clamp255(u[k] + (mean[i % 3] - u[k]) * unify)));
+    return v;
+  });
+  if (!interbeds) return tinted;
+  const rng = new SeededRandom(`interbeds-${units.map((u) => u.t1.toFixed(4)).join('-')}`);
+  const out: FormationUnit[] = [];
+  for (const u of tinted) {
+    const span = u.t1 - u.t0;
+    if (span < INTERBED_MIN_T) {
+      out.push(u);
+      continue;
+    }
+    const hard = u.hardness >= 0.55;
+    const cuts = span > 0.15 ? 2 : 1;
+    let from = u.t0;
+    const piece = (t1: number, shade: number, hardness: number): void => {
+      const v: FormationUnit = { ...u, t0: from, t1, hardness };
+      const at = (t: number, c0: number, c1: number): number => clamp255((c0 + ((c1 - c0) * (t - u.t0)) / span) * shade);
+      v.r0 = at(from, u.r0, u.r1);
+      v.g0 = at(from, u.g0, u.g1);
+      v.b0 = at(from, u.b0, u.b1);
+      v.r1 = at(t1, u.r0, u.r1);
+      v.g1 = at(t1, u.g0, u.g1);
+      v.b1 = at(t1, u.b0, u.b1);
+      out.push(v);
+      from = t1;
+    };
+    for (let c = 0; c < cuts; c++) {
+      const mid = u.t0 + (span * (c + rng.range(0.3, 0.72))) / cuts;
+      const half = Math.min(span * 0.11, rng.range(0.006, 0.013));
+      piece(mid - half, rng.range(0.94, 1.05), u.hardness);
+      piece(mid + half, hard ? rng.range(0.84, 0.94) : rng.range(1.02, 1.12), hard ? rng.range(0.3, 0.46) : rng.range(0.7, 0.84));
+    }
+    piece(u.t1, rng.range(0.94, 1.05), u.hardness);
+  }
+  return out;
+}
+
 function jitterFormations(
   base: readonly FormationUnit[],
   rng: SeededRandom,
@@ -832,7 +888,7 @@ export function createCanyonTheme(seedStr: string, custom?: CanyonCustomOptions)
         displayName: 'ZION CANYON',
         timeLabel: 'CRIMSON SUNSET',
         weatherLabel: 'PARTLY CLOUDY',
-        formations: jitterFormations(VERMILION_FORMATIONS, rng, false),
+        formations: weatherColumn(jitterFormations(VERMILION_FORMATIONS, rng, false), 0.3),
         sunDir,
         sunLightColor: new THREE.Color(0xffb47d),
         sunLightIntensity: 4.35 + rng.range(-0.2, 0.25),
@@ -900,7 +956,7 @@ export function createCanyonTheme(seedStr: string, custom?: CanyonCustomOptions)
         displayName: 'BLACK GORGE',
         timeLabel: 'ALPINE NOON',
         weatherLabel: 'PARTLY CLOUDY',
-        formations: jitterFormations(BLACK_GORGE_FORMATIONS, rng, false),
+        formations: weatherColumn(jitterFormations(BLACK_GORGE_FORMATIONS, rng, false), 0.3, false),
         sunDir,
         sunLightColor: new THREE.Color(0xf6f9ff),
         sunLightIntensity: 4.15 + rng.range(-0.2, 0.2),
@@ -968,7 +1024,7 @@ export function createCanyonTheme(seedStr: string, custom?: CanyonCustomOptions)
         displayName: 'BRYCE HOODOOS',
         timeLabel: 'APRICOT DAWN',
         weatherLabel: 'CLEAR SKIES',
-        formations: jitterFormations(BRYCE_FORMATIONS, rng, false),
+        formations: weatherColumn(jitterFormations(BRYCE_FORMATIONS, rng, false), 0.52),
         sunDir,
         sunLightColor: new THREE.Color(0xffe9cf),
         sunLightIntensity: 3.85 + rng.range(-0.15, 0.2),
@@ -1036,7 +1092,7 @@ export function createCanyonTheme(seedStr: string, custom?: CanyonCustomOptions)
         displayName: 'PAINTED BADLANDS',
         timeLabel: 'GOLDEN HOUR',
         weatherLabel: 'SIROCCO DUST',
-        formations: jitterFormations(PAINTED_FORMATIONS, rng, false),
+        formations: weatherColumn(jitterFormations(PAINTED_FORMATIONS, rng, false), 0.4),
         sunDir,
         sunLightColor: new THREE.Color(0xffe0b2),
         sunLightIntensity: 4.05 + rng.range(-0.15, 0.2),
@@ -1104,7 +1160,7 @@ export function createCanyonTheme(seedStr: string, custom?: CanyonCustomOptions)
         displayName: 'MARBLE CHASM',
         timeLabel: 'DESERT MORNING',
         weatherLabel: 'PARTLY CLOUDY',
-        formations: jitterFormations(MARBLE_FORMATIONS, rng, false),
+        formations: weatherColumn(jitterFormations(MARBLE_FORMATIONS, rng, false), 0.5),
         sunDir,
         sunLightColor: new THREE.Color(0xfff1dc),
         sunLightIntensity: 4.00 + rng.range(-0.15, 0.2),

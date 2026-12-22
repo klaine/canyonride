@@ -9,6 +9,7 @@ import {
   createStrataColumn,
 } from './StrataProfile';
 import { buildButteProfile } from './ButteProfile';
+import { crest, erode } from './MountainShape';
 import {
   CanyonShaderUniforms,
   applyCanyonAerialHaze,
@@ -2217,72 +2218,59 @@ function buildHorizonMesas(
     seedOffset: number,
     isHimalaya: boolean
   ): THREE.Mesh => {
-    const radSegs = IS_MOBILE_LITE ? 44 : 64;
-    const hSegs = IS_MOBILE_LITE ? 30 : 44;
-    const geo = new THREE.CylinderGeometry(0.001, rBase, height, radSegs, hSegs, false);
-    const pos = geo.attributes.position as THREE.BufferAttribute;
+    // A height field on a polar grid: 3-5 sharp arms wander down from the summit, then branching gullies cut the faces
+    const radSegs = IS_MOBILE_LITE ? 52 : 96;
+    const rings = IS_MOBILE_LITE ? 24 : 44;
+    const armCount = 3 + Math.floor(hash11(seedOffset + 3.1) * 3);
+    const armPhase = hash11(seedOffset + 7.7) * Math.PI * 2;
     const cosY = Math.cos(yaw);
     const sinY = Math.sin(yaw);
-    const areteCount = isHimalaya
-      ? 3 + (Math.floor(hash11(seedOffset + 1.9) * 2) % 2)
-      : 4 + (Math.floor(hash11(seedOffset + 3.1) * 2) % 2);
-    const aretePhase = hash11(seedOffset + 7.7) * Math.PI * 2;
-    const ridgeLeanX = (hash11(seedOffset + 11.3) - 0.5) * rBase * (isHimalaya ? 0.14 : 0.11);
-    const ridgeLeanZ = (hash11(seedOffset + 15.7) - 0.5) * rBase * (isHimalaya ? 0.14 : 0.11);
-
-    for (let i = 0; i < pos.count; i++) {
-      const vx = pos.getX(i);
-      const vy = pos.getY(i);
-      const vz = pos.getZ(i);
-      const hNorm = Math.max(0, Math.min(1, (vy + height * 0.5) / height));
-      const rad = Math.hypot(vx, vz);
-
-      if (rad > 0.0002 && hNorm < 0.999) {
-        const ang = Math.atan2(vz, vx);
-        // Broad glacial apron tapering steadily into natural 36..48 deg pyramidal mountain faces
-        const slopeExp = isHimalaya ? 0.96 : 0.91;
-        const baseApron = 1.0 + Math.pow(1.0 - hNorm, 2.6) * 0.22;
-        const profileTaper = Math.pow(1.0 - hNorm, slopeExp) * baseApron;
-        // Coherent radiating arête ribs with realistic shallow glacial cirque bowls (no hourglass pinching!)
-        const areteWave = Math.abs(
-          Math.cos(ang * (areteCount * 0.5) + aretePhase + Math.sin(hNorm * 2.1) * 0.22)
-        );
-        const areteRib = Math.pow(areteWave, isHimalaya ? 1.65 : 1.50);
-        const cirqueScoop = 1.0 - (1.0 - areteRib) * (0.16 + 0.18 * Math.sin(hNorm * Math.PI));
-        // Broad sculptural mountain flanks + subtle rock buttresses
-        const flankMacro =
-          0.90 +
-          path.noise.fbm2D(Math.cos(ang) * 1.85 + seedOffset, hNorm * 2.1 + Math.sin(ang) * 1.6, 3) *
-            (isHimalaya ? 0.24 : 0.22);
-        const ridgeRib =
-          0.94 +
-          path.noise.fbm2D(Math.cos(ang) * 3.8 + seedOffset * 1.7, hNorm * 3.4 - Math.sin(ang) * 3.2, 2) * 0.14;
-        const targetRad = rBase * profileTaper * cirqueScoop * flankMacro * ridgeRib;
-        const scale = targetRad / rad;
-        // Gentle elongation along the massif's main ridge axis (tapering smoothly to a clean summit ridge, zero stump!)
-        const crestElong = elongationX * (1.0 + Math.sin(hNorm * Math.PI) * (isHimalaya ? 0.26 : 0.20));
-        const nx = vx * scale * crestElong + ridgeLeanX * Math.pow(hNorm, 1.3);
-        const nz = vz * scale + ridgeLeanZ * Math.pow(hNorm, 1.3);
-        const rx = nx * cosY - nz * sinY;
-        const rz = nx * sinY + nz * cosY;
-        // Continuous ridge-shoulder undulation that fades smoothly to 0 at the apex (zero volcano-chimney cap!)
-        const crestEnv = hNorm > 0.45 ? Math.sin(((hNorm - 0.45) / 0.55) * Math.PI) : 0;
-        const crestUndulate =
-          crestEnv > 0.001
-            ? path.noise.fbm2D(Math.cos(ang) * 2.4 + seedOffset, Math.sin(ang) * 2.4 + hNorm * 1.4, 2) *
-              height *
-              0.032 *
-              crestEnv
-            : 0;
-        pos.setXYZ(i, rx, vy + crestUndulate, rz);
-      } else if (hNorm > 0.5) {
-        // Exact apex point aligned smoothly with the ridge lean (zero vertical jump or flat disk!)
-        const rx = ridgeLeanX * cosY - ridgeLeanZ * sinY;
-        const rz = ridgeLeanX * sinY + ridgeLeanZ * cosY;
-        pos.setXYZ(i, rx, vy, rz);
+    const field = (x: number, z: number): number => {
+      const wx = x / elongationX + path.noise.fbm2D(x / rBase + seedOffset, z / rBase, 3) * rBase * 0.2;
+      const wz = z + path.noise.fbm2D(x / rBase - 7.3, z / rBase + seedOffset, 3) * rBase * 0.2;
+      const d = Math.hypot(wx, wz) / rBase;
+      const ang = Math.atan2(wz, wx) + path.noise.noise2D(d * 1.6 + seedOffset * 1.7, 3.1) * 0.55 * Math.min(1, d * 3);
+      // Arms of unequal length; the bowls between them fall away faster
+      const arm = 1.0 - Math.abs(Math.sin((ang * armCount) / 2 + armPhase));
+      const reach = 0.42 - arm * (0.5 + 0.18 * Math.cos(ang + armPhase * 2.3));
+      const dd = d * (1.0 + reach);
+      return dd < 1 ? Math.pow(1.0 - dd, isHimalaya ? 1.18 : 1.12) * height : (1.0 - dd) * height * 0.35;
+    };
+    const verts = new Float32Array((rings * radSegs + 1) * 3);
+    const put = (v: number, x: number, z: number): void => {
+      const h = field(x, z);
+      const e = rBase * 0.012;
+      const gx = (field(x + e, z) - field(x - e, z)) / (2 * e);
+      const gz = (field(x, z + e) - field(x, z - e)) / (2 * e);
+      const top = 1.0 - Math.min(1, Math.max(0, h / height - 0.82) / 0.18);
+      const y = h + erode(x + seedOffset * 91, z, gx, gz, rBase * 0.42, IS_MOBILE_LITE ? 3 : 4, 0.15) * (0.15 + 0.85 * top);
+      verts[v * 3] = x * cosY - z * sinY;
+      verts[v * 3 + 1] = y - height * 0.5;
+      verts[v * 3 + 2] = x * sinY + z * cosY;
+    };
+    put(0, 0, 0);
+    for (let r = 0; r < rings; r++) {
+      const rad = rBase * 1.45 * Math.pow((r + 1) / rings, 1.2);
+      for (let a = 0; a < radSegs; a++) {
+        const ang = ((a + (r % 2) * 0.5) / radSegs) * Math.PI * 2;
+        put(1 + r * radSegs + a, Math.cos(ang) * rad * elongationX, Math.sin(ang) * rad);
       }
     }
-
+    const idx: number[] = [];
+    for (let a = 0; a < radSegs; a++) idx.push(0, 1 + ((a + 1) % radSegs), 1 + a);
+    for (let r = 0; r < rings - 1; r++) {
+      for (let a = 0; a < radSegs; a++) {
+        const n = (a + 1) % radSegs;
+        const p = 1 + r * radSegs;
+        const q = p + radSegs;
+        // Rings are staggered by half a segment
+        if (r % 2 === 0) idx.push(p + a, p + n, q + a, p + n, q + n, q + a);
+        else idx.push(p + a, p + n, q + n, p + a, q + n, q + a);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+    geo.setIndex(idx);
     geo.computeVertexNormals();
     geo.computeBoundingBox();
     geo.computeBoundingSphere();
@@ -2698,13 +2686,9 @@ function buildHorizonMesas(
   }
   const rimRadius = canyonRadius + (isHimalayaMassifs ? 4600 : isAlpinePeaks ? 4100 : 3800);
   const rimCols = Math.round((Math.PI * 2 * rimRadius) / (isMountainHorizon ? (IS_MOBILE_LITE ? 74 : 54) : 95));
-  const rimRows = isMountainHorizon ? (IS_MOBILE_LITE ? 16 : 22) : 12;
+  const rimRows = isMountainHorizon ? (IS_MOBILE_LITE ? 20 : 38) : 12;
   const rimPos = new Float32Array(rimCols * rimRows * 3);
   const rimIdx: number[] = [];
-  const smoothHorizonRidge = (v: number, eps: number): number => {
-    const top = Math.sqrt(1.0 + eps * eps);
-    return Math.max(0, Math.min(1, (top - Math.sqrt(v * v + eps * eps)) / (top - eps)));
-  };
   for (let c = 0; c < rimCols; c++) {
     // The last column lands on the first, so the ring closes
     const angle = ((c % (rimCols - 1)) / (rimCols - 1)) * Math.PI * 2;
@@ -2716,17 +2700,17 @@ function buildHorizonMesas(
     let crestH: number;
     if (isHimalayaMassifs) {
       // Broad monumental 360-deg Himalayan summit skyline (960..1620m glaciated massifs & high cols)
-      const rMain = Math.pow(smoothHorizonRidge(path.noise.noise2D(rimX / 1950, rimZ / 1950), 0.14), 1.28);
+      const rMain = Math.pow(crest(path.noise.noise2D(rimX / 1950, rimZ / 1950), 0.04), 1.2);
       const rSub =
-        Math.pow(smoothHorizonRidge(path.noise.noise2D(rimX / 920 + 7.3, rimZ / 920 - 4.1), 0.18), 1.25) *
+        Math.pow(crest(path.noise.noise2D(rimX / 920 + 7.3, rimZ / 920 - 4.1), 0.06), 1.2) *
         (0.35 + 0.65 * rMain);
       const swell = path.noise.fbm2D(rimX / 1350 + 2.1, rimZ / 1350 - 5.4, 3);
       crestH = 900 + rMain * 460 + rSub * 165 + swell * 120;
     } else if (isAlpinePeaks) {
       // Sweeping Swiss/Dolomite Alpine horizon range (680..1180m pyramidal peaks & broad passes)
-      const rMain = Math.pow(smoothHorizonRidge(path.noise.noise2D(rimX / 1650, rimZ / 1650), 0.16), 1.24);
+      const rMain = Math.pow(crest(path.noise.noise2D(rimX / 1650, rimZ / 1650), 0.04), 1.2);
       const rSub =
-        Math.pow(smoothHorizonRidge(path.noise.noise2D(rimX / 780 + 3.1, rimZ / 780 + 9.4), 0.20), 1.20) *
+        Math.pow(crest(path.noise.noise2D(rimX / 780 + 3.1, rimZ / 780 + 9.4), 0.06), 1.2) *
         (0.35 + 0.65 * rMain);
       const swell = path.noise.fbm2D(rimX / 1100 - 3.7, rimZ / 1100 + 4.2, 3);
       crestH = 660 + rMain * 340 + rSub * 125 + swell * 85;
@@ -2736,6 +2720,13 @@ function buildHorizonMesas(
         theme.rimHeightOffset * 0.85 +
         path.noise.ridgeNoise2D(rimX / 870, rimZ / 870) * 85 +
         path.noise.fbm2D(rimX / 460, rimZ / 460, 3) * 45;
+    }
+
+    // Horns and notches along the skyline
+    if (isMountainHorizon) {
+      crestH +=
+        (crest(path.noise.noise2D(rimX / 430 + 2.2, rimZ / 430 - 6.1), 0.08) - 0.55) * (isHimalayaMassifs ? 210 : 160) +
+        (crest(path.noise.noise2D(rimX / 170 - 8.4, rimZ / 170 + 1.9), 0.1) - 0.55) * (isHimalayaMassifs ? 85 : 65);
     }
 
     for (let r = 0; r < rimRows; r++) {
@@ -2750,24 +2741,25 @@ function buildHorizonMesas(
           );
       const slopeSpan = isHimalayaMassifs ? 2050 : isAlpinePeaks ? 1520 : 420;
       const radBase = baseR - (1.0 - retreat) * slopeSpan;
-      // Add subtle 3D flank spurs & glacial valleys down the face of the far mountain range
-      const flankEnv = isMountainHorizon ? Math.sin(u * Math.PI) : 0;
-      const vxBase = centerX + dirX * radBase;
-      const vzBase = centerZ + dirZ * radBase;
-      const spurOffset =
-        flankEnv > 0.001
-          ? path.noise.fbm2D(vxBase / 680 + 5.2, vzBase / 680 - 3.8, 3) * (isHimalayaMassifs ? 260 : 195) * flankEnv
-          : 0;
-      const rad = radBase + spurOffset;
-      const wy =
-        wyBase +
-        (flankEnv > 0.001
-          ? path.noise.fbm2D(vxBase / 520 - 1.9, vzBase / 520 + 7.4, 2) * (isHimalayaMassifs ? 95 : 70) * flankEnv
-          : 0);
+      const vx = centerX + dirX * radBase;
+      const vz = centerZ + dirZ * radBase;
+      let wy = wyBase;
+      if (isMountainHorizon) {
+        // Long spurs reach out from the crest with valleys between them, then gullies branch down their flanks
+        const flankEnv = Math.min(1, u * 3) * (1 - Math.pow(u, 5));
+        const spurW = isHimalayaMassifs ? 1500 : 1150;
+        const spur = (x: number, z: number): number =>
+          (Math.pow(crest(path.noise.noise2D(x / spurW + 5.2, z / spurW - 3.8), 0.04), 1.2) - 0.5) * spurW * 0.34;
+        const here = spur(vx, vz);
+        const fall = (crestH / slopeSpan) * 0.9;
+        const gx = (spur(vx + 30, vz) - here) / 30 + dirX * fall;
+        const gz = (spur(vx, vz + 30) - here) / 30 + dirZ * fall;
+        wy += (here + erode(vx, vz, gx, gz, isHimalayaMassifs ? 620 : 480, 3)) * flankEnv;
+      }
       const vIdx = (c * rimRows + r) * 3;
-      rimPos[vIdx] = centerX + dirX * rad;
+      rimPos[vIdx] = vx;
       rimPos[vIdx + 1] = wy;
-      rimPos[vIdx + 2] = centerZ + dirZ * rad;
+      rimPos[vIdx + 2] = vz;
     }
   }
   for (let c = 0; c < rimCols - 1; c++) {

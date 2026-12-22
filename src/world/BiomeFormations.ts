@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mergeGeometries, toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { SeededRandom } from '../core/SeededRandom';
 import type { CanyonBiomeId, CanyonTheme } from './CanyonTheme';
 import type { CanyonPath } from './CanyonPath';
@@ -29,6 +29,8 @@ type FormationArchetype =
   | 'cliff_buttress'
   | 'basalt_columns'
   | 'bryce_hoodoo'
+  | 'hoodoo_spire'
+  | 'hoodoo_spire_b'
   | 'navajo_fin'
   | 'badland_mound'
   | 'marble_rib'
@@ -343,6 +345,69 @@ function buildBryceHoodooGeo(seed: number, highDetail: boolean): THREE.BufferGeo
 }
 
 /**
+ * One free-standing hoodoo, 1 unit tall and about 1 across: a flared foot and an uneven column whose hard bands stand
+ * a little proud of the soft ones, with a blocky caprock on some. The bands differ per seed. Light enough to stand in
+ * rows (section 2a of `buildBiomeFormations`).
+ */
+function buildHoodooSpireGeo(seed: number, highDetail: boolean): THREE.BufferGeometry {
+  const rng = new SeededRandom(`hoodoo-spire-${seed}`);
+  // [height, radius, AO] up the spire; each band is a proud lip and a slightly recessed bed above it
+  const rings: [number, number, number][] = [[-0.25, 0.66, 0.5], [0, 0.52, 0.65], [0.09, 0.42, 0.8]];
+  const bands = highDetail ? 6 : 4;
+  let h = 0.12;
+  const widths = Array.from({ length: bands }, () => rng.range(0.4, 1.6));
+  const total = widths.reduce((a, b) => a + b, 0);
+  for (const w of widths) {
+    const dh = (w / total) * 0.68;
+    const r = 0.4 - h * 0.24 + rng.range(-0.035, 0.035);
+    rings.push([h + dh * 0.08, r, 0.95], [h + dh * 0.5, r * rng.range(0.93, 1.02), 0.92], [h + dh * 0.86, r * rng.range(0.7, 0.88), 0.68]);
+    h += dh;
+  }
+  const cap = rng.range(0.2, 0.27);
+  rings.push([0.82, cap * 0.8, 0.6], [0.85, cap, 0.85], [0.94, cap * 0.92, 1], [1, cap * 0.55, 1]);
+
+  const segs = highDetail ? 10 : 7;
+  const pos: number[] = [];
+  const ao: number[] = [];
+  const index: number[] = [];
+  const lean = rng.range(0, Math.PI * 2);
+  for (const [y, r, a] of rings) {
+    // The column leans and wanders a little on its way up
+    const ox = Math.sin(y * 4.1 + lean) * 0.05;
+    const oz = Math.cos(y * 3.3 + lean) * 0.05;
+    for (let k = 0; k < segs; k++) {
+      const ang = (k / segs) * Math.PI * 2 + 0.25 * Math.sin(k * 2.7 + seed);
+      const c = Math.cos(ang);
+      const z = Math.sin(ang);
+      // Mostly the same from foot to top, so the sides are ribs and faces rather than a turned column
+      const rib = fNoise3(c * 1.7 + 3.1, y * 0.8, z * 1.7 + 7.7, seed);
+      const chip = fNoise3(c * 3.1, y * 7.0, z * 3.1, seed + 9);
+      const rr = r * (0.6 + 0.62 * rib + 0.26 * chip);
+      pos.push(c * rr + ox, y, z * rr + oz);
+      ao.push(a);
+    }
+  }
+  const top = pos.length / 3;
+  pos.push(Math.sin(4.1 + lean) * 0.05, 1.015, Math.cos(3.3 + lean) * 0.05);
+  ao.push(1);
+  for (let j = 0; j < rings.length - 1; j++) {
+    for (let k = 0; k < segs; k++) {
+      const a = j * segs + k;
+      const b = j * segs + ((k + 1) % segs);
+      index.push(a, a + segs, b, b, a + segs, b + segs);
+    }
+  }
+  const last = (rings.length - 1) * segs;
+  for (let k = 0; k < segs; k++) index.push(last + k, top, last + ((k + 1) % segs));
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('aVertexAO', new THREE.Float32BufferAttribute(ao, 1));
+  geo.setIndex(index);
+  geo.computeVertexNormals();
+  return finalizeMergedFormation([geo]);
+}
+
+/**
  * Broad sweeping monolithic Navajo sandstone temple buttress / fin for Vermilion & Kaibab.
  * Deep flared root skirt (y = -0.38..0) prevents exposed floating bases on sheer cliff walls.
  */
@@ -650,7 +715,8 @@ function buildGlacialSlabGeo(seed: number, highDetail: boolean): THREE.BufferGeo
 }
 
 /**
- * Himalayan Glacial Serac Ice Tower cluster — jagged crystalline tilted blue-white ice fins & crevasse blades.
+ * Himalayan glacial serac cluster: blocky leaning ice towers, blue in the crevasses between them, broken across by
+ * old snow layers and capped with fresh snow (vertex colours, read by the serac material).
  */
 function buildHimalayaSeracGeo(seed: number, highDetail: boolean): THREE.BufferGeometry {
   const rng = new SeededRandom(`himalaya-serac-${seed}`);
@@ -672,10 +738,11 @@ function buildHimalayaSeracGeo(seed: number, highDetail: boolean): THREE.BufferG
   for (let s = 0; s < shards.length; s++) {
     const [cx, cz, rad, hScale, lean] = shards[s];
     const h = hScale * rng.range(0.90, 1.08);
-    const geo = new THREE.CylinderGeometry(rad * 0.12, rad * 1.15, h + 0.36, 5, highDetail ? 6 : 3, false);
+    const geo = new THREE.CylinderGeometry(rad * 0.62, rad * 1.12, h + 0.36, highDetail ? 8 : 6, highDetail ? 7 : 3, false);
     geo.translate(0, (h - 0.36) * 0.5, 0);
     const pos = geo.attributes.position as THREE.BufferAttribute;
     const ao = new Float32Array(pos.count);
+    const tint = new Float32Array(pos.count * 3);
     const yaw = rng.range(0, Math.PI * 2);
     const cosY = Math.cos(yaw);
     const sinY = Math.sin(yaw);
@@ -685,19 +752,24 @@ function buildHimalayaSeracGeo(seed: number, highDetail: boolean): THREE.BufferG
       let y = pos.getY(i);
       let z = pos.getZ(i);
       const hn = clamp(y / Math.max(0.01, h), 0, 1);
-      const chip = (fNoise3((x + cx) * 4.2, y * 3.8, (z + cz) * 4.2, seed + s * 29) - 0.5) * 0.18;
-      // Flatten shard into a razor-edged glacial blade leaning forward
-      const rx = (x * 1.48 * (1 + chip)) * cosY - (z * 0.62 * (1 + chip)) * sinY;
-      const rz = (x * 1.48 * (1 + chip)) * sinY + (z * 0.62 * (1 + chip)) * cosY;
-      x = rx + cx + hn * lean;
-      z = rz + cz + hn * lean * 0.45;
-      if (hn > 0.85) y += rx * 0.26;
+      const chip = (fNoise3((x + cx) * 4.2, y * 3.8, (z + cz) * 4.2, seed + s * 29) - 0.5) * 0.55 + 0.09 * Math.sin(hn * 17 + s * 2.1);
+      const rx = (x * 1.18 * (1 + chip)) * cosY - (z * 0.84 * (1 + chip)) * sinY;
+      const rz = (x * 1.18 * (1 + chip)) * sinY + (z * 0.84 * (1 + chip)) * cosY;
+      x = rx + cx + hn * lean * 0.6;
+      z = rz + cz + hn * lean * 0.3;
+      if (hn > 0.85) y += rx * 0.4;
       pos.setXYZ(i, x, y, z);
       ao[i] = clamp(0.56 + hn * 0.44, 0.40, 1.0);
+      const snow = clamp((hn - 0.8) / 0.15, 0, 1);
+      const band = 0.86 + 0.14 * Math.sin(hn * 23 + chip * 9);
+      const deep = clamp(0.25 + hn * 0.75, 0, 1);
+      tint[i * 3] = (0.24 + 0.36 * deep) * band * (1 - snow) + 0.86 * snow;
+      tint[i * 3 + 1] = (0.44 + 0.27 * deep) * band * (1 - snow) + 0.9 * snow;
+      tint[i * 3 + 2] = (0.56 + 0.24 * deep) * band * (1 - snow) + 0.95 * snow;
     }
     geo.setAttribute('aVertexAO', new THREE.BufferAttribute(ao, 1));
-    geo.computeVertexNormals();
-    parts.push(geo);
+    geo.setAttribute('color', new THREE.BufferAttribute(tint, 3));
+    parts.push(toCreasedNormals(geo, 0.5));
   }
   return finalizeMergedFormation(parts);
 }
@@ -777,30 +849,36 @@ function getCachedFormationGeos(): CachedFormationGeos {
     cliff_buttress: buildCliffButtressGeo(101, true),
     basalt_columns: buildBasaltColumnsGeo(202, true),
     bryce_hoodoo: buildBryceHoodooGeo(303, true),
+    hoodoo_spire: buildHoodooSpireGeo(311, true),
+    hoodoo_spire_b: buildHoodooSpireGeo(312, true),
     navajo_fin: buildNavajoFinGeo(404, true),
     badland_mound: buildBadlandMoundGeo(505, true),
     marble_rib: buildMarbleRibGeo(606, true),
-    alpine_crag: buildAlpineCragGeo(707, true),
+    alpine_crag: toCreasedNormals(buildAlpineCragGeo(707, true), 0.42),
     glacial_slab: buildGlacialSlabGeo(808, true),
     himalaya_serac: buildHimalayaSeracGeo(909, true),
-    himalaya_thrust_slab: buildHimalayaThrustSlabGeo(1010, true),
+    himalaya_thrust_slab: toCreasedNormals(buildHimalayaThrustSlabGeo(1010, true), 0.42),
   };
   const far: Record<FormationArchetype, THREE.BufferGeometry> = {
     cliff_buttress: buildCliffButtressGeo(101, false),
     basalt_columns: buildBasaltColumnsGeo(202, false),
     bryce_hoodoo: buildBryceHoodooGeo(303, false),
+    hoodoo_spire: buildHoodooSpireGeo(311, false),
+    hoodoo_spire_b: buildHoodooSpireGeo(312, false),
     navajo_fin: buildNavajoFinGeo(404, false),
     badland_mound: buildBadlandMoundGeo(505, false),
     marble_rib: buildMarbleRibGeo(606, false),
-    alpine_crag: buildAlpineCragGeo(707, false),
+    alpine_crag: toCreasedNormals(buildAlpineCragGeo(707, false), 0.42),
     glacial_slab: buildGlacialSlabGeo(808, false),
     himalaya_serac: buildHimalayaSeracGeo(909, false),
-    himalaya_thrust_slab: buildHimalayaThrustSlabGeo(1010, false),
+    himalaya_thrust_slab: toCreasedNormals(buildHimalayaThrustSlabGeo(1010, false), 0.42),
   };
   const bounds: Record<FormationArchetype, GeoLocalBounds> = {
     cliff_buttress: computeGeoLocalBounds(near.cliff_buttress),
     basalt_columns: computeGeoLocalBounds(near.basalt_columns),
     bryce_hoodoo: computeGeoLocalBounds(near.bryce_hoodoo),
+    hoodoo_spire: computeGeoLocalBounds(near.hoodoo_spire),
+    hoodoo_spire_b: computeGeoLocalBounds(near.hoodoo_spire_b),
     navajo_fin: computeGeoLocalBounds(near.navajo_fin),
     badland_mound: computeGeoLocalBounds(near.badland_mound),
     marble_rib: computeGeoLocalBounds(near.marble_rib),
@@ -902,6 +980,8 @@ const ALL_ARCHETYPES: readonly FormationArchetype[] = [
   'cliff_buttress',
   'basalt_columns',
   'bryce_hoodoo',
+  'hoodoo_spire',
+  'hoodoo_spire_b',
   'navajo_fin',
   'badland_mound',
   'marble_rib',
@@ -1612,9 +1692,10 @@ export function buildBiomeFormations(
 
   // Crisp glossy cyan-white glacial serac ice material for Himalaya serac towers
   const seracIceMat = new THREE.MeshStandardMaterial({
-    color: 0xbce6ff,
-    roughness: 0.24,
-    metalness: 0.06,
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: 0.42,
+    metalness: 0,
     envMapIntensity: 0.85,
   });
   applyCanyonAerialHaze(seracIceMat, uniforms, 'himalaya-serac-ice');
@@ -1678,6 +1759,8 @@ export function buildBiomeFormations(
       cliff_buttress: [],
       basalt_columns: [],
       bryce_hoodoo: [],
+      hoodoo_spire: [],
+      hoodoo_spire_b: [],
       navajo_fin: [],
       badland_mound: [],
       marble_rib: [],
@@ -1877,6 +1960,59 @@ export function buildBiomeFormations(
       }
     }
 
+    // 2a. Bryce: rows of free-standing hoodoos on the benches and along the rims, as fins that have worn through.
+    // Its own random stream, so no other formation moves.
+    if (theme.biomeId === 'bryce' && worldGeo) {
+      const hRng = new SeededRandom(`${path.seed}-hoodoo-rows-${ci}`);
+      for (let s = Math.max(20, sStart); s < Math.min(maxS - 20, sEnd); s += hRng.range(15, 27) * stepMult) {
+        const dw = path.sampleExtendedDualWall(s);
+        const r2 = dw.riverRight2D;
+        for (const side of [-1, 1]) {
+          // Look across the wall for ground flat enough to stand on
+          for (let attempt = 0; attempt < 6; attempt++) {
+            const lat = side * (dw.riverHalfWidth + hRng.range(22, 270));
+            const x0 = dw.riverCenter.x + r2.x * lat;
+            const z0 = dw.riverCenter.z + r2.z * lat;
+            const at = worldGeo.sampleTerrainSurface(s, x0, dw.riverY + 6.0, z0, 760.0);
+            if (!at || at.ny < 0.6 || at.y < dw.riverY + 14) continue;
+            // Fins point out from the wall: the row runs downhill, tallest at the back
+            const n = hRng.int(3, 6);
+            const lean = hRng.range(-0.5, 0.5);
+            const dx = -side * (r2.x - r2.z * lean);
+            const dz = -side * (r2.z + r2.x * lean);
+            const tall = hRng.range(24, 46);
+            let d = 0;
+            for (let i = 0; i < n; i++) {
+              const sx = tall * hRng.range(0.24, 0.34);
+              const sz = sx * hRng.range(0.8, 1.25);
+              const sy = tall * (1 - i * 0.11) * hRng.range(0.78, 1.12);
+              const yaw = hRng.range(0, Math.PI * 2);
+              const tiltX = hRng.range(-0.04, 0.04);
+              const tiltZ = hRng.range(-0.04, 0.04);
+              const wx = x0 + dx * d + hRng.range(-1.2, 1.2);
+              const wz = z0 + dz * d + hRng.range(-1.2, 1.2);
+              d += sx * hRng.range(0.75, 1.2);
+              const g = worldGeo.sampleTerrainSurface(s, wx, dw.riverY + 6.0, wz, 760.0);
+              if (!g || g.ny < 0.55) continue;
+              let low = g.y;
+              for (let k = 0; k < 4; k++) {
+                const a = (k * Math.PI) / 2 + yaw;
+                const e = worldGeo.sampleTerrainSurface(s, wx + Math.cos(a) * sx * 0.5, dw.riverY + 6.0, wz + Math.sin(a) * sz * 0.5, 760.0);
+                low = Math.min(low, e ? e.y : -Infinity);
+              }
+              if (g.y - low > sy * 0.3) continue;
+              const baseY = low + sy * 0.02;
+              const shape: FormationArchetype = hRng.chance(0.5) ? 'hoodoo_spire' : 'hoodoo_spire_b';
+              const fp = worldFormationFootprint(shape, sx, sy, sz, tiltX, tiltZ, baseY);
+              if (clearance.overlapsTrack(wx, wz, fp.radiusXZ, fp.minY, fp.maxY, 4.0)) continue;
+              pushFormation(shape, wx, baseY, wz, sx, sy, sz, yaw, tiltX, tiltZ, -999, g.y);
+            }
+            break;
+          }
+        }
+      }
+    }
+
     // 2b. Fallen block clusters at the foot of hard cliffs (placed up front: see placeFallenBlocks)
     // (their own buckets: one InstancedMesh per shape, drawn with the fallen-block material)
     const fallenBuckets: { entry: FormationEntry; fb: FallenBlock }[][] = FALLEN_SHAPE_KINDS.map(() => []);
@@ -1967,6 +2103,7 @@ export function buildBiomeFormations(
         instGeo.setAttribute('position', baseGeo.attributes.position);
         instGeo.setAttribute('normal', baseGeo.attributes.normal);
         instGeo.setAttribute('aVertexAO', baseGeo.attributes.aVertexAO);
+        if (baseGeo.attributes.color) instGeo.setAttribute('color', baseGeo.attributes.color);
         if (baseGeo.index) instGeo.setIndex(baseGeo.index);
         instGeo.setAttribute('aInstGeoMeta', metaAttr);
         disposables.push(instGeo);

@@ -55,6 +55,11 @@ const CASES: [string, CanyonCustomOptions, boolean][] = [
   ['KAIBAB-402', { biome: 'kaibab' }, false],
   ['MESA-17', { biome: 'kaibab' }, false],
   ['KAIBAB-402', { biome: 'kaibab' }, true],
+  ['KAIBAB-402', { biome: 'vermilion' }, false],
+  ['KAIBAB-402', { biome: 'black_gorge' }, false],
+  ['KAIBAB-402', { biome: 'bryce' }, false],
+  ['KAIBAB-402', { biome: 'painted' }, false],
+  ['KAIBAB-402', { biome: 'marble' }, false],
 ];
 
 function wallStats(p: CanyonTerrainPayload, seed: string, opts: CanyonCustomOptions) {
@@ -87,6 +92,8 @@ function wallStats(p: CanyonTerrainPayload, seed: string, opts: CanyonCustomOpti
         const t = (mid(1) + computeStrataDipOffset(mid(0), mid(2))) / span;
         const u = theme.formations.find((f) => t >= f.t0 && t < f.t1);
         if (!u) continue;
+        // The thin recessed partings inside split cliffs (weatherColumn) are not benches
+        if (u.hardness <= 0.7 && u.t1 - u.t0 < 0.03) continue;
         (u.hardness > 0.7 ? hard : soft).push(run / rise);
       }
     }
@@ -102,7 +109,8 @@ test('hard units are cliffs, soft units benches, and stepped walls do not overha
     const at = `${seed}${lite ? ' lite' : ''} ${JSON.stringify(st)}`;
     if (process.env.WALL_STATS) console.log(at);
     assert.ok(st.quads > 5000, at);
-    assert.ok(st.cliff < 0.4, at);
+    // Painted's clay hills lean back even in the firm bands
+    assert.ok(st.cliff < (opts.biome === 'painted' ? 0.65 : 0.4), at);
     assert.ok(st.bench > 1.0, at);
     assert.ok(st.over < 0.01, at);
     for (const ch of p.chunks) {
@@ -114,12 +122,12 @@ test('hard units are cliffs, soft units benches, and stepped walls do not overha
   }
 });
 
-test('cracks and broken slabs only set the trailside cliff back, and close around a ring', () => {
+test('cracks, broken slabs and rills only set the trailside cliff back, and close around a ring', () => {
   for (const mode of ['descent', 'circuit'] as const) {
     const theme = createCanyonTheme('KAIBAB-402', { biome: 'kaibab' });
     const path = new CanyonPath('KAIBAB-402', theme, mode);
     const plain = createHeroBedProfile(theme, 'KAIBAB-402', path.strataMaxY);
-    const cut = createHeroBedProfile(theme, 'KAIBAB-402', path.strataMaxY, false, true);
+    const cut = createHeroBedProfile(theme, 'KAIBAB-402', path.strataMaxY, false, 1, 3);
     const at = (p: typeof cut, s: number, h: number) =>
       heroCliffSlabDisplacement(s, h, path, 1, 'canyon', p, 40, 60, 200 + h).protrusion;
     let deepest = 0;

@@ -59,8 +59,8 @@ export function findTalusContacts(formations: readonly FormationUnit[], spanM: n
       hM: hard.t0 * spanM,
       capM,
       softM,
-      coverM: Math.min(0.12 * capM, 6),
-      fillM: Math.min(0.45 * capM, 20) * (0.45 + 0.55 * strength),
+      coverM: Math.min(0.15 * capM, 9),
+      fillM: Math.min(0.5 * capM, 25) * (0.45 + 0.55 * strength),
       strength,
     });
   }

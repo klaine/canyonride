@@ -28,7 +28,8 @@ export interface ProceduralRockTextureSet {
   // layer 0 RGB=normal, A=height; layer 1 R=crevice AO, G=stone mask, B=mineral tint index, A=roughness
   trailGravel: { value: THREE.DataArrayTexture };
   // Per-biome 1024x1024 (Ultra) / 512x512 geological detail map (RG=normal XY, B=displacement height, A=feature mask)
-  biomeRockDetail: { value: THREE.Texture };
+  /** Layer 0: the biome's own detail map. Layer 1 (every biome but Kaibab, whose map it is): jointed blocks. */
+  biomeRockDetail: { value: THREE.DataArrayTexture };
   // Photoscanned weathered timber planks for suspension bridges & ramps
   planks: PlankTextureSet;
   /** 0 while using instant procedural fallback, 1 once cliff photoscan diffuse is resident */
@@ -40,13 +41,12 @@ export interface ProceduralRockTextureSet {
   dispose: () => void;
 }
 
-function packBiomeDetailTexture(
+function packBiomeDetailRgba(
   biomeId: CanyonBiomeId,
   size: number,
   height: Float32Array,
-  feature: Float32Array,
-  configureTex: (tex: THREE.Texture, isSrgb: boolean) => THREE.Texture
-): THREE.DataTexture {
+  feature: Float32Array
+): Uint8Array {
   const total = size * size;
   // Pack RG = tangent-space normal XY, B = displacement height [0..1], A = biome geological feature mask
   const rgba = new Uint8Array(total * 4);
@@ -92,7 +92,26 @@ function packBiomeDetailTexture(
     }
   }
 
-  const tex = new THREE.DataTexture(rgba, size, size, THREE.RGBAFormat);
+  return rgba;
+}
+
+/** Kaibab's jointed blocks per size, the wall-crack layer of every biome's map. */
+const jointLayerCache = new Map<number, Uint8Array>();
+
+function makeBiomeDetailTexture(
+  biomeId: CanyonBiomeId,
+  size: number,
+  own: Uint8Array,
+  joints: Uint8Array,
+  configureTex: (tex: THREE.Texture, isSrgb: boolean) => THREE.Texture
+): THREE.DataArrayTexture {
+  let data = own;
+  if (biomeId !== 'kaibab') {
+    data = new Uint8Array(own.length * 2);
+    data.set(own);
+    data.set(joints, own.length);
+  }
+  const tex = new THREE.DataArrayTexture(data as Uint8Array<ArrayBuffer>, size, size, data.length / own.length);
   configureTex(tex, false);
   return tex;
 }
@@ -107,12 +126,17 @@ function buildBiomeGeologicalDetailTexture(
   biomeId: CanyonBiomeId,
   size: number,
   configureTex: (tex: THREE.Texture, isSrgb: boolean) => THREE.Texture
-): THREE.DataTexture {
-  const total = size * size;
-  const height = new Float32Array(total);
-  const feature = new Float32Array(total);
-  fillBiomeDetailRows(biomeId, size, height, feature, 0, size);
-  return packBiomeDetailTexture(biomeId, size, height, feature, configureTex);
+): THREE.DataArrayTexture {
+  const build = (id: CanyonBiomeId): Uint8Array => {
+    const height = new Float32Array(size * size);
+    const feature = new Float32Array(size * size);
+    fillBiomeDetailRows(id, size, height, feature, 0, size);
+    return packBiomeDetailRgba(id, size, height, feature);
+  };
+  let joints = jointLayerCache.get(size);
+  if (!joints) jointLayerCache.set(size, (joints = build('kaibab')));
+  const own = biomeId === 'kaibab' ? joints : build(biomeId);
+  return makeBiomeDetailTexture(biomeId, size, own, joints, configureTex);
 }
 
 async function buildBiomeGeologicalDetailTextureAsync(
@@ -120,18 +144,23 @@ async function buildBiomeGeologicalDetailTextureAsync(
   size: number,
   configureTex: (tex: THREE.Texture, isSrgb: boolean) => THREE.Texture,
   budget: FrameBudget
-): Promise<THREE.DataTexture> {
-  const total = size * size;
-  const height = new Float32Array(total);
-  const feature = new Float32Array(total);
-  const band = 32;
-  for (let y = 0; y < size; y += band) {
-    fillBiomeDetailRows(biomeId, size, height, feature, y, Math.min(size, y + band));
+): Promise<THREE.DataArrayTexture> {
+  const build = async (id: CanyonBiomeId): Promise<Uint8Array> => {
+    const height = new Float32Array(size * size);
+    const feature = new Float32Array(size * size);
+    const band = 32;
+    for (let y = 0; y < size; y += band) {
+      fillBiomeDetailRows(id, size, height, feature, y, Math.min(size, y + band));
+      await budget.yieldIfNeeded();
+    }
+    const rgba = packBiomeDetailRgba(id, size, height, feature);
     await budget.yieldIfNeeded();
-  }
-  const tex = packBiomeDetailTexture(biomeId, size, height, feature, configureTex);
-  await budget.yieldIfNeeded();
-  return tex;
+    return rgba;
+  };
+  let joints = jointLayerCache.get(size);
+  if (!joints) jointLayerCache.set(size, (joints = await build('kaibab')));
+  const own = biomeId === 'kaibab' ? joints : await build(biomeId);
+  return makeBiomeDetailTexture(biomeId, size, own, joints, configureTex);
 }
 
 function buildNormalDataFromHeight(
@@ -440,7 +469,7 @@ function createProceduralRockTexturesFromBuffers(
   gravel: TrailGravelBuffers,
   initialBiomeId: CanyonBiomeId,
   initialQuality: TextureQuality,
-  initialBiomeTex?: THREE.DataTexture
+  initialBiomeTex?: THREE.DataArrayTexture
 ): ProceduralRockTextureSet {
   const hwMaxAniso = Math.max(1, maxAnisotropy);
   let fastMode = false;
@@ -489,12 +518,12 @@ function createProceduralRockTexturesFromBuffers(
   const trailGravel = { value: initialGravelTex };
 
   // Per-biome cached geological normal + displacement height + feature mask textures keyed by `${size}:${biomeId}`
-  const biomeTexCache = new Map<string, THREE.DataTexture>();
+  const biomeTexCache = new Map<string, THREE.DataArrayTexture>();
   if (initialBiomeTex) {
     configureTex(initialBiomeTex, false);
     biomeTexCache.set(`${gravel.size}:${initialBiomeId}`, initialBiomeTex);
   }
-  const getOrBuildBiomeTex = (biomeId: CanyonBiomeId, size = detailSize): THREE.DataTexture => {
+  const getOrBuildBiomeTex = (biomeId: CanyonBiomeId, size = detailSize): THREE.DataArrayTexture => {
     const key = `${size}:${biomeId}`;
     const cached = biomeTexCache.get(key);
     if (cached) return cached;
@@ -502,7 +531,7 @@ function createProceduralRockTexturesFromBuffers(
     biomeTexCache.set(key, built);
     return built;
   };
-  const biomeRockDetail = { value: getOrBuildBiomeTex(initialBiomeId, detailSize) as THREE.Texture };
+  const biomeRockDetail = { value: getOrBuildBiomeTex(initialBiomeId, detailSize) };
 
   // --- 2. Lightweight Procedural Fallbacks (active for ~30ms until photoscans decode, or if offline) ---
   const pSize = isMobileLite ? 64 : 128;
