@@ -2850,10 +2850,17 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
           #ifdef CANYON_HAS_TRAIL
             // A desert trail down in the canyon sees far more sunlit wall than the slot of sky above it, so in shade its
             // dust should not turn sky-blue slate: take most of the blue cast out of the light it gets there
+            // In sun the baked wall bounce already makes this light warm, and swapping it for its luminance would turn
+            // sunlit dirt grey: so it acts only where the sun's share of the light is small, and only ever takes blue
+            // out (light at least as warm as the target, red minus blue >= 0.16 of its luminance, keeps its own tint)
             float trailShadeWarm = trailDustCoat * 0.6;
             if (trailShadeWarm > 0.01) {
-              float indLum = dot(reflectedLight.indirectDiffuse, vec3(0.2126, 0.7152, 0.0722));
-              reflectedLight.indirectDiffuse = mix(reflectedLight.indirectDiffuse, indLum * vec3(1.06, 0.99, 0.9), trailShadeWarm);
+              vec3 trailInd = reflectedLight.indirectDiffuse;
+              float indLum = dot(trailInd, vec3(0.2126, 0.7152, 0.0722));
+              float sunLum = dot(reflectedLight.directDiffuse, vec3(0.2126, 0.7152, 0.0722));
+              trailShadeWarm *= 1.0 - smoothstep(0.25, 0.6, sunLum / max(sunLum + indLum, 1e-5));
+              trailShadeWarm *= 1.0 - smoothstep(0.0, 0.16, (trailInd.r - trailInd.b) / max(indLum, 1e-5));
+              reflectedLight.indirectDiffuse = mix(trailInd, indLum * vec3(1.06, 0.99, 0.9), trailShadeWarm);
             }
           #endif
         }
