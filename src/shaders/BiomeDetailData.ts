@@ -243,9 +243,22 @@ function biomeSeqs(biomeId: CanyonBiomeId): BiomeSeqs {
       return { a: createIrregularSeq(6, 7701, 0.5), b: createIrregularSeq(3, 7703, 0.5), c: createIrregularSeq(1, 7705, 0) };
     case 'kaibab':
     default:
-      // a: sandstone beds (8)
-      return { a: createIrregularSeq(8, 7801, 0.55), b: createIrregularSeq(1, 7803, 0), c: createIrregularSeq(1, 7805, 0) };
+      // a: sandstone beds (9), each jointed by `kaibabJoints`
+      return { a: createIrregularSeq(9, 7801, 0.6), b: createIrregularSeq(1, 7803, 0), c: createIrregularSeq(1, 7805, 0) };
   }
+}
+
+/** Joint set of each of the 9 beds: neighbours that share one are cut by the same cracks, so it is not brickwork. */
+const KAIBAB_JOINT_SET = [0, 0, 0, 1, 2, 2, 3, 3, 3];
+const kaibabJointCache = new Map<number, IrregularSeq>();
+/** Vertical joints of one Kaibab joint set: 3-7 blocks across the tile. */
+function kaibabJoints(bed: number): IrregularSeq {
+  let seq = kaibabJointCache.get(bed);
+  if (!seq) {
+    seq = createIrregularSeq(3 + Math.floor(hash2i(bed, 3, 7831) * 5), 7811 + bed * 17, 0.6);
+    kaibabJointCache.set(bed, seq);
+  }
+  return seq;
 }
 
 const TAU = Math.PI * 2;
@@ -394,15 +407,44 @@ export function fillBiomeDetailRows(
 
         case 'kaibab':
         default: {
-          // Stratified Grand Canyon sandstone beds of irregular thickness + vertical fracture blocks + pitted grit
-          const blocks = periodicWorley2(u, v, 5, 7, 613, 0.75);
-          const bed = seqAt(seqs.a, v + ((nMacro - 0.5) * 0.52) / 8);
-          const bedShelf = smoothstep(0.06, 0.24, bed.local) * (1.0 - smoothstep(bed.width - 0.16, bed.width - 0.02, bed.local) * 0.35);
-          const seam = 1.0 - smoothstep(0.02, 0.12, blocks.edge);
-          const pits = smoothstep(0.70, 0.92, nFine);
-          // Bed shelf weight roughly halved (0.42 -> 0.22, base raised to keep the mean): the strata own bedding
-          h = clamp01(0.43 + bedShelf * 0.22 + (bed.value - 0.5) * 0.06 + (blocks.cellId - 0.5) * 0.14 - seam * 0.30 - pits * 0.10 + (nMid - 0.5) * 0.16);
-          feat = clamp01(seam * 0.65 + (1.0 - bedShelf) * 0.18);
+          // Jointed sandstone: beds of irregular thickness, each cut by its own vertical joints into blocks that stand
+          // proud or have broken back, with tilted faces, chipped edges, open and healed cracks, laminae and pits.
+          // The terrain lays this along the wall and up the strata (`uBiomeRockDetail` in CanyonRockMaterial) and
+          // slides each tile row sideways, so the wobble dies out at v = 0: there the seam is a bed contact.
+          const seamEase = Math.sin(Math.PI * (v - Math.floor(v))) ** 2;
+          const vw = v + (nMacro - 0.5) * 0.05 * seamEase + (nMid - 0.5) * 0.012 * seamEase;
+          const bed = seqAt(seqs.a, vw);
+          const bedN = seqs.a.count;
+          const bedI = bed.index;
+          const bedV = bed.value;
+          const bedPhase = bed.phase;
+          const dBed = Math.min(bed.local, bed.width - bed.local) / bedN;
+          const jSet = KAIBAB_JOINT_SET[bedI];
+          const jSeq = kaibabJoints(jSet);
+          const jn = jSeq.count;
+          const joint = seqAt(jSeq, u + hash2i(jSet, 11, 7833) + (nMid - 0.5) * 0.034 + (nMacro - 0.5) * 0.05);
+          const blockV = joint.value;
+          const jPhase = joint.phase;
+          const side = jPhase < 0.5 ? joint.index : (joint.index + 1) % jn;
+          const dJoint = Math.min(joint.local, joint.width - joint.local) / jn;
+          // Some joints gape, some are hairlines; bed partings vary block by block
+          const open = 0.08 + 0.92 * smoothstep(0.45, 0.95, hash2i(side, jSet, 7851));
+          const chip = 0.004 + 0.012 * nFine + 0.010 * nMid;
+          const jCrack = (1.0 - smoothstep(0.0015, 0.0045 + 0.004 * open, dJoint)) * open;
+          const part = smoothstep(0.15, 1.0, hash2i(joint.index, bedI, 7853));
+          const bCrack = (1.0 - smoothstep(0.0015, 0.006, dBed)) * part;
+          const crack = Math.max(jCrack, bCrack);
+          const bevel = smoothstep(0.0, chip, dJoint) * smoothstep(0.0, chip * 0.8, dBed);
+          const tiltU = (hash2i(joint.index, bedI, 7857) - 0.5) * 0.16;
+          const tiltV = (hash2i(joint.index, bedI, 7859) - 0.62) * 0.14;
+          const depth = 0.60 + (bedV - 0.5) * 0.20 + (hash2i(joint.index, bedI, 7855) - 0.5) * 0.14 + (blockV - 0.5) * 0.24;
+          // Slabs spalled off the face leave a shallow scar with a sharp rim
+          const spall = smoothstep(0.60, 0.64, periodicFbm2(u, v, 9, 2, 7861)) * 0.09;
+          const laminae = (periodicNoise2(u + nMid * 0.02, vw, 112, 7867) - 0.5) * 0.02 + Math.sin((bedPhase * (3 + Math.floor(bedV * 6)) + nMid) * TAU) * 0.012;
+          const pits = smoothstep(0.74, 0.92, nFine) * 0.05;
+          const face = depth + tiltU * (jPhase - 0.5) + tiltV * (bedPhase - 0.5) - spall + laminae - pits + (nMid - 0.5) * 0.10 + (nFine - 0.5) * 0.05;
+          h = clamp01(face - (1.0 - bevel) * 0.13 - crack * 0.36);
+          feat = clamp01(crack);
           break;
         }
       }

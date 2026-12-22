@@ -10,6 +10,10 @@ const RINGS = [
 ] as const;
 /** Brings a vertex deep in shade opposite a sunlit wall to roughly 0.3-0.6. */
 const GAIN = 11;
+/** Distances (m) of the `scan` bake: close enough together that a cliff, thin in plan, is not stepped over. */
+const SCAN_STEPS = [10, 22, 38, 60, 92, 138, 200, 285, 400];
+/** Puts rock that sees a big sunlit wall at roughly 0.25-0.4. */
+const SCAN_GAIN = 5.0;
 /** Distances (m) toward the sun at which terrain can shade a patch of wall. */
 const SUN_STEPS = [12, 26, 46, 74, 112, 165, 240, 340, 450];
 
@@ -19,11 +23,16 @@ const SUN_STEPS = [12, 26, 46, 74, 112, 165, 240, 340, 450];
  * Returns, per vertex, a vector pointing toward the surrounding sunlit rock whose length is how much light it
  * sends (packed to signed bytes). The 4th component is -1 to mark baked vertices: meshes without this attribute
  * read WebGL's default of +1 and keep the shader's generic bounce instead.
+ *
+ * `scan` (Kaibab) walks outward per azimuth and weighs each lit patch by the slice of the view it fills above
+ * the horizon so far, so tall walls across a wide canyon count and hidden rock does not. The other biomes keep the
+ * fixed-ring bake, which misses most steep walls.
  */
 export function createBounceBaker(
   grid: DemGridPayload,
   sunDir: { x: number; y: number; z: number },
-  sunStrength: number
+  sunStrength: number,
+  scan = false
 ): (positions: Float32Array) => Int8Array {
   const { dem, gw, gh, minX, minZ, spanX, spanZ, maxDemY } = grid;
   const cellX = spanX / (gw - 1);
@@ -48,6 +57,8 @@ export function createBounceBaker(
   const nx = new Float32Array(gw * gh);
   const ny = new Float32Array(gw * gh);
   const nz = new Float32Array(gw * gh);
+  /** `scan` only: how much sun reaches each cell, whichever way it faces. */
+  const sunVis = new Float32Array(scan ? gw * gh : 0);
   for (let z = 1; z < gh - 1; z++) {
     for (let x = 1; x < gw - 1; x++) {
       const i = z * gw + x;
@@ -56,6 +67,10 @@ export function createBounceBaker(
       const r = dem[i + 1];
       const b = dem[i - gw];
       const f = dem[i + gw];
+      if (scan) {
+        if (h > -900) sunVis[i] = sunVisible(x, z, h) * sunStrength;
+        continue;
+      }
       if (h < -900 || l < -900 || r < -900 || b < -900 || f < -900) continue;
       const gx = (l - r) / (2 * cellX);
       const gz = (b - f) / (2 * cellZ);
@@ -84,6 +99,59 @@ export function createBounceBaker(
     }
   }
 
+  const steps = SCAN_STEPS.length;
+  const scanX = new Float32Array(AZIMUTH_COUNT);
+  const scanZ = new Float32Array(AZIMUTH_COUNT);
+  for (let a = 0; a < AZIMUTH_COUNT; a++) {
+    const angle = (a / AZIMUTH_COUNT) * Math.PI * 2 + 0.2;
+    scanX[a] = Math.cos(angle);
+    scanZ[a] = Math.sin(angle);
+  }
+  const lit = { x: 0, y: 0, z: 0 };
+  const scanLight = (x: number, y: number, z: number): void => {
+    lit.x = 0;
+    lit.y = 0;
+    lit.z = 0;
+    for (let a = 0; a < AZIMUTH_COUNT; a++) {
+      let horizon = -1; // sine of the highest elevation reached so far
+      let prevD = 0;
+      let prevH = y;
+      let prevVis = -1;
+      for (let k = 0; k < steps; k++) {
+        const d = SCAN_STEPS[k];
+        const cx = Math.floor(x + (scanX[a] * d) / cellX);
+        const cz = Math.floor(z + (scanZ[a] * d) / cellZ);
+        if (cx < 0 || cz < 0 || cx >= gw || cz >= gh) break;
+        const i = cz * gw + cx;
+        const h = dem[i];
+        if (h < -900) continue;
+        // The ground between two samples is one face, so a cliff between them is lit as a cliff, not as the plateau
+        // behind its rim. It gets the mean sun of its foot and top.
+        const rise = h - prevH;
+        const run = d - prevD;
+        const vis = sunVis[i];
+        const sun = prevVis < 0 ? vis : (vis + prevVis) * 0.5;
+        prevD = d;
+        prevH = h;
+        prevVis = vis;
+        const dy = h - y;
+        const sin = dy / Math.sqrt(d * d + dy * dy);
+        if (sin <= horizon) continue;
+        const mid = Math.max(-0.95, (sin + horizon) * 0.5);
+        const slice = sin - horizon;
+        horizon = sin;
+        const facing = (-rise * (scanX[a] * sunDir.x + scanZ[a] * sunDir.z) + run * sunDir.y) / Math.sqrt(rise * rise + run * run);
+        // k = 0 is the viewer's own slope: it cannot light itself
+        if (k === 0 || sun <= 0 || facing <= 0.02) continue;
+        const flat = Math.sqrt(1 - mid * mid);
+        const light = (facing * sun * slice * SCAN_GAIN) / AZIMUTH_COUNT;
+        lit.x += scanX[a] * flat * light;
+        lit.y += mid * light;
+        lit.z += scanZ[a] * flat * light;
+      }
+    }
+  };
+
   return (positions) => {
     const count = positions.length / 3;
     const out = new Int8Array(count * 4);
@@ -94,7 +162,13 @@ export function createBounceBaker(
       let bx = 0;
       let by = 0;
       let bz = 0;
-      for (let k = 0; k < taps; k++) {
+      if (scan) {
+        scanLight(x, y, z);
+        bx = lit.x;
+        by = lit.y;
+        bz = lit.z;
+      }
+      for (let k = 0; !scan && k < taps; k++) {
         const cx = Math.floor(x + offX[k] / cellX);
         const cz = Math.floor(z + offZ[k] / cellZ);
         if (cx < 0 || cz < 0 || cx >= gw || cz >= gh) continue;

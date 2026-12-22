@@ -59,7 +59,7 @@ const FAR_COL_STEP = 3;
  * detail, and any point only one of the two has would open a sliver of sky between them.
  * On mountain biomes, outer ridge columns stay dense so distant mountain silhouettes never alias into coarse spikes.
  */
-function createFarIndex(numRows: number, totalCols: number, outerRidgeCols = 3): THREE.BufferAttribute {
+function createFarIndex(numRows: number, totalCols: number, outerRidgeCols = 3, farCols?: number[]): THREE.BufferAttribute {
   const isMountain = outerRidgeCols > 3;
   const rowStep = isMountain ? (IS_MOBILE_LITE ? 3 : numRows <= 48 ? 2 : 3) : FAR_ROW_STEP;
   const rows: number[] = [];
@@ -67,7 +67,9 @@ function createFarIndex(numRows: number, totalCols: number, outerRidgeCols = 3):
   rows.push(numRows - 1);
 
   const cols: number[] = [];
-  if (isMountain) {
+  if (farCols) {
+    cols.push(...farCols);
+  } else if (isMountain) {
     const outerStep = IS_MOBILE_LITE ? 2 : 1;
     const flankEndL = Math.min(totalCols - 1, outerRidgeCols + 12);
     const flankStartR = Math.max(0, totalCols - 1 - outerRidgeCols - 12);
@@ -278,7 +280,7 @@ function createCanyonWorldAssembler(
     group.add(mesh);
     const farGeo = new THREE.BufferGeometry();
     for (const [name, attribute] of Object.entries(geo.attributes)) farGeo.setAttribute(name, attribute);
-    farGeo.setIndex(createFarIndex(ch.numRows, ch.totalCols, ch.outerRidgeCols));
+    farGeo.setIndex(createFarIndex(ch.numRows, ch.totalCols, ch.outerRidgeCols, ch.farCols));
     farGeo.boundingBox = geo.boundingBox;
     farGeo.boundingSphere = geo.boundingSphere;
     const farMesh = new THREE.Mesh(farGeo, rockMaterial);

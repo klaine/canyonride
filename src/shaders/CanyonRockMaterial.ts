@@ -902,6 +902,17 @@ vec4 sampleBioHex(sampler2D tex, vec2 uv, vec2 dx, vec2 dy, out vec2 domUv, out 
   return res;
 }
 
+// Jointed-block map on a wall: x = metres along, y = metres up the strata (both already scaled to tiles). Every tile row
+// slides sideways by its own hash and every other one is mirrored; the row seam is a bed contact, so nothing shows.
+vec4 wallBlockTap(sampler2D tex, vec2 uv, vec2 dx, vec2 dy, float salt) {
+  float row = floor(uv.y);
+  vec2 h = canyonHash22(vec2(row, salt));
+  float f = h.y < 0.5 ? -1.0 : 1.0;
+  vec4 s = textureGrad(tex, vec2(uv.x * f + h.x, uv.y), vec2(dx.x * f, dx.y), vec2(dy.x * f, dy.y));
+  if (f < 0.0) s.r = 1.0 - s.r;
+  return s;
+}
+
 // Cap desktop triplanar hex sampling to the top-2 dominant axes (~33% fewer texture fetches on 45-deg cliff bevels)
 vec3 topTwoTriWeights(vec3 triW) {
   vec3 actW = step(vec3(0.045), triW) * triW;
@@ -1109,7 +1120,7 @@ export function createCanyonRockMaterial(
   });
 
   mat.customProgramCacheKey = () =>
-    `canyon-geology-v15-${suffix}-${isFarHorizon ? 'far' : 'near'}-${mobileLite ? 'mob' : 'dsk'}${rockDbg('-dbg')}`;
+    `canyon-geology-v19-${suffix}-${isFarHorizon ? 'far' : 'near'}-${mobileLite ? 'mob' : 'dsk'}${rockDbg('-dbg')}`;
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uStrataLUT = uniforms.uStrataLUT;
@@ -1171,6 +1182,7 @@ export function createCanyonRockMaterial(
            attribute float aWallFlat;
            varying vec4 vBounce;
            varying vec4 vWallMeta;
+           varying float vWallS;
            varying float vWallFlat;
            varying float vRut;
            varying float vSurface;
@@ -1208,6 +1220,7 @@ export function createCanyonRockMaterial(
            vSurface = aTrailInfo.w - 1.0;
            vBounce = aBounce;
            vWallMeta = aWallMeta;
+           vWallS = uv.y * 50.0;
            vWallFlat = aWallFlat;
            vGeoMeta = aGeoMeta;
            vRockExtra = vec4(1.0, -999.0, -999.0, 0.0);
@@ -1288,6 +1301,7 @@ export function createCanyonRockMaterial(
           varying float vSurface;
           varying vec4 vBounce;
           varying vec4 vWallMeta;
+          varying float vWallS; // metres along the canyon (terrain uv.y / 0.02)
           varying float vWallFlat;
         #endif
         uniform float uWetness;
@@ -1540,6 +1554,9 @@ export function createCanyonRockMaterial(
         float biomeDetailAO = 1.0;
         float propContactSoften = 0.0;
         float rainPuddleMask = 0.0;
+        // Kaibab terrain: 1 where the jointed-block map is laid along the wall (see WALL BLOCKS), and its tone
+        float wallBlockW = 0.0;
+        float wallBlockTone = 1.0;
         float alpineGrassMask = 0.0;
         float snowMask = 0.0;
         float glacialIceMask = 0.0;
@@ -1548,6 +1565,17 @@ export function createCanyonRockMaterial(
           // Pure 3D world-locked coordinates (zero camera-perspective UV sliding or dFdx/dFdy mip swimming on close gorge walls!)
           vec3 rockSamplePos = wPos;
           float scA = 0.074;
+          #ifdef CANYON_HAS_TRAIL
+            // Metres along the wall per metre of vWallS, signed: + where wallTan points down the canyon. Small on faces
+            // that look along the canyon, where vWallS hardly changes and the blocks would smear, so they fade there.
+            vec2 wsDs = vec2(dFdx(vWallS), dFdy(vWallS));
+            vec2 wsDt = vec2(dot(dFdx(wPos.xz), wallTan), dot(dFdy(wPos.xz), wallTan));
+            float wsGrad = dot(wsDs, wsDt) / max(dot(wsDt, wsDt), 1e-8);
+            if (uBiomeParams.x < 0.5) wallBlockW = cliffVertical * smoothstep(0.25, 0.5, abs(wsGrad)) * (1.0 - rubbleMask * 0.8);${rockDbg(`
+            #ifdef CANYON_ROCK_DEBUG
+              if (RDBG(16)) wallBlockW = 0.0;
+            #endif`)}
+          #endif
 
           #ifdef CANYON_MOBILE_LITE
             // Fast-compiling mobile triplanar rock path (~10x fewer texture instructions for instant iOS Metal PSO compile!)
@@ -1767,7 +1795,7 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
             // (about half are faint) that also pinches out along the wall (~12 m noise), and each thin bed a hashed
             // tone of +-9%. Beds round off toward their partings and the parting is a groove; both are widened to the
             // pixel footprint with their strength scaled down. None within ~1 m of a table contact (its lip rules).
-            float subBedW = partLedgeW * smoothstep(2.0, 5.0, bedThick) * smoothstep(0.5, 1.4, bedData.r) * (1.0 - isMountainBiome);${rockDbg(`
+            float subBedW = partLedgeW * smoothstep(2.0, 5.0, bedThick) * smoothstep(0.5, 1.4, bedData.r) * (1.0 - isMountainBiome) * (1.0 - wallBlockW * 0.75);${rockDbg(`
             #ifdef CANYON_ROCK_DEBUG
               if (RDBG(134217728)) subBedW = 0.0;
             #endif`)}
@@ -1865,6 +1893,9 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
             #ifdef CANYON_ROCK_DEBUG
               if (RDBG(16)) bioFade = 0.0;
             #endif`)}
+            #ifdef CANYON_HAS_TRAIL
+              if (uBiomeParams.x < 0.5) bioFade = 0.0;
+            #endif
             if (bioFade > 0.01) {
               // ~60 m patches (a lattice of its own, rising with height so vertical walls vary too) inside ~220 m
               // zones, so whole walls can fall outside: the detail is strong in about a third of the rock and nearly
@@ -1957,6 +1988,72 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
           }
           #endif
 
+          // --- WALL BLOCKS (Kaibab terrain): beds and joints laid along the wall and up the strata, at two scales ---
+          #ifdef CANYON_HAS_TRAIL
+          {
+            vec2 wbM = vec2(vWallS, hStrat);
+            vec2 wbDx = dFdx(wbM), wbDy = dFdy(wbM);
+            if (wallBlockW > 0.02) {
+              vec3 wbT = vec3(wallTan.x, 0.0, wallTan.y) * sign(wsGrad);
+              vec3 wbV = normalize(cameraPosition - wPos);
+              vec3 wbS = normalize(uSunDir);
+              // Soft shale breaks into smaller, shallower pieces than the cliff formers
+              float wbHard = mix(0.45, 1.0, smoothstep(0.28, 0.70, formationHardness));
+              // Jointing comes in swarms: ~40-90 m stretches are well broken, others stay massive
+              float wbSwarm = smoothstep(0.32, 0.66, canyonFbm2(wbM * vec2(0.016, 0.021) + 17.3));
+
+              // Large joints: the same map at ~62 m, so big faces break into buttress-sized blocks out to ~900 m
+              float wbFar = (1.0 - smoothstep(450.0, 900.0, camDist)) * wallBlockW * wbHard * mix(0.30, 0.85, 1.0 - wbSwarm);
+              float bigTone = 1.0;
+              if (wbFar > 0.02) {
+                const float scB = 0.0162;
+                vec4 big = wallBlockTap(uBiomeRockDetail, wbM * scB, wbDx * scB, wbDy * scB, 31.0);
+                vec2 bn = (big.rg * 2.0 - 1.0) * wbFar;
+                chiselFacetOffW += (wbT * bn.x + vec3(0.0, bn.y * 0.45, 0.0)) * 0.85;
+                bigTone = mix(1.0, 0.80 + big.b * 0.34, wbFar);
+                chiselJointAO *= 1.0 - big.a * 0.42 * wbFar;
+              }
+
+              // Blocks of 0.5-4 m, with parallax so cracks and set-back blocks have real depth close up
+              float wbNear = (1.0 - smoothstep(35.0, 120.0, camDist)) * wallBlockW * wbHard * mix(0.60, 1.0, wbSwarm);
+              if (wbNear > 0.02) {
+                const float scN = 0.075;
+                const float wbDepthM = 0.55;
+                vec2 wbUv = wbM * scN;
+                vec2 gx = wbDx * scN, gy = wbDy * scN;
+                #ifndef CANYON_MOBILE_LITE
+                float wbPar = (1.0 - smoothstep(22.0, 45.0, camDist)) * wbNear;
+                if (wbPar > 0.02) {
+                  vec2 slide = vec2(dot(wbV, wbT) * abs(wsGrad), wbV.y) / max(dot(wbV, wNorm), 0.35) * (wbDepthM * scN * wbPar);
+                  vec2 base = wbUv;
+                  for (int k = 0; k < 3; k++) {
+                    float pd = 1.0 - wallBlockTap(uBiomeRockDetail, wbUv, gx, gy, 7.0).b;
+                    wbUv = mix(wbUv, base - slide * pd, 0.7);
+                  }
+                }
+                #endif
+                vec4 blk = wallBlockTap(uBiomeRockDetail, wbUv, gx, gy, 7.0);
+                vec2 kn = (blk.rg * 2.0 - 1.0) * wbNear;
+                microOffW += (wbT * kn.x + vec3(0.0, kn.y, 0.0)) * 1.15;
+                biomeDetailAO = mix(1.0, clamp(0.50 + blk.b * 0.74, 0.35, 1.08) * (1.0 - blk.a * 0.55), wbNear);
+                wallBlockTone = mix(1.0, 0.74 + blk.b * 0.42, wbNear);
+                #ifndef CANYON_MOBILE_LITE
+                // Sun shadows cast by proud blocks and into cracks
+                float wbShF = (1.0 - smoothstep(35.0, 80.0, camDist)) * wbNear;
+                float wbSn = dot(wbS, wNorm);
+                if (wbShF > 0.02 && wbSn > 0.02) {
+                  vec2 sunUv = vec2(dot(wbS, wbT) * abs(wsGrad), wbS.y) / max(wbSn, 0.22) * (wbDepthM * scN);
+                  float so1 = wallBlockTap(uBiomeRockDetail, wbUv + sunUv * 0.12, gx, gy, 7.0).b - blk.b - 0.12;
+                  float so2 = wallBlockTap(uBiomeRockDetail, wbUv + sunUv * 0.30, gx, gy, 7.0).b - blk.b - 0.30;
+                  microSunShadow *= 1.0 - clamp(max(so1, so2) * 6.0, 0.0, 0.70) * wbShF;
+                }
+                #endif
+              }
+              wallBlockTone *= bigTone;
+            }
+          }
+          #endif
+
           #ifndef CANYON_FAR_MESA
             // Rock-locked normal-map horizon self-shadowing (zero extra texture fetches & 100% locked to hex cracks!)
             if (cliffVertical > 0.15 && camDist < 260.0) {
@@ -2040,7 +2137,7 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
         }
 
         float rockCavityAO = clamp(mix(0.24, 1.0, rockArm.x) * chiselJointAO * biomeDetailAO, 0.16, 1.0);
-        vec3 bedrockAlbedo = strataSample.rgb * (1.0 + subBedTone) * rockDetailMult * mix(0.76, 1.0, chiselJointAO);
+        vec3 bedrockAlbedo = strataSample.rgb * (1.0 + subBedTone) * wallBlockTone * rockDetailMult * mix(0.76, 1.0, chiselJointAO);
         // Apply biome-specific geological feature coloring (quartz veins, calcite marble swirls, chalk flutes, mud cracks)
         if (biomeFeatureMask > 0.01) {
           float featMix = clamp(biomeFeatureMask * uBiomeParams.z * (1.0 - rubbleMask * 0.45), 0.0, 0.62);
@@ -3011,6 +3108,7 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
           float bounceFacing = clamp(dot(finalWorldNormal.xz, awayFromSun) * 0.78 + 0.22, 0.0, 1.0) * (1.0 - slopeUp * 0.62);
           float downFacing = clamp(0.5 - 0.5 * finalWorldNormal.y, 0.0, 1.0);
           vec3 bounceLight = (uBiomeBounceColor * 1.65) * (bounceFacing * 0.30 + downFacing * 0.14);
+          float bounceAO = finalAO;
           #ifdef CANYON_HAS_TRAIL
             // Baked: real light from the sunlit rock around this spot, tinted by the local stone (BounceLight.ts)
             if (vBounce.w < 0.0) {
@@ -3018,9 +3116,19 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
               float bounceFace = max(0.0, dot(finalWorldNormal, vBounce.xyz / max(bounceAmt, 1e-4))) * 0.8 + 0.2;
               vec3 wallTint = mix(vec3(0.96, 0.72, 0.52), strataSample.rgb / max(stLum, 0.06), 0.2);
               bounceLight = wallTint * (bounceAmt * bounceFace * 1.25 + 0.045 + downFacing * 0.05);
+              if (uBiomeParams.x < 0.5) {
+                // Kaibab: light keeps bouncing between lit walls, so some of it arrives from every side, and pale rock
+                // around a crack lights the crack (AO acts less on it than on sky light)
+                bounceLight = wallTint * (bounceAmt * (bounceFace * 1.35 + 0.22) + 0.075 + downFacing * 0.05);
+                bounceAO = sqrt(clamp(finalAO, 0.0, 1.0));
+                // The eye opens up in shade: lift it there only, so sunlit faces keep their contrast
+                const vec3 lumW = vec3(0.2126, 0.7152, 0.0722);
+                float directShare = dot(reflectedLight.directDiffuse, lumW) / max(dot(diffuseColor.rgb, lumW), 1e-3);
+                bounceLight *= 1.0 + 0.8 * (1.0 - smoothstep(0.04, 0.45, directShare));
+              }
             }
           #endif
-          reflectedLight.indirectDiffuse += diffuseColor.rgb * bounceLight * finalAO * macroAlcoveAO;
+          reflectedLight.indirectDiffuse += diffuseColor.rgb * bounceLight * bounceAO * macroAlcoveAO;
           #ifdef CANYON_HAS_TRAIL
             // A desert trail down in the canyon sees far more sunlit wall than the slot of sky above it, so in shade its
             // dust should not turn sky-blue slate: take most of the blue cast out of the light it gets there
