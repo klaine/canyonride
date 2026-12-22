@@ -1543,7 +1543,12 @@ export function createCanyonRockMaterial(
                 // macroNoise patches (no extra noise or tap).
                 vec2 mBioUv = triW.y > 0.5 ? (rockSamplePos.xz * 0.12 + vec2(0.19, 0.37)) : (triW.x > triW.z ? rockSamplePos.zy * 0.12 + vec2(0.61, 0.08) : rockSamplePos.xy * 0.12 + vec2(0.43, 0.71));
                 vec4 mBio = texture2D(uBiomeRockDetail, mBioUv);
-                float mBioFade = (1.0 - smoothstep(45.0, 120.0, camDist)) * mix(0.15, 1.0, smoothstep(0.42, 0.64, macroNoise));
+                // As on desktop, the net is uneven inside a patch (a few metres, from the 19 m noise phase-warping two
+                // waves, no extra noise) and loses about a third of its contrast past ~10 m
+                float mCrackDen = smoothstep(0.30, 0.80, 0.5 + 0.5 * sin(wPos.y * 0.71 + dot(wPos.xz, vec2(0.23, -0.19)) + midNoise * 11.0) *
+                  sin(dot(wPos.xz, vec2(0.17, 0.21)) - wPos.y * 0.37 + macroNoise * 9.0));
+                float mBioFade = (1.0 - smoothstep(45.0, 120.0, camDist)) * mix(0.15, 1.0, smoothstep(0.42, 0.64, macroNoise)) *
+                  mix(1.0, 0.66, smoothstep(5.0, 12.0, camDist)) * mix(0.30, 1.0, mCrackDen);
                 biomeFeatureMask = clamp(mBio.a * uBiomeParams.z * mBioFade, 0.0, 1.0);
                 biomeDetailAO = mix(1.0, 0.76 + mBio.b * 0.34, mBioFade * 0.45);
               }
@@ -1768,6 +1773,12 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
               // Where the X and Z projections hand over, oriented features (flutes, joints) kink along the seam:
               // fade them out there
               bioPatch *= 1.0 - smoothstep(0.18, 0.30, min(triW.x, triW.z));
+              // Inside a patch the net is uneven too: a ~4 m mask, stretched along the beds on walls (height varies it
+              // faster than distance along the wall), gathers the cracks on some joints and beds and lets them die
+              // out between (crackDen 0..1: strength, and which of the fainter lines survive). The lines also lose
+              // about a third of their contrast past ~10 m, where an even dark net otherwise reads as wallpaper.
+              float crackDen = smoothstep(0.22, 0.72, canyonNoise2(wPos.xz * 0.24 + wPos.y * vec2(0.33, -0.29) + vec2(7.9, 3.3)));
+              float crackContrast = mix(1.0, 0.66, smoothstep(5.0, 12.0, camDist));
               vec3 bActW = topTwoTriWeights(triW);
               float bHeight = 0.0;
               float bFeat = 0.0;
@@ -1777,7 +1788,7 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
               float bHy = 0.5;
               float bHz = 0.5;
               vec3 bWorldOff = vec3(0.0);
-              float bNorScale = uBiomeParams.w * bioFade * mix(0.06, 1.0, bioPatch);
+              float bNorScale = uBiomeParams.w * bioFade * mix(0.06, 1.0, bioPatch) * mix(0.35, 1.0, crackDen);
 
               if (bActW.x > 0.0) {
                 vec4 sx = sampleBioHex(uBiomeRockDetail, bUvX, bDxX, bDyX, bDomUvX, bDomFx, bHx);
@@ -1801,14 +1812,16 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
                 bFeat += sz.a * bActW.z;
               }
 
-              float bioPatchFade = bioFade * mix(0.02, 1.0, bioPatch);
+              float bioPatchFade = bioFade * mix(0.02, 1.0, bioPatch) * crackContrast;
+              // Sparse stretches keep only the strongest lines (the feature mask squared and faded), dense ones all
+              bFeat = mix(bFeat * bFeat * 0.35, bFeat, crackDen);
               biomeFeatureMask = bFeat * bioPatchFade;
-              biomeDetailAO = mix(1.0, clamp(0.54 + bHeight * 0.56, 0.42, 1.05), bioPatchFade * 0.72);
+              biomeDetailAO = mix(1.0, clamp(0.54 + bHeight * 0.56, 0.42, 1.05), bioPatchFade * 0.72 * mix(0.40, 1.0, crackDen));
               microOffW += bWorldOff * 0.78;
 
               // World-locked sun horizon self-shadowing across biome rock joints, flutes & mud-cracks (zero view-angle
               // swimming), traced in the dominant axis's dominant hex cell so it matches the relief drawn there
-              float bioShadowFade = (1.0 - smoothstep(25.0, 60.0, camDist)) * mix(0.06, 1.0, bioPatch);
+              float bioShadowFade = (1.0 - smoothstep(25.0, 60.0, camDist)) * mix(0.06, 1.0, bioPatch) * crackContrast * mix(0.35, 1.0, crackDen);
               if (bioShadowFade > 0.02) {
                 vec3 sdB = normalize(uSunDir);
                 vec2 sUv;
