@@ -60,6 +60,8 @@ export const ROCK_DEBUG_BITS = {
   bedToneNearOff: 16777216,
   /** Near parting ledges off (inside 130 m, small steps at partings between beds of the same hardness) */
   partLedgeNearOff: 33554432,
+  /** Near varnish runnels off (inside 110 m, thin dark runnels inside a lighter streak stain) */
+  varnishRunnelOff: 67108864,
   /** Near sub-beds off (inside 130 m, thin hashed beds with partings and tones inside table beds 2 m+ thick) */
   subBedNearOff: 134217728,
 } as const;

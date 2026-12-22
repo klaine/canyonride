@@ -2166,6 +2166,18 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
             float sEdge = mix(0.035, 0.18, smoothstep(160.0, 650.0, camDist));
             // Crisp edge, darker core
             float sCore = smoothstep(sThr - sEdge, sThr + sEdge, streakV) * (0.6 + 0.4 * smoothstep(sThr, sThr + 0.16, streakV));
+            // Near (inside 45-110 m) a ~6 m streak is a broad smudge: there it is a light stain carrying the dark,
+            // 0.2-0.5 m runnels, the contours of a ~1.6 m value noise along the wall (plumb, wandering with sXZ),
+            // only inside the streak
+            float thinStreakW = 1.0 - smoothstep(45.0, 110.0, camDist);${rockDbg(`
+            #ifdef CANYON_ROCK_DEBUG
+              if (RDBG(67108864)) thinStreakW = 0.0;
+            #endif`)}
+            if (thinStreakW > 0.0 && sCore > 0.0) {
+              float runN = canyonNoise2(sXZ * 0.62 + vec2(wPos.y * 0.02 + warpV * 0.9, 31.7));
+              float runnel = 1.0 - smoothstep(0.035, 0.11 + 0.05 * streakLen, abs(runN - 0.5));
+              sCore *= mix(1.0, mix(0.34, 1.15, runnel), thinStreakW);
+            }
             float sFade = 1.0 - sFall * mix(0.5, 1.0, sFall);
             // Far away (no streaks resolved) the tone also fades down from the lip, so a thin hard band under a
             // pour-off reads as a stain hanging from its lip rather than a filled box
