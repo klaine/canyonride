@@ -7,6 +7,7 @@ import type {
   SolidStructureColliderData,
 } from './WorldObstacles';
 import { SeededRandom } from '../core/SeededRandom';
+import { buildFallenShape, type FallenShapeKind } from './FallenBlockShapes';
 import { createFallenTrunkGeometry, placeHazards } from './HazardProps';
 import { buildTurnSigns, createWarningBoardTexture } from './TurnSigns';
 import { buildBiomeFormations } from './BiomeFormations';
@@ -279,6 +280,115 @@ function createSculptedRockGeometry(
   geo.setAttribute('aVertexAO', new THREE.BufferAttribute(vertAO, 1));
   geo.computeVertexNormals();
   return geo;
+}
+
+interface BrokenRockPart {
+  kind: FallenShapeKind;
+  seed: number;
+  /** Centre, edge lengths (before the whole rock is fitted to its box) and turn about y. */
+  at: [number, number, number];
+  size: [number, number, number];
+  yaw: number;
+}
+
+/**
+ * Outcrops and loose trail rock as angular broken blocks (FallenBlockShapes polyhedra): beds stacked with
+ * slightly different outlines, or a block with a piece fallen off it. `box` is x/y/z min, max of the whole rock,
+ * which placement (rockExtents) relies on. Keyed by the same variant seeds as createSculptedRockGeometry.
+ */
+const BROKEN_ROCKS: Record<number, { box: [number, number, number, number, number, number]; parts: BrokenRockPart[] }> = {
+  // Three beds, each stepped back from the one below
+  1: {
+    box: [-1.16, 1.09, -0.8, 0.64, -1.01, 1.2],
+    parts: [
+      { kind: 'block', seed: 41, at: [0, -0.4, 0], size: [2.1, 0.72, 1.95], yaw: 0 },
+      { kind: 'slab', seed: 42, at: [0.12, 0.08, -0.1], size: [1.75, 0.42, 1.7], yaw: 0.22 },
+      { kind: 'block', seed: 43, at: [-0.2, 0.42, 0.08], size: [1.2, 0.46, 1.25], yaw: -0.3 },
+    ],
+  },
+  // A tall jointed block with a piece fallen off one side
+  2: {
+    box: [-0.94, 0.82, -0.76, 0.58, -1.08, 1.01],
+    parts: [
+      { kind: 'split', seed: 44, at: [-0.12, 0, -0.18], size: [1.5, 1.35, 1.6], yaw: 0.15 },
+      { kind: 'chunk', seed: 45, at: [0.45, -0.38, 0.7], size: [0.9, 0.62, 0.8], yaw: 0.7 },
+    ],
+  },
+  // A hard cap bed overhanging a softer, narrower one
+  3: {
+    box: [-1.5, 1.41, -0.69, 0.48, -1.26, 1.26],
+    parts: [
+      { kind: 'block', seed: 46, at: [-0.1, -0.35, 0], size: [2.1, 0.75, 1.85], yaw: 0.1 },
+      { kind: 'slab', seed: 47, at: [0.05, 0.2, 0.02], size: [2.85, 0.5, 2.45], yaw: -0.06 },
+    ],
+  },
+  21: {
+    box: [-1.08, 1.17, -0.68, 0.72, -0.9, 1.02],
+    parts: [{ kind: 'chunk', seed: 48, at: [0, 0, 0], size: [1, 1, 1], yaw: 0 }],
+  },
+  22: {
+    box: [-1.02, 1.17, -0.49, 0.22, -0.9, 1.1],
+    parts: [{ kind: 'slab', seed: 49, at: [0, 0, 0], size: [1, 1, 1], yaw: 0 }],
+  },
+  23: {
+    box: [-1.19, 0.99, -0.65, 0.75, -0.91, 0.77],
+    parts: [{ kind: 'chunk', seed: 50, at: [0, 0, 0], size: [1, 1, 1], yaw: 0 }],
+  },
+};
+
+function createBrokenRockGeometry(variantSeed: number, detail: 1 | 2): THREE.BufferGeometry {
+  const { box, parts } = BROKEN_ROCKS[variantSeed];
+  const pos: number[] = [];
+  const nor: number[] = [];
+  const ao: number[] = [];
+  const idx: number[] = [];
+  for (const part of parts) {
+    const shape = buildFallenShape(part.kind, part.seed, detail);
+    const base = pos.length / 3;
+    const c = Math.cos(part.yaw);
+    const sn = Math.sin(part.yaw);
+    const [sx, sy, sz] = part.size;
+    for (let i = 0; i < shape.ao.length; i++) {
+      const x = shape.positions[i * 3] * sx;
+      const z = shape.positions[i * 3 + 2] * sz;
+      pos.push(part.at[0] + x * c + z * sn, part.at[1] + shape.positions[i * 3 + 1] * sy, part.at[2] - x * sn + z * c);
+      const nx = shape.normals[i * 3] / sx;
+      const nz = shape.normals[i * 3 + 2] / sz;
+      nor.push(nx * c + nz * sn, shape.normals[i * 3 + 1] / sy, -nx * sn + nz * c);
+      ao.push(shape.ao[i]);
+    }
+    for (const i of shape.index) idx.push(base + i);
+  }
+  // Fit the whole rock to its box; normals take the inverse scale
+  for (let a = 0; a < 3; a++) {
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (let i = a; i < pos.length; i += 3) {
+      lo = Math.min(lo, pos[i]);
+      hi = Math.max(hi, pos[i]);
+    }
+    const k = (box[a * 2 + 1] - box[a * 2]) / (hi - lo);
+    for (let i = a; i < pos.length; i += 3) {
+      pos[i] = box[a * 2] + (pos[i] - lo) * k;
+      nor[i] /= k;
+    }
+  }
+  const height = box[3] - box[2];
+  for (let i = 0; i < ao.length; i++) ao[i] *= 0.72 + 0.28 * Math.min(1, ((pos[i * 3 + 1] - box[2]) / height) * 1.6);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  geo.setAttribute('aVertexAO', new THREE.Float32BufferAttribute(ao, 1));
+  geo.setIndex(idx);
+  geo.normalizeNormals();
+  return geo;
+}
+
+/** The rock mesh of a variant: broken blocks where there are any, else water-worn / dripstone sculpting. */
+function createRockVariantGeometry(variantSeed: number, archetype: RockArchetype, detail: number): THREE.BufferGeometry {
+  if (!BROKEN_ROCKS[variantSeed]) return createSculptedRockGeometry(variantSeed, archetype, detail);
+  // Only the near outcrops on desktop (detail 3) get subdivided faces
+  return createBrokenRockGeometry(variantSeed, detail >= 3 ? 2 : 1);
 }
 
 interface FoliageSprigTextures {
@@ -1302,23 +1412,23 @@ function getCachedRockGeos(
   if (existing) return existing;
 
   const rockVariants = [
-    createSculptedRockGeometry(1, 'canyon_block', heroDetail),
-    createSculptedRockGeometry(2, 'canyon_block', heroDetail),
-    createSculptedRockGeometry(3, 'cliff_overhang', heroDetail),
-    createSculptedRockGeometry(11, 'river_boulder', heroDetail),
-    createSculptedRockGeometry(12, 'river_boulder', heroDetail),
-    createSculptedRockGeometry(21, 'trail_cobble', cobbleDetail),
-    createSculptedRockGeometry(22, 'trail_flagstone', cobbleDetail),
-    createSculptedRockGeometry(23, 'trail_cobble', 1),
-    createSculptedRockGeometry(31, 'cave_stalagmite', heroDetail),
+    createRockVariantGeometry(1, 'canyon_block', heroDetail),
+    createRockVariantGeometry(2, 'canyon_block', heroDetail),
+    createRockVariantGeometry(3, 'cliff_overhang', heroDetail),
+    createRockVariantGeometry(11, 'river_boulder', heroDetail),
+    createRockVariantGeometry(12, 'river_boulder', heroDetail),
+    createRockVariantGeometry(21, 'trail_cobble', cobbleDetail),
+    createRockVariantGeometry(22, 'trail_flagstone', cobbleDetail),
+    createRockVariantGeometry(23, 'trail_cobble', 1),
+    createRockVariantGeometry(31, 'cave_stalagmite', heroDetail),
   ];
   const rockVariantsFar = [
-    createSculptedRockGeometry(1, 'canyon_block', farBoulderDetail),
-    createSculptedRockGeometry(2, 'canyon_block', farBoulderDetail),
-    createSculptedRockGeometry(3, 'cliff_overhang', farBoulderDetail),
-    createSculptedRockGeometry(11, 'river_boulder', farBoulderDetail),
-    createSculptedRockGeometry(12, 'river_boulder', farBoulderDetail),
-    createSculptedRockGeometry(31, 'cave_stalagmite', farBoulderDetail),
+    createRockVariantGeometry(1, 'canyon_block', farBoulderDetail),
+    createRockVariantGeometry(2, 'canyon_block', farBoulderDetail),
+    createRockVariantGeometry(3, 'cliff_overhang', farBoulderDetail),
+    createRockVariantGeometry(11, 'river_boulder', farBoulderDetail),
+    createRockVariantGeometry(12, 'river_boulder', farBoulderDetail),
+    createRockVariantGeometry(31, 'cave_stalagmite', farBoulderDetail),
   ];
   const rockExtents = rockVariants.map((geo) => {
     geo.computeBoundingBox();
@@ -1366,7 +1476,7 @@ async function warmCachedRockGeosAsync(
       for (const g of rockVariants) g.dispose();
       return false;
     }
-    rockVariants.push(createSculptedRockGeometry(seed, arch, detail));
+    rockVariants.push(createRockVariantGeometry(seed, arch, detail));
     await budget.yieldIfNeeded();
   }
   const rockVariantsFar: THREE.BufferGeometry[] = [];
@@ -1376,7 +1486,7 @@ async function warmCachedRockGeosAsync(
       for (const g of rockVariantsFar) g.dispose();
       return false;
     }
-    rockVariantsFar.push(createSculptedRockGeometry(seed, arch, detail));
+    rockVariantsFar.push(createRockVariantGeometry(seed, arch, detail));
     await budget.yieldIfNeeded();
   }
   const rockExtents = rockVariants.map((geo) => {
@@ -1619,6 +1729,33 @@ function createCanyonPropsBuilder(
   const signLanternPositions: THREE.Vector3[] = [];
   const trackClearance = new TrackClearanceIndex(path);
 
+  const laneVert = new THREE.Vector3();
+  /** How far (m) a rock on `side` (+-1 along right2D) reaches past a line 0.2 m outside the trail edge, within 3 m along it. */
+  const laneIntrusion = (
+    geo: THREE.BufferGeometry,
+    matrix: THREE.Matrix4,
+    s: number,
+    branch: PathBranch,
+    side: number,
+    ledgeY: number
+  ): number => {
+    const lanes = [-3, 0, 3].map((ds) => path.samplePath(Math.max(0, Math.min(path.totalLength, s + ds)), branch));
+    const pos = geo.attributes.position;
+    let worst = 0;
+    for (let i = 0; i < pos.count; i++) {
+      laneVert.fromBufferAttribute(pos as THREE.BufferAttribute, i).applyMatrix4(matrix);
+      if (laneVert.y < ledgeY - 0.3) continue;
+      for (const l of lanes) {
+        const dx = laneVert.x - l.trailPos.x;
+        const dz = laneVert.z - l.trailPos.z;
+        // Only the lane cross-section this vertex sits beside
+        if (Math.abs(dx * -l.right2D.z + dz * l.right2D.x) > 1.6) continue;
+        worst = Math.max(worst, l.halfWidth + 0.2 - (dx * l.right2D.x + dz * l.right2D.z) * side);
+      }
+    }
+    return worst;
+  };
+
   const populateChunk = (ci: number) => {
     const sStart = ci * chunkSpan;
     const sEnd = (ci + 1) * chunkSpan;
@@ -1753,7 +1890,7 @@ function createCanyonPropsBuilder(
         const inRad = Math.max(inSX, inSZ) * 1.28;
         const innerD = path.isCircuit
           ? -wallSign * (ps.halfWidth + 0.45 + inRad * 0.55 + propRng.range(0.0, 0.5))
-          : -wallSign * (ps.halfWidth + 0.65 + inRad * 0.92 + propRng.range(0.0, 1.2));
+          : -wallSign * (ps.halfWidth + 0.55 + inRad * 0.86 + propRng.range(0.0, 0.35)); // (the cliff foot is ~1.4 m out)
         const inX = ps.trailPos.x + ps.right2D.x * innerD;
         const inZ = ps.trailPos.z + ps.right2D.z * innerD;
         let placeInner = true;
@@ -1782,9 +1919,17 @@ function createCanyonPropsBuilder(
           );
           dummy.scale.set(inSX, inSY, inSZ);
           dummy.updateMatrix();
-          const inLit = sampleRockLit(inX, ps.ledgeY + 0.6, inZ);
           // Broad-based canyon_block variants (0 or 1) on circuits & mountain slopes so outcrops never cantilever into thin air
-          pushRock(path.isCircuit || effTheme.isColdMountain ? propRng.int(0, 1) : propRng.int(0, 2), inLit.shadowDeficit, inLit.skyDeficit, -999, ps.ledgeY);
+          const inVariant = path.isCircuit || effTheme.isColdMountain ? propRng.int(0, 1) : propRng.int(0, 2);
+          // Angular corners reach further than the radius estimate: slide the block out until all of it clears the lane
+          const intrusion = laneIntrusion(rockVariants[inVariant], dummy.matrix, s, branch, -wallSign, ps.ledgeY);
+          if (intrusion > 0) {
+            dummy.position.x += ps.right2D.x * -wallSign * intrusion;
+            dummy.position.z += ps.right2D.z * -wallSign * intrusion;
+            dummy.updateMatrix();
+          }
+          const inLit = sampleRockLit(inX, ps.ledgeY + 0.6, inZ);
+          pushRock(inVariant, inLit.shadowDeficit, inLit.skyDeficit, -999, ps.ledgeY);
         }
 
         // Protruding 3D sandstone cliff-face ledges high up (8..18m) & deeply embedded so they NEVER block path or camera.
@@ -1799,8 +1944,14 @@ function createCanyonPropsBuilder(
           const cragD = -wallSign * (ps.halfWidth + 2.4 + retreatEst + crRad * 0.95);
           const crX = ps.trailPos.x + ps.right2D.x * cragD;
           const crZ = ps.trailPos.z + ps.right2D.z * cragD;
-          const crY = ps.ledgeY + cliffH;
+          let crY = ps.ledgeY + cliffH;
           let cragGrounded = true;
+          if (!path.isCircuit && worldGeo) {
+            // Where the wall lies back below the crag, seat it on the slope instead of leaving it hanging
+            const slope = worldGeo.sampleTerrainSurface(s, crX, crY, crZ, 10.0);
+            if (slope === null) cragGrounded = false;
+            else if (slope.y < crY + crSY * 0.1) crY = slope.y - crSY * 0.1;
+          }
           if (path.isCircuit && worldGeo) {
             const rockCheck = worldGeo.sampleTerrainY(s, crX, crY + 6.0, crZ);
             if (rockCheck === null || rockCheck < crY - 1.5) cragGrounded = false;

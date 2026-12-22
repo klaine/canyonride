@@ -442,7 +442,7 @@ export function applyCanyonFoliageShader(
   swayAmp: number,
   translucencyTint: THREE.Color,
   cacheKeySuffix: string,
-  options: { normalUpBlend?: number; useInstLit?: boolean; tintVariance?: number; heightScale?: number } = {}
+  options: { normalUpBlend?: number; useInstLit?: boolean; tintVariance?: number; heightScale?: number; crownNormals?: boolean } = {}
 ): void {
   const normalUpBlend = options.normalUpBlend ?? 0.42;
   const useInstLit = options.useInstLit ?? false;
@@ -451,7 +451,7 @@ export function applyCanyonFoliageShader(
 
   // Match the rock's muted sky reflections; at full strength the blue sky IBL turns plants teal
   material.envMapIntensity = 0.35;
-  material.customProgramCacheKey = () => `${cacheKeySuffix}-v4`;
+  material.customProgramCacheKey = () => `${cacheKeySuffix}-v5`;
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uSunDir = uniforms.uSunDir;
     shader.uniforms.uHazeCoolColor = uniforms.uHazeCoolColor;
@@ -530,6 +530,16 @@ export function applyCanyonFoliageShader(
         ${CANYON_CLOUD_PARS}`
       )
       .replace('#include <lights_fragment_begin>', LIGHTS_BEGIN_SPLIT_PT)
+      .replace(
+        '#include <normal_fragment_begin>',
+        // Crown-shaped normals already face out of the tree: keep them as they are on the backs of cards
+        options.crownNormals
+          ? THREE.ShaderChunk.normal_fragment_begin.replace(
+              'float faceDirection = gl_FrontFacing ? 1.0 : - 1.0;',
+              'const float faceDirection = 1.0;'
+            )
+          : '#include <normal_fragment_begin>'
+      )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>

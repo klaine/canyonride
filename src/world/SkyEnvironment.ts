@@ -178,6 +178,31 @@ void main() {
 `;
 
 /**
+ * Cumulus structure shared by the baked and the live clouds (needs noise3). `billow` folds value noise into round
+ * lobes meeting in creases, the cauliflower look: large lobes are part of the shape, so they shade each other,
+ * small ones only carve the lit surface. Same number of noise reads as plain fbm.
+ */
+const CLOUD_BILLOW_GLSL = /* glsl */ `
+float billow(float n) {
+  return min(1.0, abs(n * 2.0 - 1.0) * 1.7);
+}
+float cloudShape(vec3 q) {
+  // The broadest octave is stretched upright: lobes stack into towers over one flat base,
+  // and the finer ones count only where it is thick, or they would float beside it as separate little balls.
+  float mass = noise3(q * vec3(1.0, 0.6, 1.0));
+  float lobes = noise3(q * 2.3 + 4.1) * 0.29 + billow(noise3(q * 5.6 + 9.2)) * 0.15;
+  return mass * 0.56 + lobes * mix(0.35, 1.08, smoothstep(0.34, 0.62, mass));
+}
+float cloudErode(float d, float h, float n1, float n2) {
+  float crease = 1.0 - (billow(n1) * 0.62 + billow(n2) * 0.38);
+  // Ragged wisps under the base, firm lobes above it
+  float wisp = n1 * 0.6 + n2 * 0.4;
+  float bite = mix(wisp, crease, smoothstep(0.06, 0.34, h));
+  return clamp((d - bite * 0.62 * (1.0 - d * 0.45)) * 1.4, 0.0, 1.0);
+}
+`;
+
+/**
  * High-quality sky, rendered ONCE per canyon into a cube map: the same theme gradient as SKY_FRAG plus ray-marched
  * volumetric cumulus lit by the sun, and high cirrus. RGB = sky without the sun, A = how much sun gets through.
  */
@@ -212,22 +237,22 @@ float noise3(vec3 x) {
   );
 }
 
+${CLOUD_BILLOW_GLSL}
 float cloudDensity(vec3 p, bool fine) {
   float h = (p.y - CLOUD_BASE) / (CLOUD_TOP - CLOUD_BASE);
   if (h <= 0.0 || h >= 1.0) return 0.0;
   vec3 q = p * 0.00078 + vec3(3.1, 0.0, 7.7);
-  float shape = noise3(q) * 0.56 + noise3(q * 2.3 + 4.1) * 0.29 + noise3(q * 5.1 + 9.2) * 0.15;
+  float shape = cloudShape(q);
   // Flat bases, domed tops that get sparser with height
   float profile = smoothstep(0.0, 0.07, h) * (1.0 - smoothstep(0.25, 1.0, h) * 0.85);
-  float threshold = mix(0.70, 0.33, clamp(uCloudCoverage, 0.0, 1.0));
+  float threshold = mix(0.72, 0.33, clamp(uCloudCoverage, 0.0, 1.0));
   // The trail is in full sun, so leave a break in fair-weather clouds around the sun itself
   float nearSun = smoothstep(0.93, 0.995, dot(normalize(p), normalize(uSunDir)));
   threshold += nearSun * 0.16 * (1.0 - smoothstep(0.7, 0.95, uCloudCoverage));
-  float d = smoothstep(threshold, threshold + 0.16, shape * mix(0.72, 1.08, profile));
+  float d = smoothstep(threshold, threshold + 0.09, shape * mix(0.72, 1.08, profile));
   d *= smoothstep(0.0, 0.07, h);
   if (fine && d > 0.0) {
-    float detail = noise3(p * 0.0062) * 0.6 + noise3(p * 0.0151 + 2.7) * 0.4;
-    d = clamp(d - detail * 0.42 * (1.0 - d), 0.0, 1.0);
+    d = cloudErode(d, h, noise3(p * 0.0062), noise3(p * 0.0151 + 2.7));
   }
   return d;
 }
@@ -351,22 +376,22 @@ float noise3(vec3 x) {
   );
 }
 
+${CLOUD_BILLOW_GLSL}
 float liveCloudDensity(vec3 p, vec3 ro, bool fine) {
   float h = (p.y - CLOUD_BASE) / (CLOUD_TOP - CLOUD_BASE);
   if (h <= 0.0 || h >= 1.0) return 0.0;
   // Sync drift with CloudShadows.ts CLOUD_WIND (7.0, 3.2 m/s) + gentle upward convective evolution
   vec3 windP = p + vec3(7.0 * uTime, -0.45 * uTime, 3.2 * uTime);
   vec3 q = windP * 0.00078 + vec3(3.1, 0.0, 7.7);
-  float shape = noise3(q) * 0.56 + noise3(q * 2.3 + 4.1) * 0.29 + noise3(q * 5.1 + 9.2) * 0.15;
+  float shape = cloudShape(q);
   float profile = smoothstep(0.0, 0.08, h) * (1.0 - smoothstep(0.26, 1.0, h) * 0.85);
-  float threshold = mix(0.70, 0.33, clamp(uCloudCoverage, 0.0, 1.0));
+  float threshold = mix(0.72, 0.33, clamp(uCloudCoverage, 0.0, 1.0));
   float nearSun = smoothstep(0.93, 0.995, dot(normalize(p - ro), normalize(uSunDir)));
   threshold += nearSun * 0.14 * (1.0 - smoothstep(0.7, 0.95, uCloudCoverage));
-  float d = smoothstep(threshold, threshold + 0.16, shape * mix(0.72, 1.08, profile));
+  float d = smoothstep(threshold, threshold + 0.09, shape * mix(0.72, 1.08, profile));
   d *= smoothstep(0.0, 0.07, h);
   if (fine && d > 0.0) {
-    float detail = noise3(windP * 0.0062 + vec3(0.0, uTime * 0.015, 0.0)) * 0.62 + noise3(windP * 0.0145 + 2.7) * 0.38;
-    d = clamp(d - detail * 0.42 * (1.0 - d), 0.0, 1.0);
+    d = cloudErode(d, h, noise3(windP * 0.0062 + vec3(0.0, uTime * 0.015, 0.0)), noise3(windP * 0.0145 + 2.7));
   }
   return d;
 }

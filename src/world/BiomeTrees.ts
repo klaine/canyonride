@@ -66,7 +66,7 @@ function getCachedTreeFoliageTextures(style: TreeFoliageStyle): TreeFoliageTextu
   const rgba = new Uint8Array(total * 4);
   const height = new Float32Array(total);
   const alphaF = new Float32Array(total);
-  const rng = new SeededRandom(`tree-bough-${style}-v1`);
+  const rng = new SeededRandom(`tree-bough-${style}-v2`);
 
   const paintPx = (
     px: number,
@@ -283,11 +283,11 @@ function getCachedTreeFoliageTextures(style: TreeFoliageStyle): TreeFoliageTextu
       }
     } else if (style === 'ponderosa_pine') {
       // Radiating fan of long Ponderosa pine needle tufts
-      const needles = 9;
+      const needles = 13;
       for (let i = 0; i < needles; i++) {
         const a = n.ang + ((i / (needles - 1)) * 2 - 1) * 1.15 + rng.range(-0.15, 0.15);
-        const len = rng.range(22, 36);
-        const wid = rng.range(3.2, 5.2);
+        const len = rng.range(20, 34);
+        const wid = rng.range(1.7, 2.8);
         const shade = rng.range(0.84, 1.14);
         drawFoliageStamp(
           n.x + rng.range(-4, 4),
@@ -295,8 +295,8 @@ function getCachedTreeFoliageTextures(style: TreeFoliageStyle): TreeFoliageTextu
           a,
           len,
           wid,
-          [44 * shade, 64 * shade, 38 * shade],
-          [76 * shade, 96 * shade, 54 * shade],
+          [56 * shade, 68 * shade, 34 * shade],
+          [104 * shade, 116 * shade, 58 * shade],
           0.42 + rng.range(0, 0.35),
           true
         );
@@ -330,11 +330,11 @@ function getCachedTreeFoliageTextures(style: TreeFoliageStyle): TreeFoliageTextu
       }
     } else {
       // Dense gnarled Utah Juniper / Pinyon scale-needle sprays (dusty sage-olive)
-      const tufts = 8;
+      const tufts = 15;
       for (let i = 0; i < tufts; i++) {
         const a = n.ang + rng.range(-1.25, 1.25);
-        const len = rng.range(14, 24);
-        const wid = rng.range(5.5, 9.5);
+        const len = rng.range(9, 17);
+        const wid = rng.range(2.6, 4.6);
         const shade = rng.range(0.82, 1.16);
         drawFoliageStamp(
           n.x + rng.range(-6, 6),
@@ -342,8 +342,8 @@ function getCachedTreeFoliageTextures(style: TreeFoliageStyle): TreeFoliageTextu
           a,
           len,
           wid,
-          [56 * shade, 72 * shade, 48 * shade],
-          [94 * shade, 108 * shade, 68 * shade],
+          [62 * shade, 70 * shade, 40 * shade],
+          [112 * shade, 118 * shade, 68 * shade],
           0.40 + rng.range(0, 0.38),
           true
         );
@@ -526,6 +526,42 @@ function addTaperedWoodLimb(
   }
 }
 
+/**
+ * Lights the foliage cards as one rounded crown instead of separate flat sheets: normals lean toward those of the
+ * ellipsoid round the crown (the canopy material keeps them unflipped on card backs, see `crownNormals`), and
+ * cards deep inside it are darker.
+ */
+function shapeCrownShading(geo: THREE.BufferGeometry): void {
+  geo.computeBoundingBox();
+  const box = geo.boundingBox!;
+  const cx = (box.min.x + box.max.x) / 2;
+  const cz = (box.min.z + box.max.z) / 2;
+  const cy = box.min.y + (box.max.y - box.min.y) * 0.42;
+  const rx = Math.max(0.1, (box.max.x - box.min.x) / 2);
+  const ry = Math.max(0.1, (box.max.y - box.min.y) / 2);
+  const rz = Math.max(0.1, (box.max.z - box.min.z) / 2);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const nor = geo.attributes.normal as THREE.BufferAttribute;
+  const col = geo.attributes.color as THREE.BufferAttribute;
+  const crown = new THREE.Vector3();
+  const n = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    const x = (pos.getX(i) - cx) / rx;
+    const y = (pos.getY(i) - cy) / ry;
+    const z = (pos.getZ(i) - cz) / rz;
+    const depth = Math.min(1, Math.hypot(x, y, z));
+    crown.set(x / rx, y / ry, z / rz);
+    if (crown.lengthSq() < 1e-8) crown.set(0, 1, 0);
+    crown.normalize();
+    n.fromBufferAttribute(nor, i);
+    if (n.dot(crown) < 0) n.negate();
+    n.multiplyScalar(0.4).addScaledVector(crown, 0.6).normalize();
+    nor.setXYZ(i, n.x, n.y, n.z);
+    const shade = 0.62 + 0.38 * THREE.MathUtils.smoothstep(depth, 0.2, 0.85);
+    col.setXYZ(i, col.getX(i) * shade, col.getY(i) * shade, col.getZ(i) * shade);
+  }
+}
+
 function finalizeTreeBundle(
   wPos: number[],
   wCol: number[],
@@ -548,6 +584,8 @@ function finalizeTreeBundle(
   foliageGeo.setAttribute('color', new THREE.Float32BufferAttribute(fCol, 3));
   foliageGeo.setIndex(fIdx);
   foliageGeo.computeVertexNormals();
+
+  shapeCrownShading(foliageGeo);
 
   // Lightweight volumetric Far-LOD silhouette (visible 280..880m across the gorge!)
   const ffPos: number[] = [];
@@ -586,155 +624,187 @@ function finalizeTreeBundle(
   farFoliageGeo.setAttribute('color', new THREE.Float32BufferAttribute(ffCol, 3));
   farFoliageGeo.setIndex(ffIdx);
   farFoliageGeo.computeVertexNormals();
+  shapeCrownShading(farFoliageGeo);
 
   return { woodGeo, foliageGeo, farFoliageGeo };
 }
 
+interface JuniperShape {
+  seed: string;
+  /** Stems rising from the base, how far each leans out, and the crown's height and half width (m). */
+  stems: number;
+  lean: number;
+  height: number;
+  spread: number;
+  /** Share of the boughs that are dead: bare and silvered. */
+  dead: number;
+}
+
+const JUNIPER_SHAPES: readonly JuniperShape[] = [
+  { seed: 'juniper-round-v2', stems: 2, lean: 0.55, height: 4.4, spread: 2.0, dead: 0.1 },
+  { seed: 'juniper-low-v2', stems: 3, lean: 1.0, height: 3.5, spread: 2.4, dead: 0.0 },
+  { seed: 'juniper-old-v2', stems: 1, lean: 0.8, height: 5.0, spread: 1.9, dead: 0.25 },
+];
+
 /**
- * 1. Wind-sculpted gnarled Utah Juniper / Pinyon Pine (~4.8m base height).
+ * 1. Utah Juniper / Pinyon (~3.5-5m): several twisted stems under a dense rounded crown that starts low, one old
+ * shape with dead silver limbs.
  */
-function buildJuniperTreeGeo(): TreeGeoBundle {
-  const rng = new SeededRandom('hero-juniper-v1');
+function buildJuniperTreeGeo(shape: JuniperShape, lite: boolean): TreeGeoBundle {
+  const rng = new SeededRandom(shape.seed);
   const wPos: number[] = [], wCol: number[] = [], wIdx: number[] = [];
   const fPos: number[] = [], fUv: number[] = [], fCol: number[] = [], fIdx: number[] = [];
   const barkDark = new THREE.Color(0x3a2e25);
   const barkLight = new THREE.Color(0x746556);
+  const deadDark = new THREE.Color(0x6b6259);
+  const deadLight = new THREE.Color(0xa89e90);
+  const lean0 = rng.range(0, Math.PI * 2);
 
-  // Twisted leaning main trunk
-  const trunk = [
-    new THREE.Vector3(0, -0.35, 0),
-    new THREE.Vector3(0.18, 0.85, -0.10),
-    new THREE.Vector3(0.42, 1.95, 0.14),
-    new THREE.Vector3(0.24, 3.10, 0.28),
-    new THREE.Vector3(-0.08, 4.15, 0.12),
-  ];
-  addTaperedWoodLimb(wPos, wCol, wIdx, trunk, 0.26, 0.06, 6, barkDark, barkLight);
-
-  const anchors: { pos: THREE.Vector3; ao: number; scale: number }[] = [
-    { pos: trunk[4].clone(), ao: 0.98, scale: 1.15 },
-  ];
-
-  // 6 sprawling crooked boughs fanning irregularly outward
-  for (let b = 0; b < 6; b++) {
-    const az = (b / 6) * Math.PI * 2 + rng.range(-0.35, 0.35);
-    const startT = 1 + (b % 3);
-    const p0 = trunk[startT].clone();
-    const reach = rng.range(1.3, 2.35);
-    const lift = rng.range(0.55, 1.45);
-    const p1 = p0.clone().add(new THREE.Vector3(Math.cos(az) * reach * 0.48, lift * 0.45, Math.sin(az) * reach * 0.48));
-    const p2 = p0.clone().add(new THREE.Vector3(Math.cos(az + 0.18) * reach, lift, Math.sin(az + 0.18) * reach));
-    addTaperedWoodLimb(wPos, wCol, wIdx, [p0, p1, p2], 0.12, 0.032, 5, barkDark, barkLight);
-    anchors.push({ pos: p1, ao: 0.68, scale: 0.95 }, { pos: p2, ao: 0.96, scale: 1.12 });
-
-    // Forked secondary branch
-    const subAz = az + (b % 2 === 0 ? 0.65 : -0.65);
-    const subEnd = p1.clone().add(new THREE.Vector3(Math.cos(subAz) * 0.95, 0.62, Math.sin(subAz) * 0.95));
-    addTaperedWoodLimb(wPos, wCol, wIdx, [p1, subEnd], 0.065, 0.022, 4, barkDark, barkLight);
-    anchors.push({ pos: subEnd, ao: 0.92, scale: 0.92 });
-  }
-
-  for (const anc of anchors) {
-    const baseYaw = Math.atan2(anc.pos.x, anc.pos.z);
-    for (let k = 0; k < 2; k++) {
+  const tuft = (at: THREE.Vector3, size: number, ao: number, cards: number) => {
+    const out = Math.atan2(at.x, at.z);
+    for (let k = 0; k < cards; k++) {
+      const w = rng.range(1.4, 1.9) * size;
       appendVolumetricBoughCard(
         fPos, fUv, fCol, fIdx,
-        anc.pos.clone().add(new THREE.Vector3(rng.range(-0.18, 0.18), rng.range(-0.12, 0.16), rng.range(-0.18, 0.18))),
-        baseYaw + k * 1.55 + rng.range(-0.45, 0.45),
-        rng.range(0.18, 0.72),
-        rng.range(-0.35, 0.35),
-        rng.range(1.45, 2.05) * anc.scale,
-        rng.range(1.30, 1.85) * anc.scale,
-        anc.ao * 0.56,
-        anc.ao
+        at.clone().add(new THREE.Vector3(rng.range(-0.22, 0.22), rng.range(-0.3, 0.1), rng.range(-0.22, 0.22))),
+        out + (k / cards) * Math.PI * 2 + rng.range(-0.5, 0.5),
+        rng.range(0.1, 0.95),
+        rng.range(-0.4, 0.4),
+        w,
+        w * rng.range(0.88, 1.1),
+        ao * 0.6,
+        ao
       );
+    }
+  };
+
+  for (let st = 0; st < shape.stems; st++) {
+    const az = lean0 + (st / shape.stems) * Math.PI * 2 + rng.range(-0.3, 0.3);
+    const top = shape.height * rng.range(0.68, 0.8);
+    const stem: THREE.Vector3[] = [];
+    for (let i = 0; i < 5; i++) {
+      const t = i / 4;
+      const out = shape.lean * Math.pow(t, 0.8);
+      stem.push(
+        new THREE.Vector3(
+          Math.cos(az) * out + (i > 0 ? rng.range(-0.14, 0.14) : 0),
+          -0.35 + (top + 0.35) * t,
+          Math.sin(az) * out + (i > 0 ? rng.range(-0.14, 0.14) : 0)
+        )
+      );
+    }
+    addTaperedWoodLimb(wPos, wCol, wIdx, stem, shape.stems === 1 ? 0.3 : 0.2, 0.05, 6, barkDark, barkLight);
+    tuft(stem[4], 1.15, 1.0, lite ? 2 : 4);
+
+    const boughs = Math.round(12 / shape.stems) + 1;
+    for (let b = 0; b < boughs; b++) {
+      const t = 0.22 + (b / boughs) * 0.7;
+      const seg = Math.min(3, Math.floor(t * 4));
+      const p0 = stem[seg].clone().lerp(stem[seg + 1], t * 4 - seg);
+      const bAz = az + (shape.stems > 1 ? rng.range(-1.7, 1.7) : b * 2.4 + rng.range(-0.4, 0.4));
+      // Widest a third of the way up, so the crown closes into a dome
+      const reach = shape.spread * Math.sqrt(Math.max(0.1, 1 - Math.pow((t - 0.35) / 0.75, 2))) * rng.range(0.6, 0.95);
+      const lift = rng.range(0.25, 0.75);
+      const dead = rng.chance(shape.dead);
+      const p1 = p0.clone().add(new THREE.Vector3(Math.cos(bAz) * reach * 0.5, lift * 0.35, Math.sin(bAz) * reach * 0.5));
+      const p2 = p0.clone().add(new THREE.Vector3(Math.cos(bAz + 0.25) * reach, lift, Math.sin(bAz + 0.25) * reach));
+      addTaperedWoodLimb(wPos, wCol, wIdx, [p0, p1, p2], 0.095, 0.022, 4, dead ? deadDark : barkDark, dead ? deadLight : barkLight);
+      if (dead) continue;
+      tuft(p1.clone().add(new THREE.Vector3(0, 0.25, 0)), 0.95, 0.76, lite || shape.stems > 1 ? 1 : 2);
+      tuft(p2, 1.0, 0.96, lite ? 2 : 3);
     }
   }
 
   return finalizeTreeBundle(wPos, wCol, wIdx, fPos, fUv, fCol, fIdx, {
-    cardCount: 8,
-    centerY: 2.8,
-    spreadR: 1.6,
-    cardW: 2.9,
-    cardH: 2.7,
-    seed: 'far-juniper',
+    cardCount: 9,
+    centerY: shape.height * 0.52,
+    spreadR: shape.spread * 0.75,
+    cardW: shape.spread * 1.35,
+    cardH: shape.height * 0.52,
+    seed: `far-${shape.seed}`,
   });
 }
 
-/**
- * 2. Tall Rim Ponderosa / Bristlecone Pine (~10.5m base height) for high rims, Bryce & Black Gorge.
- */
-function buildPonderosaPineGeo(): TreeGeoBundle {
-  const rng = new SeededRandom('hero-ponderosa-v1');
+interface PineShape {
+  seed: string;
+  height: number;
+  /** Height of the lowest live branch, the longest branch, and how pointed the crown is (0 flat-topped, 1 cone). */
+  clear: number;
+  reach: number;
+  point: number;
+  branches: number;
+}
+
+const PINE_SHAPES: readonly PineShape[] = [
+  // Old trees: long bare bole, irregular rounded crown. Young ones: narrow and pointed, branched low.
+  { seed: 'ponderosa-old-v2', height: 10.6, clear: 3.6, reach: 2.7, point: 0.35, branches: 25 },
+  { seed: 'ponderosa-young-v2', height: 9.0, clear: 1.7, reach: 2.0, point: 0.95, branches: 25 },
+];
+
+/** 2. Rim Ponderosa Pine (~9-10.5m) for high rims, Bryce & Black Gorge: foliage in clumps at the branch ends. */
+function buildPonderosaPineGeo(shape: PineShape, lite: boolean): TreeGeoBundle {
+  const rng = new SeededRandom(shape.seed);
   const wPos: number[] = [], wCol: number[] = [], wIdx: number[] = [];
   const fPos: number[] = [], fUv: number[] = [], fCol: number[] = [], fIdx: number[] = [];
   const barkDark = new THREE.Color(0x3f291e);
-  const barkLight = new THREE.Color(0x6e4733);
+  const barkLight = new THREE.Color(0x8a5638);
 
-  const trunk = [
-    new THREE.Vector3(0, -0.5, 0),
-    new THREE.Vector3(0.08, 2.2, -0.05),
-    new THREE.Vector3(-0.06, 4.8, 0.08),
-    new THREE.Vector3(0.05, 7.6, 0.02),
-    new THREE.Vector3(0.0, 10.4, 0.0),
-  ];
-  addTaperedWoodLimb(wPos, wCol, wIdx, trunk, 0.34, 0.05, 6, barkDark, barkLight);
-
-  // 5 irregular horizontal branch whorls rising up the upper 70% of the trunk
-  const tiers = [
-    { y: 3.6, count: 4, reach: 2.6, scale: 1.15, ao: 0.72 },
-    { y: 5.2, count: 5, reach: 2.35, scale: 1.10, ao: 0.80 },
-    { y: 6.8, count: 5, reach: 1.95, scale: 1.00, ao: 0.88 },
-    { y: 8.3, count: 4, reach: 1.40, scale: 0.88, ao: 0.94 },
-    { y: 9.6, count: 3, reach: 0.85, scale: 0.75, ao: 1.00 },
-  ];
-
-  for (let ti = 0; ti < tiers.length; ti++) {
-    const tier = tiers[ti];
-    for (let b = 0; b < tier.count; b++) {
-      const az = (b / tier.count) * Math.PI * 2 + ti * 0.7 + rng.range(-0.28, 0.28);
-      const p0 = new THREE.Vector3(0, tier.y, 0);
-      const rLen = tier.reach * rng.range(0.84, 1.16);
-      const p1 = new THREE.Vector3(Math.cos(az) * rLen * 0.55, tier.y - 0.12, Math.sin(az) * rLen * 0.55);
-      const p2 = new THREE.Vector3(Math.cos(az) * rLen, tier.y + rng.range(0.05, 0.38), Math.sin(az) * rLen);
-      addTaperedWoodLimb(wPos, wCol, wIdx, [p0, p1, p2], 0.10 * tier.scale, 0.025, 4, barkDark, barkLight);
-
-      for (const pt of [p1, p2]) {
-        appendVolumetricBoughCard(
-          fPos, fUv, fCol, fIdx,
-          pt.clone().add(new THREE.Vector3(0, 0.15, 0)),
-          az + rng.range(-0.4, 0.4),
-          rng.range(0.45, 0.95),
-          rng.range(-0.25, 0.25),
-          rng.range(1.7, 2.3) * tier.scale,
-          rng.range(1.5, 2.1) * tier.scale,
-          tier.ao * 0.56,
-          tier.ao
-        );
-      }
-    }
+  const trunk: THREE.Vector3[] = [];
+  for (let i = 0; i < 5; i++) {
+    const t = i / 4;
+    const j = i > 0 && i < 4 ? 0.12 : 0;
+    trunk.push(new THREE.Vector3(rng.range(-j, j), -0.5 + (shape.height + 0.3) * t, rng.range(-j, j)));
   }
-  // Crown spire tuft
-  for (let k = 0; k < 2; k++) {
-    appendVolumetricBoughCard(
-      fPos, fUv, fCol, fIdx,
-      new THREE.Vector3(0, 10.1, 0),
-      k * 1.57,
-      0.18,
-      0,
-      1.6,
-      1.9,
-      0.72,
-      1.0
-    );
+  addTaperedWoodLimb(wPos, wCol, wIdx, trunk, shape.height * 0.033, 0.05, 7, barkDark, barkLight);
+
+  const clump = (at: THREE.Vector3, az: number, size: number, ao: number, cards: number) => {
+    for (let k = 0; k < cards; k++) {
+      const w = rng.range(1.15, 1.55) * size;
+      appendVolumetricBoughCard(
+        fPos, fUv, fCol, fIdx,
+        at.clone().add(new THREE.Vector3(rng.range(-0.15, 0.15), rng.range(-0.15, 0.12), rng.range(-0.15, 0.15))),
+        // (yaw turns the card's +z to (sin, cos), the branch runs along (cos, sin))
+        Math.PI / 2 - az + (k - (cards - 1) / 2) * 1.15 + rng.range(-0.3, 0.3),
+        rng.range(0.35, 1.15),
+        rng.range(-0.3, 0.3),
+        w,
+        w * rng.range(0.9, 1.15),
+        ao * 0.6,
+        ao
+      );
+    }
+  };
+
+  const az0 = rng.range(0, Math.PI * 2);
+  for (let b = 0; b < shape.branches; b++) {
+    const t = (b + rng.range(0, 0.8)) / shape.branches;
+    const y = shape.clear + (shape.height - 0.5 - shape.clear) * t;
+    // Golden-angle spiral with gaps where a branch was lost
+    const az = az0 + b * 2.39996 + rng.range(-0.3, 0.3);
+    const cone = 1 - t * 0.85;
+    const dome = Math.sqrt(Math.max(0.08, 1 - Math.pow(Math.abs(t - 0.4) / 0.68, 2.2)));
+    const len = shape.reach * (cone * shape.point + dome * (1 - shape.point)) * rng.range(0.68, 1.12);
+    const droop = (1 - t) * 0.3;
+    const p0 = new THREE.Vector3(0, y, 0);
+    const p1 = new THREE.Vector3(Math.cos(az) * len * 0.55, y - droop, Math.sin(az) * len * 0.55);
+    const p2 = new THREE.Vector3(Math.cos(az) * len, y - droop + rng.range(0.1, 0.45), Math.sin(az) * len);
+    addTaperedWoodLimb(wPos, wCol, wIdx, [p0, p1, p2], 0.04 + len * 0.022, 0.02, 4, barkDark, barkLight);
+    const size = 0.72 + 0.17 * len;
+    const ao = 0.8 + 0.2 * t;
+    clump(p2, az, size, ao, lite ? 1 : 2);
+    clump(p1, az, size * 0.95, ao * 0.86, 1);
+  }
+  for (let k = 0; k < 3; k++) {
+    clump(new THREE.Vector3(0, shape.height - 0.7 - k * 0.35, 0), az0 + k * 2.1, 0.8 + k * 0.12, 1.0, 1);
   }
 
   return finalizeTreeBundle(wPos, wCol, wIdx, fPos, fUv, fCol, fIdx, {
-    cardCount: 10,
-    centerY: 6.4,
-    spreadR: 1.5,
-    cardW: 3.8,
-    cardH: 5.4,
-    seed: 'far-ponderosa',
+    cardCount: 11,
+    centerY: shape.clear + (shape.height - shape.clear) * 0.45,
+    spreadR: shape.reach * 0.55,
+    cardW: shape.reach * 1.35,
+    cardH: (shape.height - shape.clear) * 0.62,
+    seed: `far-${shape.seed}`,
   });
 }
 
@@ -1182,8 +1252,8 @@ function mergeLocalBounds(a: GeoLocalBounds, b: GeoLocalBounds): GeoLocalBounds 
 }
 
 interface CachedTreeGeos {
-  juniper: TreeGeoBundle;
-  ponderosa: TreeGeoBundle;
+  juniper: TreeGeoBundle[];
+  ponderosa: TreeGeoBundle[];
   cottonwood: TreeGeoBundle;
   alpine_spruce: TreeGeoBundle;
   alpine_larch: TreeGeoBundle;
@@ -1193,12 +1263,19 @@ interface CachedTreeGeos {
   ocotillo: THREE.BufferGeometry;
   bounds: Record<TreeSpeciesKey, GeoLocalBounds>;
 }
-let cachedTreeGeos: CachedTreeGeos | null = null;
+/** Keyed by lite: phones get fewer cards per bough. */
+const cachedTreeGeos = new Map<boolean, CachedTreeGeos>();
 
-function getCachedTreeGeos(): CachedTreeGeos {
-  if (cachedTreeGeos) return cachedTreeGeos;
-  const juniper = buildJuniperTreeGeo();
-  const ponderosa = buildPonderosaPineGeo();
+function getCachedTreeGeos(lite: boolean): CachedTreeGeos {
+  const existing = cachedTreeGeos.get(lite);
+  if (existing) return existing;
+  // Phones draw one shape per species: every extra shape is another set of draw calls per chunk
+  const juniper = (lite ? JUNIPER_SHAPES.slice(0, 1) : JUNIPER_SHAPES).map((sh) => buildJuniperTreeGeo(sh, lite));
+  const ponderosa = (lite ? PINE_SHAPES.slice(0, 1) : PINE_SHAPES).map((sh) => buildPonderosaPineGeo(sh, lite));
+  const variantBounds = (variants: TreeGeoBundle[]) =>
+    variants
+      .map((v) => mergeLocalBounds(computeGeoLocalBounds(v.woodGeo), computeGeoLocalBounds(v.foliageGeo)))
+      .reduce(mergeLocalBounds);
   const cottonwood = buildCottonwoodTreeGeo();
   const alpine_spruce = buildAlpineSpruceGeo();
   const alpine_larch = buildAlpineLarchGeo();
@@ -1206,7 +1283,7 @@ function getCachedTreeGeos(): CachedTreeGeos {
   const saguaroNear = buildSaguaroCactusGeo(true);
   const saguaroFar = buildSaguaroCactusGeo(false);
   const ocotillo = buildOcotilloGeo();
-  cachedTreeGeos = {
+  const built: CachedTreeGeos = {
     juniper,
     ponderosa,
     cottonwood,
@@ -1217,8 +1294,8 @@ function getCachedTreeGeos(): CachedTreeGeos {
     saguaroFar,
     ocotillo,
     bounds: {
-      juniper: mergeLocalBounds(computeGeoLocalBounds(juniper.woodGeo), computeGeoLocalBounds(juniper.foliageGeo)),
-      ponderosa: mergeLocalBounds(computeGeoLocalBounds(ponderosa.woodGeo), computeGeoLocalBounds(ponderosa.foliageGeo)),
+      juniper: variantBounds(juniper),
+      ponderosa: variantBounds(ponderosa),
       cottonwood: mergeLocalBounds(computeGeoLocalBounds(cottonwood.woodGeo), computeGeoLocalBounds(cottonwood.foliageGeo)),
       alpine_spruce: mergeLocalBounds(computeGeoLocalBounds(alpine_spruce.woodGeo), computeGeoLocalBounds(alpine_spruce.foliageGeo)),
       alpine_larch: mergeLocalBounds(computeGeoLocalBounds(alpine_larch.woodGeo), computeGeoLocalBounds(alpine_larch.foliageGeo)),
@@ -1227,7 +1304,8 @@ function getCachedTreeGeos(): CachedTreeGeos {
       ocotillo: computeGeoLocalBounds(ocotillo),
     },
   };
-  return cachedTreeGeos;
+  cachedTreeGeos.set(lite, built);
+  return built;
 }
 
 interface BiomeTreeMix {
@@ -1243,7 +1321,7 @@ interface BiomeTreeMix {
 }
 
 const BIOME_TREE_MIX: Record<CanyonBiomeId, BiomeTreeMix> = {
-  kaibab: { juniperRate: 1.0, ponderosaRate: 0.9, cottonwoodRate: 1.0, saguaroRate: 0.55, ocotilloRate: 0.65, alpineSpruceRate: 0, alpineLarchRate: 0, himalayaCedarRate: 0, benchDensity: 1.0 },
+  kaibab: { juniperRate: 1.0, ponderosaRate: 0.9, cottonwoodRate: 1.0, saguaroRate: 0.55, ocotilloRate: 0.65, alpineSpruceRate: 0, alpineLarchRate: 0, himalayaCedarRate: 0, benchDensity: 1.5 },
   vermilion: { juniperRate: 0.9, ponderosaRate: 0.5, cottonwoodRate: 1.25, saguaroRate: 1.25, ocotilloRate: 1.0, alpineSpruceRate: 0, alpineLarchRate: 0, himalayaCedarRate: 0, benchDensity: 0.95 },
   black_gorge: { juniperRate: 0.85, ponderosaRate: 1.35, cottonwoodRate: 0.85, saguaroRate: 0.0, ocotilloRate: 0.0, alpineSpruceRate: 0, alpineLarchRate: 0, himalayaCedarRate: 0, benchDensity: 0.9 },
   bryce: { juniperRate: 1.0, ponderosaRate: 1.45, cottonwoodRate: 0.65, saguaroRate: 0.0, ocotilloRate: 0.2, alpineSpruceRate: 0, alpineLarchRate: 0, himalayaCedarRate: 0, benchDensity: 1.1 },
@@ -1278,7 +1356,7 @@ export function buildBiomeTrees(
   }
 
   const mix = BIOME_TREE_MIX[theme.biomeId];
-  const geos = getCachedTreeGeos();
+  const geos = getCachedTreeGeos(isMobileLite);
   const clearance = trackClearance ?? new TrackClearanceIndex(path);
   const juniperTex = getCachedTreeFoliageTextures('juniper_pine');
   const ponderosaTex = getCachedTreeFoliageTextures('ponderosa_pine');
@@ -1323,7 +1401,8 @@ export function buildBiomeTrees(
       side: THREE.DoubleSide,
     });
     applyCanyonFoliageShader(m, uniforms, swayAmp, transCol, key, {
-      normalUpBlend: 0.56,
+      normalUpBlend: 0.2,
+      crownNormals: true,
       useInstLit: true,
       tintVariance: 0.18,
       heightScale,
@@ -1645,15 +1724,26 @@ export function buildBiomeTrees(
       chunkGroup.add(inst);
     };
 
-    // Utah Junipers (trunks cast into far CSM; alpha-cutout foliage cards stay in near alpha-tested shadow map)
-    addInst(geos.juniper.woodGeo, juniperWoodMat, juniperEntries, true, 'near', false);
-    addInst(geos.juniper.foliageGeo, juniperLeafMat, juniperEntries, true, 'near', true);
-    addInst(geos.juniper.farFoliageGeo, juniperLeafMat, juniperEntries, false, 'far', true);
-
-    // Rim Ponderosa Pines
-    addInst(geos.ponderosa.woodGeo, pineWoodMat, pineEntries, true, 'near', false);
-    addInst(geos.ponderosa.foliageGeo, pineLeafMat, pineEntries, true, 'near', true);
-    addInst(geos.ponderosa.farFoliageGeo, pineLeafMat, pineEntries, false, 'far', true);
+    // Utah Junipers & Rim Ponderosa Pines, dealt out between their shapes by position (trunks cast into far CSM;
+    // alpha-cutout foliage cards stay in near alpha-tested shadow map)
+    const addVariants = (
+      variants: TreeGeoBundle[],
+      woodMat: THREE.Material,
+      leafMat: THREE.Material,
+      entries: TreeInstanceEntry[]
+    ) => {
+      variants.forEach((v, vi) => {
+        const mine = entries.filter((e) => {
+          const m = e.matrix.elements;
+          return Math.abs(Math.floor(m[12] * 7.3) + Math.floor(m[14] * 11.9)) % variants.length === vi;
+        });
+        addInst(v.woodGeo, woodMat, mine, true, 'near', false);
+        addInst(v.foliageGeo, leafMat, mine, true, 'near', true);
+        addInst(v.farFoliageGeo, leafMat, mine, false, 'far', true);
+      });
+    };
+    addVariants(geos.juniper, juniperWoodMat, juniperLeafMat, juniperEntries);
+    addVariants(geos.ponderosa, pineWoodMat, pineLeafMat, pineEntries);
 
     // Riparian Cottonwoods
     addInst(geos.cottonwood.woodGeo, cottonWoodMat, cottonwoodEntries, true, 'near', false);

@@ -92,6 +92,9 @@ Violating any of these causes subtle, hard-to-diagnose bugs:
    - `WALL_CLEARANCE = 1.05` (`RunLayout.ts`) must stay aligned with bike wall-clamp clearance in `BikePhysics.ts` and `SafeLine.ts`.
    - Wall reshaping (hero cliff slabs, talus, strata-following geometry) must leave the trail columns on the physics surface and keep hero-cliff vertices less than 2.4 m above the trail at least `0.65 m x trail weight` behind the toe (the `headClear` / `safeProtrude` floor in `CanyonTerrainKernel.ts`). `tests/terrain-payload.test.ts` checks this, plus byte-identical rebuilds and matching chunk seams, without golden hashes.
    - Decorative formations/trees (`BiomeFormations.ts`, `BiomeTrees.ts`) must query `TrackClearanceIndex` (`TrackClearance.ts`) so nothing clips into `main` or `alt` lanes, bridges, or jump arcs.
+   - Outcrops and loose trail rock (`BROKEN_ROCKS`, `PropInstancer.ts`) are `FallenBlockShapes` blocks fitted to a fixed box that placement relies on; cliff-toe blocks are slid out by `laneIntrusion` from their real vertices. Only river boulders and stalagmites still use `createSculptedRockGeometry`.
+   - Tree crowns are lit as one volume: `shapeCrownShading` (`BiomeTrees.ts`) bends card normals to the crown, and the canopy material must keep `crownNormals: true` so card backs do not flip them. Junipers and ponderosas come in several shapes (`JUNIPER_SHAPES`, `PINE_SHAPES`; one each on mobile), dealt by position.
+   - Baked and live clouds share `CLOUD_BILLOW_GLSL` (`SkyEnvironment.ts`): change both through it, and keep the noise reads per sample down, the sun march multiplies them.
 
 3. **Track Coordinate System & Circuit Wraparound:**
    - Track coordinates are `(s, d, y)` where `s` is arc length (metres), **`+d` is rider's right**, **`-d` is rider's left**, and `y` is world elevation.
