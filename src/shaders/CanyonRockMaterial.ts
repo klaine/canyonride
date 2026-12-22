@@ -2251,7 +2251,8 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
               float rRadMin = camDist * 0.0017;
               float rAA = rRad / max(rRad, rRadMin);
               rRad = max(rRad, rRadMin);
-              float rProf = 1.0 - smoothstep(0.35, 1.0, rDist / rRad);
+              // Soft-edged (no flat-topped core): a hard core at one tone reads as a pen line
+              float rProf = 1.0 - smoothstep(0.0, 1.0, rDist / rRad);
               runnelTint = rProf * rAA * rKeep * rCross *
                 smoothstep(-0.3, 0.5, rDown) * (1.0 - 0.8 * rFall) * smoothstep(0.12, 0.40, rSwell) *
                 smoothstep(0.0, 0.35, sCore) * thinStreakW;
@@ -2303,12 +2304,13 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
           // Varnish is a smooth clay-manganese skin: a little glossier than the bare rock
           varnishGloss = varnishMask;
           if (runnelTint > 0.0) {
-            // Near runnels darken the rock towards a brown (a multiply, to about a third at most): its grain shows
+            // Near runnels darken the rock towards a brown (a multiply, to about 0.6 at most, so a runnel stays a
+            // stain on the rock rather than a drawn line): its grain shows
             float runnelMask = clamp(
               smoothstep(0.55, 0.95, cliffVertical) * hardCliff * (1.0 - rubbleMask * 0.75) * (1.0 - uBiomeGeoStyle.y) *
               smoothstep(0.14, 0.28, strataCoord) * mix(0.5, 1.0, smoothstep(0.30, 0.70, curtainBody)) * runnelTint,
               0.0, 1.0);
-            rockAlbedo *= mix(vec3(1.0), vec3(0.42, 0.34, 0.28), runnelMask);
+            rockAlbedo *= mix(vec3(1.0), vec3(0.66, 0.57, 0.49), runnelMask);
             varnishGloss = max(varnishGloss, runnelMask);
           }
 
