@@ -56,6 +56,12 @@ export const ROCK_DEBUG_BITS = {
   wallFlatOff: 4194304,
   /** Trail dust coat on bedrock under the trail off, and with it the trail's rougher dust and its shade warming */
   trailDustOff: 8388608,
+  /** Near bed-tone gain off (inside 140 m each bed's colour pushed away from its formation's ~12 m mip mean) */
+  bedToneNearOff: 16777216,
+  /** Near parting ledges off (inside 130 m, small steps at partings between beds of the same hardness) */
+  partLedgeNearOff: 33554432,
+  /** Near sub-beds off (inside 130 m, thin hashed beds with partings and tones inside table beds 2 m+ thick) */
+  subBedNearOff: 134217728,
 } as const;
 
 export const ROCK_DEBUG_UNIFORM: { value: number } = { value: 0 };
