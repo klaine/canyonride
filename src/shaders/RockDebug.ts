@@ -54,6 +54,8 @@ export const ROCK_DEBUG_BITS = {
   wallMetaView: 2097152,
   /** Far strata contacts drawn on the real wall blocks instead of the smoothed wall (aWallFlat, WallFlatten.ts) */
   wallFlatOff: 4194304,
+  /** Trail dust coat on bedrock under the trail off, and with it the trail's rougher dust and its shade warming */
+  trailDustOff: 8388608,
 } as const;
 
 export const ROCK_DEBUG_UNIFORM: { value: number } = { value: 0 };

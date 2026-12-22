@@ -2657,7 +2657,10 @@ ${rockDbg(`          #ifdef CANYON_ROCK_DEBUG
           // Bedrock the trail runs over (shoulders, slickrock slabs, the tops of rock-arch bridges, which carry only a faint
           // trail weight) is coated in the same warm dust as the dirt, so pale grey limestone does not lay a cold slate
           // road through desert canyons
-          float trailDustCoat = smoothstep(0.0, 0.06, rawOnTrail) * flatSlope * (1.0 - smoothstep(0.3, 0.7, uBiomeGeoStyle.z));
+          float trailDustCoat = smoothstep(0.0, 0.06, rawOnTrail) * flatSlope * (1.0 - smoothstep(0.3, 0.7, uBiomeGeoStyle.z));${rockDbg(`
+          #ifdef CANYON_ROCK_DEBUG
+            if (RDBG(8388608)) trailDustCoat = 0.0;
+          #endif`)}
           if (trailDustCoat > 0.01) {
             float rockLum = dot(rockAlbedo, vec3(0.30, 0.59, 0.11));
             // Relative warmth: pale limestone is bright, so even a fair red-blue gap leaves it near-neutral under sky light
